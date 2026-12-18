@@ -1,5 +1,6 @@
 ---
 import "../styles/custom.css";
+import "../styles/site.css";
 
 interface Props {
   title?: string;
@@ -7,8 +8,8 @@ interface Props {
 }
 
 const {
-  title = "Run — The fun way to solve hard problems",
-  description = "A fun programming language for solving hard problems. Memory safety, green threads, and systems-level control without the complexity.",
+  title = "Run — A self-hosted systems programming language",
+  description = "Explore the Run language specification, self-hosted compiler, generational references and lightweight concurrency.",
 } = Astro.props;
 ---
 
@@ -24,7 +25,7 @@ const {
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>{title}</title>
   </head>
-  <body class="min-h-screen overflow-x-hidden bg-run-dark text-gray-100 antialiased">
+  <body class="min-h-screen overflow-x-hidden antialiased">
     <slot />
   </body>
 </html>

@@ -1,0 +1,107 @@
+---
+import Landing from "./Landing.astro";
+import Nav from "../components/landing/Nav.astro";
+import Footer from "../components/landing/Footer.astro";
+interface Props {
+  title: string;
+  description: string;
+  category?: string;
+  date?: string;
+  author?: string;
+  avatar?: string | null;
+}
+const { title, description, category, date, author, avatar } = Astro.props;
+---
+
+<Landing title={title + " — Run Blog"} description={description}>
+  <Nav />
+  <main class="site wrap">
+    <article>
+      <a class="inline-link label" href="/blog/">
+        ← All posts
+      </a>
+      <header>
+        <h1>{title}</h1>
+        <div class="label">
+          {category && <span>{category}</span>}
+          {author && (
+            <span>
+              {avatar && <img src={avatar} width="24" height="24" alt="" />}
+              {author}
+            </span>
+          )}
+          {date && <time datetime={date}>{date.slice(0, 10)}</time>}
+        </div>
+      </header>
+      <div class="copy">
+        <slot />
+      </div>
+      <a class="action" href="/blog/">
+        ← Back to blog
+      </a>
+    </article>
+  </main>
+  <Footer />
+</Landing>
+<style>
+  article {
+    max-width: 760px;
+    margin: auto;
+    padding-block: clamp(44px, 6vw, 94px);
+  }
+  header {
+    margin: 48px 0 32px;
+    border-bottom: 1px solid var(--taste-edge);
+    padding-bottom: 26px;
+  }
+  header .label,
+  header span {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  header .label {
+    margin-top: 26px;
+  }
+  .copy {
+    font-size: 18px;
+    line-height: 1.65;
+    margin-bottom: 52px;
+    overflow-wrap: anywhere;
+  }
+  .copy :global(p) {
+    color: #c3c5c7;
+    letter-spacing: 0.01em;
+  }
+  .copy :global(:is(ul, ol)) {
+    padding-left: 1.5em;
+    list-style: revert;
+  }
+  .copy :global(:is(p, pre, ol, ul, blockquote, img)) {
+    margin-block: 1.25em;
+  }
+  .copy :global(h2) {
+    margin-top: 1.6em;
+    font-size: clamp(28px, 3vw, 36px);
+  }
+  .copy :global(a) {
+    color: var(--taste-accent);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .copy :global(pre) {
+    background: var(--taste-panel);
+    padding: 20px;
+    overflow: auto;
+    border-radius: 4px;
+  }
+  .copy :global(code) {
+    font-size: 0.86em;
+    color: var(--taste-ink);
+  }
+  .copy :global(img) {
+    max-width: 100%;
+    height: auto;
+  }
+</style>

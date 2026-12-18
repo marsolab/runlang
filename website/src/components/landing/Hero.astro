@@ -1,76 +1,149 @@
 ---
+import Compiler from "./Compiler.astro";
 ---
 
-<section class="relative pt-32 pb-20">
-  <!-- Gradient background -->
-  <div class="pointer-events-none absolute inset-0 bg-gradient-to-b from-run-primary/10 via-transparent to-transparent"></div>
-
-  <div class="relative mx-auto max-w-7xl px-6">
-    <div class="grid items-center gap-12 lg:grid-cols-2">
-      <!-- Text -->
-      <div>
-        <div class="mb-4 inline-block rounded-full border border-run-primary/30 bg-run-primary/10 px-4 py-1.5 text-sm text-run-primary">
-          Active Development
-        </div>
-        <h1 class="mb-6 text-3xl leading-tight font-bold tracking-tight text-white sm:text-5xl lg:text-6xl">
-          The fun way to solve<br />
-          <span class="inline-block bg-gradient-to-r from-run-primary to-run-accent bg-clip-text pb-1 text-transparent">
-            hard problems
-          </span>
-        </h1>
-        <p class="mb-8 max-w-xl text-lg leading-relaxed text-gray-400">
-          Systems-level power with none of the ceremony. Memory safety, green threads,
-          and a type system that stays out of your way — so you can focus on what matters.
-        </p>
-        <div class="flex flex-wrap gap-4">
-          <a
-            href="/tour/00-introduction/"
-            class="inline-flex items-center rounded-lg bg-run-primary px-6 py-3 text-sm font-medium text-white transition hover:bg-run-primary/90"
-          >
-            Start the Tour
-            <svg class="ml-2 h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
-            </svg>
-          </a>
-          <a
-            href="/reference/specification/"
-            class="inline-flex items-center rounded-lg border border-white/20 px-6 py-3 text-sm font-medium text-gray-300 transition hover:border-white/40 hover:text-white"
-          >
-            Read the Docs
-          </a>
-        </div>
-      </div>
-
-      <!-- Code example -->
-      <div class="min-w-0 rounded-xl border border-white/10 bg-run-code-bg shadow-2xl">
-        <div class="flex items-center gap-2 border-b border-white/10 px-4 py-3">
-          <span class="h-3 w-3 rounded-full bg-red-500/70"></span>
-          <span class="h-3 w-3 rounded-full bg-yellow-500/70"></span>
-          <span class="h-3 w-3 rounded-full bg-green-500/70"></span>
-          <span class="ml-3 text-xs text-gray-500">main.run</span>
-        </div>
-        <pre class="overflow-x-auto p-6 text-sm leading-relaxed"><code class="text-gray-300"><span class="text-blue-400">pub type</span> <span class="text-purple-400">Point</span> <span class="text-blue-400">struct</span> &#123;
-    x <span class="text-green-400">f64</span>
-    y <span class="text-green-400">f64</span>
-&#125;
-
-<span class="text-blue-400">fun</span> (p <span class="text-yellow-400">@Point</span>) <span class="text-white">length</span>() <span class="text-green-400">f64</span> &#123;
-    <span class="text-blue-400">return</span> math.sqrt(p.x * p.x + p.y * p.y)
-&#125;
-
-<span class="text-blue-400">fun</span> (p <span class="text-yellow-400">&Point</span>) <span class="text-white">translate</span>(dx <span class="text-green-400">f64</span>, dy <span class="text-green-400">f64</span>) &#123;
-    p.x = p.x + dx
-    p.y = p.y + dy
-&#125;
-
-<span class="text-blue-400">pub</span> <span class="text-blue-400">fun</span> <span class="text-white">main</span>() <span class="text-red-400">!void</span> &#123;
-    p := <span class="text-purple-400">Point</span>&#123; x: <span class="text-orange-300">3.0</span>, y: <span class="text-orange-300">4.0</span> &#125;
-    p.translate(<span class="text-orange-300">1.0</span>, <span class="text-orange-300">-1.0</span>)
-
-    content := <span class="text-blue-400">try</span> read_file(<span class="text-green-300">"config.txt"</span>) <span class="text-gray-500">:: "loading config"</span>
-    fmt.println(content)
-&#125;</code></pre>
-      </div>
+<section class="hero wrap">
+  <div>
+    <div class="label">
+      <i></i> Run programming language
+    </div>
+    <h1>
+      A systems language
+      <br />
+      that builds itself.
+    </h1>
+    <p class="intro">
+      Run pairs Go-style syntax with direct control over memory. Write
+      concurrent programs with green threads and channels, without a garbage
+      collector.
+    </p>
+    <div class="actions">
+      <a class="action primary" href="/getting-started/installation/">
+        Get started →
+      </a>
+      <a class="action" href="/playground/">
+        Open playground
+      </a>
     </div>
   </div>
+  <Compiler />
 </section>
+<div class="reference wrap">
+  <a href="/reference/specification/">
+    <svg viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M5 2h15l7 7v21H5zM20 2v8h7M10 15h12M10 20h12M10 25h7" />
+    </svg>
+    <div>
+      <h3>Language specification</h3>
+      <p>Read the rules for types, ownership, errors and concurrency.</p>
+    </div>
+  </a>
+  <a href="/reference/compiler-status/">
+    <svg viewBox="0 0 32 32" aria-hidden="true">
+      <path d="m2 9 14-7 14 7-14 7zM2 16l14 7 14-7M2 23l14 7 14-7" />
+    </svg>
+    <div>
+      <h3>Self-hosted compiler</h3>
+      <p>
+        Run compiles its own source. Explore the native backend and supported
+        targets.
+      </p>
+    </div>
+  </a>
+</div>
+<style>
+  .hero {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    align-items: center;
+    gap: 2%;
+    padding-block: clamp(44px, 5vw, 82px);
+  }
+  .hero .label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 26px;
+  }
+  i {
+    width: 7px;
+    height: 7px;
+    background: var(--taste-accent);
+    box-shadow: 0 0 9px #00d89266;
+  }
+  .reference {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-block: 1px solid var(--taste-edge);
+  }
+  .reference a {
+    display: flex;
+    align-items: start;
+    gap: 24px;
+    padding: 36px 32px;
+  }
+  .reference a + a {
+    border-left: 1px solid var(--taste-edge);
+  }
+  .reference svg {
+    width: 30px;
+    flex: none;
+    fill: none;
+    stroke: var(--taste-accent);
+    stroke-width: 1.4;
+  }
+  .reference p {
+    margin-top: 10px;
+    max-width: 40ch;
+  }
+  .reference a:after {
+    content: "↗";
+    color: var(--taste-muted);
+    margin-left: auto;
+    font-size: 22px;
+  }
+  .reference a:hover {
+    background: var(--taste-panel);
+  }
+  .reference a:hover:after {
+    color: var(--taste-accent);
+  }
+  @media (max-width: 850px) {
+    .hero {
+      grid-template-columns: 1fr;
+      text-align: center;
+      gap: 24px;
+      padding-bottom: 20px;
+    }
+    .hero .label,
+    .actions {
+      justify-content: center;
+    }
+    .hero .intro,
+    .hero :global(svg) {
+      margin-inline: auto;
+    }
+    .hero :global(svg) {
+      max-width: 450px;
+    }
+    .reference {
+      grid-template-columns: 1fr;
+    }
+    .reference a {
+      padding: 26px 8px;
+      gap: 16px;
+    }
+    .reference a + a {
+      border-left: none;
+      border-top: 1px solid var(--taste-edge);
+    }
+    .reference h3 {
+      font-size: 21px;
+    }
+  }
+  @media (max-width: 430px) {
+    .hero h1 {
+      font-size: 10vw;
+    }
+  }
+</style>

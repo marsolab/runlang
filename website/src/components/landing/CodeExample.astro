@@ -1,13 +1,179 @@
 ---
-import CodeTabs from "./CodeTabs";
+const examples = [
+  {
+    name: "Channels",
+    output: "42",
+    code: `package main
+use "fmt"
+
+fun send(out chan int) {
+    out <- 42
+}
+
+pub fun main() {
+    values := alloc(chan[int])
+    run send(values)
+    fmt.println(<-values)
+}`,
+  },
+  {
+    name: "Types",
+    output: "Ready",
+    code: `package main
+use "fmt"
+
+type State = .idle | .ready(string)
+
+fun show(s State) {
+    switch s {
+        .idle :: fmt.println("Idle"),
+        .ready(msg) :: fmt.println(msg),
+    }
+}
+
+pub fun main() {
+    show(.ready("Ready"))
+}`,
+  },
+  {
+    name: "Methods",
+    output: "12",
+    code: `package main
+use "fmt"
+
+type Box struct {
+    width int
+    height int
+}
+
+fun (b @Box) area() int {
+    return b.width * b.height
+}
+
+pub fun main() {
+    box := Box{ width: 3, height: 4 }
+    fmt.println(box.area())
+}`,
+  },
+];
 ---
 
-<section class="py-20">
-  <div class="mx-auto max-w-4xl px-6">
-    <div class="mb-12 text-center">
-      <h2 class="mb-4 text-3xl font-bold text-white">See it in action</h2>
-      <p class="text-lg text-gray-400">Clean syntax, powerful features, zero ceremony.</p>
+<section class="wrap demo">
+  <div>
+    <h2>Read a Run program</h2>
+    <p class="intro">
+      Save an example as main.run and execute it with the Run compiler.
+    </p>
+    <code>run run main.run</code>
+    <div class="actions">
+      <a class="action" href="/tour/00-introduction/">
+        Language tour →
+      </a>
+      <a class="action" href="/playground/">
+        Playground →
+      </a>
     </div>
-    <CodeTabs client:load />
+  </div>
+  <div class="terminal">
+    <div class="controls">
+      {examples.map(({ name }, i) => (
+        <button
+          class="label"
+          aria-pressed={i === 0}
+          aria-controls={`sample-${i}`}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
+    {examples.map(({ code, output }, i) => (
+      <div id={`sample-${i}`} hidden={i !== 0}>
+        <pre><code>{code.split(/(\b(?:fun|pub|use|type|package|chan|run|switch|return|struct)\b|"[^"]*")/g).map((part,j)=>j%2?<span>{part}</span>:part)}</code></pre>
+        <div class="output">
+          <span class="label">Output</span>
+          {output}
+        </div>
+      </div>
+    ))}
   </div>
 </section>
+<script>
+  const controls =
+    document.querySelectorAll<HTMLButtonElement>(".controls button");
+  controls.forEach(
+    (btn) =>
+      (btn.onclick = () =>
+        controls.forEach((item) => {
+          item.setAttribute("aria-pressed", String(btn === item));
+          document.getElementById(item.getAttribute("aria-controls")!)!.hidden =
+            item !== btn;
+        })),
+  );
+</script>
+<style>
+  .demo {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7%;
+    align-items: center;
+    margin-block: 96px;
+  }
+  .actions {
+    margin-top: 36px;
+  }
+  .terminal {
+    background: var(--taste-panel);
+    border-radius: 4px;
+  }
+  .controls,
+  .output {
+    display: flex;
+    gap: 20px;
+    padding: 0 24px;
+  }
+  .controls {
+    border-bottom: 1px solid var(--taste-edge);
+  }
+  button {
+    height: 44px;
+    cursor: pointer;
+  }
+  button:hover {
+    color: var(--taste-ink);
+  }
+  button[aria-pressed="true"] {
+    color: var(--taste-accent);
+    box-shadow: 0 1px var(--taste-accent);
+  }
+  pre {
+    padding: 24px;
+    overflow: auto;
+    min-height: 368px;
+    font: 14px/20px var(--taste-mono);
+    white-space: pre;
+  }
+  pre span {
+    color: var(--taste-accent);
+  }
+  .output {
+    padding-block: 14px;
+    align-items: center;
+    border-top: 1px solid var(--taste-edge);
+    font-family: var(--taste-mono);
+  }
+  @media (max-width: 850px) {
+    .demo {
+      grid-template-columns: 1fr;
+      gap: 32px;
+      margin-block: 60px;
+    }
+    pre {
+      font-size: 12px;
+      padding: 14px;
+    }
+    .controls {
+      padding: 0 12px;
+      gap: 16px;
+    }
+  }
+</style>

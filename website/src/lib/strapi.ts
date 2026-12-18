@@ -98,3 +98,15 @@ export function strapiImageUrl(image?: StrapiImage): string | null {
   if (image.url.startsWith("http")) return image.url;
   return `${STRAPI_URL}${image.url}`;
 }
+
+// Both the static index and article routes must include every CMS page.
+export async function getAllPosts(): Promise<StrapiPost[]> {
+  const posts: StrapiPost[] = [];
+  let page = 1;
+  while (true) {
+    const { data, meta } = await getPosts(page, 100);
+    posts.push(...data);
+    if (!data.length || page >= (meta.pagination?.pageCount ?? 1)) return posts;
+    page++;
+  }
+}

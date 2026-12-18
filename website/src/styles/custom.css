@@ -1,14 +1,76 @@
-@import "../../tailwind.css";
-
-:root {
-  --sl-color-accent-low: #1e3a5f;
-  --sl-color-accent: #2563eb;
-  --sl-color-accent-high: #93c5fd;
-  --sl-font-system-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+@font-face {
+  font-family: Inter;
+  src: url(/fonts/inter-latin-400-normal.woff2) format("woff2");
+  font-display: swap;
 }
-
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url(/fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2");
+  font-display: swap;
+}
+:root {
+  --taste-ground: #0b0e12;
+  --taste-panel: #181a1d;
+  --taste-line: #1f2124;
+  --taste-edge: #303235;
+  --taste-ink: #dedede;
+  --taste-ink-soft: #a3a4a5;
+  --taste-muted: #818284;
+  --taste-accent: oklch(0.77 0.1919 163.7);
+  --taste-fill: #002923;
+  --taste-hover: #003e32;
+  --taste-sans: Inter, sans-serif;
+  --taste-mono: "IBM Plex Mono", monospace;
+  --sl-font: var(--taste-sans);
+  --sl-font-mono: var(--taste-mono);
+}
+:root[data-theme="dark"] {
+  --sl-color-black: var(--taste-ground);
+  --sl-color-white: var(--taste-ink);
+  --sl-color-gray-1: var(--taste-ink);
+  --sl-color-gray-2: #c3c5c7;
+  --sl-color-gray-3: var(--taste-ink-soft);
+  --sl-color-gray-4: var(--taste-muted);
+  --sl-color-gray-5: var(--taste-edge);
+  --sl-color-gray-6: var(--taste-panel);
+  --sl-color-gray-7: var(--taste-ground);
+  --sl-color-bg-nav: var(--taste-ground);
+  --sl-color-bg-sidebar: var(--taste-ground);
+  --sl-color-accent-low: var(--taste-fill);
+  --sl-color-accent: var(--taste-accent);
+  --sl-color-accent-high: var(--taste-accent);
+  --sl-color-hairline: var(--taste-line);
+  --sl-color-hairline-shade: var(--taste-line);
+}
 :root[data-theme="light"] {
-  --sl-color-accent-low: #dbeafe;
-  --sl-color-accent: #2563eb;
-  --sl-color-accent-high: #1e3a5f;
+  --sl-color-accent-low: #d2f7ea;
+  --sl-color-accent: #00664e;
+  --sl-color-accent-high: #004638;
+}
+[data-theme] :is(h1, h2, h3, h4, summary .large) {
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+[data-theme] h1 {
+  font-size: clamp(2rem, 4vw, 50px);
+  line-height: 1.1;
+}
+[data-theme] :is(.sidebar-content summary .large, .right-sidebar h2) {
+  font: 12px/16px var(--taste-mono);
+  letter-spacing: 0.64px;
+  text-transform: uppercase;
+}
+[data-theme]
+  :is(.sidebar-content a, site-search button, .pagination-links a, .expressive-code .frame pre) {
+  border-radius: 2px;
+  box-shadow: none;
+}
+[data-theme="dark"] .sidebar-content a[aria-current="page"] {
+  background: var(--taste-fill);
+  color: var(--taste-accent);
+  font-weight: 400;
+}
+[data-theme] .sl-markdown-content {
+  line-height: 1.65;
+  letter-spacing: 0.01em;
 }
