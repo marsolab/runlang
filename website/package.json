@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
+    "test": "node --test tests/site.test.mjs",
     "preview": "astro preview",
     "deploy": "astro build && wrangler pages deploy",
     "lint": "oxlint src/",
