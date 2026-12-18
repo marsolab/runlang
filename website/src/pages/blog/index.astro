@@ -2,93 +2,144 @@
 import Landing from "../../layouts/Landing.astro";
 import Nav from "../../components/landing/Nav.astro";
 import Footer from "../../components/landing/Footer.astro";
-import { getPosts, strapiImageUrl } from "../../lib/strapi";
-
-const page = Number(Astro.url.searchParams.get("page") || "1");
-const { data: posts, meta } = await getPosts(page, 12);
-const pagination = meta.pagination;
+import { getAllPosts, strapiImageUrl } from "../../lib/strapi";
+const posts = await getAllPosts();
 ---
 
-<Landing title="Blog — Run Language" description="News, tutorials, and updates from the Run programming language team.">
+<Landing
+  title="Blog — Run"
+  description="Engineering notes on the Run programming language, compiler and runtime."
+>
   <Nav />
-
-  <main class="mx-auto max-w-7xl px-6 pt-28 pb-16">
-    <header class="mb-12 text-center">
-      <h1 class="text-4xl font-bold tracking-tight text-white sm:text-5xl">Blog</h1>
-      <p class="mt-4 text-lg text-gray-400">
-        News, tutorials, and updates from the Run team.
-      </p>
+  <main class="site wrap">
+    <header class="page-head">
+      <span class="label">Run / Blog</span>
+      <h1>Engineering notes</h1>
+      <p class="intro">Decisions behind the language, compiler and runtime.</p>
     </header>
-
-    {posts.length === 0 ? (
-      <p class="text-center text-gray-500">No posts yet. Check back soon!</p>
-    ) : (
-      <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
-        {posts.map((post) => {
-          const cover = strapiImageUrl(post.cover);
-          return (
-            <a
-              href={`/blog/${post.slug}/`}
-              class="group rounded-xl border border-white/10 bg-white/5 transition hover:border-run-primary/50 hover:bg-white/10"
-            >
-              {cover && (
-                <img
-                  src={cover}
-                  alt={post.cover?.alternativeText || post.title}
-                  class="h-48 w-full rounded-t-xl object-cover"
-                  loading="lazy"
-                />
-              )}
-              <div class="p-6">
-                {post.category && (
-                  <span class="mb-2 inline-block rounded-full bg-run-primary/20 px-3 py-1 text-xs font-medium text-run-primary">
-                    {post.category.name}
-                  </span>
-                )}
-                <h2 class="mb-2 text-xl font-semibold text-white group-hover:text-run-primary transition">
-                  {post.title}
-                </h2>
-                <p class="mb-4 text-sm leading-relaxed text-gray-400 line-clamp-3">
-                  {post.description}
-                </p>
-                <time class="text-xs text-gray-500" datetime={post.publishedAt}>
-                  {new Date(post.publishedAt).toLocaleDateString("en-US", {
-                    year: "numeric",
-                    month: "long",
-                    day: "numeric",
-                  })}
-                </time>
-              </div>
-            </a>
-          );
-        })}
+    <a class="feature" href="/blog/building-run/">
+      <div>
+        <span class="label">Compiler</span>
+        <h2>How Run builds its own compiler</h2>
+        <p class="intro">
+          Follow a source build from the C snapshot to a working Run compiler,
+          then compare two generations of output.
+        </p>
+        <span class="action primary">Read article →</span>
       </div>
-    )}
-
-    {pagination && pagination.pageCount > 1 && (
-      <nav class="mt-12 flex items-center justify-center gap-4">
-        {page > 1 && (
-          <a
-            href={`/blog/?page=${page - 1}`}
-            class="rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-300 transition hover:border-run-primary/50 hover:text-white"
-          >
-            Previous
-          </a>
-        )}
-        <span class="text-sm text-gray-500">
-          Page {page} of {pagination.pageCount}
-        </span>
-        {page < pagination.pageCount && (
-          <a
-            href={`/blog/?page=${page + 1}`}
-            class="rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-300 transition hover:border-run-primary/50 hover:text-white"
-          >
-            Next
-          </a>
-        )}
-      </nav>
-    )}
+      <div class="diagram" aria-hidden="true">
+        <svg viewBox="0 0 440 260" fill="none">
+          <defs>
+            <pattern
+              id="grid"
+              width="10"
+              height="10"
+              patternUnits="userSpaceOnUse"
+            >
+              <circle cx="2" cy="2" r=".8" fill="#404848" />
+            </pattern>
+          </defs>
+          <rect width="440" height="260" fill="url(#grid)" />
+          <path
+            d="M104 78V130H340V180M220 180V130M340 130V55"
+            stroke="#00d892"
+          />
+          <path
+            d="M334 62l6-7 6 7M214 137l6-7 6 7M334 173l6 7 6-7"
+            stroke="#00d892"
+          />
+          {[
+            [104, 58, "run.c"],
+            [220, 200, "stage1/"],
+            [340, 200, "run"],
+          ].map(([x, y, label]) => (
+            <g transform={`translate(${x} ${y})`}>
+              <rect
+                x="-52"
+                y="-20"
+                width="104"
+                height="40"
+                fill="#002923"
+                stroke="#007e60"
+              />
+              <text text-anchor="middle" y="5" fill="#00d892">
+                {label}
+              </text>
+            </g>
+          ))}
+          <text x="340" y="40" text-anchor="middle" fill="#dedede">
+            generated C
+          </text>
+        </svg>
+      </div>
+    </a>
+    {posts.map((post) => {
+      const cover = strapiImageUrl(post.cover);
+      return (
+        <a class="row" href={`/blog/${post.slug}/`}>
+          <time class="label" datetime={post.publishedAt}>
+            {post.publishedAt.slice(0, 10)}
+          </time>
+          <div>
+            {post.category && <span class="label">{post.category.name}</span>}
+            <h3>{post.title} ↗</h3>
+            <p>{post.description}</p>
+          </div>
+          {cover && (
+            <img
+              src={cover}
+              alt={post.cover?.alternativeText || ""}
+              loading="lazy"
+            />
+          )}
+        </a>
+      );
+    })}
   </main>
-
   <Footer />
 </Landing>
+<style>
+  main {
+    padding-bottom: 96px;
+  }
+  .feature,
+  .row {
+    border-top: 1px solid var(--taste-edge);
+    display: grid;
+    align-items: center;
+    gap: 6%;
+    padding: 44px 0;
+  }
+  .feature {
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--taste-edge);
+  }
+  .diagram {
+    background: var(--taste-panel);
+    border-radius: 4px;
+    font: 14px var(--taste-mono);
+  }
+  h2,
+  h3 {
+    margin-top: 16px;
+  }
+  .feature:hover .primary {
+    background: var(--taste-hover);
+  }
+  .row {
+    grid-template-columns: 1fr 4fr 1.4fr;
+  }
+  .row:hover h3 {
+    color: var(--taste-accent);
+  }
+  .row p {
+    margin-top: 12px;
+  }
+  @media (max-width: 760px) {
+    .feature,
+    .row {
+      grid-template-columns: 1fr;
+      gap: 30px;
+    }
+  }
+</style>

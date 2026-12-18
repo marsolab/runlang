@@ -1,3 +1,4 @@
+import runGrammar from './src/lib/run-grammar.mjs';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import react from '@astrojs/react';
@@ -8,6 +9,8 @@ export default defineConfig({
 integrations: [
     starlight({
       title: 'Run',
+      expressiveCode: { shiki: { langs: [runGrammar] } },
+      components: { SiteTitle: './src/components/DocsTitle.astro' },
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/marsolab/runlang' },
       ],

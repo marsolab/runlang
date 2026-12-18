@@ -1,0 +1,90 @@
+---
+import Landing from "../layouts/Landing.astro";
+import Nav from "../components/landing/Nav.astro";
+import Footer from "../components/landing/Footer.astro";
+const guides = [
+  [
+    "01",
+    "Installation",
+    "Install the compiler, configure your path and build a native program.",
+    "getting-started/installation",
+  ],
+  [
+    "02",
+    "Language tour",
+    "Work through the syntax, from your first function to concurrent tasks.",
+    "tour/00-introduction",
+  ],
+  [
+    "03",
+    "Language specification",
+    "Look up the rules for declarations, data types and memory ownership.",
+    "reference/specification",
+  ],
+  [
+    "04",
+    "Self-hosted compiler",
+    "Check targets, linker options and cross-compilation requirements.",
+    "reference/compiler-status",
+  ],
+  [
+    "05",
+    "Standard library",
+    "Browse packages for strings, files, networking, testing and more.",
+    "stdlib/packages",
+  ],
+  [
+    "06",
+    "Runtime",
+    "Explore the scheduler, memory management and platform support.",
+    "runtime/overview",
+  ],
+  [
+    "07",
+    "Memory model",
+    "Compare owning, read-only and writable references.",
+    "tour/26-memory-model",
+  ],
+  [
+    "08",
+    "Concurrency",
+    "Start a green thread and learn how scheduling works.",
+    "tour/24-concurrency",
+  ],
+  [
+    "09",
+    "Debugging",
+    "Set up breakpoints and inspect a running program in VS Code.",
+    "debugging/vscode",
+  ],
+];
+---
+
+<Landing
+  title="Documentation — Run"
+  description="Install Run, learn the language and explore the compiler, runtime and standard library."
+>
+  <Nav />
+  <main class="site wrap">
+    <header class="page-head">
+      <span class="label">Run / Docs</span>
+      <h1>Documentation</h1>
+      <p class="intro">
+        New to Run? Start with the{" "}
+        <a class="inline-link" href="/tour/01-hello-world/">
+          Hello World example →
+        </a>
+      </p>
+    </header>
+    <div class="directory">
+      {guides.map(([num, title, summary, path]) => (
+        <a href={`/${path}/`}>
+          <span class="label">{num}</span>
+          <h3>{title}</h3>
+          <p>{summary}</p>
+        </a>
+      ))}
+    </div>
+  </main>
+  <Footer />
+</Landing>

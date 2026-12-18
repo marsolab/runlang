@@ -1,61 +1,105 @@
 ---
+import Brand from "./Brand.astro";
+const links = [
+  ["Documentation", "/docs/"],
+  ["Tour", "/tour/00-introduction/"],
+  ["Playground", "/playground/"],
+  ["Blog", "/blog/"],
+  ["GitHub ↗", "https://github.com/marsolab/runlang"],
+];
 ---
 
-<nav class="fixed top-0 left-0 right-0 z-50 border-b border-white/10 bg-run-dark/80 backdrop-blur-md">
-  <div class="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-    <a href="/" class="text-xl font-bold tracking-tight text-white">
-      Run
-    </a>
-    <!-- Desktop links -->
-    <div class="hidden items-center gap-6 md:flex">
-      <a href="/tour/00-introduction/" class="text-sm text-gray-300 transition hover:text-white">Tour</a>
-      <a href="/reference/specification/" class="text-sm text-gray-300 transition hover:text-white">Docs</a>
-      <a href="/playground/" class="text-sm text-gray-300 transition hover:text-white">Playground</a>
-      <a href="/blog/" class="text-sm text-gray-300 transition hover:text-white">Blog</a>
-      <a href="/reference/compiler-status/" class="text-sm text-gray-300 transition hover:text-white">Status</a>
-      <a
-        href="https://github.com/marsolab/runlang"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="text-sm text-gray-300 transition hover:text-white"
-      >
-        GitHub
-      </a>
-    </div>
-    <!-- Mobile hamburger -->
+<header class="bar">
+  <div class="wrap">
+    <Brand />
     <button
-      id="mobile-menu-btn"
       type="button"
-      class="md:hidden text-gray-300 hover:text-white"
-      aria-label="Toggle menu"
+      class="action"
+      aria-expanded="false"
+      aria-controls="navigation"
     >
-      <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-        <path id="menu-icon" stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-      </svg>
+      Menu
     </button>
+    <nav id="navigation" aria-label="Main">
+      {links.map(([name, path]) => (
+        <a
+          class="label"
+          href={path}
+          aria-current={
+            Astro.url.pathname.startsWith(path) ? "page" : undefined
+          }
+        >
+          {name}
+        </a>
+      ))}
+    </nav>
+    <a class="action primary" href="/getting-started/installation/">
+      Install Run ↓
+    </a>
   </div>
-  <!-- Mobile menu -->
-  <div id="mobile-menu" class="hidden border-t border-white/10 bg-run-dark/95 backdrop-blur-md md:hidden">
-    <div class="flex flex-col gap-1 px-6 py-4">
-      <a href="/tour/00-introduction/" class="rounded-lg px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 hover:text-white">Tour</a>
-      <a href="/reference/specification/" class="rounded-lg px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 hover:text-white">Docs</a>
-      <a href="/playground/" class="rounded-lg px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 hover:text-white">Playground</a>
-      <a href="/blog/" class="rounded-lg px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 hover:text-white">Blog</a>
-      <a href="/reference/compiler-status/" class="rounded-lg px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 hover:text-white">Status</a>
-      <a
-        href="https://github.com/marsolab/runlang"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="rounded-lg px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 hover:text-white"
-      >
-        GitHub
-      </a>
-    </div>
-  </div>
-</nav>
-
+</header>
 <script>
-  document.getElementById('mobile-menu-btn')?.addEventListener('click', () => {
-    document.getElementById('mobile-menu')?.classList.toggle('hidden');
+  const menu = document.querySelector<HTMLButtonElement>(".bar button")!;
+  menu.onclick = () =>
+    menu.setAttribute(
+      "aria-expanded",
+      String(menu.getAttribute("aria-expanded") !== "true"),
+    );
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+      menu.setAttribute("aria-expanded", "false");
+      menu.focus();
+    }
   });
 </script>
+<style>
+  .bar {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 50;
+    background: var(--taste-ground);
+    border-bottom: 1px solid var(--taste-line);
+  }
+  .wrap,
+  nav {
+    display: flex;
+    align-items: center;
+  }
+  .wrap {
+    height: 64px;
+    justify-content: space-between;
+  }
+  .label {
+    padding: 10px 16px;
+  }
+  .label:hover {
+    background: var(--taste-line);
+    color: var(--taste-ink);
+  }
+  .label[aria-current] {
+    color: var(--taste-accent);
+  }
+  button.action {
+    display: none;
+  }
+  @media (max-width: 850px) {
+    button.action {
+      display: flex;
+      margin-left: auto;
+      margin-right: 10px;
+    }
+    nav {
+      display: none;
+      position: absolute;
+      top: 65px;
+      left: 0;
+      right: 0;
+      padding: 16px;
+      background: var(--taste-panel);
+      border-bottom: 1px solid var(--taste-edge);
+    }
+    [aria-expanded="true"] + nav {
+      display: grid;
+    }
+  }
+</style>

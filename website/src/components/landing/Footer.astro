@@ -1,35 +1,39 @@
 ---
+import Brand from "./Brand.astro";
 ---
 
-<footer class="border-t border-white/10 py-12">
-  <div class="mx-auto max-w-7xl px-6">
-    <div class="grid gap-8 md:grid-cols-3">
-      <div>
-        <h3 class="mb-3 text-lg font-bold text-white">Run</h3>
-        <p class="text-sm leading-relaxed text-gray-400">
-          The fun way to solve hard problems.
-        </p>
-      </div>
-      <div>
-        <h4 class="mb-3 text-sm font-semibold text-white">Learn</h4>
-        <ul class="space-y-2">
-          <li><a href="/tour/00-introduction/" class="text-sm text-gray-400 transition hover:text-white">Language Tour</a></li>
-          <li><a href="/reference/specification/" class="text-sm text-gray-400 transition hover:text-white">Specification</a></li>
-          <li><a href="/reference/compiler-status/" class="text-sm text-gray-400 transition hover:text-white">Compiler Status</a></li>
-          <li><a href="/blog/" class="text-sm text-gray-400 transition hover:text-white">Blog</a></li>
-        </ul>
-      </div>
-      <div>
-        <h4 class="mb-3 text-sm font-semibold text-white">Community</h4>
-        <ul class="space-y-2">
-          <li><a href="https://github.com/marsolab/runlang" target="_blank" rel="noopener noreferrer" class="text-sm text-gray-400 transition hover:text-white">GitHub</a></li>
-          <li><a href="https://github.com/marsolab/runlang/issues" target="_blank" rel="noopener noreferrer" class="text-sm text-gray-400 transition hover:text-white">Issues</a></li>
-          <li><a href="https://github.com/marsolab/runlang/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer" class="text-sm text-gray-400 transition hover:text-white">Contributing</a></li>
-        </ul>
-      </div>
-    </div>
-    <div class="mt-10 border-t border-white/10 pt-6 text-center text-xs text-gray-500">
-      MIT License &mdash; Marsolab
-    </div>
+<footer>
+  <div class="wrap">
+    <Brand />
+    <nav class="label" aria-label="Footer">
+      <a href="/docs/">Docs</a>
+      <a href="/reference/specification/">Specification</a>
+      <a href="/reference/compiler-status/">Compiler status</a>
+      <a href="/blog/">Blog</a>
+      <a href="https://github.com/marsolab/runlang/issues">Issues ↗</a>
+      <a href="https://github.com/marsolab/runlang/blob/main/CONTRIBUTING.md">
+        Contribute ↗
+      </a>
+    </nav>
+    <span class="label">MIT License · Marsolab</span>
   </div>
 </footer>
+<style>
+  footer {
+    border-top: 1px solid var(--taste-line);
+  }
+  .wrap,
+  nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+  }
+  .wrap {
+    padding-block: 46px;
+  }
+  a:hover {
+    color: var(--taste-accent);
+  }
+</style>
