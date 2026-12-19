@@ -23,14 +23,18 @@ typedef struct {
 
 run_native_cell_t run_native_cell_copy(run_native_cell_t src, bool read_only);
 bool run_native_cell_visit(run_native_cell_t *cell, run_move_target_t *target);
-void run_native_cell_store(int64_t frame, run_native_cell_t *dst, run_native_cell_t src, int64_t depth);
-void run_native_cell_claim(int64_t frame, run_native_cell_t *value, int64_t depth, const void *destination);
+void run_native_cell_store(int64_t frame, run_native_cell_t *dst, run_native_cell_t src,
+                           int64_t depth);
+void run_native_cell_claim(int64_t frame, run_native_cell_t *value, int64_t depth,
+                           const void *destination);
 void run_native_cell_take(run_native_cell_t *from, run_native_cell_t *to, const void *destination);
 
 /* One ledger per activation shared with the native slice ABI. An adopt
  * consumes a fresh result. A store copies, then claims escaping storage. */
-int64_t run_native_value_adopt(int64_t frame, int64_t slot, int64_t kind, int64_t owned, int64_t depth);
-int64_t run_native_value_store(int64_t frame, int64_t slot, int64_t kind, int64_t value, int64_t depth);
+int64_t run_native_value_adopt(int64_t frame, int64_t slot, int64_t kind, int64_t owned,
+                               int64_t depth);
+int64_t run_native_value_store(int64_t frame, int64_t slot, int64_t kind, int64_t value,
+                               int64_t depth);
 int64_t run_native_value_escape(int64_t frame, int64_t kind, int64_t value);
 int64_t run_native_value_copy(int64_t kind, int64_t value, int64_t read_only);
 void run_native_value_drop(int64_t kind, int64_t value);

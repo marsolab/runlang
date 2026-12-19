@@ -247,6 +247,8 @@ static int64_t metadata_error(int code) {
     case ENOMEM:
         message = "out of memory";
         break;
+    default:
+        break;
     }
     return failure(run_string_from_cstr(message));
 }

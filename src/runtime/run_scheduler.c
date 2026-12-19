@@ -369,7 +369,8 @@ static size_t run_align_up_size(size_t value, size_t alignment) {
 }
 
 static void *run_context_sp(run_context_t *ctx) {
-#if defined(__aarch64__) || defined(__arm64__) || (defined(__linux__) && defined(__arm__) && __ARM_ARCH >= 7)
+#if defined(__aarch64__) || defined(__arm64__) ||                                                  \
+    (defined(__linux__) && defined(__arm__) && __ARM_ARCH >= 7)
     return ctx->sp;
 #elif defined(__linux__) && defined(__i386__)
     return ctx->esp;

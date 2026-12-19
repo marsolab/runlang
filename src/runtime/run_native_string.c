@@ -1,8 +1,8 @@
 #include "run_native_string.h"
 
 #include "run_fmt.h"
-#include "run_native_value.h"
 #include "run_native_slice.h"
+#include "run_native_value.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -107,7 +107,8 @@ int64_t run_native_str_from_bytes(const char *bytes, size_t size) {
 
 void run_native_str_chunk(int64_t value, int64_t offset, int64_t word, int64_t count) {
     native_string *s = string_ptr(value);
-    if (!s || atomic_load_explicit(&s->refs, memory_order_relaxed) != 1 || (uint64_t)offset > s->len || (uint64_t)count > 8 ||
+    if (!s || atomic_load_explicit(&s->refs, memory_order_relaxed) != 1 ||
+        (uint64_t)offset > s->len || (uint64_t)count > 8 ||
         (uint64_t)count > s->len - (size_t)offset)
         fail("invalid native string literal chunk");
     uint64_t bits = (uint64_t)word;
