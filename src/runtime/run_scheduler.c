@@ -90,12 +90,8 @@ bool run_scheduler_can_block_in_poll(void) {
     return live > 0 && atomic_load(&parked_g_count) == live;
 }
 
-/* Growable stacks enabled flag */
-#if defined(_WIN32)
-static bool growable_stacks_enabled = false;
-#else
+/* Reserve the full bound and commit stack pages as they are needed. */
 static bool growable_stacks_enabled = true;
-#endif
 static size_t stack_max_size_cached = 0;
 static size_t stack_page_size;
 
@@ -1595,7 +1591,7 @@ void run_stack_growth_init(void) {
     sigaction(SIGBUS, &sa, NULL);
 }
 
-#else /* Windows uses committed stacks with the same permanent guard. */
+#else /* Windows grows reserved stacks through a vectored exception handler. */
 
 static LONG CALLBACK run_stack_exception(EXCEPTION_POINTERS *exception) {
     EXCEPTION_RECORD *record = exception->ExceptionRecord;
@@ -1605,6 +1601,10 @@ static LONG CALLBACK run_stack_exception(EXCEPTION_POINTERS *exception) {
         uintptr_t base = (uintptr_t)g->stack_base;
         if (addr < base && base - addr <= stack_page_size)
             run_stack_overflow();
+        if (growable_stacks_enabled && addr >= base && addr < (uintptr_t)g->stack_lo) {
+            run_stack_grow_to_sp(g, (void *)addr);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
