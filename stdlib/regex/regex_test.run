@@ -1,0 +1,12 @@
+package regextest
+
+use "regex"
+use "testing"
+
+fun test_empty_match(t &testing.T) {
+    var empty = regex.mustCompile("")
+    var literal = regex.mustCompile("a")
+    t.assert(empty.isMatch(""))
+    t.assert(not literal.isMatch(""))
+    t.assert(literal.isMatch("a"))
+}

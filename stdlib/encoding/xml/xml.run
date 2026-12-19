@@ -55,7 +55,7 @@ pub type Token = .startElement(StartElement)
 // Replaces & < > " and ' with their XML entity equivalents.
 fun escapeString(s string) string {
     var sb = toBytes(s)
-    var b = strings.Builder{ buf: alloc([]byte, 0) }
+    var b strings.Builder
     var i = 0
     for i < len(sb) {
         var c = sb[i]
@@ -76,7 +76,7 @@ fun escapeString(s string) string {
 // Replaces XML entities with their character equivalents.
 fun unescapeString(s string) string {
     var sb = toBytes(s)
-    var b = strings.Builder{ buf: alloc([]byte, 0) }
+    var b strings.Builder
     var i = 0
     for i < len(sb) {
         if sb[i] == 38 {
@@ -224,14 +224,14 @@ fun writeStr(w io.Writer, s string) !void {
 // marshal encodes a value as XML bytes.
 // Produces an XML declaration followed by encoded content.
 pub fun marshal(v any) ![]byte {
-    var b = strings.Builder{ buf: alloc([]byte, 0) }
+    var b strings.Builder
     b.writeString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     return toBytes(b.string())
 }
 
 // marshalIndent encodes a value as indented XML bytes.
 pub fun marshalIndent(v any, prefix string, indent string) ![]byte {
-    var b = strings.Builder{ buf: alloc([]byte, 0) }
+    var b strings.Builder
     b.writeString(prefix)
     b.writeString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     b.writeString("\n")
@@ -702,13 +702,15 @@ pub fun (dec &Decoder) skip() !void {
     var depth = 1
     for depth > 0 {
         let tok = try dec.nextToken()
-        if tok == null {
-            return .err(XmlError.unexpectedEof)
-        }
         switch tok {
-            .startElement(_) :: { depth = depth + 1 },
-            .endElement(_) :: { depth = depth - 1 },
-            _ :: {},
+            .null :: { return .err(XmlError.unexpectedEof) },
+            .some(token) :: {
+                switch token {
+                    .startElement(_) :: { depth = depth + 1 },
+                    .endElement(_) :: { depth = depth - 1 },
+                    _ :: {},
+                }
+            },
         }
     }
 }

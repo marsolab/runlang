@@ -1,5 +1,6 @@
 #include "run_signal.h"
 
+#if !defined(_WIN32) && !defined(__wasi__)
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -245,3 +246,4 @@ void run_signal_reset(const int64_t *signals, size_t nsignals) {
 
     pthread_mutex_unlock(&registry_mutex);
 }
+#endif

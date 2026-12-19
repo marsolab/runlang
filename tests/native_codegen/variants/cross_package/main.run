@@ -1,0 +1,47 @@
+// expect: missing
+// expect: Run!
+// expect: end
+// expect: read: Fault.absent
+// expect: true
+// expect: value
+// expect: 4
+package main
+
+use "fmt"
+use "model"
+use "other/errors"
+
+fun lookalike() !int { return errors.new("item") }
+
+fun describe(n int) !string {
+    switch try model.read(n) :: "read" {
+        .some(item) :: {
+            switch item {
+                model.Item.text(label) :: { return label }
+                model.Item.end :: { return "end" }
+            }
+        }
+        .null :: { return "missing" }
+    }
+}
+
+pub fun main() {
+    for i in 0..4 {
+        switch describe(i) {
+            .ok(text) :: fmt.println(text)
+            .err(err) :: fmt.println(err)
+        }
+    }
+    switch model.typed() {
+        .ok(v) :: fmt.println(__builtin_unwrap(v) == model.Fault.busy)
+        .err(e) :: fmt.println(e)
+    }
+    switch model.Item.text("value") {
+        .text(v) :: fmt.println(v)
+        _ :: {}
+    }
+    switch lookalike() {
+        .ok(n) :: fmt.println(n)
+        .err(msg) :: fmt.println(msg)
+    }
+}

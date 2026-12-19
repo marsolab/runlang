@@ -1,0 +1,10 @@
+// compile-error: cannot append through read-only reference
+package main
+
+type Bag struct { items []int }
+
+fun update(b @Bag) {
+    items := append(b.items, 1)
+}
+
+pub fun main() {}

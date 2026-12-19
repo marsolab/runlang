@@ -1,0 +1,5 @@
+package source
+
+pub fun count(input string) int {
+    return len(input)
+}

@@ -1,0 +1,3 @@
+package errors
+
+pub fun new(text string) int { return len(text) }

@@ -1,0 +1,53 @@
+// expect: 42 43 44
+// expect: 6 40 6
+// expect: 32 32 496
+package main
+
+use "fmt"
+
+type Row struct {
+    name string
+    items []int
+}
+
+fun pick() []int {
+    var table = alloc(map[string]map[int]Row)
+    table["outer"] = alloc(map[int]Row)
+    for i in 0..64 {
+        table["outer"][i] = Row{name: fmt.sprint(i), items: []int{i, i + 1, i + 2}}
+    }
+    return table["outer"][42].items
+}
+
+fun collect() map[int][]int {
+    var maps = alloc([]map[int][]int)
+    maps = append(maps, alloc(map[int][]int))
+    for i in 0..6 { maps[0][i] = []int{i, 40} }
+    return maps[0]
+}
+
+fun take() map[int][]Row {
+    var table = alloc(map[int][]Row)
+    for i in 0..32 { table[i] = []Row{Row{name: fmt.sprint(i), items: []int{i}}} }
+    return table
+}
+
+pub fun main() {
+    var selected = pick()
+    fmt.println(selected[0], selected[1], selected[2])
+    var free = collect()
+    free[1] = free[1][1..]
+    free[1] = append(free[1], 6)
+    fmt.println(len(free), free[1][0], free[1][1])
+    var rows = take()
+    var count = 0
+    var sum = 0
+    for key, group in rows {
+        for row in group {
+            if row.name != fmt.sprint(key) { continue }
+            count = count + 1
+            sum = sum + row.items[0]
+        }
+    }
+    fmt.println(len(rows), count, sum)
+}

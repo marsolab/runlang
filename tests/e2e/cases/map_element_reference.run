@@ -1,0 +1,22 @@
+// expect: 7 7
+package main
+
+use "fmt"
+
+type Counter struct { value int }
+
+fun put(m map[string][]Counter) &Counter {
+    m["key"] = []Counter{Counter{value: 0}}
+    var item = m["key"]
+    return &item[0]
+}
+
+pub fun main() {
+    var m = alloc(map[string][]Counter)
+    c := put(m)
+    c.value = 7
+    for i in 0..128 {
+        m[fmt.sprint(i)] = []Counter{Counter{value: i}}
+    }
+    fmt.println(c.value, m["key"][0].value)
+}

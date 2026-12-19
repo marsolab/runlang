@@ -1,0 +1,242 @@
+[
+  {
+    "name": "lex simple variable declaration",
+    "input": "x := 42",
+    "out": "          identifier | x\n         colon_equal | :=\n         int_literal | 42\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex keywords",
+    "input": "fn pub var let return package use struct map alloc inline syscall import",
+    "out": "              kw_fun | fn\n              kw_pub | pub\n              kw_var | var\n              kw_let | let\n           kw_return | return\n          kw_package | package\n           kw_import | use\n           kw_struct | struct\n              kw_map | map\n            kw_alloc | alloc\n           kw_inline | inline\n          kw_syscall | syscall\n          identifier | import\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex function definition",
+    "input": "pub fn add(a: int, b: int) int {\n    return a + b\n}",
+    "out": "              kw_pub | pub\n              kw_fun | fn\n          identifier | add\n             l_paren | (\n          identifier | a\n               colon | :\n          identifier | int\n               comma | ,\n          identifier | b\n               colon | :\n          identifier | int\n             r_paren | )\n          identifier | int\n             l_brace | {\n             newline | \n\n           kw_return | return\n          identifier | a\n                plus | +\n          identifier | b\n             newline | \n\n             r_brace | }\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex string and float",
+    "input": "\"hello world\" 3.14",
+    "out": "      string_literal | \"hello world\"\n       float_literal | 3.14\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex operators",
+    "input": ":= == != <= >= <- .. ::",
+    "out": "         colon_equal | :=\n         equal_equal | ==\n          bang_equal | !=\n          less_equal | <=\n       greater_equal | >=\n          arrow_left | <-\n             dot_dot | ..\n         colon_colon | ::\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex colon vs colon_colon",
+    "input": ": :: :",
+    "out": "               colon | :\n         colon_colon | ::\n               colon | :\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex arrow_right and hash and semicolon",
+    "input": "-> # ;",
+    "out": "         arrow_right | ->\n                hash | #\n           semicolon | ;\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex asm keyword",
+    "input": "asm clobber",
+    "out": "              kw_asm | asm\n          kw_clobber | clobber\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex minus vs arrow_right",
+    "input": "a - b a -> r0",
+    "out": "          identifier | a\n               minus | -\n          identifier | b\n          identifier | a\n         arrow_right | ->\n          identifier | r0\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "lex skips comments",
+    "input": "x // this is a comment\ny",
+    "out": "          identifier | x\n             newline | \n\n          identifier | y\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'a'",
+    "out": "        char_literal | 'a'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\u00c3\u00a9'",
+    "out": "        char_literal | '\u00c3\u00a9'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\u00e6\u00b0\u00b4'",
+    "out": "        char_literal | '\u00e6\u00b0\u00b4'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\u00f0\u009f\u0098\u0080'",
+    "out": "        char_literal | '\u00f0\u009f\u0098\u0080'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\u00f4\u008f\u00bf\u00bf'",
+    "out": "        char_literal | '\u00f4\u008f\u00bf\u00bf'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\n'",
+    "out": "        char_literal | '\\n'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\r'",
+    "out": "        char_literal | '\\r'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\t'",
+    "out": "        char_literal | '\\t'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\0'",
+    "out": "        char_literal | '\\0'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\\\'",
+    "out": "        char_literal | '\\\\'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\''",
+    "out": "        char_literal | '\\''\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "character literals decode a single Unicode scalar or simple escape",
+    "input": "'\\\"'",
+    "out": "        char_literal | '\\\"'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "''",
+    "out": "             invalid | ''\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'ab'",
+    "out": "             invalid | 'ab'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'e\u00cc\u0081'",
+    "out": "             invalid | 'e\u00cc\u0081'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\\q'",
+    "out": "             invalid | '\\q'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\\x41'",
+    "out": "             invalid | '\\x41'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\\u0041'",
+    "out": "             invalid | '\\u0041'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\u00ff'",
+    "out": "             invalid | '\u00ff'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\u00c3'",
+    "out": "             invalid | '\u00c3'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\u00c0\u0080'",
+    "out": "             invalid | '\u00c0\u0080'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\u00ed\u00a0\u0080'",
+    "out": "             invalid | '\u00ed\u00a0\u0080'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\u00f4\u0090\u0080\u0080'",
+    "out": "             invalid | '\u00f4\u0090\u0080\u0080'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'",
+    "out": "             invalid | '\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'a",
+    "out": "             invalid | 'a\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\\",
+    "out": "             invalid | '\\\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\\'",
+    "out": "             invalid | '\\'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\n'x'",
+    "out": "             invalid | '\n             newline | \n\n        char_literal | 'x'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'\\\r\n'x'",
+    "out": "             invalid | '\\\n             newline | \n\n        char_literal | 'x'\n                 eof | \n",
+    "err": ""
+  },
+  {
+    "name": "invalid character literals stop at the closing quote or line boundary",
+    "input": "'ab'\n'x'",
+    "out": "             invalid | 'ab'\n             newline | \n\n        char_literal | 'x'\n                 eof | \n",
+    "err": ""
+  }
+]

@@ -1,0 +1,222 @@
+package main
+
+// Keep the checked owner alongside the C lvalue. Subfields can start at
+// nonzero offsets, so the field address alone cannot validate a generation.
+type Storage struct {
+    value CValue
+    owner string
+    lifetime string
+    readFlag string
+    writeCheck string
+    readOnly bool
+    addressable bool
+}
+
+fun storageOf(value CValue, addressable bool) Storage {
+    return Storage{value: value, owner: "", lifetime: "", readFlag: "", writeCheck: "", readOnly: false, addressable: addressable}
+}
+
+fun constRef(ty string) bool { return len(ty) > 1 and ty[0] == '@' }
+
+fun pointee(ty string) string {
+    if isRef(ty) { return ty[1..] }
+    return ty
+}
+
+fun receiverId(b &Backend, id int) int {
+    start := b.nodes[id].lhs
+    return b.extra[start + listCount(b, start) + 1]
+}
+
+fun methodName(b &Backend, receiver int) string {
+    // Receiver registration accepts just a local type name, optionally &/@.
+    ty := b.nodes[b.nodes[receiver].lhs]
+    var tok = ty.mainToken
+    if ty.tag == "type_ptr" or ty.tag == "type_const_ptr" { tok = b.nodes[ty.lhs].mainToken }
+    return backendText(b, tok + 2)
+}
+
+fun methodSymbol(b &Backend, receiver int) string {
+    owner := pointee(backendType(b, b.nodes[receiver].lhs))
+    return "m_" + owner + "_" + methodName(b, receiver)
+}
+
+fun registerMethod(b &Backend, id int, receiver int, exported bool) {
+    ty := pointee(backendType(b, b.nodes[receiver].lhs))
+    decl := typeDeclaration(b, ty)
+    if not dynamicConcrete(b, ty) or not backendSamePackage(b, id, decl) {
+        backendError(b, id, "method receiver must name a type in the declaring package")
+        return
+    }
+    name := methodName(b, receiver)
+    backendName(b, id, name, false)
+    key := ty + "." + name
+    if b.methods[key] != 0 { backendError(b, id, "duplicate method '" + name + "' on type '" + ty + "'") }
+    b.methods[key] = id
+    if exported { b.publicMethods[id] = 1 }
+}
+
+fun globalStorage(b &Backend, id int, gid int) Storage {
+    p := storageOf(backendGlobalValue(b, id, gid, false), true)
+    p.readOnly = b.nodes[gid].tag == "let_decl"
+    return p
+}
+
+fun checkedStorage(ref CValue) Storage {
+    ty := pointee(ref.ty)
+    value := CValue{ty: ty, code: "(*(" + backendCType(ty) + " *)run_gen_ref_deref(" + ref.code + "))"}
+    var p = storageOf(value, true)
+    p.owner = ref.code
+    p.readOnly = constRef(ref.ty)
+    return p
+}
+
+// A pointer field carries its own generation. Its access path still carries
+// the outer read-only qualification and any slice-header write check.
+fun followReference(b &Backend, source Storage) Storage {
+    ref := copiedValue(b, source.value.ty, source.value.code)
+    dest := checkedStorage(ref)
+    dest.readOnly = dest.readOnly or source.readOnly
+    dest.writeCheck = source.writeCheck
+    return dest
+}
+
+fun readOnlyPath(b &Backend, id int) bool {
+    var i = id
+    for i != 0 {
+        if b.constExprs[i] != 0 { return true }
+        n := b.nodes[i]
+        if n.tag != "field_access" and n.tag != "index_access" and n.tag != "deref" { return false }
+        i = n.lhs
+    }
+    return false
+}
+
+fun loadStorage(b &Backend, p Storage) CValue {
+    v := p.value
+    if p.readOnly {
+        return tempValue(b, v.ty, ownerReadOnly(b, v.ty, v.code))
+    }
+    if p.readFlag != "" { return tempValue(b, v.ty, ownerQualifiedCopy(b, v.ty, v.code, p.readFlag)) }
+    return copiedValue(b, v.ty, v.code)
+}
+
+fun backendStorage(b &Backend, id int) Storage {
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        name := backendText(b, n.mainToken)
+        ix := lookupLocal(b, name)
+        if ix < 0 and hiddenCapture(b, name) { return storageOf(badValue(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')"), false) }
+        if ix < 0 {
+            gid := backendGlobalId(b, id, name)
+            if gid != 0 { return globalStorage(b, id, gid) }
+            return storageOf(badValue(b, id, "undefined reference to unknown local '" + name + "'"), false) }
+        local := b.locals[ix]
+        p := storageOf(local.value, true)
+        p.lifetime = ownerLifetimeName(local.depth)
+        return p
+    }
+    if n.tag == "deref" {
+        base := backendStorage(b, n.lhs)
+        if not isRef(base.value.ty) { return storageOf(badValue(b, id, "dereferencing a non-pointer type " + base.value.ty), false) }
+        return followReference(b, base)
+    }
+    if n.tag == "field_access" {
+        member := backendMember(b, id)
+        if member != "" and b.globals.byName[member] != 0 { return globalStorage(b, id, b.globals.byName[member]) }
+        base := backendStorage(b, n.lhs)
+        if isRef(base.value.ty) {
+            base = followReference(b, base)
+        }
+        base.value = backendField(b, id, base.value)
+        return base
+    }
+    if n.tag == "index_access" {
+        storage := backendStorage(b, n.lhs)
+        if isFixedArray(storage.value.ty) {
+            return fixedArrayElement(b, id, storage, backendExpr(b, n.rhs))
+        }
+        base := loadStorage(b, storage)
+        if not isSlice(base.ty) or b.nodes[n.rhs].tag == "range" {
+            p := storageOf(backendIndexValue(b, id, base), false)
+            p.lifetime = ownerLifetimeName(b.ownerDepth)
+            p.readOnly = storage.readOnly or readOnlyPath(b, n.lhs)
+            return p
+        }
+        key := coerceValue(b, id, backendExpr(b, n.rhs), "int")
+        args := "(&" + base.code + ", " + key.code + ")"
+        ref := tempValue(b, "@" + base.ty[2..], "run_slice_ref" + args)
+        p := checkedStorage(ref)
+        p.readOnly = storage.readOnly or readOnlyPath(b, n.lhs)
+        p.readFlag = base.code + ".read_only"
+        p.writeCheck = "(void)run_slice_get_mut" + args + ";"
+        return p
+    }
+    temporary := storageOf(backendExpr(b, id), false)
+    temporary.lifetime = ownerLifetimeName(b.ownerDepth)
+    return temporary
+}
+
+fun storageAddress(b &Backend, p Storage, write bool) CValue {
+    var expr = "run_gen_ref_stack(&(" + p.value.code + "))"
+    if p.lifetime != "" { expr = "run_owner_stack_address(&" + p.lifetime + ", &(" + p.value.code + "))" }
+    if p.owner != "" { expr = "run_gen_ref_project(" + p.owner + ", &(" + p.value.code + "))" }
+    if write and p.writeCheck != "" { backendLine(b, p.writeCheck) }
+    prefix := if write :: "&" else "@"
+    return tempValue(b, prefix + p.value.ty, expr)
+}
+
+fun backendAddress(b &Backend, id int, write bool) CValue {
+    p := backendStorage(b, id)
+    if not p.addressable { return badValue(b, id, "taking an address requires addressable storage") }
+    if write and p.readOnly {
+        if b.nodes[id].tag == "field_access" { return badValue(b, id, "cannot take mutable address of field of read-only reference") }
+        return badValue(b, id, "cannot take mutable address through read-only reference")
+    }
+    return storageAddress(b, p, write)
+}
+
+fun backendMethodCall(b &Backend, id int) CValue {
+    call := b.nodes[id]
+    access := b.nodes[call.lhs]
+    name := backendText(b, access.mainToken + 1)
+    recv := backendStorage(b, access.lhs)
+    ty := pointee(recv.value.ty)
+    if b.irMode {
+        b.irTypes[access.lhs] = recv.value.ty
+        if recv.readOnly { b.constExprs[access.lhs] = 1 }
+    }
+    if b.interfaces[ty] != 0 {
+        sig := interfaceMethod(b, ty, name)
+        if sig != 0 { return dispatchCall(b, id, recv, ty, sig) }
+    }
+    fid := b.methods[ty + "." + name]
+    if fid == 0 {
+        field := backendField(b, call.lhs, recv.value)
+        return callValue(b, id, copiedValue(b, field.ty, field.code))
+    }
+    if not backendSamePackage(b, id, fid) and b.publicMethods[fid] == 0 {
+        return badValue(b, id, privateMemberMessage(b, ty, name))
+    }
+    globalDependency(b, fid)
+    receiver := receiverId(b, fid)
+    want := backendType(b, b.nodes[receiver].lhs)
+    var actual = recv.value
+    if isRef(actual.ty) {
+        recv = followReference(b, recv)
+        actual = CValue{ty: actual.ty, code: recv.owner}
+    }
+    write := isRef(want) and not constRef(want)
+    if write and recv.readOnly { return badValue(b, id, "cannot call mutating method '" + name + "' on read-only reference") }
+    if write and not recv.addressable { return badValue(b, id, "calling a '&' receiver method on this expression requires addressable storage") }
+    if isRef(want) {
+        if not isRef(actual.ty) { actual = storageAddress(b, recv, write) }
+        else if write and recv.writeCheck != "" { backendLine(b, recv.writeCheck) }
+    } else { actual = loadStorage(b, recv) }
+    args := callArguments(b, id, fid, call.rhs, listCount(b, call.rhs))
+    // Argument evaluation may have grown the slice containing the receiver.
+    if isRef(want) { backendLine(b, "(void)run_gen_ref_deref(" + actual.code + ");") }
+    var allArgs = actual.code
+    if args != "" { allArgs = allArgs + ", " + args }
+    return tempValue(b, functionResult(b, fid), methodSymbol(b, receiver) + "(" + allArgs + ")")
+}

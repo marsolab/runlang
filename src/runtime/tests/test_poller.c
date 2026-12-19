@@ -18,6 +18,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef __linux__
+#include <sys/socket.h>
+#endif
+
 /* --- Helpers --- */
 
 static volatile int read_done = 0;
@@ -472,6 +476,43 @@ static void test_poller_write_park(void) {
 
 #endif
 
+#ifdef __linux__
+typedef struct {
+    run_poll_desc_t pd;
+    int peer;
+    char received;
+} duplex_ctx_t;
+
+static void duplex_reader(void *arg) {
+    duplex_ctx_t *ctx = arg;
+    run_poll_wait(&ctx->pd, RUN_POLL_READ);
+    (void)recv(ctx->pd.fd, &ctx->received, 1, MSG_DONTWAIT);
+}
+
+static void duplex_writer(void *arg) {
+    duplex_ctx_t *ctx = arg;
+    /* Re-arm write before sending any data. Both write notifications must
+     * leave the reader parked on this same socket. */
+    run_poll_wait(&ctx->pd, RUN_POLL_WRITE);
+    run_poll_wait(&ctx->pd, RUN_POLL_WRITE);
+    (void)write(ctx->peer, "d", 1);
+}
+
+static void test_poller_duplex_socket(void) {
+    int pair[2];
+    RUN_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    duplex_ctx_t ctx = {.pd = {.fd = pair[0]}, .peer = pair[1]};
+    RUN_ASSERT(run_poll_open(&ctx.pd) == 0);
+    run_spawn(duplex_writer, &ctx);
+    run_spawn(duplex_reader, &ctx);
+    run_scheduler_run();
+    run_poll_close(&ctx.pd);
+    close(pair[0]);
+    close(pair[1]);
+    RUN_ASSERT_EQ(ctx.received, 'd');
+}
+#endif
+
 /* --- Suite entry point --- */
 
 void run_test_poller(void) {
@@ -484,5 +525,8 @@ void run_test_poller(void) {
 #ifndef _WIN32
     RUN_TEST(test_poller_close_while_waiting);
     RUN_TEST(test_poller_write_park);
+#endif
+#ifdef __linux__
+    RUN_TEST(test_poller_duplex_socket);
 #endif
 }

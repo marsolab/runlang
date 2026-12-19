@@ -54,6 +54,10 @@ jobs:
       - name: Build runtime
         run: zig build
 
+      - name: Test the installed Windows linker
+        if: runner.os == 'Windows'
+        run: zig build test-linker
+
       - name: Runtime tests
         run: zig build test-runtime
 

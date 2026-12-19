@@ -1,0 +1,21 @@
+// expect-stderr: run: use-after-free detected (memory has been freed)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+type Node struct { tag int }
+
+fun (n @Node) tagRef() @int {
+    return @n.tag
+}
+
+pub fun main() {
+    nodes := alloc([]Node, 2)
+    nodes = append(nodes, Node{tag: 7})
+    nodes = append(nodes, Node{tag: 9})
+    tag := nodes[1].tagRef()
+    nodes = append(nodes, Node{tag: 11})
+    fmt.println(tag.*)
+}

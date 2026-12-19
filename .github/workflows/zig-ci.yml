@@ -30,6 +30,12 @@ jobs:
       - name: Test
         run: zig build test
 
+      - name: Verify direct machine code and native compiler self-hosting
+        run: zig build -Doptimize=ReleaseFast -p .zig-cache/native-ci bootstrap-native test-native-corpus
+
+      - name: Replay compiler fuzz corpora
+        run: zig build fuzz-lexer fuzz-parser fuzz-pipeline
+
   e2e-tests:
     strategy:
       fail-fast: false
@@ -50,28 +56,80 @@ jobs:
       - name: Build compiler
         run: zig build
 
-      - name: Run E2E tests
-        run: zig build test-e2e
+      - name: Run E2E tests and build the examples
+        run: zig build test-e2e test-examples
 
-  zig-test:
+      - name: Check standard library sources and run the JWK lookup fixture
+        run: python3 tests/e2e/test_stdlib_checks.py
+
+      - name: Verify Stage 1 frontend, bootstrap and behavioral parity
+        run: zig build stage1 test-stage1-lexer test-stage1-parser test-stage1-parity
+
+      - name: Bootstrap with Docker's default Linux syscall policy
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            -v "$(dirname "$(realpath "$(command -v zig)")"):/toolchain:ro" \
+            -e ZIG_LOCAL_CACHE_DIR=/tmp/zig-cache -e PATH=/toolchain:/usr/local/bin:/usr/bin:/bin \
+            golang:1.27.5-bookworm zig build -p /tmp/run bootstrap
+
+      - name: Verify file I/O and package loading
+        run: |
+          python3 tests/e2e/test_crypto_rand.py
+          python3 tests/e2e/test_os.py
+          python3 tests/e2e/test_local_packages.py
+          python3 tests/bootstrap/driver.py
+          python3 tests/e2e/test_green_stack.py
+          python3 tests/e2e/test_exec.py
+          python3 tests/e2e/test_aggregate_ownership.py
+
+      - name: Verify the native linker against the program corpus
+        run: zig build test-linker-parity
+
+      - name: Verify Apple linker platforms and architectures
+        if: runner.os == 'macOS'
+        run: |
+          python3 tests/e2e/test_macho_x86_64.py
+          python3 tests/e2e/test_macho_ios.py
+
+      - name: Verify ELF, PE, Android and WASI link targets
+        if: runner.os == 'Linux'
+        run: |
+          export PATH="$(llvm-config --bindir):$PATH"
+          python3 tests/e2e/test_elf_link.py
+          python3 tests/linker/pe.py
+          python3 tests/linker/android.py
+          zig build runtime -Dtarget=wasm32-wasi -p .zig-cache/wasi-prefix
+          python3 tests/linker/wasm.py --compiler zig-out/bin/run --source-compiler zig-out/bin/run --wasi-prefix .zig-cache/wasi-prefix
+
+      - name: Verify production CLI and lowered IR
+        run: |
+          python3 tests/bootstrap/cli.py
+          python3 tests/bootstrap/semantic_check.py
+          python3 tests/bootstrap/ir.py --frontend zig-out/bin/run --corpus
+
+      - name: Verify generated C and binary reproducibility
+        run: python3 tests/e2e/test_build_reproducibility.py
+
+  clean-bootstrap:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-14]
-
     runs-on: ${{ matrix.os }}
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Zig
-        uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
-
-      - name: Zig test
-        run: zig test src/root.zig
+      - name: Build from the C snapshot in a fresh source tree
+        run: |
+          python3 bootstrap/clean.py "$RUNNER_TEMP/run-clean"
+          cd "$RUNNER_TEMP/run-clean"
+          zig build
+          zig build verify-seed wasm
+          node tests/playground/wasm.mjs zig-out/bin/run-playground.wasm
+          cmp zig-out/bin/run-playground.wasm "$GITHUB_WORKSPACE/website/public/run-playground.wasm"
 
   runtime-sanitize:
     # Sanitizer libraries (libasan, libubsan) are only available as standalone

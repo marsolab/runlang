@@ -1,0 +1,78 @@
+package main
+
+use "fmt"
+use "os"
+use "os/exec"
+
+fun configure(cmd exec.Cmd) string {
+    exec.addArgsCmd(cmd, "-c")
+    return "a b"
+}
+
+fun prepare(path string) exec.Cmd {
+    cmd := exec.command(path)
+    exec.addArgsCmd(cmd, "-c", "import os;os.write(1,b'a\\x00b'+b'Z'*8192)")
+    return cmd
+}
+
+fun launch(program string) !int {
+    var empty exec.Cmd
+    switch exec.runCmd(empty) {
+        .ok :: os.exit(9),
+        .err(e) :: fmt.println(e),
+    }
+    exec.freeCmd(empty)
+    path := try exec.lookPath(program)
+    cmd := exec.command(path)
+    defer exec.freeCmd(cmd)
+    exec.setDirCmd(cmd, "child dir")
+    env := []string{"X=discard", "VALUE=two words"}
+    exec.setEnvCmd(cmd, env[1..])
+    env[1] = "VALUE=changed"
+    exec.addArgsCmd(cmd)
+    // The second argument appends "-c" before the first one is committed.
+    script := "import os,sys;os.write(1,(os.environ['VALUE']+'|'+os.path.basename(os.getcwd())+'|'+'|'.join(sys.argv[1:])).encode());os.write(2,b'!')"
+    exec.addArgsCmd(cmd, script, configure(cmd), "", "é", "*", "1", "2", "3", "4")
+    combined := try exec.combinedOutputCmd(cmd)
+    fmt.println(string(combined))
+
+    second := prepare(path)
+    captured := try exec.outputCmd(second)
+    exec.freeCmd(second)
+    fmt.println(len(captured), captured[1], captured[8194])
+
+    third := exec.command(path)
+    defer exec.freeCmd(third)
+    exec.addArgsCmd(third, "-c", "raise SystemExit(37)")
+    fmt.println(exec.exitStatusCmd(third))
+    try exec.startCmd(third)
+    switch exec.waitCmd(third) {
+        .ok :: os.exit(10),
+        .err(e) :: fmt.println(e),
+    }
+    state := exec.processStateCmd(third)
+    fmt.println(state.pid > 0, state.success, state.exitCode, exec.exitStatusCmd(third))
+    switch exec.waitCmd(third) {
+        .ok :: os.exit(11),
+        .err(e) :: fmt.println(e),
+    }
+    killed := exec.command(path)
+    defer exec.freeCmd(killed)
+    exec.addArgsCmd(killed, "-c", "import os,signal;os.kill(os.getpid(),signal.SIGTERM)")
+    switch exec.runCmd(killed) {
+        .ok :: os.exit(12),
+        .err(e) :: fmt.println(e, exec.processStateCmd(killed).exitCode, exec.exitStatusCmd(killed)),
+    }
+    return exec.exitStatusCmd(third)
+}
+
+pub fun main() {
+    argv := os.args()
+    switch launch(argv[1]) {
+        .ok(code) :: os.exit(code),
+        .err(e) :: {
+            fmt.eprintln(e)
+            os.exit(1)
+        },
+    }
+}

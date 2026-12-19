@@ -1,0 +1,259 @@
+package main
+
+use "fmt"
+use "os"
+
+fun irGlobals(b &Backend, m &IrModule) {
+    ready := alloc(map[int]bool)
+    visited := alloc(map[int]int)
+    var mark = 0
+    for i in 0..len(b.globals.order) {
+        for gid in b.globals.order {
+            mark = mark + 1
+            if ready[gid] or not globalsReady(b, gid, ready, visited, mark) { continue }
+            rhs := b.nodes[gid].rhs
+            slot := m.globalSlots[gid]
+            if rhs != 0 { irSet(m, slot, irMove(b, m, b.globals.types[gid], irCoerced(b, m, rhs, b.globals.types[gid]), 0)) }
+            else { irEmit(m, "local_zero", 0, slot, 0) }
+            ready[gid] = true
+            break
+        }
+    }
+}
+
+fun irFunction(b &Backend, m &IrModule, id int) {
+    m.current = id
+    m.block = irBlock(m)
+    m.firstBlock = m.block
+    m.depth = 1
+    m.roots = 0
+    m.nextRef = 1
+    m.deferCount = 0
+    m.kinds = alloc(map[int]string)
+    m.localNames = alloc(map[string]bool)
+    b.localCount = 0
+    b.scopeStart = 0
+    name := irTarget(b, id)
+    f := IrFunction{name: name, header: "", end: 0, endSlot: 0, imported: false, first: m.block, firstSlot: len(m.slots)}
+    if id == 0 {
+        f.header = "fn " + name + " -> void"
+        irGlobals(b, m)
+    } else {
+        n := b.nodes[id]
+        f.imported = backendPackage(b, id) != 0
+        b.returnType = functionResult(b, id)
+        result := irType(b, b.returnType)
+        f.header = "fn " + name + " -> " + result
+        count := listCount(b, n.lhs)
+        var recv = 0
+        if n.tag != "closure" { recv = receiverId(b, id) }
+        var start = 0
+        if recv != 0 { start = -1 }
+        for i in start..count {
+            var param = recv
+            var ty = ""
+            if i < 0 { ty = backendType(b, b.nodes[recv].lhs) }
+            else {
+                param = b.extra[n.lhs + i]
+                ty = parameterType(b, param, i, count)
+            }
+            paramName := backendText(b, b.nodes[param].mainToken)
+            r := irRef(m)
+            f.header = f.header + fmt.sprintf("\n  param %%%d %s _param_%s", r, irType(b, ty), paramName)
+            if paramName == "_" { continue }
+            slot := irBind(b, m, param, paramName, ty)
+            irSet(m, slot, r)
+        }
+        irStmt(b, m, n.rhs)
+    }
+    if not irTerminated(m) {
+        irUnwind(m, 1, 0)
+        if id != 0 and isResult(b.returnType) { irEmit(m, "ret", 0, irResult(b, m, b.returnType, 0, 0), 0) }
+        else { irEmit(m, "ret_void", 0, 0, 0) }
+    }
+    f.end = m.blockCount
+    f.endSlot = len(m.slots)
+    m.functions = append(m.functions, f)
+    m.fnIndex[id] = len(m.functions)
+}
+
+fun irReachable(b &Backend, m &IrModule) map[int]bool {
+    queue := alloc([]int, 0)
+    seen := alloc(map[int]bool)
+    roots := alloc([]int, 2)
+    roots = append(roots, b.functions["main"])
+    roots = append(roots, 0)
+    if irLibrary(b) {
+        root := b.nodes[0]
+        for i in 0..root.rhs {
+            decl := b.nodes[b.extra[root.lhs + i]]
+            if decl.tag == "pub_decl" and b.nodes[decl.lhs].tag == "fn_decl" and backendPackage(b, decl.lhs) == 0 {
+                roots = append(roots, decl.lhs)
+            }
+        }
+    }
+    for id in roots {
+        idx := m.fnIndex[id] - 1
+        if idx >= 0 { queue = append(queue, idx)
+            seen[idx] = true }
+    }
+    var index = 0
+    for index < len(queue) {
+        f := m.functions[queue[index]]
+        for block in f.first..f.end {
+            var i = m.blocks[block].first
+            for i != 0 {
+                inst := m.insts[i]
+                if inst.op == "call" or inst.op == "closure_create" or inst.op == "spawn" or inst.op == "spawn_on_node" {
+                    target := m.edges[inst.a]
+                    next := m.fnIndex[target] - 1
+                    if target != 0 and next >= 0 and not seen[next] { seen[next] = true
+                        queue = append(queue, next) }
+                } else if inst.op == "interface_view" {
+                    m.liveTables[inst.b] = true
+                } else if inst.op == "interface_box" or inst.op == "any_box" {
+                    // Once erased, the concrete value can be recovered through
+                    // any declared interface, including after a trip through any.
+                    var key = inst.b
+                    if inst.op == "interface_box" { key = m.vtables[inst.b].source }
+                    for j in 0..len(m.vtables) {
+                        table := m.vtables[j]
+                        if table.source != key or table.view or m.liveTables[j] { continue }
+                        m.liveTables[j] = true
+                        for target in table.slots {
+                            next := m.fnIndex[target] - 1
+                            if next >= 0 and not seen[next] {
+                                seen[next] = true
+                                queue = append(queue, next)
+                            }
+                        }
+                    }
+                }
+                i = inst.next
+            }
+        }
+        index = index + 1
+    }
+    return seen
+}
+
+fun irWarning(color bool, message string) {
+    if color {
+        esc := fmt.sprintf("%c", 27)
+        fmt.eprintln(esc + "[1;33mwarning" + esc + "[0m: " + esc + "[1m" + message + esc + "[0m")
+    } else { fmt.eprintln("warning: " + message) }
+}
+
+fun irRender(b &Backend, m &IrModule) string {
+    b.lineCount = 0
+    for i in 0..len(m.literals) { backendLine(b, fmt.sprintf("string %d %s", i, m.literals[i])) }
+    for i in 0..len(m.types) { backendLine(b, fmt.sprintf("type %d %s", i, m.types[i])) }
+    for s in m.structs { backendLine(b, s) }
+    for i in 0..len(m.fields) { backendLine(b, fmt.sprintf("field %d %s", i, m.fields[i])) }
+    for i in 0..len(m.slots) {
+        s := m.slots[i]
+        tag := if s.global :: "global" else "local"
+        backendLine(b, fmt.sprintf("%s %d %s %s align %d", tag, i, s.ty, s.name, irSimdAlignment(s.ty)))
+    }
+    seen := irReachable(b, m)
+    irRenderTables(b, m)
+    for call in m.calls { backendLine(b, call) }
+    for block in m.assembly { backendLine(b, block) }
+    var color = true
+    for arg in os.args() { if arg == "--no-color" { color = false } }
+    if m.optimized {
+        for i in 0..len(m.functions) {
+            f := m.functions[i]
+            if seen[i] or f.imported { continue }
+            var shortName = f.name
+            if len(shortName) > 10 and shortName[0..10] == "run_main__" { shortName = shortName[10..] }
+            if shortName[0] != '_' { irWarning(color, "unused function '" + shortName + "'") }
+        }
+    }
+    for i in 0..len(m.functions) {
+        f := m.functions[i]
+        if m.optimized and not seen[i] { continue }
+        backendLine(b, f.header)
+        for block in f.first..f.end {
+            backendLine(b, fmt.sprintf("  block %d", block - f.first))
+            var j = m.blocks[block].first
+            for j != 0 {
+                inst := m.insts[j]
+                j = inst.next
+                if m.optimized and not f.imported and inst.op == "local_set" {
+                    s := m.slots[inst.a]
+                    if not s.read and not s.global { continue }
+                }
+                backendLine(b, fmt.sprintf("    %%%d = %s %d %d", inst.result, inst.op, inst.a, inst.b))
+            }
+        }
+        if m.optimized and not f.imported {
+            var name = f.name
+            if len(name) > 10 and name[0..10] == "run_main__" { name = name[10..] }
+            for j in f.firstSlot..f.endSlot {
+                slot := m.slots[j]
+                if slot.written and not slot.read and not slot.foldedRead and slot.name[0] != '_' {
+                    irWarning(color, "unused variable '" + slot.name + "' in function '" + name + "'")
+                }
+            }
+        }
+    }
+    return backendJoin(b, 0, b.lineCount)
+}
+
+fun irLowerPackage(b &Backend, optimized bool) BackendResult {
+    m := irNew(optimized)
+    root := b.nodes[0]
+    for gid in b.globals.order {
+        name := backendText(b, b.nodes[gid].mainToken + 1)
+        key := fmt.sprintf("run_global_%d__%s", backendPackage(b, gid), name)
+        m.globalSlots[gid] = irSlot(&m, irType(b, b.globals.types[gid]), key, true)
+    }
+    if len(b.globals.order) != 0 { irFunction(b, &m, 0) }
+    for i in 0..root.rhs {
+        var id = b.extra[root.lhs + i]
+        if b.nodes[id].tag == "pub_decl" { id = b.nodes[id].lhs }
+        n := b.nodes[id]
+        if n.tag == "fn_decl" { irFunction(b, &m, id) }
+        if n.tag == "type_decl" and n.rhs != 0 {
+            key := backendSymbol(b, id, backendText(b, n.mainToken + 1))
+            if b.calls.aliases[key] == id {
+                m.structs = append(m.structs, "newtype " + irDynamicName(b, key) + " " + irType(b, backendType(b, n.lhs)))
+            }
+        }
+        if n.tag == "struct_decl" or (n.tag == "type_decl" and b.nodes[n.lhs].tag == "type_anon_struct") {
+            var tok = n.mainToken + 1
+            if n.tag == "struct_decl" { tok = n.mainToken }
+            name := backendSymbol(b, id, backendText(b, tok))
+            fields := recordFields(b, name)
+            var line = "struct " + irType(b, name)
+            for j in 0..fields.rhs { line = line + "\n  " + irType(b, fieldTypeAt(b, fields, j)) + " " + fieldNameAt(b, fields, j) }
+            m.structs = append(m.structs, line)
+        }
+        if b.diagnostic != "" { return BackendResult{code: "", diagnostic: b.diagnostic} }
+    }
+    for i in 0..len(b.pendingLayouts) {
+        ty := b.pendingLayouts[i]
+        var line = "struct " + irType(b, ty)
+        if isNullable(ty) {
+            line = line + "\n  bool has_value\n  " + irType(b, ty[1..]) + " value"
+        } else if isResult(ty) {
+            line = line + "\n  bool is_error\n  run_string_t error_msg\n  " + irType(b, ty[1..]) + " value"
+        } else if isFixedArray(ty) {
+            line = line + "\n  " + irType(b, arrayElementType(ty)) + " elements[" + arrayLengthText(ty) + "]"
+        } else if sumCount(b, ty) > 0 {
+            line = line + "\n  int64_t tag"
+            for j in 0..sumCount(b, ty) {
+                payload := sumPayloadType(b, ty, j)
+                if payload != "void" { line = line + fmt.sprintf("\n  %s p%d", irType(b, payload), j) }
+            }
+        } else if len(ty) > 5 and ty[0..5] == "anon_" {
+            fields := recordFields(b, ty)
+            for j in 0..fields.rhs { line = line + "\n  " + irType(b, fieldTypeAt(b, fields, j)) + " " + fieldNameAt(b, fields, j) }
+        } else { continue }
+        m.structs = append(m.structs, line)
+    }
+    for i in 0..b.calls.closureCount { irFunction(b, &m, b.calls.closures[i]) }
+    if b.diagnostic != "" { return BackendResult{code: "", diagnostic: b.diagnostic} }
+    return BackendResult{diagnostic: "", code: irRender(b, &m)}
+}

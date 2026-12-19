@@ -4,8 +4,8 @@ use "sync"
 use "time"
 
 // unwrap extracts the value from an optional, assuming it is non-null.
-fun unwrap(val any?) any {
-    return val
+fun unwrap(val time.Time?) time.Time {
+    return __builtin_unwrap(val)
 }
 
 // Context carries a deadline, cancellation signal, and request-scoped values
@@ -34,10 +34,15 @@ pub type ContextError = .cancelled
 // Calling a CancelFunc multiple times after the first call is a no-op.
 pub type CancelFunc = fun()
 
-// CancelResult holds a derived context and its cancel function.
+// CancelResult owns the storage shared by the context and its cancel method.
+// The context must never borrow a local variable of withCancel or withDeadline.
 pub type CancelResult struct {
-    ctx    Context
-    cancel CancelFunc
+    pub ctx Context
+    state   []CancelCtx
+}
+
+pub fun (result &CancelResult) cancel() {
+    result.state[0].cancel(.cancelled)
 }
 
 // --- Root contexts ---
@@ -58,36 +63,23 @@ pub fun TODO() Context {
 
 // --- Derivation functions ---
 
-// withCancel returns a copy of parent with a new done channel.
-// The returned context's done channel is closed when the returned
-// cancel function is called or when the parent context's done
-// channel is closed, whichever happens first.
+// withCancel creates a derived context with its own cancellation channel.
+// Parent notification still needs a runtime task that waits on parent.done().
 pub fun withCancel(parent Context) CancelResult {
-    var ch = alloc(chan struct{})
-    var ctx = CancelCtx{
+    state := []CancelCtx{CancelCtx{
         parent: parent,
-        doneChan: ch,
+        doneChan: alloc(chan struct{}),
         error: null,
         children: alloc([]&CancelCtx, 0),
-        mu: sync.Mutex{ locked: false },
-    }
-    // TODO: Spawn a green thread to watch parent.done() and propagate
-    // cancellation when the parent is cancelled. Requires runtime support:
-    //   go fun() {
-    //       select {
-    //           parent.done() :: ctx.cancel(.cancelled),
-    //       }
-    //   }()
-    var ctxRef = &ctx
-    var cancelFn = fun() {
-        ctxRef.cancel(.cancelled)
-    }
-    return CancelResult{ ctx: ctx, cancel: cancelFn }
+        timer: alloc([]time.Timer, 0),
+        mu: sync.Mutex{},
+    }}
+    return CancelResult{ ctx: &state[0], state: state }
 }
 
-// withTimeout returns withDeadline(parent, time.now().add(timeout)).
+// withTimeout returns withDeadline(parent, time.now().add(int(timeout))).
 pub fun withTimeout(parent Context, timeout time.Duration) CancelResult {
-    var dl = time.now().add(timeout)
+    var dl = time.now().add(int(timeout))
     return withDeadline(parent, dl)
 }
 
@@ -106,44 +98,16 @@ pub fun withDeadline(parent Context, deadline time.Time) CancelResult {
         }
     }
 
-    var ch = alloc(chan struct{})
-    var inner = CancelCtx{
-        parent: parent,
-        doneChan: ch,
-        error: null,
-        children: alloc([]&CancelCtx, 0),
-        mu: sync.Mutex{ locked: false },
-    }
-    var ctx = TimerCtx{
-        ctx: inner,
-        dl: deadline,
-        timer: time.newTimer(0),
-    }
-
-    // Compute duration until deadline.
-    var dur = time.until(deadline)
+    result := withCancel(parent)
+    result.ctx = TimerCtx{ ctx: &result.state[0], dl: deadline }
+    dur := int(time.until(deadline))
     if dur <= 0 {
-        // Deadline already passed; cancel immediately.
-        ctx.ctx.cancel(.deadlineExceeded)
-        return CancelResult{ ctx: ctx, cancel: fun() {} }
+        result.state[0].cancel(.deadlineExceeded)
+    } else {
+        // Scheduled notification depends on timer support in the runtime.
+        result.state[0].timer = []time.Timer{time.newTimer(dur)}
     }
-
-    // Set up timer to fire at deadline.
-    ctx.timer = time.newTimer(dur)
-    // TODO: Spawn green thread to wait on timer and cancel context:
-    //   go fun() {
-    //       select {
-    //           ctx.timer.c :: ctx.ctx.cancel(.deadlineExceeded),
-    //           parent.done() :: ctx.ctx.cancel(.cancelled),
-    //       }
-    //   }()
-
-    var ctxRef = &ctx.ctx
-    var cancelFn = fun() {
-        ctxRef.cancel(.cancelled)
-        ctx.timer.stop()
-    }
-    return CancelResult{ ctx: ctx, cancel: cancelFn }
+    return result
 }
 
 // withValue returns a copy of parent in which the value associated
@@ -199,6 +163,7 @@ CancelCtx struct {
     doneChan chan struct {}
     error    ContextError?
     children []&CancelCtx
+    timer    []time.Timer
     mu       sync.Mutex
 }
 
@@ -232,8 +197,8 @@ fun (c &CancelCtx) cancel(err ContextError) {
         return
     }
     c.error = .some(err)
-    // TODO: Close the done channel. Requires runtime support:
-    //   close(c.doneChan)
+    if len(c.timer) != 0 { c.timer[0].stop() }
+    close(c.doneChan)
 
     // Propagate cancellation to all children.
     for child in c.children {
@@ -270,9 +235,8 @@ TimerCtx struct {
         Context,
     )
 
-    ctx   CancelCtx
-    dl    time.Time
-    timer time.Timer
+    ctx &CancelCtx
+    dl  time.Time
 }
 
 // deadline returns this context's deadline.

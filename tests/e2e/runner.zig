@@ -5,20 +5,23 @@ const Dir = std.Io.Dir;
 const File = std.Io.File;
 
 const Expectations = struct {
-    expected_lines: std.ArrayList([]const u8),
+    expected_stdout: std.ArrayList(u8),
+    expected_stderr: std.ArrayList(u8),
     expected_exit_code: u8,
+    expected_signal: ?[]const u8,
     is_compile_error_test: bool,
     compile_error_text: ?[]const u8,
 
     fn deinit(self: *Expectations, allocator: Allocator) void {
-        self.expected_lines.deinit(allocator);
+        self.expected_stdout.deinit(allocator);
+        self.expected_stderr.deinit(allocator);
     }
 };
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
-    var stdout_file = File.stdout().writer(io, &.{});
+    var stdout_file = File.stdout().writerStreaming(io, &.{});
     const stdout = &stdout_file.interface;
 
     // Parse --filter arg
@@ -35,12 +38,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Find the compiler binary
-    const compiler_path = findCompiler(io, allocator) catch {
-        try stdout.writeAll("error: could not find 'run' compiler binary. Run 'zig build' first.\n");
-        std.process.exit(1);
-    };
-    defer allocator.free(compiler_path);
+    const compiler_path = init.environ_map.get("RUN_COMPILER") orelse "zig-out/bin/run";
 
     // Discover test files
     var test_files: std.ArrayList([]const u8) = .empty;
@@ -89,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
         const source = try Dir.cwd().readFileAlloc(io, test_path, allocator, .limited(10 * 1024 * 1024));
         defer allocator.free(source);
 
-        var expect = parseExpectations(allocator, source);
+        var expect = try parseExpectations(allocator, source);
         defer expect.deinit(allocator);
 
         const result = runTest(io, allocator, compiler_path, test_path, &expect) catch |err| {
@@ -121,24 +119,32 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-fn parseExpectations(allocator: Allocator, source: []const u8) Expectations {
+fn parseExpectations(allocator: Allocator, source: []const u8) !Expectations {
     var expect = Expectations{
-        .expected_lines = .empty,
+        .expected_stdout = .empty,
+        .expected_stderr = .empty,
         .expected_exit_code = 0,
+        .expected_signal = null,
         .is_compile_error_test = false,
         .compile_error_text = null,
     };
 
+    errdefer expect.deinit(allocator);
     var line_iter = std.mem.splitScalar(u8, source, '\n');
     while (line_iter.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
 
-        if (std.mem.startsWith(u8, trimmed, "// expect: ")) {
-            const text = trimmed["// expect: ".len..];
-            expect.expected_lines.append(allocator, text) catch {};
+        if (std.mem.cutPrefix(u8, trimmed, "// expect:")) |value| {
+            try expect.expected_stdout.appendSlice(allocator, std.mem.cutPrefix(u8, value, " ") orelse value);
+            try expect.expected_stdout.append(allocator, '\n');
+        } else if (std.mem.cutPrefix(u8, trimmed, "// expect-stderr:")) |value| {
+            try expect.expected_stderr.appendSlice(allocator, std.mem.cutPrefix(u8, value, " ") orelse value);
+            try expect.expected_stderr.append(allocator, '\n');
+        } else if (std.mem.cutPrefix(u8, trimmed, "// expect-signal: ")) |name| {
+            expect.expected_signal = name;
         } else if (std.mem.startsWith(u8, trimmed, "// expect-exit: ")) {
             const code_str = trimmed["// expect-exit: ".len..];
-            expect.expected_exit_code = std.fmt.parseInt(u8, code_str, 10) catch 0;
+            expect.expected_exit_code = try std.fmt.parseInt(u8, code_str, 10);
         } else if (std.mem.startsWith(u8, trimmed, "// compile-error: ")) {
             expect.is_compile_error_test = true;
             expect.compile_error_text = trimmed["// compile-error: ".len..];
@@ -157,9 +163,13 @@ fn runTest(
     test_path: []const u8,
     expect: *const Expectations,
 ) !struct { passed: bool, message: []const u8 } {
-    // Generate unique output path
-    const stem = std.fs.path.stem(test_path);
-    const out_path = try std.fmt.allocPrint(allocator, "/tmp/e2e_{s}", .{stem});
+    var nonce: [16]u8 = undefined;
+    io.random(&nonce);
+    const directory = try std.fmt.allocPrint(allocator, ".zig-cache/e2e-{x}", .{&nonce});
+    defer allocator.free(directory);
+    try Dir.cwd().createDirPath(io, directory);
+    defer Dir.cwd().deleteTree(io, directory) catch {};
+    const out_path = try std.fs.path.join(allocator, &.{ directory, std.fs.path.stem(test_path) });
     defer allocator.free(out_path);
 
     // Compile the test file
@@ -173,10 +183,8 @@ fn runTest(
 
     if (expect.is_compile_error_test) {
         // Expect compilation to fail
-        if (compile_result.exit_code == 0) {
-            // Clean up the unexpectedly compiled binary
-            Dir.cwd().deleteFile(io, out_path) catch {};
-            return .{ .passed = false, .message = try allocator.dupe(u8, "expected compilation to fail but it succeeded") };
+        if (compile_result.term != .exited or compile_result.exit_code != 1) {
+            return .{ .passed = false, .message = try std.fmt.allocPrint(allocator, "expected diagnostic exit 1, got {d}", .{compile_result.exit_code}) };
         }
         if (expect.compile_error_text) |expected_text| {
             if (std.mem.indexOf(u8, compile_result.stderr, expected_text) == null) {
@@ -203,9 +211,6 @@ fn runTest(
         };
     }
 
-    // Clean up binary after running
-    defer Dir.cwd().deleteFile(io, out_path) catch {};
-
     // Run the compiled binary
     const run_result = try runProcess(io, allocator, &.{out_path});
     defer {
@@ -213,7 +218,13 @@ fn runTest(
         allocator.free(run_result.stderr);
     }
 
-    // Check exit code
+    if (expect.expected_signal) |name| {
+        if (run_result.term != .signal or !std.mem.eql(u8, @tagName(run_result.term.signal), name)) {
+            return .{ .passed = false, .message = try std.fmt.allocPrint(allocator, "expected signal {s}, got {any}", .{ name, run_result.term }) };
+        }
+    } else if (run_result.term != .exited) {
+        return .{ .passed = false, .message = try std.fmt.allocPrint(allocator, "unexpected termination {any}", .{run_result.term}) };
+    }
     if (run_result.exit_code != expect.expected_exit_code) {
         return .{
             .passed = false,
@@ -224,62 +235,23 @@ fn runTest(
         };
     }
 
-    // Check stdout lines
-    if (expect.expected_lines.items.len > 0) {
-        var actual_lines: std.ArrayList([]const u8) = .empty;
-        defer actual_lines.deinit(allocator);
-
-        var line_iter = std.mem.splitScalar(u8, run_result.stdout, '\n');
-        while (line_iter.next()) |line| {
-            // Skip trailing empty line from final newline
-            if (line.len == 0 and line_iter.peek() == null) continue;
-            try actual_lines.append(allocator, line);
-        }
-
-        if (actual_lines.items.len != expect.expected_lines.items.len) {
+    for ([_][]const u8{ "stdout", "stderr" }, [_][]const u8{ expect.expected_stdout.items, expect.expected_stderr.items }, [_][]const u8{ run_result.stdout, run_result.stderr }) |name, expected, observed| {
+        if (!std.mem.eql(u8, expected, observed)) {
             return .{
                 .passed = false,
-                .message = try std.fmt.allocPrint(allocator, "expected {d} output lines, got {d}.\nExpected:\n{s}\nActual:\n{s}", .{
-                    expect.expected_lines.items.len,
-                    actual_lines.items.len,
-                    formatLines(allocator, expect.expected_lines.items) catch "?",
-                    formatLines(allocator, actual_lines.items) catch "?",
-                }),
+                .message = try std.fmt.allocPrint(allocator, "{s}: expected {any}, got {any}", .{ name, expected, observed }),
             };
-        }
-
-        for (expect.expected_lines.items, 0..) |expected, idx| {
-            if (idx >= actual_lines.items.len) break;
-            if (!std.mem.eql(u8, actual_lines.items[idx], expected)) {
-                return .{
-                    .passed = false,
-                    .message = try std.fmt.allocPrint(allocator, "line {d}: expected \"{s}\", got \"{s}\"", .{
-                        idx + 1,
-                        expected,
-                        actual_lines.items[idx],
-                    }),
-                };
-            }
         }
     }
 
     return .{ .passed = true, .message = try allocator.dupe(u8, "") };
 }
 
-fn formatLines(allocator: Allocator, lines: []const []const u8) ![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    for (lines) |line| {
-        try buf.appendSlice(allocator, "  ");
-        try buf.appendSlice(allocator, line);
-        try buf.append(allocator, '\n');
-    }
-    return buf.toOwnedSlice(allocator);
-}
-
 const ProcessResult = struct {
     stdout: []u8,
     stderr: []u8,
     exit_code: u8,
+    term: std.process.Child.Term,
 };
 
 fn runProcess(io: std.Io, allocator: Allocator, argv: []const []const u8) !ProcessResult {
@@ -293,6 +265,7 @@ fn runProcess(io: std.Io, allocator: Allocator, argv: []const []const u8) !Proce
         .stdout = result.stdout,
         .stderr = result.stderr,
         .exit_code = childExitCode(result.term),
+        .term = result.term,
     };
 }
 
@@ -302,16 +275,6 @@ fn childExitCode(term: std.process.Child.Term) u8 {
         .signal => |sig| if (@intFromEnum(sig) + 128 <= std.math.maxInt(u8)) @as(u8, @intCast(@intFromEnum(sig) + 128)) else std.math.maxInt(u8),
         .stopped, .unknown => 1,
     };
-}
-
-fn findCompiler(io: std.Io, allocator: Allocator) ![]const u8 {
-    // Try zig-out/bin/run relative to cwd
-    const local_path = "zig-out/bin/run";
-    if (Dir.cwd().access(io, local_path, .{})) |_| {
-        return try allocator.dupe(u8, local_path);
-    } else |_| {}
-
-    return error.CompilerNotFound;
 }
 
 fn findCasesDir(io: std.Io) !Dir {

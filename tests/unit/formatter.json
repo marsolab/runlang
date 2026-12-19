@@ -1,0 +1,47 @@
+[
+  {
+    "name": "format simple var declaration",
+    "source": "package main\nvar x int = 42",
+    "formatted": "package main\n\nvar x int = 42\n"
+  },
+  {
+    "name": "format function declaration",
+    "source": "package main\npub fun main() {\n    return\n}",
+    "formatted": "package main\n\npub fun main() {\n    return\n}\n"
+  },
+  {
+    "name": "format let declaration",
+    "source": "package main\nlet x int = 10",
+    "formatted": "package main\n\nlet x int = 10\n"
+  },
+  {
+    "name": "format binary expression",
+    "source": "package main\nvar x int = 1 + 2",
+    "formatted": "package main\n\nvar x int = 1 + 2\n"
+  },
+  {
+    "name": "format idempotency",
+    "source": "package main\n\nfun main() {\n    var x int = 42\n    return x\n}\n",
+    "formatted": "package main\n\nfun main() {\n    var x int = 42\n    return x\n}\n"
+  },
+  {
+    "name": "format struct declaration",
+    "source": "package main\nPoint struct {\nx int\ny int\n}",
+    "formatted": "package main\n\nPoint struct {\n    x int\n    y int\n}\n"
+  },
+  {
+    "name": "format function type with unnamed params",
+    "source": "package main\ntype Handler fun(int, string) bool",
+    "formatted": "package main\n\ntype Handler fun(int, string) bool\n"
+  },
+  {
+    "name": "format function type with named and variadic params",
+    "source": "package main\ntype Handler fun(x int, rest ...string) bool",
+    "formatted": "package main\n\ntype Handler fun(x int, rest ...string) bool\n"
+  },
+  {
+    "name": "format preserves nullable slice and reference precedence",
+    "source": "fun f(a []int?, b ([]int)?, c &int?, d (&int)?) !([]int)? {}\n",
+    "formatted": "fun f(a []int?, b ([]int)?, c &int?, d (&int)?) !([]int)? {}\n"
+  }
+]

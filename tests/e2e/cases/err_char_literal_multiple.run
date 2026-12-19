@@ -1,0 +1,6 @@
+// compile-error: character literal must contain exactly one Unicode scalar value
+package main
+
+pub fun main() {
+    let letter = 'ab'
+}

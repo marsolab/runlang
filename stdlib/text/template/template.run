@@ -120,14 +120,14 @@ pub fun (t &Template) addFuncs(fm map[string]any) Template {
     for key, value in fm {
         t.funcs[key] = value
     }
-    return t
+    return t.*
 }
 
 // addTemplate adds a named sub-template that can be invoked via
 // {{ template "name" . }}.
 pub fun (t &Template) addTemplate(name string, sub Template) Template {
     t.subs[name] = sub
-    return t
+    return t.*
 }
 
 // --- Internal buffer writer ---
@@ -143,7 +143,7 @@ BufWriter struct {
 fun (bw &BufWriter) write(data []byte) !int {
     var i = 0
     for i < len(data) {
-        bw.buf = append(bw.buf, data[i])
+        bw.buf.* = append(bw.buf.*, data[i])
         i = i + 1
     }
     return len(data)
@@ -577,8 +577,8 @@ fun executeNodes(wr io.Writer, nodes []Node, data map[string]any, funcs map[stri
             }
         } else if node.kind == .template_node {
             // Look up and execute sub-template.
-            var sub = subs[node.tmplName]
-            if sub != null {
+            if hasKey(subs, node.tmplName) {
+                var sub = subs[node.tmplName]
                 executeNodes(wr, sub.nodes, data, funcs, subs)
             }
         }

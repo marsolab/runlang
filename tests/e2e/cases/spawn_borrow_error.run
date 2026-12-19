@@ -1,0 +1,10 @@
+// compile-error: spawning with a value without a safe cross-task copy
+package main
+
+type Payload struct { values []int }
+fun work(payload Payload) {}
+
+pub fun main() {
+    var payload = Payload{values: alloc([]int, 1)}
+    run work(payload)
+}

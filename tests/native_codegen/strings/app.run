@@ -1,0 +1,33 @@
+package main
+
+use "fmt"
+use "managed"
+
+fun inspect(s string, n int) string {
+    if n == 0 { return s }
+    let suffix = "\0☕"
+    return s + suffix
+}
+
+pub fun main() {
+    var empty string
+    fmt.println(len(empty), empty == "", managed.probe(10))
+    var s = "λ"
+    alias := inspect(s, 0)
+    s = inspect(s, 1)
+    fmt.println(len(s), s[0], s[1], s[2], s[3], alias)
+    fmt.print("A\0B", "\t", "1234567", "12345678", "😀", "\\", "\"", "\r", "\n")
+    fmt.eprintln("mix", -4294967297, true, s)
+    fmt.printf("%s/%04d/%t/%%\n", alias, 9, false)
+    fmt.println(fmt.sprintf("[%s-%d-%v]", s, 42, true), fmt.sprint("x", 64))
+    fmt.println(s[..2], len(s[2..3]), s[3..], s[..] == s, s[3..3] == "")
+    fmt.printf("%02x/%t/%s\n", s[1], true, "ok")
+    // The last byte is a lone continuation byte from the UTF-8 encoding of λ.
+    var iter = "A\0λ☕😀" + s[1..2]
+    for i, ch in iter {
+        iter = ""
+        fmt.print(i, "=", ch, " ")
+    }
+    fmt.println()
+    fmt.print(fmt.sprintln("line", false, 3))
+}

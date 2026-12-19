@@ -1,0 +1,8 @@
+// compile-error: type mismatch
+package main
+
+type Unused struct {
+    n int = "wrong"
+}
+
+pub fun main() {}

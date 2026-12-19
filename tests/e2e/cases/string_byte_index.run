@@ -1,0 +1,21 @@
+// expect: 5
+// expect: 195
+// expect: 169
+// expect: 0
+// expect: 70
+package main
+
+use "fmt"
+
+fun text() string {
+    return "éA\0F"
+}
+
+pub fun main() {
+    s := text()
+    fmt.println(len(s))
+    fmt.println(s[0])
+    fmt.println(s[1])
+    fmt.println(s[3])
+    fmt.println(text()[4])
+}

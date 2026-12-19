@@ -1,0 +1,218 @@
+package main
+
+use "fmt"
+
+// The frame owns at most one reference per static slot. Parameters borrow for
+// the call; storing them retains, returning them transfers a fresh reference.
+fun nativeValueCopy(b &Backend,m &NativeLower,ty string,dst int,src int) {
+    if nativeSliceType(b,ty) { nativeSliceStore(b,m,dst,src,m.sliceDepth)
+        return }
+    if nativeManagedType(b,ty) { nativeManagedStore(b,m,nativeKind(b,ty),dst,src,m.sliceDepth)
+        return }
+    if nativeKind(b,ty) == 1 { nativeStringTrack(b,m,dst,src,false) }
+    nativeCopy(b,dst,src)
+}
+
+fun nativeStringTrack(b &Backend,m &NativeLower,dst int,src int,adopt bool) {
+    if m.stringFrame < 0 { m.stringFrame = nativeSlot(m) }
+    index := nativeConst(b,m,dst)
+    symbol := if adopt :: "run_native_str_adopt" else "run_native_str_store"
+    nativeInvoke(b,m,symbol,false,[]int{m.stringFrame,index,src})
+}
+
+fun nativeStringAdopt(b &Backend,m &NativeLower,slot int) int {
+    nativeStringTrack(b,m,slot,slot,true)
+    return slot
+}
+
+fun nativeStringLiteral(b &Backend,m &NativeLower,id int) int {
+    text := backendText(b,b.nodes[id].mainToken)
+    return nativeStringData(b,m,id,text[1..len(text)-1])
+}
+
+// Compiler-generated strings are already bytes, without source escapes.
+fun nativeStringBytes(b &Backend,m &NativeLower,text string) int {
+    return nativeStringData(b,m,0,text)
+}
+
+fun nativeStringData(b &Backend,m &NativeLower,id int,text string) int {
+    if len(text) == 0 { return nativeConst(b,m,0) }
+    // Patch the byte length into the allocation instruction when decoding
+    // finishes. Each chunk holds seven unsigned bytes in a positive i64.
+    lengthLine := b.lineCount
+    size := nativeConst(b,m,0)
+    out := nativeInvoke(b,m,"run_native_str_new",true,[]int{size})
+    var length = 0
+    var count = 0
+    var word = 0
+    var scale = 1
+    var i = 0
+    for i < len(text) {
+        var c int = text[i]
+        i = i+1
+        if id != 0 and c == '\\' {
+            if i >= len(text) { backendError(b,id,"unterminated string escape")
+                return -1 }
+            c = text[i]
+            i = i+1
+            switch c {
+                'n' :: { c = 10 }
+                'r' :: { c = 13 }
+                't' :: { c = 9 }
+                '0' :: { c = 0 }
+                '"','\\' :: {}
+                _ :: { backendError(b,id,"unsupported string escape")
+                    return -1 }
+            }
+        }
+        word = word + c*scale
+        count = count+1
+        length = length+1
+        if count == 7 or i == len(text) {
+            off := nativeConst(b,m,length-count)
+            packed := nativeConst(b,m,word)
+            n := nativeConst(b,m,count)
+            nativeInvoke(b,m,"run_native_str_chunk",false,[]int{out,off,packed,n})
+            word = 0
+            count = 0
+            scale = 1
+        } else { scale = scale*256 }
+    }
+    b.lines[lengthLine] = fmt.sprintf("imm %d %d",size,length)
+    return nativeStringAdopt(b,m,out)
+}
+
+fun nativeStringBinary(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    op := backendText(b,n.mainToken)
+    if b.irTypes[n.lhs] != "string" or b.irTypes[n.rhs] != "string" or (op != "==" and op != "!=" and op != "+") {
+        backendError(b,id,"unsupported native string operator: " + op)
+        return -1
+    }
+    left := nativeExpr(b,m,n.lhs)
+    right := nativeExpr(b,m,n.rhs)
+    if op == "+" {
+        value := nativeInvoke(b,m,"run_native_str_concat",true,[]int{left,right})
+        return nativeStringAdopt(b,m,value)
+    }
+    equal := nativeInvoke(b,m,"run_native_str_equal",true,[]int{left,right})
+    if op == "!=" { return nativeBinary(b,m,"eq",equal,nativeConst(b,m,0)) }
+    return equal
+}
+
+fun nativeStringLen(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    arg := nativeExpr(b,m,b.extra[n.rhs])
+    return nativeInvoke(b,m,"run_native_str_len",true,[]int{arg})
+}
+
+fun nativeStringIndex(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    base := nativeExpr(b,m,n.lhs)
+    key := b.nodes[n.rhs]
+    if key.tag == "range" {
+        var lo = -1
+        var hi = -1
+        if key.lhs != 0 { lo = nativeExpr(b,m,key.lhs) }
+        else { lo = nativeConst(b,m,0) }
+        if key.rhs != 0 { hi = nativeExpr(b,m,key.rhs) }
+        else { hi = nativeInvoke(b,m,"run_native_str_len",true,[]int{base}) }
+        value := nativeInvoke(b,m,"run_native_str_range",true,[]int{base,lo,hi})
+        return nativeStringAdopt(b,m,value)
+    }
+    index := nativeExpr(b,m,n.rhs)
+    return nativeInvoke(b,m,"run_native_str_index",true,[]int{base,index})
+}
+
+fun nativeFormatKind(ty string) int {
+    switch ty {
+        "string" :: { return 2 }
+        "bool" :: { return 1 }
+        "byte","u8" :: { return 3 }
+        "int","i64" :: { return 0 }
+        "i8" :: { return 4 }
+        "i16" :: { return 5 }
+        "i32" :: { return 6 }
+        "u32" :: { return 7 }
+        "uint","u64" :: { return 8 }
+        "f64" :: { return 9 }
+        "f32" :: { return 10 }
+        "any" :: { return 11 }
+        "null" :: { return 12 }
+    }
+    return -1
+}
+
+fun nativeStringPrint(b &Backend,m &NativeLower,id int,name string) int {
+    n := b.nodes[id]
+    count := listCount(b,n.rhs)
+    values := alloc([]int,count)
+    var simple = true
+    var forward = false
+    var first = 0
+    if name == "printf" or name == "sprintf" { first = 1 }
+    for i in 0..count {
+        arg := b.extra[n.rhs+i]
+        ty := nativeValueType(b,arg)
+        kind := nativeFormatKind(ty)
+        if ty == "[]any" and count == first+1 and i == first {
+            forward = true
+            simple = false
+        } else if kind < 0 and b.interfaces[ty] == 0 {
+            backendError(b,arg,"native formatting is not supported for " + ty)
+            return -1
+        }
+        if kind < 0 or kind > 8 { simple = false }
+        value := nativeExpr(b,m,arg)
+        values = append(values,value)
+    }
+    if simple and (name == "print" or name == "println" or name == "eprintln") {
+        stream := nativeConst(b,m,if name == "eprintln" :: 1 else 0)
+        for i in 0..count {
+            if i > 0 and name != "print" { nativeWriteByte(b,m,stream,32) }
+            ty := nativeValueType(b,b.extra[n.rhs+i])
+            var symbol = "run_native_write_int"
+            if nativeWideUnsigned(ty) { symbol = "run_native_write_uint" }
+            if ty == "bool" { symbol = "run_native_write_bool" }
+            if ty == "string" { symbol = "run_native_str_write" }
+            nativeInvoke(b,m,symbol,false,[]int{stream,values[i]})
+        }
+        if name != "print" { nativeWriteByte(b,m,stream,10) }
+        return -1
+    }
+    var mode = 0
+    var format = -1
+    switch name {
+        "printf","sprintf" :: {
+            if count == 0 or b.irTypes[b.extra[n.rhs]] != "string" { backendError(b,id,"expected a string format")
+                return -1 }
+            first = 1
+            format = values[0]
+            if name == "printf" { mode = 3 }
+        }
+        "print" :: { mode = 4 }
+        "println" :: { mode = 5 }
+        "eprintln" :: { mode = 6 }
+        "sprint" :: { mode = 1 }
+        "sprintln" :: { mode = 2 }
+        _ :: { backendError(b,id,"unsupported native formatting function: " + name)
+            return -1 }
+    }
+    if format < 0 { format = nativeConst(b,m,0) }
+    var pack = -1
+    if forward { pack = nativeInvoke(b,m,"run_native_str_fmt_slice",true,[]int{values[first]}) }
+    else {
+        size := nativeConst(b,m,count-first)
+        pack = nativeInvoke(b,m,"run_native_str_fmt_open",true,[]int{size})
+        for i in first..count {
+            ty := nativeValueType(b,b.extra[n.rhs+i])
+            tag := if b.interfaces[ty] != 0 :: 11 else nativeFormatKind(ty)
+            kind := nativeConst(b,m,tag)
+            nativeInvoke(b,m,"run_native_str_fmt_arg",false,[]int{pack,kind,values[i]})
+        }
+    }
+    action := nativeConst(b,m,mode)
+    result := nativeInvoke(b,m,"run_native_str_fmt_finish",true,[]int{pack,action,format})
+    if mode >= 3 { return -1 }
+    return nativeStringAdopt(b,m,result)
+}

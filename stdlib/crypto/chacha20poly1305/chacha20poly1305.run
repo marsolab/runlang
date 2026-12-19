@@ -73,7 +73,11 @@ pub fun (a @AEAD) seal(dst []byte, nonce []byte, plaintext []byte, additionalDat
     }
 
     // Create ChaCha20 cipher for encryption.
-    var cipher = createCipher(a.key, nonce, a.nonceLen)
+    var cipher chacha20.Cipher
+    switch createCipher(a.key, nonce, a.nonceLen) {
+        .ok(c) :: { cipher = c },
+        .err(e) :: { panic(e) },
+    }
 
     // Generate Poly1305 key from first 32 bytes of keystream (block 0).
     var polyKey = alloc([]byte, 32)
@@ -122,7 +126,7 @@ pub fun (a @AEAD) open(dst []byte, nonce []byte, ciphertext []byte, additionalDa
     let ct = ciphertext[0..ctLen]
 
     // Create ChaCha20 cipher.
-    var cipher = createCipher(a.key, nonce, a.nonceLen)
+    var cipher = try createCipher(a.key, nonce, a.nonceLen)
 
     // Generate Poly1305 key from block 0.
     var polyKey = alloc([]byte, 32)
@@ -173,16 +177,14 @@ pub fun (a @AEAD) overhead() int {
 // --- Internal helper functions ---
 
 // createCipher creates the appropriate ChaCha20 cipher based on nonce length.
-fun createCipher(key []byte, nonce []byte, nonceLen int) chacha20.Cipher {
+fun createCipher(key []byte, nonce []byte, nonceLen int) !chacha20.Cipher {
     if nonceLen == nonceSizeX {
         // XChaCha20: use 24-byte nonce variant.
-        var c = chacha20.newXUnauthenticated(key, nonce)
-        return try c
+        return chacha20.newXUnauthenticated(key, nonce)
     }
 
     // Standard ChaCha20: 12-byte nonce.
-    var c = chacha20.newUnauthenticated(key, nonce)
-    return try c
+    return chacha20.newUnauthenticated(key, nonce)
 }
 
 // poly1305MAC computes a Poly1305 MAC over the AEAD construction:

@@ -1,0 +1,19 @@
+=== optimized IR ===
+local 0 int64_t x align 0
+call 0 run_fmt_println_args -> void variadic %2
+fn run_main__main -> void
+  block 0
+    %1 = const_int 705032704 1
+    %2 = const_int 705032704 1
+    %0 = call 0 0
+    %0 = ret_void 0 0
+=== unoptimized IR ===
+local 0 int64_t x align 0
+call 0 run_fmt_println_args -> void variadic %2
+fn run_main__main -> void
+  block 0
+    %1 = const_int 705032704 1
+    %0 = local_set 0 1
+    %2 = const_int 705032704 1
+    %0 = call 0 0
+    %0 = ret_void 0 0

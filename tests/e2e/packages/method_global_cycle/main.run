@@ -1,0 +1,12 @@
+package main
+
+type Seed struct { n int }
+
+let result = start.finish()
+let start = Seed{n: 1}
+
+fun (s Seed) finish() int {
+    return s.n + result
+}
+
+pub fun main() {}

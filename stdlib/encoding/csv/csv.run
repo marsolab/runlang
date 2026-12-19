@@ -6,22 +6,6 @@ use "io"
 fun toBytes(s string) []byte { return s }
 fun toString(b []byte) string { return b }
 
-// unwrapBytes extracts the value from an optional byte slice.
-// TODO: proper null check when runtime type info is available.
-fun unwrapBytes(val []byte?) []byte { return val }
-
-// unwrapStrings extracts the value from an optional string slice.
-// TODO: proper null check when runtime type info is available.
-fun unwrapStrings(val []string?) []string { return val }
-
-// wrapBytes wraps a byte slice as an optional byte slice.
-// TODO: proper optional wrapping when runtime type info is available.
-fun wrapBytes(val []byte) []byte? { return val }
-
-// wrapStrings wraps a string slice as an optional string slice.
-// TODO: proper optional wrapping when runtime type info is available.
-fun wrapStrings(val []string) []string? { return val }
-
 // CsvError represents errors during CSV reading or writing.
 pub type CsvError = .parse_error
     | .quote_error
@@ -43,34 +27,34 @@ pub fun newReader(r io.Reader) Reader {
 
 // readLine reads bytes from the reader until a newline is found.
 // Returns the line without the trailing newline, or null at EOF.
-fun (r &Reader) readLine() ![]byte? {
+fun (r &Reader) readLine() !([]byte)? {
     var buf = alloc([]byte, 0)
-    var tmp = alloc([]byte, 1)
+    var tmp = []byte{0}
     var gotAny = false
 
     for true {
         var n = try r.reader.read(tmp)
         if n == 0 {
             if gotAny {
-                return wrapBytes(buf)
+                return buf
             }
             return null
         }
         gotAny = true
         // 10 = newline
         if tmp[0] == 10 {
-            return wrapBytes(buf)
+            return buf
         }
         // 13 = carriage return, skip it (handle CRLF)
         if tmp[0] == 13 {
             // Peek ahead for LF
-            var peek = alloc([]byte, 1)
+            var peek = []byte{0}
             var pn = try r.reader.read(peek)
             if pn > 0 and peek[0] != 10 {
                 // Not LF after CR, include the next byte
                 buf = append(buf, peek[0])
             }
-            return wrapBytes(buf)
+            return buf
         }
         buf = append(buf, tmp[0])
     }
@@ -82,7 +66,7 @@ fun (r &Reader) readLine() ![]byte? {
 // Returns null at end of input. Handles quoted fields per RFC 4180:
 // fields enclosed in double quotes may contain delimiters, newlines,
 // and escaped double quotes (represented as "").
-pub fun (r &Reader) read() ![]string? {
+pub fun (r &Reader) read() !([]string)? {
     var fields = alloc([]string, 0)
     var field = alloc([]byte, 0)
     var inQuotes = false
@@ -90,21 +74,23 @@ pub fun (r &Reader) read() ![]string? {
 
     for true {
         var lineData = try r.readLine()
-        if lineData == null {
-            // EOF reached
-            if inQuotes {
-                // Unterminated quoted field
-                return null
-            }
-            if len(fields) == 0 and len(field) == 0 and lineStart {
-                return null
-            }
-            // Return the last accumulated field
-            fields = append(fields, toString(field))
-            return wrapStrings(fields)
+        var line []byte
+        switch lineData {
+            .some(bytes) :: { line = bytes },
+            .null :: {
+                // EOF reached
+                if inQuotes {
+                    // Unterminated quoted field
+                    return null
+                }
+                if len(fields) == 0 and len(field) == 0 and lineStart {
+                    return null
+                }
+                // Return the last accumulated field
+                fields = append(fields, toString(field))
+                return fields
+            },
         }
-
-        var line = unwrapBytes(lineData)
 
         // Skip comment lines (only at the start of a record, not inside quotes)
         if lineStart and !inQuotes and r.comment != 0 and len(line) > 0 {
@@ -171,7 +157,7 @@ pub fun (r &Reader) read() ![]string? {
 
         // End of record: append the last field and return
         fields = append(fields, toString(field))
-        return wrapStrings(fields)
+        return fields
     }
 
     return null
@@ -182,11 +168,15 @@ pub fun (r &Reader) readAll() ![][]string {
     var records = alloc([][]string, 0)
 
     for true {
-        var record = try r.read()
-        if record == null {
-            return records
+        switch try r.read() {
+            .some(fields) :: {
+                // The payload borrows the record. Keep an owned row in the result.
+                var row = alloc([]string, len(fields))
+                for field in fields { row = append(row, field) }
+                records = append(records, row)
+            },
+            .null :: { return records },
         }
-        records = append(records, unwrapStrings(record))
     }
 
     return records

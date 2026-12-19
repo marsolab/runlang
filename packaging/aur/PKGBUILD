@@ -28,17 +28,7 @@ package() {
 
     cd "${srcdir}/${_srcdir}"
 
-    # Install binary.
-    install -Dm755 bin/run "${pkgdir}/usr/local/bin/run"
-
-    # Install runtime library.
-    install -Dm644 lib/librunrt.a "${pkgdir}/usr/local/lib/librunrt.a"
-
-    # Install headers.
-    install -d "${pkgdir}/usr/local/include/run"
-    for header in include/run/*.h; do
-        install -Dm644 "$header" "${pkgdir}/usr/local/include/run/$(basename "$header")"
-    done
+    sh ./install.sh "${pkgdir}/usr/local"
 
     # Install license.
     if [[ -f LICENSE ]]; then

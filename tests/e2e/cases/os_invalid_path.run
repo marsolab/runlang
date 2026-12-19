@@ -1,0 +1,12 @@
+// expect: invalid file path
+package main
+
+use "fmt"
+use "os"
+
+pub fun main() {
+    switch os.writeFile("output\0suffix", "data") {
+        .ok :: os.exit(1),
+        .err(message) :: fmt.println(message),
+    }
+}

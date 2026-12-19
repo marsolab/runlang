@@ -196,7 +196,11 @@ int run_numa_bind_thread(uint32_t node_id) {
     for (uint32_t i = 0; i < cpu_count; i++) {
         CPU_SET(cpus[i], &cpuset);
     }
+#ifdef __ANDROID__
+    if (sched_setaffinity(0, sizeof(cpuset), &cpuset) != 0)
+#else
     if (pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset) != 0)
+#endif
         return -1;
     return 0;
 }

@@ -1,0 +1,132 @@
+package main
+
+use "fmt"
+
+// interface_box value table constructs the declared interface from a concrete
+// value or a checked reference. interface_view value table remaps an existing
+// interface without changing the dynamic object. Concrete slots are function
+// declaration IDs, view slots are indices into the source method table.
+type IrVTable struct {
+    source int
+    dest string
+    view bool
+    slots []int
+}
+
+// Scalar newtypes and references share a storage ABI with other types. Their
+// nominal identity and access mode must survive erasure.
+fun irDynamicName(b &Backend, ty string) string {
+    if isRef(ty) { return ty[0..1] + irDynamicName(b, pointee(ty)) }
+    if b.calls.aliases[ty] != 0 { return "run_newtype_" + ty }
+    return irType(b, ty)
+}
+
+fun irMethodSlot(b &Backend, ty string, name string) int {
+    iface := b.nodes[b.interfaces[ty]]
+    for i in 0..iface.rhs {
+        sig := b.nodes[b.extra[iface.lhs + i]]
+        if backendText(b, sig.mainToken) == name { return i }
+    }
+    return -1
+}
+
+fun irVTable(b &Backend, m &IrModule, source string, dest string) int {
+    key := irTypeId(m, irDynamicName(b, source))
+    for i in 0..len(m.vtables) {
+        table := m.vtables[i]
+        if table.source == key and table.dest == dest { return i }
+    }
+    view := b.interfaces[source] != 0
+    iface := b.nodes[b.interfaces[dest]]
+    slots := alloc([]int, iface.rhs)
+    for i in 0..iface.rhs {
+        sig := b.extra[iface.lhs + i]
+        name := backendText(b, b.nodes[sig].mainToken)
+        var target = b.methods[pointee(source) + "." + name]
+        if view { target = irMethodSlot(b, source, name) }
+        if target < 0 or (not view and target == 0) {
+            backendError(b, sig, "missing IR implementation of " + dest + "." + name + " for " + source)
+            return 0
+        }
+        slots = append(slots, target)
+    }
+    m.vtables = append(m.vtables, IrVTable{source: key, dest: dest, view: view, slots: slots})
+    return len(m.vtables) - 1
+}
+
+// An erased concrete object carries every explicitly declared implementation.
+// Visit them in source order so table IDs are deterministic across processes.
+fun irDynamicType(b &Backend, m &IrModule, ty string) int {
+    key := irTypeId(m, irDynamicName(b, ty))
+    start := implementationStart(b, pointee(ty))
+    if start < 0 { return key }
+    for i in 0..b.extra[start] {
+        dest := backendType(b, b.extra[start + 1 + i])
+        if b.interfaces[dest] != 0 { irVTable(b, m, ty, dest) }
+    }
+    return key
+}
+
+fun irInterfaceLoad(b &Backend, m &IrModule, ty string, value int) int {
+    if not isRef(ty) { return value }
+    ptr := irValue(m, "gen_ref_deref", value, 0)
+    loaded := irValue(m, "ptr_load_value", ptr, irTypeId(m, irType(b, pointee(ty))))
+    return irBorrow(b, m, pointee(ty), loaded, constRef(ty))
+}
+
+fun irInterfaceValue(b &Backend, m &IrModule, source string, dest string, value int) int {
+    if source == dest { return value }
+    if source == "any" {
+        return irValue(m, "dynamic_assert", value, irTypeId(m, irDynamicName(b, dest)))
+    }
+    if b.interfaces[pointee(source)] != 0 {
+        input := irInterfaceLoad(b, m, source, value)
+        if pointee(source) == dest { return input }
+        return irValue(m, "interface_view", input, irVTable(b, m, pointee(source), dest))
+    }
+    irDynamicType(b, m, source)
+    return irValue(m, "interface_box", value, irVTable(b, m, source, dest))
+}
+
+// A call's first operand indexes the typed call record. Its second operand is
+// the receiver SSA value. Only explicit arguments belong to the call record.
+fun irInterfaceCall(b &Backend, m &IrModule, id int, ty string, name string) int {
+    call := b.nodes[id]
+    access := b.nodes[call.lhs]
+    iface := pointee(ty)
+    slot := irMethodSlot(b, iface, name)
+    if slot < 0 {
+        backendError(b, id, "missing IR interface method " + iface + "." + name)
+        return 0
+    }
+    sig := b.extra[b.nodes[b.interfaces[iface]].lhs + slot]
+    receiver := irInterfaceLoad(b, m, ty, irExpr(b, m, access.lhs))
+    args := irArguments(b, m, sig, call.rhs, listCount(b, call.rhs))
+    method := fmt.sprintf("%s.%s[%d](%s)", irType(b, iface), name, slot, irParameterTypes(b, sig))
+    return irCall(m, "interface_call", method, irType(b, functionResult(b, sig)), args, false, 0, receiver)
+}
+
+fun irInterfaceCast(b &Backend, m &IrModule, id int, ty string) int {
+    arg := b.extra[b.nodes[id].rhs]
+    return irInterfaceValue(b, m, irExprType(b, arg), ty, irExpr(b, m, arg))
+}
+
+fun irRenderTables(b &Backend, m &IrModule) {
+    for i in 0..len(m.vtables) {
+        if m.optimized and not m.liveTables[i] { continue }
+        table := m.vtables[i]
+        backendLine(b, fmt.sprintf("vtable %d %s -> %s", i, m.types[table.source], irType(b, table.dest)))
+        iface := b.nodes[b.interfaces[table.dest]]
+        for j in 0..len(table.slots) {
+            name := backendText(b, b.nodes[b.extra[iface.lhs + j]].mainToken)
+            target := table.slots[j]
+            if table.view {
+                backendLine(b, fmt.sprintf("  slot %d %s from %d", j, name, target))
+            } else {
+                recv := receiverId(b, target)
+                ty := backendType(b, b.nodes[recv].lhs)
+                backendLine(b, fmt.sprintf("  slot %d %s %s %s", j, name, irTarget(b, target), irDynamicName(b, ty)))
+            }
+        }
+    }
+}

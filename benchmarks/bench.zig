@@ -1,6 +1,4 @@
 const std = @import("std");
-const Lexer = @import("compiler").Lexer;
-const Parser = @import("compiler").Parser;
 const Dir = std.Io.Dir;
 const File = std.Io.File;
 
@@ -10,7 +8,7 @@ const ITERS = 10;
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
-    var stdout_file = File.stdout().writer(io, &.{});
+    var stdout_file = File.stdout().writerStreaming(io, &.{});
     const stdout = &stdout_file.interface;
 
     try stdout.writeAll("Run Compiler Benchmarks\n");
@@ -22,118 +20,53 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "large", .num_fns = 1000 },
     };
 
-    // Generate sources
-    var sources: [3][]const u8 = undefined;
-    for (sizes, 0..) |size, idx| {
-        sources[idx] = try generateSource(allocator, size.num_fns);
+    const compiler = init.environ_map.get("RUN_COMPILER") orelse "zig-out/bin/run";
+    var nonce: [16]u8 = undefined;
+    io.random(&nonce);
+    const directory = try std.fmt.allocPrint(allocator, ".zig-cache/bench-{x}", .{&nonce});
+    defer allocator.free(directory);
+    try Dir.cwd().createDirPath(io, directory);
+    defer Dir.cwd().deleteTree(io, directory) catch {};
+
+    // Prepare identical inputs for all three commands, outside the measured interval.
+    var lengths: [sizes.len]usize = undefined;
+    for (sizes, 0..) |size, i| {
+        const source = try generateSource(allocator, size.num_fns);
+        defer allocator.free(source);
+        lengths[i] = source.len;
+        const path = try std.fmt.allocPrint(allocator, "{s}/{s}.run", .{ directory, size.name });
+        defer allocator.free(path);
+        try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = source });
     }
-    defer for (&sources) |s| allocator.free(s);
-
-    // Lexer benchmark
-    try stdout.writeAll("Lexer Throughput\n");
-    for (sizes, 0..) |size, idx| {
-        const source = sources[idx];
-        var timings: [ITERS]u64 = undefined;
-
-        // Warmup
-        for (0..WARMUP) |_| {
-            var lexer = Lexer.init(source);
-            while (true) {
-                const tok = lexer.next();
-                if (tok.tag == .eof) break;
+    try stdout.writeAll("Wall time includes compiler startup, file I/O and output formatting.\n\n");
+    const modes = [_]struct { category: []const u8, command: []const u8 }{
+        .{ .category = "lexer", .command = "tokens" },
+        .{ .category = "parser", .command = "ast" },
+        .{ .category = "pipeline", .command = "check" },
+    };
+    for (modes) |mode| {
+        try stdout.print("CLI {s}\n", .{mode.command});
+        for (sizes, lengths) |size, len| {
+            const path = try std.fmt.allocPrint(allocator, "{s}/{s}.run", .{ directory, size.name });
+            defer allocator.free(path);
+            var timings: [ITERS]u64 = undefined;
+            for (0..WARMUP + ITERS) |iteration| {
+                const start = std.Io.Clock.awake.now(io).nanoseconds;
+                const argv: []const []const u8 = if (std.mem.eql(u8, mode.command, "check"))
+                    &.{ compiler, mode.command, "--no-color", path }
+                else
+                    &.{ compiler, mode.command, path };
+                var child = try std.process.spawn(io, .{ .argv = argv, .stdout = .ignore, .stderr = .inherit });
+                const term = try child.wait(io);
+                if (term != .exited or term.exited != 0) return error.BenchmarkCommandFailed;
+                if (iteration >= WARMUP) {
+                    timings[iteration - WARMUP] = @intCast(std.Io.Clock.awake.now(io).nanoseconds - start);
+                }
             }
+            try printResult(stdout, mode.category, size.name, len, computeStats(&timings));
         }
-
-        // Measured
-        for (0..ITERS) |iter| {
-            const start_ns = std.Io.Clock.awake.now(io).nanoseconds;
-            var lexer = Lexer.init(source);
-            while (true) {
-                const tok = lexer.next();
-                if (tok.tag == .eof) break;
-            }
-            timings[iter] = @intCast(std.Io.Clock.awake.now(io).nanoseconds - start_ns);
-        }
-
-        const stats = computeStats(&timings);
-        try printResult(stdout, "lexer", size.name, source.len, stats);
+        try stdout.writeAll("\n");
     }
-    try stdout.writeAll("\n");
-
-    // Parser benchmark
-    try stdout.writeAll("Parser Throughput\n");
-    for (sizes, 0..) |size, idx| {
-        const source = sources[idx];
-        var timings: [ITERS]u64 = undefined;
-
-        // Warmup
-        for (0..WARMUP) |_| {
-            var lexer = Lexer.init(source);
-            var tokens = try lexer.tokenize(allocator);
-            defer tokens.deinit(allocator);
-            var parser = Parser.init(allocator, tokens.items, source);
-            defer parser.deinit();
-            _ = try parser.parseFile();
-        }
-
-        // Measured
-        for (0..ITERS) |iter| {
-            const start_ns = std.Io.Clock.awake.now(io).nanoseconds;
-            var lexer = Lexer.init(source);
-            var tokens = try lexer.tokenize(allocator);
-            defer tokens.deinit(allocator);
-            var parser = Parser.init(allocator, tokens.items, source);
-            defer parser.deinit();
-            _ = try parser.parseFile();
-            timings[iter] = @intCast(std.Io.Clock.awake.now(io).nanoseconds - start_ns);
-        }
-
-        const stats = computeStats(&timings);
-        try printResult(stdout, "parser", size.name, source.len, stats);
-    }
-    try stdout.writeAll("\n");
-
-    // Full pipeline benchmark (check mode via subprocess)
-    try stdout.writeAll("Pipeline (check mode)\n");
-    for (sizes, 0..) |size, idx| {
-        const source = sources[idx];
-        const tmp_path = try std.fmt.allocPrint(allocator, "/tmp/run_bench_{s}.run", .{size.name});
-        defer allocator.free(tmp_path);
-
-        {
-            const f = try Dir.cwd().createFile(io, tmp_path, .{});
-            defer f.close(io);
-            try f.writeStreamingAll(io, source);
-        }
-        defer Dir.cwd().deleteFile(io, tmp_path) catch {};
-
-        const compiler_path = findCompiler(io, allocator) catch {
-            try stdout.writeAll("  (skipped — compiler binary not found, run 'zig build' first)\n");
-            break;
-        };
-        defer allocator.free(compiler_path);
-
-        var timings: [ITERS]u64 = undefined;
-
-        // Warmup
-        for (0..WARMUP) |_| {
-            _ = runCompilerCheck(io, allocator, compiler_path, tmp_path) catch continue;
-        }
-
-        // Measured
-        for (0..ITERS) |iter| {
-            const start_ns = std.Io.Clock.awake.now(io).nanoseconds;
-            _ = runCompilerCheck(io, allocator, compiler_path, tmp_path) catch {
-                timings[iter] = 0;
-                continue;
-            };
-            timings[iter] = @intCast(std.Io.Clock.awake.now(io).nanoseconds - start_ns);
-        }
-
-        const stats = computeStats(&timings);
-        try printResult(stdout, "pipeline", size.name, source.len, stats);
-    }
-    try stdout.writeAll("\n");
 }
 
 const Stats = struct {
@@ -213,37 +146,4 @@ fn generateSource(allocator: std.mem.Allocator, num_fns: usize) ![]const u8 {
     try buf.appendSlice(allocator, "}\n");
 
     return buf.toOwnedSlice(allocator);
-}
-
-fn findCompiler(io: std.Io, allocator: std.mem.Allocator) ![]const u8 {
-    const local_path = "zig-out/bin/run";
-    if (Dir.cwd().access(io, local_path, .{})) |_| {
-        return try allocator.dupe(u8, local_path);
-    } else |_| {}
-    return error.CompilerNotFound;
-}
-
-fn runCompilerCheck(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    compiler_path: []const u8,
-    source_path: []const u8,
-) !void {
-    const result = try std.process.run(allocator, io, .{
-        .argv = &.{ compiler_path, "check", "--no-color", source_path },
-        .stdout_limit = .limited(1024 * 1024),
-        .stderr_limit = .limited(1024 * 1024),
-    });
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-
-    if (childExitCode(result.term) != 0) return error.CheckFailed;
-}
-
-fn childExitCode(term: std.process.Child.Term) u8 {
-    return switch (term) {
-        .exited => |code| code,
-        .signal => |sig| if (@intFromEnum(sig) + 128 <= std.math.maxInt(u8)) @as(u8, @intCast(@intFromEnum(sig) + 128)) else std.math.maxInt(u8),
-        .stopped, .unknown => 1,
-    };
 }

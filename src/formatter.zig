@@ -77,12 +77,12 @@ pub const Formatter = struct {
             .block => try self.formatBlock(node),
             .if_stmt => try self.formatIfStmt(node),
             .if_expr => try self.formatIfExpr(node),
-            .for_stmt, .for_range_stmt => try self.formatForStmt(node),
+            .for_stmt, .for_in_stmt => try self.formatForStmt(node),
             .switch_stmt => try self.formatSwitchStmt(node),
             .switch_arm => try self.formatSwitchArm(node),
             .assign => try self.formatAssign(node),
             .chan_send => try self.formatChanSend(node),
-            .int_literal, .float_literal, .string_literal, .bool_literal, .null_literal => try self.formatLiteral(node),
+            .int_literal, .char_literal, .float_literal, .string_literal, .bool_literal, .null_literal => try self.formatLiteral(node),
             .ident => try self.formatIdent(node),
             .binary_op => try self.formatBinaryOp(node),
             .unary_op => try self.formatUnaryOp(node),
@@ -157,23 +157,7 @@ pub const Formatter = struct {
         const params_start = node.data.lhs;
         const body = node.data.rhs;
 
-        // Read count from extra_data to find params
-        // We need to scan to find the count — it's at some offset
-        // The fn_tok is main_token, next token is the name (or receiver comes first)
-
-        // Read receiver and ret_type from extra_data
-        // Extra data after params: [...params, count, receiver, ret_type]
-        // We need to find count first
         var idx = params_start;
-        // Scan forward to find the count (it stores a value that, when read back
-        // to the start, gives us the right number of params)
-        // Actually, the layout is: extra_data[params_start..] = [p1, p2, ..., pN, N, receiver, ret_type]
-        // So we need to find N. We read values until we find one where
-        // extra_data[params_start + val] == val
-        // Simpler: look at the pattern. We know the fn_tok, next comes name.
-        // Let's just iterate to find count by looking at the stored count value.
-        // The count is stored after all params. We can find it by reading until
-        // the value at position i equals (i - params_start).
         var param_count: u32 = 0;
         // Try to find count: it's stored such that extra_data[params_start + param_count] == param_count
         while (idx < self.tree.extra_data.items.len) {
@@ -193,10 +177,22 @@ pub const Formatter = struct {
             try self.write(" ");
         }
 
-        // Function name - it's the token after fn keyword
-        const fn_tok = node.main_token;
-        // For methods with receiver, the name is fn_tok+1
-        try self.writeToken(fn_tok + 1);
+        var name = node.main_token + 1;
+        if (receiver_idx != null_node) {
+            // A method's name follows the complete receiver, including
+            // any pointer qualifier or parenthesized type.
+            var depth: u32 = 0;
+            while (name < self.tokens.len) {
+                const tag = self.tokens[name].tag;
+                name += 1;
+                if (tag == .l_paren) depth += 1;
+                if (tag == .r_paren and depth != 0) {
+                    depth -= 1;
+                    if (depth == 0) break;
+                }
+            }
+        }
+        try self.writeToken(name);
 
         // Parameters
         try self.write("(");
@@ -266,8 +262,11 @@ pub const Formatter = struct {
         try self.write(" struct {");
 
         const extra_start = node.data.lhs;
-        const field_count = node.data.rhs;
+        const fields_start = extra_start + 1 + self.tree.extra_data.items[extra_start];
+        try self.formatStructBody(extra_start, fields_start, node.data.rhs);
+    }
 
+    fn formatStructBody(self: *Formatter, extra_start: u32, fields_start: u32, field_count: u32) !void {
         // First value in extra_data is implements_count
         const implements_count = self.tree.extra_data.items[extra_start];
 
@@ -288,7 +287,6 @@ pub const Formatter = struct {
         }
 
         // Fields
-        const fields_start = extra_start + 1 + implements_count;
         if (field_count > 0) {
             try self.newline();
             self.indent_level += 1;
@@ -309,9 +307,15 @@ pub const Formatter = struct {
     }
 
     fn formatInterfaceDecl(self: *Formatter, node: Node) !void {
-        const name_tok = if (self.tokens[node.main_token].tag == .kw_interface) node.main_token + 1 else node.main_token;
-        try self.write("interface ");
-        try self.writeToken(name_tok);
+        const tag = self.tokens[node.main_token].tag;
+        if (tag == .kw_type) {
+            try self.write("type ");
+            try self.writeToken(node.main_token + 1);
+            try self.write(" interface");
+        } else {
+            try self.write("interface ");
+            try self.writeToken(if (tag == .kw_interface) node.main_token + 1 else node.main_token);
+        }
         try self.write(" {");
 
         const methods_start = node.data.lhs;
@@ -387,34 +391,25 @@ pub const Formatter = struct {
         try self.write("type ");
         try self.writeToken(node.main_token + 1);
         try self.write(" ");
-        try self.formatNode(node.data.lhs);
-
-        // Optional implements block
         if (node.data.rhs != null_node) {
             const extra_start = node.data.rhs - 1;
-            const implements_count = self.tree.extra_data.items[extra_start];
-            if (implements_count > 0) {
-                try self.write(" {");
-                try self.newline();
-                self.indent_level += 1;
-                try self.writeIndent();
-                try self.write("implements(");
-                var i: u32 = 0;
-                while (i < implements_count) : (i += 1) {
-                    if (i > 0) try self.write(", ");
-                    const iface_idx = self.tree.extra_data.items[extra_start + 1 + i];
-                    try self.formatNode(iface_idx);
-                }
-                try self.write(")");
-                try self.newline();
-                self.indent_level -= 1;
-                try self.writeIndent();
-                try self.write("}");
+            const ty = self.tree.nodes.items[node.data.lhs];
+            if (ty.tag == .type_anon_struct) {
+                try self.write("struct {");
+                return self.formatStructBody(extra_start, ty.data.lhs, ty.data.rhs);
             }
+            try self.formatNode(node.data.lhs);
+            if (self.tree.extra_data.items[extra_start] > 0) {
+                try self.write(" {");
+                try self.formatStructBody(extra_start, 0, 0);
+            }
+            return;
         }
+        try self.formatNode(node.data.lhs);
     }
 
     fn formatFieldDecl(self: *Formatter, node: Node) !void {
+        if (node.main_token > 0 and self.tokens[node.main_token - 1].tag == .kw_pub) try self.write("pub ");
         try self.writeToken(node.main_token);
         try self.write(" ");
         try self.formatNode(node.data.lhs); // type
@@ -521,47 +516,20 @@ pub const Formatter = struct {
     fn formatForStmt(self: *Formatter, node: Node) !void {
         try self.write("for ");
 
-        if (node.data.lhs == null_node) {
-            // Infinite loop: for { }
-            try self.formatNode(node.data.rhs);
-            return;
-        }
-
-        // Check if this is a for-in by looking at the node structure
-        // For for-in, there's an extra_data entry before the body for the iteration variable
-        // Actually, the for-in stores: lhs = iterable, rhs = body
-        // and the iteration variable is in extra_data just before body was appended
-        // We can detect for-in by checking if the token sequence has 'in'
-
-        // Look at the tokens around the for keyword
-        const for_tok = node.main_token;
-        // After 'for', scan for 'in' keyword before '{'
-        var scan = for_tok + 1;
-        var is_for_in = false;
-        while (scan < self.tokens.len) {
-            if (self.tokens[scan].tag == .kw_in) {
-                is_for_in = true;
-                break;
+        if (node.tag == .for_in_stmt) {
+            const header = node.forIn(self.tree.extra_data.items);
+            try self.formatNode(header.first);
+            if (header.second != null_node) {
+                try self.write(", ");
+                try self.formatNode(header.second);
             }
-            if (self.tokens[scan].tag == .l_brace) break;
-            scan += 1;
-        }
-
-        if (is_for_in) {
-            // for item in collection { body }
-            // The iteration variable was pushed to extra_data
-            // lhs = iterable, rhs = body
-            // Find the iter var from extra_data (it's at body's extra_data position - 1... actually it's stored at some point)
-            // Easier: just look at the token after 'for' — that's the variable name
-            try self.writeToken(for_tok + 1);
             try self.write(" in ");
+            try self.formatNode(header.iterable);
+            try self.write(" ");
+        } else if (node.data.lhs != null_node) {
             try self.formatNode(node.data.lhs);
-        } else {
-            // for condition { body }
-            try self.formatNode(node.data.lhs);
+            try self.write(" ");
         }
-
-        try self.write(" ");
         try self.formatNode(node.data.rhs);
     }
 
@@ -915,7 +883,13 @@ pub const Formatter = struct {
     }
 
     fn formatTypeNullable(self: *Formatter, node: Node) !void {
+        const grouped = switch (self.tree.nodes.items[node.data.lhs].tag) {
+            .type_name, .field_access, .type_tuple => false,
+            else => true,
+        };
+        if (grouped) try self.write("(");
         try self.formatNode(node.data.lhs);
+        if (grouped) try self.write(")");
         try self.write("?");
     }
 
@@ -1227,29 +1201,14 @@ test "format function type with named and variadic params" {
 
 /// Helper that lexes, parses, and formats source code.
 pub fn formatSource(allocator: std.mem.Allocator, source: []const u8) ![]const u8 {
-    const Lexer = @import("lexer.zig").Lexer;
-    const Parser = @import("parser.zig").Parser;
+    const wire = try @import("tool_client.zig").snapshot(allocator, source);
+    defer allocator.free(wire);
+    return @import("tool_snapshot.zig").formatSnapshot(allocator, source, wire);
+}
 
-    var lexer = Lexer.init(source);
-    var tokens = try lexer.tokenize(allocator);
-    defer tokens.deinit(allocator);
-
-    var parser = Parser.init(allocator, tokens.items, source);
-    defer parser.deinit();
-
-    _ = try parser.parseFile();
-
-    if (parser.tree.errors.items.len > 0) {
-        return error.ParseFailed;
-    }
-
-    var formatter = Formatter.init(allocator, &parser.tree, tokens.items, source);
-    defer formatter.deinit();
-
-    const result = try formatter.format();
-
-    // Copy to owned slice
-    const owned = try allocator.alloc(u8, result.len);
-    @memcpy(owned, result);
-    return owned;
+test "format preserves nullable slice and reference precedence" {
+    const source = "fun f(a []int?, b ([]int)?, c &int?, d (&int)?) !([]int)? {}\n";
+    const result = try formatSource(std.testing.allocator, source);
+    defer std.testing.allocator.free(result);
+    try std.testing.expectEqualStrings(source, result);
 }

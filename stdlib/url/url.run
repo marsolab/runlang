@@ -351,12 +351,12 @@ pub fun parseQuery(query string) !Values {
         }
         value = decodedVal
 
-        var existing = data[key]
-        if existing == null {
+        if not hasKey(data, key) {
             var vals = alloc([]string, 0)
             vals = append(vals, value)
             data[key] = vals
         } else {
+            var existing = data[key]
             existing = append(existing, value)
             data[key] = existing
         }
@@ -367,10 +367,10 @@ pub fun parseQuery(query string) !Values {
 
 // get returns the first value associated with the given key, or "".
 pub fun (v @Values) get(key string) string {
-    var vals = v.data[key]
-    if vals == null {
+    if not hasKey(v.data, key) {
         return ""
     }
+    var vals = v.data[key]
     if len(vals) == 0 {
         return ""
     }
@@ -386,12 +386,12 @@ pub fun (v &Values) set(key string, value string) {
 
 // add adds the value to key. It appends to any existing values.
 pub fun (v &Values) add(key string, value string) {
-    var existing = v.data[key]
-    if existing == null {
+    if not hasKey(v.data, key) {
         var vals = alloc([]string, 0)
         vals = append(vals, value)
         v.data[key] = vals
     } else {
+        var existing = v.data[key]
         existing = append(existing, value)
         v.data[key] = existing
     }

@@ -1,0 +1,3 @@
+package library
+
+pub fun count(words []string) int { return len(words) }

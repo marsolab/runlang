@@ -1,0 +1,572 @@
+package main
+
+fun parseExpr(parser &Parser) int {
+    return parseOr(parser)
+}
+
+fun parseOr(parser &Parser) int {
+    var lhs = parseAnd(parser)
+    for peekTag(parser) == "kw_or" {
+        tok := parser.pos
+        advance(parser)
+        rhs := parseAnd(parser)
+        lhs = addNode(parser, "binary_op", tok, lhs, rhs)
+    }
+    return lhs
+}
+
+fun parseAnd(parser &Parser) int {
+    var lhs = parseComparison(parser)
+    for peekTag(parser) == "kw_and" {
+        tok := parser.pos
+        advance(parser)
+        rhs := parseComparison(parser)
+        lhs = addNode(parser, "binary_op", tok, lhs, rhs)
+    }
+    return lhs
+}
+
+fun parseComparison(parser &Parser) int {
+    var lhs = parseRange(parser)
+    for peekTag(parser) == "equal_equal" or peekTag(parser) == "bang_equal" or peekTag(parser) == "less" or peekTag(parser) == "greater" or peekTag(parser) == "less_equal" or peekTag(parser) == "greater_equal" {
+        tok := parser.pos
+        advance(parser)
+        rhs := parseRange(parser)
+        lhs = addNode(parser, "binary_op", tok, lhs, rhs)
+    }
+    return lhs
+}
+
+fun parseRange(parser &Parser) int {
+    lhs := parseAddSub(parser)
+    return if peekTag(parser) == "dot_dot" :: parseRangeTail(parser, lhs) else lhs
+}
+
+fun parseRangeTail(parser &Parser, lhs int) int {
+    tok := parser.pos
+    advance(parser)
+    var rhs = 0
+    tag := peekTag(parser)
+    if tag != "r_bracket" and tag != "r_paren" and tag != "comma" { rhs = parseAddSub(parser) }
+    return addNode(parser, "range", tok, lhs, rhs)
+}
+
+fun parseAddSub(parser &Parser) int {
+    var lhs = parseMulDiv(parser)
+    for peekTag(parser) == "plus" or peekTag(parser) == "minus" {
+        tok := parser.pos
+        advance(parser)
+        rhs := parseMulDiv(parser)
+        lhs = addNode(parser, "binary_op", tok, lhs, rhs)
+    }
+    return lhs
+}
+
+fun parseMulDiv(parser &Parser) int {
+    var lhs = parseUnary(parser)
+    for peekTag(parser) == "star" or peekTag(parser) == "slash" or peekTag(parser) == "percent" {
+        tok := parser.pos
+        advance(parser)
+        rhs := parseUnary(parser)
+        lhs = addNode(parser, "binary_op", tok, lhs, rhs)
+    }
+    return lhs
+}
+
+fun parseUnary(parser &Parser) int {
+    if not enterSyntax(parser) { return 0 }
+    node := parseUnaryInner(parser)
+    parser.syntaxDepth = parser.syntaxDepth - 1
+    return node
+}
+
+fun parseUnaryInner(parser &Parser) int {
+    if peekTag(parser) == "minus" or peekTag(parser) == "bang" or peekTag(parser) == "kw_not" {
+        tok := parser.pos
+        advance(parser)
+        operand := parseUnary(parser)
+        return addNode(parser, "unary_op", tok, operand, 0)
+    }
+    if peekTag(parser) == "ampersand" {
+        tok := parser.pos
+        advance(parser)
+        operand := parseUnary(parser)
+        return addNode(parser, "addr_of", tok, operand, 0)
+    }
+    if peekTag(parser) == "at" {
+        tok := parser.pos
+        advance(parser)
+        operand := parseUnary(parser)
+        return addNode(parser, "addr_of_const", tok, operand, 0)
+    }
+    if peekTag(parser) == "arrow_left" {
+        tok := parser.pos
+        advance(parser)
+        operand := parseUnary(parser)
+        return addNode(parser, "chan_recv", tok, operand, 0)
+    }
+    if peekTag(parser) == "kw_try" {
+        tok := parser.pos
+        advance(parser)
+        operand := parseUnary(parser)
+        var contextNode = 0
+        if peekTag(parser) == "colon_colon" {
+            advance(parser)
+            if peekTag(parser) == "string_literal" {
+                contextNode = addNode(parser, "string_literal", parser.pos, 0, 0)
+                advance(parser)
+            } else {
+                report(parser, "expected_string_literal", "")
+            }
+        }
+        return addNode(parser, "try_expr", tok, operand, contextNode)
+    }
+    return parsePostfix(parser)
+}
+
+fun parsePostfix(parser &Parser) int {
+    var node = parsePrimary(parser)
+
+    for true {
+        switch peekTag(parser) {
+            "l_paren" :: {
+                node = parseCall(parser, node)
+            }
+            "dot" :: {
+                tok := parser.pos
+                advance(parser)
+                if peekTag(parser) == "star" {
+                    advance(parser)
+                    node = addNode(parser, "deref", tok, node, 0)
+                } else if isNameToken(peekTag(parser)) {
+                    advance(parser)
+                    node = addNode(parser, "field_access", tok, node, 0)
+                } else {
+                    report(parser, "expected_identifier", "")
+                    return node
+                }
+            }
+            "l_brace" :: {
+                nodeTag := parser.nodes[node].tag
+                if parser.allowStructLiterals and (nodeTag == "ident" or nodeTag == "field_access") {
+                    node = parseAggregateLiteral(parser, node)
+                } else {
+                    break
+                }
+            }
+            "l_bracket" :: {
+                tok := parser.pos
+                advance(parser)
+                index := if peekTag(parser) == "dot_dot" :: parseRangeTail(parser, 0) else parseExpr(parser)
+                expectToken(parser, "r_bracket")
+                node = addNode(parser, "index_access", tok, node, index)
+            }
+            "question" :: {
+                break
+            }
+            _ :: { break }
+        }
+    }
+    return node
+}
+
+fun parseCall(parser &Parser, callee int) int {
+    tok := parser.pos
+    expectToken(parser, "l_paren")
+
+    var args = alloc([]int, 4)
+
+    for peekTag(parser) != "r_paren" and not isAtEnd(parser) {
+        if len(args) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == "r_paren" { break }
+        }
+        arg := parseExpr(parser)
+        args = append(args, arg)
+    }
+    expectToken(parser, "r_paren")
+
+    start := parser.extraCount
+    appendExtra(parser, args)
+    addExtra(parser, len(args))
+
+    return addNode(parser, "call", tok, callee, start)
+}
+
+fun parseAggregateLiteral(parser &Parser, typeNode int) int {
+    if aggregateLiteralStartsWithFieldInit(parser) {
+        return parseStructLiteral(parser, typeNode)
+    }
+    return parseSimdLiteral(parser, typeNode)
+}
+
+fun aggregateLiteralStartsWithFieldInit(parser &Parser) bool {
+    var idx = parser.pos + 1
+    for idx < len(parser.tokens) and parser.tokens[idx].tag == "newline" { idx = idx + 1 }
+    if idx >= len(parser.tokens) { return false }
+    if not isNameToken(parser.tokens[idx].tag) { return false }
+    idx = idx + 1
+    for idx < len(parser.tokens) and parser.tokens[idx].tag == "newline" { idx = idx + 1 }
+    return idx < len(parser.tokens) and parser.tokens[idx].tag == "colon"
+}
+
+fun parseStructLiteral(parser &Parser, typeNode int) int {
+    tok := parser.pos
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var fields = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        if len(fields) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == "r_brace" { break }
+        }
+
+        fieldTok := parser.pos
+        if not isNameToken(peekTag(parser)) {
+            report(parser, "expected_identifier", "")
+            break
+        }
+        advance(parser)
+        expectToken(parser, "colon")
+        val := parseExpr(parser)
+
+        fieldInit := addNode(parser, "struct_field_init", fieldTok, val, 0)
+        fields = append(fields, fieldInit)
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, fields)
+    addExtra(parser, len(fields))
+
+    return addNode(parser, "struct_literal", tok, typeNode, start)
+}
+
+fun parseSimdLiteral(parser &Parser, typeNode int) int {
+    tok := parser.pos
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var lanes = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        if len(lanes) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == "r_brace" { break }
+        }
+
+        laneExpr := parseExpr(parser)
+        lanes = append(lanes, laneExpr)
+        skipNewlines(parser)
+    }
+
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, lanes)
+    addExtra(parser, len(lanes))
+
+    return addNode(parser, "simd_literal", tok, typeNode, start)
+}
+
+fun parseAnonStructLiteral(parser &Parser, dotTok int) int {
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var fields = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        if len(fields) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == "r_brace" { break }
+        }
+
+        fieldTok := parser.pos
+        if not isNameToken(peekTag(parser)) {
+            report(parser, "expected_identifier", "")
+            break
+        }
+        advance(parser)
+        expectToken(parser, "colon")
+        val := parseExpr(parser)
+
+        fieldInit := addNode(parser, "struct_field_init", fieldTok, val, 0)
+        fields = append(fields, fieldInit)
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, fields)
+    addExtra(parser, len(fields))
+
+    return addNode(parser, "anon_struct_literal", dotTok, 0, start)
+}
+
+fun parseAllocExpr(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_alloc")
+    expectToken(parser, "l_paren")
+
+    allocType := parseType(parser)
+    if not isAllocType(parser, allocType) {
+        report(parser, "invalid_alloc_type", "")
+    }
+
+    var capacity = 0
+    var allocatorExpr = 0
+
+    if peekTag(parser) == "comma" {
+        advance(parser)
+
+        if isAllocatorArgStart(parser) {
+            allocatorExpr = parseAllocatorArg(parser)
+        } else {
+            capacity = parseExpr(parser)
+
+            if peekTag(parser) == "comma" {
+                advance(parser)
+                if isAllocatorArgStart(parser) {
+                    allocatorExpr = parseAllocatorArg(parser)
+                } else {
+                    report(parser, "expected_identifier", "")
+                    parseExpr(parser)
+                }
+            }
+        }
+    }
+
+    expectToken(parser, "r_paren")
+
+    extraStart := parser.extraCount
+    addExtra(parser, capacity)
+    addExtra(parser, allocatorExpr)
+
+    return addNode(parser, "alloc_expr", tok, allocType, extraStart)
+}
+
+fun isAllocatorArgStart(parser &Parser) bool {
+    if peekTag(parser) != "identifier" { return false }
+    if peekTagAt(parser, 1) != "colon" { return false }
+
+    name := tokenText(parser, parser.pos)
+    return name == "allocator"
+}
+
+fun parseAllocatorArg(parser &Parser) int {
+    if not isAllocatorArgStart(parser) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+
+    advance(parser)
+    expectToken(parser, "colon")
+    return parseExpr(parser)
+}
+
+fun parsePrimary(parser &Parser) int {
+    switch peekTag(parser) {
+        "int_literal" :: {
+            tok := parser.pos
+            advance(parser)
+            return addNode(parser, "int_literal", tok, 0, 0)
+        }
+        "char_literal" :: {
+            tok := parser.pos
+            text := tokenText(parser, tok)
+            value := charValue(text)
+            advance(parser)
+            return addNode(parser, "char_literal", tok, value, 0)
+        }
+        "float_literal" :: {
+            tok := parser.pos
+            advance(parser)
+            return addNode(parser, "float_literal", tok, 0, 0)
+        }
+        "string_literal" :: {
+            tok := parser.pos
+            advance(parser)
+            return addNode(parser, "string_literal", tok, 0, 0)
+        }
+        "kw_true", "kw_false" :: {
+            tok := parser.pos
+            advance(parser)
+            return addNode(parser, "bool_literal", tok, 0, 0)
+        }
+        "kw_null" :: {
+            tok := parser.pos
+            advance(parser)
+            return addNode(parser, "null_literal", tok, 0, 0)
+        }
+        "identifier", "kw_map", "kw_syscall", "kw_pub" :: {
+            tok := parser.pos
+            advance(parser)
+            return addNode(parser, "ident", tok, 0, 0)
+        }
+        "dot" :: {
+            tok := parser.pos
+            advance(parser)
+
+            if peekTag(parser) == "l_brace" {
+                return parseAnonStructLiteral(parser, tok)
+            }
+
+            if not isNameToken(peekTag(parser)) {
+                report(parser, "expected_identifier", "")
+                return 0
+            }
+            advance(parser)
+
+            var data = 0
+            if peekTag(parser) == "l_paren" {
+                advance(parser)
+                data = parseExpr(parser)
+                expectToken(parser, "r_paren")
+            }
+
+            return addNode(parser, "variant", tok, data, 0)
+        }
+        "l_paren" :: {
+            return parseParenExpr(parser)
+        }
+        "kw_if" :: {
+            tok := parser.pos
+            expect(parser, "kw_if")
+            condition := parseExpr(parser)
+            return parseIfExprRest(parser, tok, condition)
+        }
+        "kw_fun" :: {
+            return parseClosure(parser)
+        }
+        "kw_alloc" :: {
+            return parseAllocExpr(parser)
+        }
+        "kw_asm" :: {
+            return parseAsmExpr(parser)
+        }
+        "l_bracket" :: {
+            return parseBracketLiteral(parser)
+        }
+        "eof" :: {
+            report(parser, "unexpected_eof", "")
+            return 0
+        }
+    }
+    report(parser, "expected_expression", "")
+    advance(parser)
+    return 0
+}
+
+fun parseParenExpr(parser &Parser) int {
+    tok := parser.pos
+    expectToken(parser, "l_paren")
+
+    first := parseExpr(parser)
+    if peekTag(parser) != "comma" {
+        expectToken(parser, "r_paren")
+        return first
+    }
+
+    var items = alloc([]int, 4)
+
+    items = append(items, first)
+
+    for peekTag(parser) == "comma" and not isAtEnd(parser) {
+        advance(parser)
+        skipNewlines(parser)
+        if peekTag(parser) == "r_paren" { break }
+        items = append(items, parseExpr(parser))
+    }
+
+    expectToken(parser, "r_paren")
+
+    start := parser.extraCount
+    appendExtra(parser, items)
+    addExtra(parser, len(items))
+
+    return addNode(parser, "tuple_literal", tok, 0, start)
+}
+
+fun parseBracketLiteral(parser &Parser) int {
+    // A typed literal needs an element type after [] or [length].
+    // In a loop header, the brace after a plain [1] starts the loop body.
+    var prefixLength = 0
+    if peekTagAt(parser, 1) == "r_bracket" { prefixLength = 2 }
+    if peekTagAt(parser, 1) == "int_literal" and peekTagAt(parser, 2) == "r_bracket" { prefixLength = 3 }
+    if prefixLength != 0 {
+        element := peekTagAt(parser, prefixLength)
+        if isTypeStartTag(element) or isNameToken(element) {
+            typedLiteral := parseTypedArrayLiteral(parser)
+            if typedLiteral != 0 or parser.stopped { return typedLiteral }
+        }
+    }
+    return parseArrayLiteralElements(parser, 0, parser.pos, "l_bracket", "r_bracket")
+}
+
+fun parseTypedArrayLiteral(parser &Parser) int {
+    savedPos := parser.pos
+    savedNodesLen := parser.nodeCount
+    savedExtraLen := parser.extraCount
+    savedErrorsLen := parser.errorCount
+    tok := parser.pos
+
+    typeNode := parseType(parser)
+    if parser.stopped { return 0 }
+    skipNewlines(parser)
+
+    if typeNode != 0 and peekTag(parser) == "l_brace" {
+        return parseArrayLiteralElements(parser, typeNode, tok, "l_brace", "r_brace")
+    }
+
+    parser.pos = savedPos
+    parser.nodeCount = savedNodesLen
+    parser.extraCount = savedExtraLen
+    parser.errorCount = savedErrorsLen
+    return 0
+}
+
+fun parseArrayLiteralElements(parser &Parser, typeNode int, tok int, openTag string, closeTag string) int {
+    expectToken(parser, openTag)
+    skipNewlines(parser)
+
+    var elements = alloc([]int, 4)
+
+    for peekTag(parser) != closeTag and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == closeTag { break }
+
+        if len(elements) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == closeTag { break }
+        }
+
+        element := parseExpr(parser)
+        elements = append(elements, element)
+        skipNewlines(parser)
+    }
+
+    expectToken(parser, closeTag)
+
+    start := parser.extraCount
+    appendExtra(parser, elements)
+    addExtra(parser, len(elements))
+
+    return addNode(parser, "array_literal", tok, typeNode, start)
+}

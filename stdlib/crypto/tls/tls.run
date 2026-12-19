@@ -1,9 +1,11 @@
 package tls
 
 use "crypto"
+use "errors"
 use "crypto/x509"
 use "io"
 use "net"
+use "time"
 
 // TLS version constants.
 pub let versionTLS10 = 0x0301
@@ -27,7 +29,7 @@ pub let tlsChacha20Poly1305Sha256 = 0x1303
 // Config holds TLS configuration.
 pub Config struct {
     certificates       []Certificate
-    rootCAs            @x509.CertPool
+    rootCAs            (@x509.CertPool)?
     serverName         string
     minVersion         int
     maxVersion         int
@@ -110,7 +112,7 @@ pub fun dial(network string, addr string, config @Config) !Conn {
 
 // dialWithDialer creates a TLS connection using a custom dialer for timeout control.
 pub fun dialWithDialer(network string, addr string, config @Config, timeoutMs int) !Conn {
-    let inner = try net.dialTimeout(network, addr, timeoutMs)
+    let inner = try net.dialTimeout(network, addr, time.Duration(timeoutMs * time.millisecond))
     var conn = Conn{
         inner: inner,
         config: config,
@@ -235,7 +237,7 @@ pub fun loadX509KeyPair(certFile string, keyFile string) !Certificate {
     certs = append(certs, cert)
     return Certificate{
         cert: certs,
-        key: parsePrivateKeyPEM(keyPEM),
+        key: try parsePrivateKeyPEM(keyPEM),
     }
 }
 
@@ -244,6 +246,7 @@ pub fun loadX509KeyPair(certFile string, keyFile string) !Certificate {
 pub fun defaultConfig() Config {
     return Config{
         certificates: alloc([]Certificate, 0),
+        rootCAs: null,
         serverName: "",
         minVersion: versionTLS12,
         maxVersion: versionTLS13,
@@ -285,10 +288,7 @@ fun clientHandshake(c &Conn) !void {
         if len(peerCerts) == 0 {
             return
         }
-        let opts = x509.VerifyOptions{
-            roots: c.config.rootCAs,
-            dnsName: c.connState.serverName,
-        }
+        let opts = x509.verifyOptions(c.config.rootCAs, c.connState.serverName)
         let valid = try peerCerts[0].verify(opts)
         if not valid {
             return
@@ -357,7 +357,7 @@ fun parseCipherSuite(msg []byte) int { return 0 }
 fun selectCipherSuite(hello []byte, supported []int) int { return 0 }
 fun extractHost(addr string) string { return "" }
 fun readFile(path string) ![]byte { return alloc([]byte, 0) }
-fun parsePrivateKeyPEM(pem []byte) crypto.PrivateKey { return null }
+fun parsePrivateKeyPEM(pem []byte) !crypto.PrivateKey { return errors.new("tls: private key PEM parsing is not implemented") }
 fun defaultCipherSuites() []int {
     var suites = alloc([]int, 0)
     suites = append(suites, tlsChacha20Poly1305Sha256)

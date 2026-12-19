@@ -1,0 +1,135 @@
+package main
+
+fun nativeSimdBinary(b &Backend,m &NativeLower,id int,op string) int {
+    n := b.nodes[id]
+    ty := nativeValueType(b,n.lhs)
+    if ty != nativeValueType(b,n.rhs) or simdElement(ty) == "bool" {
+        backendError(b,id,"SIMD operation requires matching vector operands")
+        return -1
+    }
+    code := irOpcode(op)
+    if code == "" or code == "mod" {
+        backendError(b,id,"invalid SIMD operator " + op)
+        return -1
+    }
+    left := nativeExpr(b,m,n.lhs)
+    right := nativeExpr(b,m,n.rhs)
+    return nativeSimdLoop(b,m,id,code,ty,left,right,-1)
+}
+
+// Scalar slots contain the exact lane bits. Keep f32 arithmetic at its
+// declared precision and sign-extend narrow integer results after each op.
+fun nativeSimdOp(b &Backend,m &NativeLower,elem string,op string,a int,z int) int {
+    if elem == "f32" { return nativeBinary(b,m,"s"+op,a,z) }
+    if elem == "f64" { return nativeBinary(b,m,"f"+op,a,z) }
+    if op == "div" { return nativeNarrow(b,m,elem,nativeInvoke(b,m,"run_native_div",true,[]int{a,z})) }
+    result := nativeBinary(b,m,op,a,z)
+    if op == "add" or op == "sub" or op == "mul" { return nativeNarrow(b,m,elem,result) }
+    return result
+}
+
+fun nativeSimdChoose(b &Backend,m &NativeLower,condition int,yes int,no int) int {
+    out := nativeSlot(m)
+    nativeCopy(b,out,no)
+    skip := nativeJump(b,condition)
+    nativeCopy(b,out,yes)
+    nativeTarget(b,skip,nativeHere(b,m))
+    return out
+}
+
+// The four-lane ARM min/max operations propagate NaNs and distinguish
+// signed zero. Other targets select the second operand on ties.
+fun nativeSimdArmMinMax(b &Backend,m &NativeLower,id int) bool {
+    if b.irTypes[id] != "v4f32" { return false }
+    if m.target == "" or m.target == "native" { return __builtin_is_aarch64() }
+    return len(m.target) >= 7 and m.target[..7] == "aarch64"
+}
+
+fun nativeSimdExtreme(b &Backend,m &NativeLower,id int,op string,elem string,a int,z int) int {
+    cmp := if op == "min" :: "lt" else "gt"
+    result := nativeSimdChoose(b,m,nativeSimdOp(b,m,elem,cmp,a,z),a,z)
+    if not nativeSimdArmMinMax(b,m,id) { return result }
+    // Equal nonzero lanes have identical bits. For ±0, OR preserves the
+    // negative sign for min and AND preserves the positive sign for max.
+    bitOp := if op == "min" :: "bit_or" else "bit_and"
+    tied := nativeBinary(b,m,bitOp,a,z)
+    selected := nativeSimdChoose(b,m,nativeBinary(b,m,"seq",a,z),tied,result)
+    return nativeSimdChoose(b,m,nativeBinary(b,m,"sne",a,a),a,selected)
+}
+
+fun nativeSimdLane(b &Backend,m &NativeLower,id int,op string,elem string,width int,a int,z int,c int) int {
+    switch op {
+        "select" :: { return nativeSimdChoose(b,m,a,z,c) }
+        "min","max" :: { return nativeSimdExtreme(b,m,id,op,elem,a,z) }
+        "clamp" :: {
+            if nativeSimdArmMinMax(b,m,id) {
+                lower := nativeSimdExtreme(b,m,id,"max",elem,a,z)
+                return nativeSimdExtreme(b,m,id,"min",elem,lower,c)
+            }
+            lo := nativeSimdChoose(b,m,nativeSimdOp(b,m,elem,"lt",a,z),z,a)
+            return nativeSimdChoose(b,m,nativeSimdOp(b,m,elem,"gt",lo,c),c,lo)
+        }
+        "i32ToF32" :: { return nativeFloatConvert(b,m,a,"i32","f32") }
+        "f32ToI32" :: { return nativeInvoke(b,m,"run_native_simd_f32_to_i32",true,[]int{a,width}) }
+        "abs","sqrt","floor","ceil","round","fma" :: {
+            if not isFloat(elem) { backendError(b,id,"expected floating point vector")
+                return -1 }
+            if op == "abs" {
+                mask := if elem == "f32" :: 2147483647 else 9223372036854775807
+                return nativeBinary(b,m,"bit_and",a,nativeConst(b,m,mask))
+            }
+            symbol := "run_native_simd_"+op+"_"+elem
+            if op == "fma" { return nativeInvoke(b,m,symbol,true,[]int{a,z,c}) }
+            if op == "round" and elem == "f32" { return nativeInvoke(b,m,symbol,true,[]int{a,width}) }
+            return nativeInvoke(b,m,symbol,true,[]int{a})
+        }
+        "add","sub","mul","div","eq","ne","lt","le","gt","ge" :: {
+            return nativeSimdOp(b,m,elem,op,a,z)
+        }
+    }
+    backendError(b,id,"unsupported SIMD operation "+op)
+    return -1
+}
+
+// Generate one bounded loop over object fields. Operands are evaluated once,
+// before the loop. A reduction accumulates in lane order in the element type.
+fun nativeSimdLoop(b &Backend,m &NativeLower,id int,op string,ty string,first int,second int,third int) int {
+    elem := simdElement(ty)
+    count := simdLanes(ty)
+    if elem == "" or count == 0 { backendError(b,id,"expected SIMD vector")
+        return -1 }
+    reduce := op == "hadd" or op == "dot"
+    var result = -1
+    var startLane = 0
+    if not reduce { result = nativeObjectNew(b,m,count) }
+    else if elem == "f32" {
+        // The f32 reductions begin with lane zero. Adding an initial +0
+        // instead would discard the sign when every term is -0.
+        result = nativeObjectGet(b,m,first,0)
+        if op == "dot" { result = nativeSimdOp(b,m,elem,"mul",result,nativeObjectGet(b,m,second,0)) }
+        startLane = 1
+    } else { result = nativeConst(b,m,0) }
+    width := nativeConst(b,m,count)
+    index := nativeConst(b,m,startLane)
+    start := nativeHere(b,m)
+    var value = first
+    if op != "broadcast" {
+        a := nativeInvoke(b,m,"run_native_object_get",true,[]int{first,index})
+        var z = -1
+        var c = -1
+        if second >= 0 { z = nativeInvoke(b,m,"run_native_object_get",true,[]int{second,index}) }
+        if third >= 0 { c = nativeInvoke(b,m,"run_native_object_get",true,[]int{third,index}) }
+        if reduce {
+            value = a
+            if op == "dot" { value = nativeSimdOp(b,m,elem,"mul",a,z) }
+            nativeCopy(b,result,nativeSimdOp(b,m,elem,"add",result,value))
+        } else { value = nativeSimdLane(b,m,id,op,elem,width,a,z,c) }
+    }
+    if not reduce {
+        kind := nativeConst(b,m,0)
+        nativeInvoke(b,m,"run_native_object_set",false,[]int{result,index,kind,value})
+    }
+    nativeCopy(b,index,nativeBinary(b,m,"add",index,nativeConst(b,m,1)))
+    nativeTarget(b,nativeJump(b,nativeBinary(b,m,"eq",index,width)),start)
+    return result
+}

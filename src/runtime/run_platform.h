@@ -300,12 +300,17 @@ typedef struct {
 } run_pipe_t;
 
 static inline bool run_pipe_open(run_pipe_t *pipe_pair) {
+#if defined(__wasi__)
+    pipe_pair->read_fd = pipe_pair->write_fd = -1;
+    return false;
+#else
     int fds[2];
     if (pipe(fds) != 0)
         return false;
     pipe_pair->read_fd = fds[0];
     pipe_pair->write_fd = fds[1];
     return true;
+#endif
 }
 
 static inline void run_pipe_close(run_pipe_t *pipe_pair) {

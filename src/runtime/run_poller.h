@@ -15,7 +15,7 @@
  * ready Gs.
  *
  * Backends:
- *   Linux  — io_uring (completion-based, kernel 5.1+)
+ *   Linux  — libxev prefers io_uring and falls back to epoll
  *   macOS  — kqueue   (readiness-based, but used in completion style)
  *
  * The poller is called from the scheduler's find_runnable path:

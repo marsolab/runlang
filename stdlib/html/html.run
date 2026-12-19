@@ -15,7 +15,7 @@ fun toString(b []byte) string { return b }
 //   ' becomes &#39;
 pub fun escapeString(s string) string {
     var sb = toBytes(s)
-    var b = strings.Builder{ buf: alloc([]byte, 0) }
+    var b strings.Builder
     var i = 0
     for i < len(sb) {
         var c = sb[i]
@@ -36,7 +36,7 @@ pub fun escapeString(s string) string {
 // It converts &lt; &gt; &amp; &quot; &#39; back to their original characters.
 pub fun unescapeString(s string) string {
     var sb = toBytes(s)
-    var b = strings.Builder{ buf: alloc([]byte, 0) }
+    var b strings.Builder
     var i = 0
     for i < len(sb) {
         if sb[i] == 38 {

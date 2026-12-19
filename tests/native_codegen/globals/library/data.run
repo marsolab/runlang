@@ -1,0 +1,17 @@
+package library
+
+var count = initialize()
+var starts int
+let message = "hello" + " world"
+
+pub fun initialize() int {
+    starts = starts + 1
+    return 10
+}
+
+pub fun observe() int { return count + starts + len(message) }
+
+pub fun change(n int) int {
+    count = count + n
+    return count
+}

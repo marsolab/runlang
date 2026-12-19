@@ -1,0 +1,5 @@
+package scanner
+
+pub fun count(input string) int {
+    return twice(input)
+}

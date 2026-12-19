@@ -43,7 +43,7 @@ pub fun newReader(r io.Reader) Reader {
 // Returns the number of decompressed bytes read, or an error.
 pub fun (r &Reader) read(buf []byte) !int {
     if r.closed {
-        return error .internalError
+        return FlateError.internalError
     }
 
     if r.done {
@@ -76,7 +76,7 @@ pub fun (r &Reader) read(buf []byte) !int {
 // close releases resources used by the Reader.
 pub fun (r &Reader) close() !void {
     if r.closed {
-        return error .internalError
+        return FlateError.internalError
     }
     r.closed = true
 }
@@ -111,10 +111,10 @@ pub fun newWriter(w io.Writer) Writer {
 // or -1 for default compression.
 pub fun newWriterLevel(w io.Writer, level int) !Writer {
     if level < -2 {
-        return error .internalError
+        return FlateError.internalError
     }
     if level > 9 {
-        return error .internalError
+        return FlateError.internalError
     }
 
     return Writer{
@@ -130,7 +130,7 @@ pub fun newWriterLevel(w io.Writer, level int) !Writer {
 // Returns the number of uncompressed bytes consumed, or an error.
 pub fun (w &Writer) write(buf []byte) !int {
     if w.closed {
-        return error .internalError
+        return FlateError.internalError
     }
 
     if len(buf) == 0 {
@@ -149,7 +149,7 @@ pub fun (w &Writer) write(buf []byte) !int {
 // This emits a sync flush point in the DEFLATE stream.
 pub fun (w &Writer) flush() !void {
     if w.closed {
-        return error .internalError
+        return FlateError.internalError
     }
 
     // Native flush of internal compression state would happen here.
@@ -160,7 +160,7 @@ pub fun (w &Writer) flush() !void {
 // After close, no more data may be written.
 pub fun (w &Writer) close() !void {
     if w.closed {
-        return error .internalError
+        return FlateError.internalError
     }
 
     // Flush remaining data and write the final DEFLATE block.

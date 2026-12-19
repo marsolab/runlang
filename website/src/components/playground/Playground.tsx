@@ -61,6 +61,7 @@ interface WasmExports {
 
 function useCompiler() {
   const wasmRef = useRef<WasmExports | null>(null);
+  const moduleRef = useRef<WebAssembly.Module | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,11 +70,11 @@ function useCompiler() {
     (async () => {
       try {
         const response = await fetch("/run-playground.wasm");
-        const bytes = await response.arrayBuffer();
-        const { instance } = await WebAssembly.instantiate(bytes, {
-          env: {},
-        });
+        if (!response.ok) throw new Error(`Compiler download failed (HTTP ${response.status})`);
+        const module = await WebAssembly.compile(await response.arrayBuffer());
+        const instance = await WebAssembly.instantiate(module);
         if (cancelled) return;
+        moduleRef.current = module;
         wasmRef.current = instance.exports as unknown as WasmExports;
         setReady(true);
       } catch (e) {
@@ -93,25 +94,24 @@ function useCompiler() {
       const wasm = wasmRef.current;
       if (!wasm) return null;
 
-      const encoder = new TextEncoder();
-      const encoded = encoder.encode(source);
-
-      const ptr = wasm.alloc(encoded.length);
-      if (ptr === 0) return null;
-
-      const mem = new Uint8Array(wasm.memory.buffer);
-      mem.set(encoded, ptr);
-
-      wasm[fn](ptr, encoded.length);
-
-      wasm.dealloc(ptr, encoded.length);
-
-      const resultPtr = wasm.getResultPtr();
-      const resultLen = wasm.getResultLen();
-
-      const resultMem = new Uint8Array(wasm.memory.buffer);
-      const resultBytes = resultMem.slice(resultPtr, resultPtr + resultLen);
-      return new TextDecoder().decode(resultBytes);
+      try {
+        const encoded = new TextEncoder().encode(source);
+        const ptr = wasm.alloc(encoded.length);
+        if (ptr === 0) throw new Error("Compiler memory allocation failed");
+        new Uint8Array(wasm.memory.buffer).set(encoded, ptr);
+        wasm[fn](ptr, encoded.length);
+        wasm.dealloc(ptr, encoded.length);
+        const result = new Uint8Array(wasm.memory.buffer, wasm.getResultPtr(), wasm.getResultLen());
+        return new TextDecoder().decode(result);
+      } catch (error) {
+        // A trap can interrupt cleanup inside the reactor. Keep the compiled
+        // module and start the next edit with fresh linear memory.
+        if (moduleRef.current) {
+          wasmRef.current = new WebAssembly.Instance(moduleRef.current)
+            .exports as unknown as WasmExports;
+        }
+        throw error;
+      }
     },
     [],
   );
@@ -190,15 +190,9 @@ export default function Playground() {
               : tab === "ast"
                 ? "parse"
                 : "format";
-      const raw = callWasm(wasmFn, source);
-
-      if (!raw) {
-        setOutput("Error: WASM call failed");
-        setIsError(true);
-        return;
-      }
-
       try {
+        const raw = callWasm(wasmFn, source);
+        if (!raw) throw new Error("WASM call failed");
         if (tab === "run") {
           const result: RunResult = JSON.parse(raw);
           if (result.ok) {
@@ -240,8 +234,8 @@ export default function Playground() {
             setIsError(true);
           }
         }
-      } catch {
-        setOutput(`Parse error in result: ${raw}`);
+      } catch (error) {
+        setOutput(error instanceof Error ? error.message : "Compiler request failed");
         setIsError(true);
       }
     },

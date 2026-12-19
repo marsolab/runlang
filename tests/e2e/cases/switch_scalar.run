@@ -1,0 +1,30 @@
+// expect: 1 2 3
+// expect: 4 5
+// expect: 6
+package main
+
+use "fmt"
+
+fun grade(value int) int {
+    switch value {
+        -9223372036854775808, -1 :: { return 1 }
+        0x0, 0b1 :: { return 2 }
+        _ :: { return 3 }
+    }
+}
+
+fun fromBool(value bool) int {
+    switch value {
+        true :: { return 4 }
+        false :: { return 5 }
+    }
+}
+
+pub fun main() {
+    fmt.println(grade(-9223372036854775808), grade(1), grade(17))
+    fmt.println(fromBool(true), fromBool(false))
+    switch -1.25 {
+        -1.2_5 :: { fmt.println(6) }
+        _ :: { fmt.println(0) }
+    }
+}

@@ -1,0 +1,63 @@
+package main
+
+use "fmt"
+
+fun irAssembly(b &Backend, m &IrModule, id int) int {
+    n := b.nodes[id]
+    count := b.extra[n.lhs]
+    clob := n.lhs + 1 + count
+    ret := backendType(b, b.extra[clob + 1 + b.extra[clob]])
+    var operands = ""
+    for i in 0..count {
+        input := b.nodes[b.extra[n.lhs + 1 + i]]
+        operands = operands + "\n  input " + backendText(b, input.mainToken) + irArg(irExpr(b, m, input.lhs))
+    }
+    for i in 0..b.extra[clob] {
+        item := b.nodes[b.extra[clob + i + 1]]
+        operands = operands + "\n  clobber " + backendText(b, item.mainToken)
+    }
+    body := b.nodes[n.rhs]
+    var text = ""
+    var sections = ""
+    for i in 0..body.rhs {
+        part := b.nodes[b.extra[body.lhs + i]]
+        raw := b.source[part.lhs..part.rhs]
+        if part.tag == "asm_platform" { sections = sections + "\n  platform " + backendText(b, part.mainToken + 1) + " " + irQuote(raw, false) }
+        else { text = text + raw }
+    }
+    index := len(m.assembly)
+    line := fmt.sprintf("asm %d %s ", index, irType(b, ret)) + irQuote(text, false)
+    m.assembly = append(m.assembly, line + operands + sections)
+    return irValue(m, "inline_asm", index, 0)
+}
+
+fun irSimd(b &Backend, m &IrModule, id int, name string) int {
+    n := b.nodes[id]
+    count := listCount(b, n.rhs)
+    ty := irExprType(b, id)
+    if name == "width" { return irCall(m, "call", "run_simd_width", "int64_t", "", false, 0, 0) }
+    var operandTy = ty
+    var start = 0
+    var op = name
+    if name == "broadcast" { start = 1 }
+    else if name != "make" and name != "select" {
+        operandTy = pointee(irExprType(b, b.extra[n.rhs]))
+        if name == "loadUnaligned" { op = "load_unaligned" }
+        if name == "i32ToF32" or name == "f32ToI32" { op = "to_" + ty }
+    }
+    var args = ""
+    for i in start..count { args = args + irArg(irExpr(b, m, b.extra[n.rhs + i])) }
+    return irCall(m, "call", "run_simd_" + operandTy + "_" + op, irType(b, ty), args, false, 0, 0)
+}
+
+fun irSimdAlignment(ctype string) int {
+    if len(ctype) < 12 or ctype[0..9] != "run_simd_" { return 0 }
+    ty := ctype[9..len(ctype) - 2]
+    elem := simdElement(ty)
+    if elem == "bool" { return 0 }
+    var bytes = 1
+    if elem == "i16" { bytes = 2 }
+    if elem == "i32" or elem == "f32" { bytes = 4 }
+    if elem == "f64" { bytes = 8 }
+    return bytes * simdLanes(ty)
+}

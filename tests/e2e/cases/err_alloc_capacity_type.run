@@ -1,0 +1,6 @@
+// compile-error: allocation capacity must be an integer
+package main
+
+pub fun main() {
+    data := alloc([]int, "one")
+}

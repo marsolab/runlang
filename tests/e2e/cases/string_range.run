@@ -1,0 +1,44 @@
+// expect: source
+// expect: 4
+// expect: 0
+// expect: 169
+// expect: 0
+// expect: once
+// expect: start
+// expect: end
+// expect: ken
+// expect: once
+// expect: token
+package main
+
+use "fmt"
+
+fun lexeme(source string, start int, end int) string {
+    return source[start..end]
+}
+
+fun source() string {
+    fmt.println("once")
+    return "to" + "ken"
+}
+
+fun start() int {
+    fmt.println("start")
+    return 2
+}
+
+fun end() int {
+    fmt.println("end")
+    return 5
+}
+
+pub fun main() {
+    fmt.println(lexeme("let source = 1", 4, 10))
+    s := "aé\0z"
+    fmt.println(len(s[..4]))
+    fmt.println(s[1..][2])
+    fmt.println(s[..][2..3][0])
+    fmt.println(len(s[len(s)..]))
+    fmt.println(source()[start()..end()])
+    fmt.println(source()[..])
+}

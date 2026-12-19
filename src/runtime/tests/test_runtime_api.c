@@ -1,5 +1,6 @@
 #include "../run_alloc.h"
 #include "../run_runtime_api.h"
+#include "../run_owner.h"
 #include "test_framework.h"
 
 #include <string.h>
@@ -7,6 +8,12 @@
 static void test_runtime_num_cpu(void) {
     int64_t n = run_runtime_num_cpu();
     RUN_ASSERT(n >= 1);
+    RUN_ASSERT_EQ(run_runtime_policy_normalize_cpu_count(INT64_MIN), 1);
+    RUN_ASSERT_EQ(run_runtime_policy_normalize_cpu_count(-1), 1);
+    RUN_ASSERT_EQ(run_runtime_policy_normalize_cpu_count(0), 1);
+    RUN_ASSERT_EQ(run_runtime_policy_normalize_cpu_count(1), 1);
+    RUN_ASSERT_EQ(run_runtime_policy_normalize_cpu_count(64), 64);
+    RUN_ASSERT_EQ(run_runtime_policy_normalize_cpu_count(INT64_MAX), INT64_MAX);
 }
 
 static void test_runtime_num_goroutine(void) {
@@ -89,6 +96,7 @@ static void test_runtime_stack(void) {
     RUN_ASSERT(strstr(s.ptr, "run_test_runtime_api") != NULL);
     RUN_ASSERT(strstr(s.ptr, "test_runtime_api.c:") != NULL);
 #endif
+    run_owner_string_drop(&s);
 }
 
 void run_test_runtime_api(void) {

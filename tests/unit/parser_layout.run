@@ -1,0 +1,32 @@
+package main
+
+use "fmt"
+use "os"
+
+// The public ast dump prints token text and extra-data offsets. Two different
+// token indices can have the same text, and offsets do not expose their contents.
+pub fun main() {
+    args := os.args()
+    switch os.readFile(args[1]) {
+        .err(e) :: { fmt.eprintln(e)
+            os.exit(1) }
+        .ok(bytes) :: {
+            var source string = bytes
+            parser := Parser{
+                source: source, tokens: tokenize(source), pos: 0, packageNameTok: -1,
+                nodes: alloc(map[int]AstNode), extra: alloc(map[int]int), errors: alloc(map[int]ParseError),
+                nodeCount: 0, extraCount: 0, errorCount: 0, allowStructLiterals: true,
+            }
+            parseFile(&parser)
+            for i in 0..parser.nodeCount { fmt.printf("%d ", parser.nodes[i].mainToken) }
+            fmt.println()
+            for i in 0..parser.extraCount { fmt.printf("%d ", parser.extra[i]) }
+            fmt.println()
+            fmt.println(parser.packageNameTok)
+            for i in 0..parser.errorCount {
+                item := parser.errors[i]
+                fmt.println(item.tag, item.offset, if item.expected == "" :: "-" else item.expected, item.found)
+            }
+        }
+    }
+}

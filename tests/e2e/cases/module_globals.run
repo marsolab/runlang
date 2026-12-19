@@ -1,0 +1,51 @@
+// expect: 12 10 11
+// expect: 12 0 6
+// expect: 77 42
+// expect: 32 true 42 42
+// expect: 65 66
+package main
+
+use "fmt"
+
+let result = compute()
+let earlier = bump()
+var sequence = 9
+let later = bump()
+var counter int
+type Box struct { value int }
+type Buffer struct { bytes []byte }
+let buffer = Buffer{bytes: bytes()}
+fun bytes() []byte { return "AB" }
+
+let prefix = 0x20
+let fraction = -1.5 / 2
+let callback = readCounter
+let closure = fun() int { return counter }
+fun readCounter() int { return counter }
+var box = Box{value: 5}
+
+fun compute() int { return later + 1 }
+fun bump() int {
+    sequence = sequence + 1
+    return sequence
+}
+fun increment() {
+    counter = counter + 1
+    box.value = box.value + 1
+}
+fun shadow() int {
+    let counter = 77
+    return counter
+}
+pub fun main() {
+    fmt.println(result, earlier, later)
+    let before = counter
+    counter = 11
+    increment()
+    fmt.println(counter, before, box.value)
+    let ref = &counter
+    ref.* = 42
+    fmt.println(shadow(), counter)
+    fmt.println(prefix, fraction == -0.75, callback(), closure())
+    fmt.println(buffer.bytes[0], buffer.bytes[1])
+}

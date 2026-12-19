@@ -1,8 +1,10 @@
 #include "../run_scheduler.h"
 #include "test_framework.h"
 
+#include <errno.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 
 /* --- Test helpers --- */
 
@@ -47,6 +49,14 @@ static void tight_loop_fn(void *arg) {
     }
 }
 
+static void tight_loop_task(void *arg) {
+    run_m_t *before = run_current_m();
+    errno = EDOM;
+    run_compute(tight_loop_fn, arg);
+    RUN_ASSERT(run_current_m() == before);
+    RUN_ASSERT_EQ(errno, EDOM);
+}
+
 static void stop_tight_loop_fn(void *arg) {
     (void)arg;
     while (!atomic_load_explicit(&tight_loop_entered, memory_order_acquire)) {
@@ -56,12 +66,12 @@ static void stop_tight_loop_fn(void *arg) {
 }
 
 static void consume_stack(int depth) {
-    char probe;
-    volatile char buf[2048];
+    /* A variable-sized frame stays on the green stack even with ASan fake stacks. */
+    volatile char buf[2048 + depth];
     for (size_t i = 0; i < sizeof(buf); i++) {
         buf[i] = (char)(depth + (int)i);
     }
-    run_stack_check(&probe);
+    run_stack_check((void *)buf);
     if (depth > 0) {
         consume_stack(depth - 1);
     }
@@ -280,7 +290,7 @@ static void test_signal_preemption_tight_loop(void) {
 
     run_signal_preemption_start();
     run_spawn(stop_tight_loop_fn, NULL);
-    run_spawn(tight_loop_fn, NULL);
+    run_spawn(tight_loop_task, NULL);
     run_scheduler_run();
 
     RUN_ASSERT_EQ(atomic_load_explicit(&tight_loop_stop, memory_order_relaxed), 1);
@@ -288,6 +298,33 @@ static void test_signal_preemption_tight_loop(void) {
     RUN_ASSERT(1);
 #endif
 }
+
+#if defined(__linux__) || defined(__APPLE__)
+static void lone_formatting_task(void *arg) {
+    FILE *out = arg;
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    unsigned count = 0;
+    do {
+        fprintf(out, "[%u] node\n", ++count);
+        run_preemption_check();
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    } while ((now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec < 40000000);
+}
+
+static void test_lone_task_keeps_its_timeslice(void) {
+    FILE *out = tmpfile();
+    RUN_ASSERT(out != NULL);
+    run_metrics_t before = run_runtime_metrics();
+    run_spawn(lone_formatting_task, out);
+    run_scheduler_run();
+    run_metrics_t after = run_runtime_metrics();
+    int failed = ferror(out);
+    fclose(out);
+    RUN_ASSERT(!failed);
+    RUN_ASSERT_EQ(after.context_switches - before.context_switches, 1);
+}
+#endif
 
 void run_test_scheduler(void) {
     TEST_SUITE("run_scheduler");
@@ -308,4 +345,7 @@ void run_test_scheduler(void) {
 #endif
     RUN_TEST(test_runtime_metrics);
     RUN_TEST(test_signal_preemption_tight_loop);
+#if defined(__linux__) || defined(__APPLE__)
+    RUN_TEST(test_lone_task_keeps_its_timeslice);
+#endif
 }

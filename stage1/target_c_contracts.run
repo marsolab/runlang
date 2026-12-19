@@ -1,0 +1,162 @@
+package main
+
+use "os"
+
+type ContractDeclaration struct {
+    id int
+    public bool
+}
+
+// Checking loads SDK packages through the normal package graph. Native
+// compilation keeps runtime imports intrinsic, loading only the contracts
+// whose types are used. Their files get distinct negative package IDs.
+type RuntimeContracts struct {
+    catalog map[string]int
+    paths map[int]string
+    loaded map[string]int
+    declarations map[string]ContractDeclaration
+}
+
+fun newRuntimeContracts(graph &PackageGraph) RuntimeContracts {
+    return RuntimeContracts{catalog: graph.catalog, paths: alloc(map[int]string),
+        loaded: alloc(map[string]int), declarations: alloc(map[string]ContractDeclaration)}
+}
+
+// The initial source tables borrow the caller's slices. Take independent
+// storage once, on the first contract, before extending them. Existing file,
+// token, node and extra indices must stay valid throughout code generation.
+fun ownContractTables(b &Backend) {
+    paths := alloc([]string, len(b.paths) + 4)
+    starts := alloc([]int, len(b.starts) + 4)
+    packages := alloc([]int, len(b.packageIds) + 4)
+    for i in 0..len(b.paths) {
+        paths = append(paths, b.paths[i])
+        starts = append(starts, b.starts[i])
+        packages = append(packages, b.packageIds[i])
+    }
+    tokens := alloc([]Token, len(b.tokens) + 256)
+    for t in b.tokens { tokens = append(tokens, t) }
+    b.paths = paths
+    b.starts = starts
+    b.packageIds = packages
+    b.tokens = tokens
+}
+
+// A contract import belongs to its declaring file. Reuse the canonical key
+// of a source package already in this compilation. Other SDK dependencies
+// are resolved lazily, including mutually referring runtime interfaces.
+fun contractImport(b &Backend, id int) {
+    quoted := backendText(b, b.nodes[id].mainToken)
+    path := quoted[1..len(quoted) - 1]
+    if not validPackagePath(path) or b.contracts.catalog[path] == 0 { return }
+    alias := packageBase(path)
+    key := importKey(b, id, alias)
+    if b.importPaths[key] != "" and b.importPaths[key] != path {
+        backendError(b, id, "duplicate definition of '" + alias + "'")
+        return
+    }
+    b.importPaths[key] = path
+    target := b.targets[path]
+    b.imports[key] = if target > 0 :: target else -1
+}
+
+fun contractFile(b &Backend, packageId int, file string, source string) bool {
+    first := len(b.tokens)
+    offset := len(b.source)
+    b.paths = append(b.paths, file)
+    b.starts = append(b.starts, offset)
+    b.packageIds = append(b.packageIds, packageId)
+    b.source = b.source + source + "\n"
+    tokens := tokenize(source)
+    for t in tokens {
+        b.tokens = append(b.tokens, Token{tag: t.tag, start: t.start + offset, end: t.end + offset})
+    }
+    // parseFileRoot appends into the shared AST without replacing node zero.
+    // No function, global or initializer in this file enters the program.
+    parser := Parser{source: b.source, tokens: b.tokens, pos: first, packageNameTok: -1,
+        nodes: b.nodes, extra: b.extra, errors: alloc(map[int]ParseError),
+        nodeCount: len(b.nodes), extraCount: len(b.extra), errorCount: 0, allowStructLiterals: true}
+    root := parseFileRoot(&parser)
+    if parser.errorCount != 0 { return false }
+    path := b.contracts.paths[packageId]
+    if parser.packageNameTok < 0 or backendText(b, parser.packageNameTok) != packageBase(path) { return false }
+    for i in 0..root.rhs {
+        var id = b.extra[root.lhs + i]
+        if b.nodes[id].tag == "import_decl" {
+            contractImport(b, id)
+            continue
+        }
+        if b.nodes[id].tag == "inline_decl" { id = b.nodes[id].lhs }
+        public := b.nodes[id].tag == "pub_decl"
+        if public { id = b.nodes[id].lhs }
+        decl := b.nodes[id]
+        name := declarationNameToken(b.tokens, decl)
+        if name < 0 { continue }
+        key := path + "." + backendText(b, name)
+        if b.contracts.declarations[key].id != 0 {
+            backendError(b, id, "duplicate definition of '" + backendText(b, name) + "'")
+            return false
+        }
+        b.contracts.declarations[key] = ContractDeclaration{id: id, public: public}
+    }
+    return true
+}
+
+fun loadRuntimeDeclarations(b &Backend, path string) {
+    // A missing or incomplete SDK cannot prove that a member does not exist.
+    b.contracts.loaded[path] = -1
+    var issue = DriverInputError{diagnostic: ""}
+    files := driverSourcePaths(driverJoin(b.stdlib, path), &issue)
+    if issue.diagnostic != "" or len(files) == 0 { return }
+    if len(b.contracts.paths) == 0 { ownContractTables(b) }
+    packageId := -1 - len(b.contracts.paths)
+    b.contracts.paths[packageId] = path
+    var complete = true
+    for file in files {
+        switch os.readFile(file) {
+            .ok(bytes) :: {
+                var source string = bytes
+                if not contractFile(b, packageId, file, source) { complete = false }
+            },
+            .err(_) :: { complete = false },
+        }
+        if b.diagnostic != "" { return }
+    }
+    if complete { b.contracts.loaded[path] = 1 }
+}
+
+fun contractType(b &Backend, id int, path string, member string, local bool) string {
+    name := packageBase(path) + "." + member
+    if (path == "os/exec" or path == "exec") and (member == "Cmd" or member == "ProcessState") { return name }
+    if b.contracts.loaded[path] == 0 { loadRuntimeDeclarations(b, path) }
+    qualified := path + "." + member
+    decl := b.contracts.declarations[qualified]
+    kind := b.nodes[decl.id].tag
+    if decl.id != 0 and not decl.public and not local { backendError(b, id, "'" + name + "' is private") }
+    else if kind == "interface_decl" {
+        // Register only referenced interfaces. Unrelated contracts may
+        // mention SDK types that have no native layout.
+        ty := "iface:" + qualified
+        b.interfaces[ty] = decl.id
+        return ty
+    } else if decl.id == 0 and b.contracts.loaded[path] > 0 {
+        backendError(b, id, "package '" + packageBase(path) + "' has no member '" + member + "'")
+    } else if kind == "fn_decl" or kind == "let_decl" or kind == "var_decl" {
+        backendError(b, id, "'" + name + "' is not a type")
+    } else { backendError(b, id, "unsupported native type '" + name + "'") }
+    return "invalid"
+}
+
+fun contractLocalType(b &Backend, id int, member string) string {
+    path := b.contracts.paths[backendPackage(b, id)]
+    return contractType(b, id, path, member, true)
+}
+
+fun runtimeType(b &Backend, id int, qualifier string, member string) string {
+    key := importKey(b, id, qualifier)
+    if b.imports[key] >= 0 {
+        backendError(b, id, "undefined type '" + qualifier + "." + member + "'")
+        return "invalid"
+    }
+    return contractType(b, id, b.importPaths[key], member, false)
+}

@@ -1,0 +1,159 @@
+package main
+
+use "fmt"
+
+fun nativeChannelNew(b &Backend,m &NativeLower,id int,ty string) int {
+    n := b.nodes[id]
+    if b.extra[n.rhs+1] != 0 { backendError(b,id,"unsupported allocator")
+        return -1 }
+    if m.freestanding { backendError(b,id,"channels require a runtime")
+        return -1 }
+    size := b.extra[n.rhs]
+    capacity := if size == 0 :: nativeConst(b,m,0) else nativeExpr(b,m,size)
+    return nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_chan_new",true,[]int{capacity}))
+}
+
+// taskCopySafe rejects static borrows. Only erased receivers can still hide
+// one. Follow the declared layout and only the active payload of each variant.
+fun nativeTaskCheck(b &Backend,m &NativeLower,ty string,value int) {
+    if b.diagnostic != "" or not ownerHasUniqueStorage(b,ty) { return }
+    if ty == "any" {
+        nativeInvoke(b,m,"run_native_task_check_any",false,[]int{value})
+        return
+    }
+    if isFixedArray(ty) {
+        index := nativeConst(b,m,0)
+        count := nativeConst(b,m,arrayLength(arrayLengthText(ty)))
+        start := nativeHere(b,m)
+        done := nativeJump(b,nativeBinary(b,m,"lt",index,count))
+        item := nativeInvoke(b,m,"run_native_object_get",true,[]int{value,index})
+        nativeTaskCheck(b,m,arrayElementType(ty),item)
+        nativeCopy(b,index,nativeBinary(b,m,"add",index,nativeConst(b,m,1)))
+        nativeTarget(b,nativeJump(b,-1),start)
+        nativeTarget(b,done,nativeHere(b,m))
+        return
+    }
+    if nativeVariantType(b,ty) {
+        tag := nativeObjectGet(b,m,value,0)
+        if isResult(ty) or isNullable(ty) {
+            nativeTaskPayload(b,m,value,tag,if isResult(ty) :: 0 else 1,ty[1..])
+        } else {
+            for i in 0..sumCount(b,ty) {
+                nativeTaskPayload(b,m,value,tag,i,sumPayloadType(b,ty,i))
+            }
+        }
+        return
+    }
+    fields := recordFields(b,ty)
+    for i in 0..fields.rhs {
+        item := fieldTypeAt(b,fields,i)
+        if ownerHasUniqueStorage(b,item) { nativeTaskCheck(b,m,item,nativeObjectGet(b,m,value,i)) }
+    }
+}
+
+fun nativeTaskPayload(b &Backend,m &NativeLower,obj int,tag int,index int,ty string) {
+    if not ownerHasUniqueStorage(b,ty) { return }
+    skip := nativeJump(b,nativeBinary(b,m,"eq",tag,nativeConst(b,m,index)))
+    nativeTaskCheck(b,m,ty,nativeObjectGet(b,m,obj,1))
+    nativeTarget(b,skip,nativeHere(b,m))
+}
+
+fun nativeChannelSend(b &Backend,m &NativeLower,id int) {
+    n := b.nodes[id]
+    elem := checkElement(nativeValueType(b,n.lhs))
+    channel := nativeExpr(b,m,n.lhs)
+    value := nativeExpectedValue(b,m,n.rhs,elem)
+    nativeTaskCheck(b,m,elem,value)
+    kind := nativeConst(b,m,nativeKind(b,elem))
+    nativeInvoke(b,m,"run_native_chan_send",false,[]int{channel,kind,value})
+}
+
+fun nativeChannelRecv(b &Backend,m &NativeLower,id int) int {
+    channel := nativeExpr(b,m,b.nodes[id].lhs)
+    value := nativeInvoke(b,m,"run_native_chan_recv",true,[]int{channel})
+    ty := nativeValueType(b,id)
+    nativeResult(b,m,ty,value)
+    // Closed, drained channels deliver an all-zero cell. A zero record,
+    // tagged value or slice still needs a descriptor for subsequent loads.
+    kind := nativeKind(b,ty)
+    if kind == 2 or (kind == 3 and not isMap(ty)) {
+        empty := nativeJump(b,value)
+        done := nativeJump(b,-1)
+        nativeTarget(b,empty,nativeHere(b,m))
+        nativeValueCopy(b,m,ty,value,nativeZero(b,m,ty))
+        nativeTarget(b,done,nativeHere(b,m))
+    }
+    return value
+}
+
+fun nativeChannelClose(b &Backend,m &NativeLower,id int) int {
+    value := nativeExpr(b,m,b.extra[b.nodes[id].rhs])
+    return nativeInvoke(b,m,"run_native_chan_close",false,[]int{value})
+}
+
+fun nativeTaskName(fid int) string { return fmt.sprintf("run_local_task_%d",fid) }
+
+fun nativeSpawn(b &Backend,m &NativeLower,id int) {
+    if m.freestanding { backendError(b,id,"spawning requires a runtime")
+        return }
+    fid := taskFunction(b,id)
+    if fid == 0 { return }
+    f := b.nodes[fid]
+    if m.contracts[backendPackage(b,fid)] or f.rhs == 0 {
+        backendError(b,id,"unsupported external function in native code")
+        return
+    }
+    n := b.nodes[id]
+    call := b.nodes[n.lhs]
+    count := listCount(b,f.lhs)
+    var node = -1
+    if n.rhs != 0 { node = nativeExpectedValue(b,m,n.rhs,"int") }
+    args := alloc([]int,count)
+    for i in 0..count {
+        ty := backendType(b,b.nodes[b.extra[f.lhs+i]].lhs)
+        value := nativeExpectedValue(b,m,b.extra[call.rhs+i],ty)
+        nativeTaskCheck(b,m,ty,value)
+        args = append(args,value)
+    }
+    if b.diagnostic != "" { return }
+
+    // Evaluate every argument before allocating the packet: a try expression
+    // may return early. The scheduler owns the packet outside the caller frame.
+    nativeEnqueue(m,fid)
+    nativeEnqueue(m,-fid)
+    entry := nativeAddressOfFunction(b,m,nativeTaskName(fid))
+    size := nativeConst(b,m,count+1)
+    packet := nativeInvoke(b,m,"run_native_object_new",true,[]int{size})
+    zero := nativeConst(b,m,0)
+    nativeInvoke(b,m,"run_native_object_init",false,[]int{packet,zero,zero,entry})
+    for i in 0..count {
+        ty := backendType(b,b.nodes[b.extra[f.lhs+i]].lhs)
+        kind := nativeConst(b,m,nativeKind(b,ty))
+        index := nativeConst(b,m,i+1)
+        nativeInvoke(b,m,"run_native_object_set",false,[]int{packet,index,kind,args[i]})
+    }
+    if n.rhs == 0 { nativeInvoke(b,m,"run_native_spawn",false,[]int{packet}) }
+    else { nativeInvoke(b,m,"run_native_spawn_on_node",false,[]int{packet,node}) }
+}
+
+// Each target gets one void(i64) entry. The runtime keeps the packet alive
+// while the original function borrows its fields, including stack arguments.
+fun nativeTaskEntry(b &Backend,m &NativeLower,fid int) {
+    nativeFunctionReset(b,m,"void")
+    header := b.lineCount
+    backendLine(b,"")
+    packet := nativeSlot(m)
+    nativePoll(b,m)
+    count := listCount(b,b.nodes[fid].lhs)
+    args := alloc([]int,count)
+    for i in 0..count { args = append(args,nativeObjectGet(b,m,packet,i+1)) }
+    ty := functionResult(b,fid)
+    result := nativeInvoke(b,m,nativeSymbol(b,fid),ty != "void",args)
+    kind := nativeKind(b,ty)
+    if kind != 0 {
+        nativeInvoke(b,m,"run_native_value_drop",false,[]int{nativeConst(b,m,kind),result})
+    }
+    backendLine(b,"ret 0")
+    b.lines[header] = fmt.sprintf("fn %s 0 1 0 %d",nativeTaskName(fid),m.slots)
+    backendLine(b,"end")
+}

@@ -1,0 +1,12 @@
+// compile-error: cannot take mutable address through read-only reference
+package main
+
+type Node struct { value int }
+type Bag struct { nodes []Node }
+fun (n &Node) bump() { n.value = 1 }
+
+fun update(b @Bag) {
+    p := &b.nodes[0]
+}
+
+pub fun main() {}

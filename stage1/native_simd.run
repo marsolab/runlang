@@ -1,0 +1,134 @@
+package main
+
+// A vector is a value object with one scalar word per lane, including masks.
+// All loads and stores use the usual checked references. Alignment describes
+// the source ABI type (the same answer as unsafe.alignof in the C backend).
+fun nativeSimdAlignment(ty string) int {
+    width := simdLanes(ty)
+    switch simdElement(ty) {
+        "f64" :: { width = width * 8 }
+        "i32","f32" :: { width = width * 4 }
+        "i16" :: { width = width * 2 }
+    }
+    if width < 16 { return 16 }
+    return width
+}
+
+fun nativeSimdLiteral(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    ty := nativeValueType(b,id)
+    elem := simdElement(ty)
+    size := simdLanes(ty)
+    if elem == "" or size != listCount(b,n.rhs) { backendError(b,id,"invalid SIMD literal")
+        return -1 }
+    vector := nativeObjectNew(b,m,size)
+    for i in 0..size {
+        lane := nativeExpectedValue(b,m,b.extra[n.rhs+i],elem)
+        nativeObjectStore(b,m,vector,i,elem,lane)
+    }
+    return vector
+}
+
+// Preserve the language's lane diagnostic before projecting a reference.
+// Leave the runtime's object bounds check in place for every access.
+fun nativeSimdIndex(b &Backend,m &NativeLower,id int,ty string) int {
+    index := nativeExpr(b,m,id)
+    width := simdLanes(ty)
+    if b.nodes[id].tag == "int_literal" {
+        literal := arrayLength(backendText(b,b.nodes[id].mainToken))
+        if literal >= 0 and literal < width { return index }
+    }
+    below := nativeBinary(b,m,"lt",index,nativeConst(b,m,0))
+    above := nativeBinary(b,m,"ge",index,nativeConst(b,m,width))
+    ok := nativeJump(b,nativeBinary(b,m,"bit_or",below,above))
+    message := nativeStringBytes(b,m,"run: SIMD lane out of bounds\n")
+    nativeInvoke(b,m,"run_native_str_write",false,[]int{nativeConst(b,m,1),message})
+    nativeInvoke(b,m,"abort",false,[]int{})
+    nativeTarget(b,ok,nativeHere(b,m))
+    return index
+}
+
+fun nativeSimdRead(b &Backend,m &NativeLower,id int,base string) int {
+    n := b.nodes[id]
+    ty := pointee(base)
+    var obj = nativeExpr(b,m,n.lhs)
+    if isRef(base) { obj = nativeReferenceLoad(b,m,obj,ty) }
+    lane := nativeSimdIndex(b,m,n.rhs,ty)
+    return nativeInvoke(b,m,"run_native_object_get",true,[]int{obj,lane})
+}
+
+fun nativeSimdAssign(b &Backend,m &NativeLower,id int,base string) {
+    n := b.nodes[id]
+    target := b.nodes[n.lhs]
+    owner := b.nodes[target.lhs]
+    if owner.tag == "ident" {
+        name := backendText(b,owner.mainToken)
+        local := lookupLocal(b,name)
+        if local >= 0 and not b.locals[local].writable and not isRef(base) {
+            backendError(b,id,"cannot assign to immutable variable '" + name + "'")
+            return
+        }
+    } else if not isRef(base) and not checkAddressable(b,target.lhs) {
+        backendError(b,id,"SIMD lane assignment requires addressable storage")
+        return
+    }
+    // Indexed assignment evaluates the value before the destination index.
+    value := nativeExpectedValue(b,m,n.rhs,simdElement(pointee(base)))
+    ref := nativeAddress(b,m,n.lhs,false)
+    word := nativeConst(b,m,0)
+    nativeInvoke(b,m,"run_native_ref_set",false,[]int{nativeSliceFrame(b,m),ref,word,value})
+}
+
+fun nativeSimdBuiltin(name string) string {
+    switch name {
+        "__builtin_simd_load_aligned" :: { return "load" }
+        "__builtin_simd_load_unaligned" :: { return "loadUnaligned" }
+        "__builtin_simd_store_aligned" :: { return "store" }
+        "__builtin_simd_sqrt" :: { return "sqrt" }
+        "__builtin_simd_floor" :: { return "floor" }
+        "__builtin_simd_ceil" :: { return "ceil" }
+        "__builtin_simd_round" :: { return "round" }
+        "__builtin_simd_f32_to_i32" :: { return "f32ToI32" }
+        "__builtin_simd_i32_to_f32" :: { return "i32ToF32" }
+    }
+    return ""
+}
+
+fun nativeSimdCall(b &Backend,m &NativeLower,id int,name string) int {
+    if name == "width" { return nativeInvoke(b,m,"run_simd_width",true,[]int{}) }
+    args := b.nodes[id].rhs
+    first := b.extra[args]
+    ty := nativeValueType(b,first)
+    if name == "broadcast" {
+        ty = nativeValueType(b,id)
+        lane := nativeExpectedValue(b,m,b.extra[args+1],simdElement(ty))
+        return nativeSimdLoop(b,m,id,name,ty,lane,-1,-1)
+    }
+    a := nativeExpr(b,m,first)
+    if name == "load" or name == "loadUnaligned" { return nativeReferenceLoad(b,m,a,pointee(ty)) }
+    if name == "store" {
+        value := nativeExpectedValue(b,m,b.extra[args+1],pointee(ty))
+        kind := nativeConst(b,m,nativeKind(b,pointee(ty)))
+        nativeInvoke(b,m,"run_native_ref_set",false,[]int{nativeSliceFrame(b,m),a,kind,value})
+        return -1
+    }
+    if name == "shuffle" {
+        width := simdLanes(ty)
+        out := nativeObjectNew(b,m,width)
+        for i in 0..width {
+            arg := b.extra[args+1+i]
+            lane := arrayLength(backendText(b,b.nodes[arg].mainToken))
+            if lane < 0 or lane >= width { backendError(b,arg,"invalid SIMD shuffle index")
+                return -1 }
+            nativeObjectStore(b,m,out,i,simdElement(ty),nativeObjectGet(b,m,a,lane))
+        }
+        return out
+    }
+    if name == "select" { ty = nativeValueType(b,b.extra[args+1]) }
+    var second = -1
+    var third = -1
+    count := listCount(b,args)
+    if count >= 2 { second = nativeExpectedValue(b,m,b.extra[args+1],ty) }
+    if count >= 3 { third = nativeExpectedValue(b,m,b.extra[args+2],ty) }
+    return nativeSimdLoop(b,m,id,name,ty,a,second,third)
+}

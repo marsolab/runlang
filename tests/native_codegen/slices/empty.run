@@ -1,0 +1,14 @@
+package main
+use "fmt"
+
+fun fresh() []int { return alloc([]int) }
+
+pub fun main() {
+    numbers := fresh()
+    words := []string{}
+    fmt.println(len(numbers), len(words[..]), len(numbers[0..]), len(words[..0]))
+    numbers = append(numbers, 42)
+    words = append(words, "first")
+    fmt.println(numbers[..1][0], words[0..][0])
+    fmt.println(len(numbers[..0]), len(words[1..]), len(numbers[1..1]))
+}

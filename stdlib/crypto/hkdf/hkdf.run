@@ -11,6 +11,7 @@ pub HkdfReader struct {
         io.Reader
     }
 
+    hashFn  fun() crypto.Hash
     prk     []byte
     info    []byte
     hashLen int
@@ -47,7 +48,7 @@ pub fun (r &HkdfReader) read(buf []byte) !int {
                 return n
             }
             r.ctr = r.ctr + 1
-            var h = hmac.new(hmacHashFn, r.prk)
+            var h = hmac.new(r.hashFn, r.prk)
             // Write previous block T(i-1).
             if len(r.prev) > 0 {
                 h.write(r.prev)
@@ -66,12 +67,6 @@ pub fun (r &HkdfReader) read(buf []byte) !int {
     return n
 }
 
-// hmacHashFn is the default hash function for HMAC operations.
-// In a full implementation, this would be parameterized.
-fun hmacHashFn() crypto.Hash {
-    return null
-}
-
 // new returns an io.Reader from which keys can be read, using the given hash,
 // secret, optional salt, and optional context info, as described in RFC 5869.
 // The Reader produces output from HKDF-Extract then HKDF-Expand.
@@ -80,6 +75,7 @@ pub fun new(hashFn fun() crypto.Hash, secret []byte, salt []byte, info []byte) i
     var h = hashFn()
     var hashLen = h.size()
     return HkdfReader{
+        hashFn:  hashFn,
         prk:     prk,
         info:    info,
         hashLen: hashLen,

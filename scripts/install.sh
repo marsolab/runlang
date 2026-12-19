@@ -176,19 +176,15 @@ tar xzf "${TMPDIR}/${TARBALL}" -C "$TMPDIR"
 
 EXTRACTED_DIR="${TMPDIR}/run-${VERSION}-${OS}-${ARCH}"
 
-# Copy files into install directory.
-mkdir -p "${INSTALL_DIR}/bin"
-mkdir -p "${INSTALL_DIR}/lib"
-mkdir -p "${INSTALL_DIR}/include/run"
-
-cp "${EXTRACTED_DIR}/bin/run"        "${INSTALL_DIR}/bin/run"
-chmod +x "${INSTALL_DIR}/bin/run"
-
-cp "${EXTRACTED_DIR}/lib/librunrt.a" "${INSTALL_DIR}/lib/librunrt.a"
-
-for header in "${EXTRACTED_DIR}"/include/run/*.h; do
-    [ -f "$header" ] && cp "$header" "${INSTALL_DIR}/include/run/"
-done
+if [ -f "${EXTRACTED_DIR}/install.sh" ]; then
+    sh "${EXTRACTED_DIR}/install.sh" "$INSTALL_DIR"
+else
+    # Older releases predate the offline installer.
+    mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/lib" "$INSTALL_DIR/include/run"
+    install -m 755 "${EXTRACTED_DIR}/bin/run" "$INSTALL_DIR/bin/"
+    install -m 644 "${EXTRACTED_DIR}/lib/librunrt.a" "$INSTALL_DIR/lib/"
+    cp -R "${EXTRACTED_DIR}/include/run/." "$INSTALL_DIR/include/run/"
+fi
 
 # Copy LICENSE if present.
 [ -f "${EXTRACTED_DIR}/LICENSE" ] && cp "${EXTRACTED_DIR}/LICENSE" "${INSTALL_DIR}/"

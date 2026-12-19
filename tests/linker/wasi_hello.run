@@ -1,0 +1,17 @@
+package main
+
+use "fmt"
+use "os"
+
+var answer = initialize()
+
+fun initialize() int {
+    return 42
+}
+
+pub fun main() {
+    args := os.args()
+    fmt.println("hello", args[1], answer)
+    fmt.eprintln("stderr", len(args), args[2])
+    os.exit(23)
+}

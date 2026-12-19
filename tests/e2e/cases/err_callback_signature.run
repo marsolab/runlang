@@ -1,0 +1,8 @@
+// compile-error: argument 1 type mismatch
+package main
+
+type Predicate = fun(int) bool
+
+fun consume(predicate Predicate) bool { return predicate(42) }
+fun identity(value int) int { return value }
+pub fun main() { consume(identity) }

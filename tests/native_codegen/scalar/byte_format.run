@@ -1,0 +1,7 @@
+package main
+use "fmt"
+
+pub fun main() {
+v := "x"[0] + 200
+fmt.println(v, fmt.sprint(v), fmt.sprintf("%v", v))
+}

@@ -10,7 +10,7 @@
 /// over portable versions. .rasm files are compiled to .S (GAS) files and
 /// assembled alongside the generated C code.
 const std = @import("std");
-const Lexer = @import("lexer.zig").Lexer;
+const client = @import("tool_client.zig");
 const Token = @import("token.zig").Token;
 const Tag = Token.Tag;
 
@@ -46,9 +46,11 @@ pub const RasmFile = struct {
 
 /// Parse a .rasm file into function declarations.
 pub fn parseRasmFile(allocator: std.mem.Allocator, source: []const u8) !RasmFile {
-    var lexer = Lexer.init(source);
-    var tokens = try lexer.tokenize(allocator);
-    defer tokens.deinit(allocator);
+    const wire = try client.requestSnapshot(allocator, source, true);
+    defer allocator.free(wire);
+    var parsed = try @import("tool_snapshot.zig").decode(allocator, source, wire);
+    defer parsed.deinit();
+    const tokens = parsed.tokens;
 
     var functions: std.ArrayList(RasmFunction) = .empty;
     var pos: u32 = 0;

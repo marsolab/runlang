@@ -1,0 +1,252 @@
+package main
+
+use "fmt"
+
+type AstNode struct {
+    tag string
+    mainToken int
+    lhs int
+    rhs int
+    expressionDepth int = 0
+}
+
+type ParseError struct {
+    tag string
+    offset int
+    expected string
+    found string
+}
+
+// Logical lengths can be restored after a speculative typed-array parse.
+// The next insertion reuses any storage beyond the restored length.
+type Parser struct {
+    source string
+    tokens []Token
+    pos int
+    nodes map[int]AstNode
+    extra map[int]int
+    errors map[int]ParseError
+    nodeCount int
+    extraCount int
+    errorCount int
+    syntaxDepth int = 0
+    stopped bool = false
+    allowStructLiterals bool
+    packageNameTok int
+}
+
+// Postfix and binary operators parse iteratively but build trees visited
+// recursively by the checker, formatter and lowering passes. Track the
+// longest child path as nodes are created, independently of list width.
+fun expressionDepth(parser &Parser, tag string, lhs int, rhs int) int {
+    var depth = 0
+    var end = 0
+    switch tag {
+        "binary_op", "range", "index_access" :: {
+            depth = parser.nodes[lhs].expressionDepth
+            other := parser.nodes[rhs].expressionDepth
+            if other > depth { depth = other }
+        }
+        "unary_op", "addr_of", "addr_of_const", "chan_recv", "try_expr",
+        "field_access", "deref", "variant", "struct_field_init" :: {
+            depth = parser.nodes[lhs].expressionDepth
+        }
+        "if_expr", "alloc_expr" :: {
+            depth = parser.nodes[lhs].expressionDepth
+            end = rhs + 2
+        }
+        "call", "tuple_literal", "struct_literal", "anon_struct_literal",
+        "simd_literal", "array_literal" :: {
+            depth = parser.nodes[lhs].expressionDepth
+            // Parsers append the element indices followed by their count.
+            end = parser.extraCount - 1
+        }
+        _ :: { return 0 }
+    }
+    for i in rhs..end {
+        child := parser.nodes[parser.extra[i]].expressionDepth
+        if child > depth { depth = child }
+    }
+    return depth + 1
+}
+
+fun addNode(parser &Parser, tag string, tok int, lhs int, rhs int) int {
+    depth := expressionDepth(parser, tag, lhs, rhs)
+    if depth > 256 { stopSyntax(parser, tok, "a shorter expression (expression stack limit)") }
+    node := AstNode{tag: tag, mainToken: tok, lhs: lhs, rhs: rhs, expressionDepth: depth}
+    idx := parser.nodeCount
+    parser.nodes[idx] = node
+    parser.nodeCount = idx + 1
+    return idx
+}
+
+fun addExtra(parser &Parser, value int) int {
+    idx := parser.extraCount
+    parser.extra[idx] = value
+    parser.extraCount = idx + 1
+    return idx
+}
+
+fun appendExtra(parser &Parser, values []int) {
+    for i in 0..len(values) {
+        addExtra(parser, values[i])
+    }
+}
+
+fun report(parser &Parser, tag string, expected string) {
+    reportAt(parser, parser.pos, tag, expected)
+}
+
+fun reportAt(parser &Parser, pos int, tag string, expected string) {
+    if parser.stopped { return }
+    var offset = len(parser.source)
+    var found = "eof"
+    if pos < len(parser.tokens) {
+        offset = parser.tokens[pos].start
+        found = parser.tokens[pos].tag
+    }
+    issue := ParseError{tag: tag, offset: offset, expected: expected, found: found}
+    idx := parser.errorCount
+    parser.errors[idx] = issue
+    parser.errorCount = idx + 1
+}
+
+fun stopSyntax(parser &Parser, tok int, expected string) {
+    reportAt(parser, tok, "expected_token", expected)
+    parser.stopped = true
+    // Each file ends with a private EOF, including in package mode.
+    parser.pos = len(parser.tokens) - 1
+}
+
+// Recursive expression, statement, and type productions share the same stack.
+// A grouped expression takes about 12 KiB per level in the optimized native
+// compiler. Reserve headroom for larger productions and their callers on the
+// 4 MiB playground stack. Flat lists do not consume additional levels.
+fun enterSyntax(parser &Parser) bool {
+    if parser.stopped { return false }
+    if parser.syntaxDepth == 128 {
+        stopSyntax(parser, parser.pos, "shallower syntax nesting (parser stack limit)")
+        return false
+    }
+    parser.syntaxDepth = parser.syntaxDepth + 1
+    return true
+}
+
+fun tokenText(parser &Parser, index int) string {
+    if index >= len(parser.tokens) { return "" }
+    tok := parser.tokens[index]
+    return parser.source[tok.start..tok.end]
+}
+
+fun isKeyword(tag string) bool {
+    return len(tag) >= 3 and tag[0..3] == "kw_"
+}
+
+fun isNameToken(tag string) bool {
+    return tag == "identifier" or isKeyword(tag)
+}
+
+// The object and tool snapshot representations store array lengths as u32.
+fun arrayLength(text string) int {
+    var radix = 10
+    var start = 0
+    if len(text) >= 2 and text[0] == '0' { radix = integerRadix(text[1]) }
+    if radix != 10 { start = 2 }
+    var value = 0
+    for i in start..len(text) {
+        if text[i] == '_' {
+            if i == start or i + 1 == len(text) or text[i - 1] == '_' { return -2 }
+            continue
+        }
+        digit := digitValue(text[i])
+        if digit >= radix or value > (4294967295 - digit) / radix { return -1 }
+        value = value * radix + digit
+    }
+    return value
+}
+
+fun charValue(text string) int {
+    var first int = text[1]
+    if first == '\\' {
+        switch text[2] {
+            'n' :: { return 10 }
+            'r' :: { return 13 }
+            't' :: { return 9 }
+            '0' :: { return 0 }
+        }
+        return text[2]
+    }
+    if first < 128 { return first }
+    var value = first % 32
+    if first >= 240 { value = first % 8 } else if first >= 224 { value = first % 16 }
+    for i in 2..len(text) - 1 {
+        value = value * 64 + text[i] % 64
+    }
+    return value
+}
+
+fun peekTag(parser &Parser) string {
+    if parser.pos >= len(parser.tokens) { return "eof" }
+    return parser.tokens[parser.pos].tag
+}
+
+fun peekTagAt(parser &Parser, offset int) string {
+    idx := parser.pos + offset
+    if idx >= len(parser.tokens) { return "eof" }
+    return parser.tokens[idx].tag
+}
+
+fun advance(parser &Parser) {
+    if parser.pos < len(parser.tokens) {
+        parser.pos = parser.pos + 1
+    }
+}
+
+fun expect(parser &Parser, tag string) {
+    if peekTag(parser) == tag {
+        advance(parser)
+    }
+}
+
+fun expectToken(parser &Parser, tag string) {
+    if peekTag(parser) == tag {
+        advance(parser)
+    } else {
+        report(parser, "expected_token", tag)
+    }
+}
+
+fun isAtEnd(parser &Parser) bool {
+    return parser.pos >= len(parser.tokens) or parser.tokens[parser.pos].tag == "eof"
+}
+
+fun skipNewlines(parser &Parser) {
+    for peekTag(parser) == "newline" {
+        advance(parser)
+    }
+}
+
+fun recoverLoopProgress(parser &Parser, startPos int) {
+    if parser.pos == startPos and not isAtEnd(parser) {
+        advance(parser)
+    }
+}
+
+fun dumpAst(source string) {
+    tokens := tokenize(source)
+    parser := Parser{
+        source: source, tokens: tokens, pos: 0, packageNameTok: -1,
+        nodes: alloc(map[int]AstNode), extra: alloc(map[int]int), errors: alloc(map[int]ParseError),
+        nodeCount: 0, extraCount: 0, errorCount: 0, allowStructLiterals: true,
+    }
+    parseFile(&parser)
+    for i in 0..parser.errorCount {
+        issue := parser.errors[i]
+        fmt.eprintln("error:", issue.tag, "at offset", issue.offset)
+    }
+    for i in 0..parser.nodeCount {
+        node := parser.nodes[i]
+        text := tokenText(&parser, node.mainToken)
+        fmt.printf("[%4d] %20s token=%15s lhs=%d rhs=%d\n", i, node.tag, text, node.lhs, node.rhs)
+    }
+}

@@ -1,0 +1,28 @@
+// expect: 65
+// expect: 0
+// expect: 66
+// expect: 90
+// expect: 0
+package main
+
+use "fmt"
+
+fun freeze(data []byte) string {
+    return data
+}
+
+fun first(data []byte) byte {
+    return data[0]
+}
+
+pub fun main() {
+    var data []byte = "A\0B"
+    frozen := freeze(data)
+    data[0] = 90
+    fmt.println(first(frozen))
+    fmt.println(frozen[1])
+    fmt.println(frozen[2])
+    fmt.println(data[0])
+    var empty string = alloc([]byte, 0)
+    fmt.println(len(empty))
+}

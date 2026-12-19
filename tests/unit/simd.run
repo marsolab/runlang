@@ -1,0 +1,14 @@
+package main
+use "fmt"
+pub fun main() {
+    let a = v4f32{ 1.0, 2.0, 3.0, 4.0 }
+    let b = v4f32{ 10.0, 20.0, 30.0, 40.0 }
+    let c = a + b
+    let mask = a < b
+    let d = simd.select(mask, c, b)
+    var v = v4i32{ 1, 2, 3, 4 }
+    v[1] = 9
+    var storage v4f32
+    simd.store(&storage, d)
+    fmt.println(simd.hadd(simd.load(&storage)), v[1])
+}

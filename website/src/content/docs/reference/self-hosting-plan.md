@@ -10,6 +10,12 @@ This page describes the self-hosted compiler in development. The build commands 
 
 The Run compiler builds from a C snapshot and can reproduce that snapshot from its own source. This page records the bootstrap procedure and the migration history for [the self-hosting milestone](https://github.com/marsolab/runlang/issues/188).
 
+## Compiler goal
+
+1. Implement dynamic dispatch for Run interfaces. Check explicit implementations and method signatures, preserve ownership and read-only references, and call the selected method through a typed table. Verify conversions, including failed dynamic assertions, with local, imported and SDK contracts.
+2. Verify bootstrap reproducibility, the standard library, runtime, editor tools and compiler regression suites before continuing native code generation.
+3. Generate machine code and objects directly from Run. Integrate with `run build` and the Run linker for macOS, Linux and Windows on x86_64 and arm64, Android on all four supported ABIs, iOS devices and simulators, and wasm32. Compare execution with the C backend and exercise the native path with no C compiler available. Report cross-build checks separately from target execution.
+
 ## Building the self-hosted compiler
 
 ```sh
@@ -21,17 +27,35 @@ zig build test-stage1-parity
 
 The build compiles a versioned C snapshot for the host. That executable loads the Run compiler package and emits C for the target. `bootstrap` builds two successive native compilers and compares the emitted C. `verify-seed` also checks the snapshot and its SHA-256. Use `update-seed` after changing the compiler source. See `bootstrap/README.md` for the clean-room procedure.
 
+## Direct bootstrap
+
+After installing Run and its host SDK, a compiler generation can write its own machine code and link the new executable using the installed `run-tools`. The direct build requires the prebuilt runtime. Building the initial SDK from source still uses Zig 0.16.0.
+
+```sh
+zig build -Doptimize=ReleaseFast
+zig build -Doptimize=ReleaseFast bootstrap-native test-native-corpus
+python3 tests/native_codegen/bootstrap.py --prefix zig-out --corpus
+```
+
+The bootstrap test clears `PATH` during the two direct builds and compares the executable bytes on the same host. The second compiler builds and runs four interface programs with and without dead-code elimination. The optional `--corpus` run uses that compiler to build the full fixture corpus.
+
 ## Current verification
 
-At the Stage 0 cutover, clean builds on macOS arm64 and Linux arm64 started from the C snapshot and the 53 Run source files in `stage1/`. Two successive compiler generations reproduced all 5,068,148 bytes of `bootstrap/run.c`. The SHA-256 digest is `79ce89894ff5b3f42374e3c7248c8eb791e79452a7b075c66ec163db5cc4fd78`.
+The compiler builds the source files in `stage1/` on macOS arm64 and Linux arm64. Two successive generations emit the same C source. `bootstrap/SHA256SUMS` records the digest of the checked-in snapshot.
 
-The installed compiler and the compiler it built passed the 180-case corpus. The suite checks output and termination for 125 native programs and the expected diagnostics for 55 invalid inputs. All 91 standard library sources passed type checking. Separate tests exercised native library calls, cross-package visibility, memory ownership, the editor protocols and the browser playground.
+The compiler corpus covers 194 programs. The suite compares output and termination for 135 native programs and checks the diagnostics of 59 invalid inputs. Separate tests cover package visibility, memory ownership, the editor protocols and the browser playground.
+
+Run `python3 tests/e2e/test_stdlib_checks.py` to check all 91 standard library sources and attempt a standalone object build of each package with `-c --no-dce`. The test requires 39 packages to build and accepts additional successes. Unsupported constructs must produce a diagnostic before writing C or an object file. A separate JWK program checks lookup and error handling at runtime.
 
 The former Zig compiler lives in `archive/stage0/`. The build, release and regression suites use the C snapshot, the Run sources and checked-in expectations. Zig 0.16.0 supplies the native toolchain and builds the editor adapters. A relocated installation includes the two executables, runtime archives, headers and standard library sources.
 
 ## Migration history
 
 The measurements, bootstrap subset and phase estimates below record the earlier migration from the original Zig frontend.
+
+### Stage 0 cutover
+
+At the cutover, clean builds on macOS arm64 and Linux arm64 used 53 Run source files. Two successive generations reproduced all 5,068,148 bytes of `bootstrap/run.c` with SHA-256 `79ce89894ff5b3f42374e3c7248c8eb791e79452a7b075c66ec163db5cc4fd78`. The installed compiler and its successor passed 125 native programs and rejected 55 invalid inputs.
 
 ### Coverage before the CLI cutover on 2026-12-17
 

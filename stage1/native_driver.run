@@ -1,0 +1,40 @@
+package main
+
+use "fmt"
+use "os"
+use "os/exec"
+
+fun nativeBuildObject(opts &CliBuild, module string, prefix string) int {
+    var source = ""
+    switch os.writeTempFile(module) {
+        .ok(p) :: { source = p },
+        .err(e) :: { fmt.eprintln(e)
+            return 1 },
+    }
+    var object = opts.output
+    var status = 0
+    if not opts.objectOnly {
+        switch os.writeTempFile("") {
+            .ok(p) :: { object = p },
+            .err(e) :: { fmt.eprintln(e)
+                status = 1 },
+        }
+    }
+    if status == 0 {
+        cmd := exec.command(driverHelper(prefix,opts.target))
+        target := if opts.target == "" :: "native" else opts.target
+        exec.addArgsCmd(cmd,"run","native-object",target,source,object)
+        status = cliRunChild(cmd)
+        exec.freeCmd(cmd)
+        if not opts.objectOnly {
+            if status == 0 {
+                status = driverLinkObjects(prefix,opts.target,opts.shared,opts.output,driverLinkRuntime(prefix,opts.target),[]string{object})
+            }
+            switch os.remove(object) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
+                status = 1 } }
+        }
+    }
+    switch os.remove(source) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
+        status = 1 } }
+    return status
+}

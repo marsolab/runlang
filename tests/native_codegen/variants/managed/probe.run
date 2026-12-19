@@ -1,0 +1,39 @@
+package managed
+
+type Entry = .text(string) | .items([]int) | .empty
+
+fun make(i int) !Entry? {
+    if i == 0 { return errors.new("er" + "ror") }
+    if i == 1 { return null }
+    if i == 2 { return .text("hel" + "lo") }
+    var items = alloc([]int, 32)
+    items = append(items, 7)
+    return .items(items)
+}
+
+fun count(i int) !int {
+    switch try make(i) :: "input" {
+        .some(entry) :: {
+            switch entry {
+                .text(s) :: { return len(s) }
+                .items(xs) :: { return xs[0] }
+                .empty :: { return -1 }
+            }
+        }
+        .null :: { return 0 }
+    }
+}
+
+pub fun probe(n int) int {
+    var total = 0
+    for i in 0..n {
+        switch count(i % 4) {
+            .ok(value) :: {
+                if value == 0 { continue }
+                total = total + value
+            }
+            .err(msg) :: { total = total + len(msg) }
+        }
+    }
+    return total
+}

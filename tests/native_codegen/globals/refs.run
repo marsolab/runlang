@@ -1,0 +1,21 @@
+package main
+
+use "fmt"
+
+type Pair struct { n int }
+var pair = Pair{n: 11}
+var value = pair.n + 9
+var pointer = &value
+
+fun set(n int) {
+    pointer.* = n
+}
+
+pub fun main() {
+    let old = value
+    let field = &pair.n
+    pair = Pair{n: 41}
+    field.* = field.* + 1
+    set(pair.n)
+    fmt.println(old, value, pair.n, pointer.*)
+}

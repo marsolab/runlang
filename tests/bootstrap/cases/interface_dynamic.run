@@ -1,0 +1,42 @@
+package main
+
+use "fmt"
+
+type Counter interface { count() int }
+type Label interface { label() string }
+
+Item struct {
+    implements(Counter, Label)
+    value int
+}
+
+fun (i Item) count() int { return i.value }
+fun (i Item) label() string { return "item" }
+
+Unused struct {
+    implements(Counter)
+    value int
+}
+
+fun (i Unused) count() int { return i.value }
+fun dead() any { return Unused{value: 1} }
+
+fun erase() any { return Item{value: 42} }
+fun again(c Counter) any { return c }
+fun require(a any) Counter { return a }
+fun lookup(a any) Label? { return a }
+fun concrete(a any) Item? { return a }
+
+pub fun main() {
+    value := erase()
+    counter := require(value)
+    fmt.println(counter.count())
+    switch lookup(again(counter)) {
+        .some(v) :: { fmt.println(v.label()) }
+        .null :: { fmt.println("missing") }
+    }
+    switch concrete(value) {
+        .some(v) :: { fmt.println(v.value) }
+        .null :: { fmt.println("missing") }
+    }
+}

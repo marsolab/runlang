@@ -1,0 +1,6 @@
+// compile-error: cannot assign to field of read-only reference
+package main
+type Item struct {value int}
+type Bag struct { item &Item }
+fun modify(b @Bag) { b.item.value = 1 }
+pub fun main() {}

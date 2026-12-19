@@ -30,7 +30,7 @@ pub T struct {
     failed    bool
     skipped   bool
     logBuf    []string
-    parent    &T?
+    parent    (&T)?
     isParallel bool
     deadlineMs int
     tempDirVal string?
@@ -93,7 +93,7 @@ pub fun (t &T) run(name string, body fun(t &T)) {
         failed: false,
         skipped: false,
         logBuf: alloc([]string, 0),
-        parent: .some(t),
+        parent: t,
         isParallel: false,
         deadlineMs: t.deadlineMs,
         tempDirVal: null,

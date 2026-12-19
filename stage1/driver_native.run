@@ -1,0 +1,320 @@
+package main
+
+use "os"
+use "os/exec"
+
+type DriverBuildResult struct {
+    status int
+    diagnostic string
+}
+
+fun driverFailure(message string) DriverBuildResult {
+    return DriverBuildResult{status: 1, diagnostic: message}
+}
+
+fun driverDir(path string) string {
+    var i = len(path)
+    for i > 0 {
+        i = i - 1
+        if path[i] == '/' or path[i] == '\\' {
+            if i == 0 { return path[0..1] }
+            return path[0..i]
+        }
+    }
+    return "."
+}
+
+// Protect relative operands from clang options and response-file expansion.
+fun driverOperand(path string) string {
+    if len(path) > 0 and (path[0] == '-' or path[0] == '@') { return "./" + path }
+    return path
+}
+
+fun driverNativeCc(cPath string, outputPath string, prefix string, objectOnly bool, debug bool, keepSymbols bool, forRunLinker bool, target string, sysroot string, sourceBytes int, assembly []string) DriverBuildResult {
+    includeDir := driverJoin(prefix, "include/run")
+    var archive = driverJoin(prefix, "lib/librunrt.a")
+    var bridge = driverJoin(prefix, "lib/librunxev.a")
+    var windows = false
+    if not os.isFile(archive) and os.isFile(driverJoin(prefix, "lib/runrt.lib")) {
+        archive = driverJoin(prefix, "lib/runrt.lib")
+        bridge = driverJoin(prefix, "lib/runxev.lib")
+        windows = true
+    }
+    if (not objectOnly and not os.isFile(archive)) or not os.isFile(driverJoin(includeDir, "run_os.h")) {
+        return driverFailure("cannot find installed Run runtime under " + prefix + " (supply --runtime-prefix)")
+    }
+
+    cmd := exec.command("zig")
+    // Optimize temporary stack slots and keep runtime undefined-behavior checks.
+    exec.addArgsCmd(cmd, "cc")
+    driverCompileTarget(cmd, target, sysroot)
+    if debug { exec.addArgsCmd(cmd, "-g", "-O0", "-fno-omit-frame-pointer") }
+    else {
+        exec.addArgsCmd(cmd, "-O1", "-gline-tables-only")
+        // Large generated units have many small ownership helpers. Inlining all
+        // of them substantially increases memory use during native compilation.
+        if sourceBytes >= 3 * 1024 * 1024 { exec.addArgsCmd(cmd, "-fno-inline-functions") }
+    }
+    if objectOnly { exec.addArgsCmd(cmd, "-c") }
+    exec.addArgsCmd(cmd, "-ffile-prefix-map=" + cPath + "=run-generated.c", "-fsanitize=undefined", "-o", driverOperand(outputPath), "-I", driverOperand(includeDir))
+    if forRunLinker {
+        var trap = "-fsanitize-trap=function"
+        // Mobile libraries use UBSan traps so the host app need not ship a sanitizer dylib.
+        if cliIOS(target) or cliAndroid(target) { trap = "-fsanitize-trap=undefined" }
+        exec.addArgsCmd(cmd, trap, "-fno-unwind-tables", "-fno-asynchronous-unwind-tables")
+    }
+    exec.addArgsCmd(cmd, "-fno-stack-protector", "-D_GNU_SOURCE", "-x", "c", driverOperand(cPath))
+    // Probe the generated frame before any C local or safe point can be touched.
+    if windows or cliEndsWith(target, "-windows-gnu") { exec.addArgsCmd(cmd, "-mstack-arg-probe", "-fno-autolink") }
+    else { exec.addArgsCmd(cmd, "-Xclang", "-fstack-clash-protection") }
+    if not objectOnly {
+        // Optimized Zig links discard unreferenced assembly entry points by default.
+        if keepSymbols or len(assembly) > 0 { exec.addArgsCmd(cmd, "-Wl,--no-gc-sections") }
+        for path in assembly { exec.addArgsCmd(cmd, "-x", "assembler-with-cpp", driverOperand(path)) }
+        exec.addArgsCmd(cmd, "-x", "none", driverOperand(archive))
+        if os.isFile(bridge) { exec.addArgsCmd(cmd, driverOperand(bridge)) }
+        if windows { exec.addArgsCmd(cmd, "-lws2_32", "-lmswsock") }
+        else { exec.addArgsCmd(cmd, "-lpthread") }
+    }
+    var result = DriverBuildResult{status: 0, diagnostic: ""}
+    switch exec.runCmd(cmd) {
+        .ok :: {},
+        .err(e) :: {
+            state := exec.processStateCmd(cmd)
+            result = driverFailure("zig cc: " + e)
+            if state.exitCode > 0 { result.status = state.exitCode }
+        },
+    }
+    exec.freeCmd(cmd)
+    return result
+}
+
+fun driverCheckPair(a string, b string) string {
+    if len(a) > 0 and len(b) > 0 {
+        switch os.requireDistinctFiles(a, b) {
+            .ok :: {},
+            .err(e) :: {
+                if e == "file not found" { return a + " and " + b + ": FileNotFound" }
+                return a + " and " + b + ": " + e
+            },
+        }
+    }
+    return ""
+}
+
+// Check every source before either output is opened. Empty outputs are omitted.
+fun driverValidateOutputs(paths []string, cPath string, outputPath string) string {
+    for path in paths {
+        cError := driverCheckPair(cPath, path)
+        if len(cError) > 0 { return cError }
+        binaryError := driverCheckPair(outputPath, path)
+        if len(binaryError) > 0 { return binaryError }
+    }
+    return driverCheckPair(cPath, outputPath)
+}
+
+// Existing destinations may also name an SDK input through a symlink or hard
+// link. Check both outputs before writing either, even for --emit-c-only.
+fun driverValidateSDK(prefix string, target string, generated string, output string) string {
+    if (generated == "" or not os.isFile(generated)) and (output == "" or not os.isFile(output)) { return "" }
+    inputs := alloc([]string, 0)
+    // A standalone frontend can be outside the selected SDK. Its executable
+    // can also be reached through a link with a different name or extension.
+    var issue DriverInputError
+    compiler := driverCompilerPath(&issue)
+    if compiler != "" and os.isFile(compiler) { inputs = append(inputs, compiler) }
+    for file in []string{"share/run/stdlib/packages.txt", "lib/librunrt.a", "lib/librunxev.a", "lib/runrt.lib", "lib/runxev.lib", "bin/runrt-link.dll", "lib/librunrt-link.so", "lib/librunrt-link.dylib"} {
+        path := driverJoin(prefix, file)
+        if os.isFile(path) { inputs = append(inputs, path) }
+    }
+    helper := driverHelper(prefix, target)
+    if os.isFile(helper) { inputs = append(inputs, helper) }
+    include := driverJoin(prefix, "include/run")
+    if os.isFile(driverJoin(include, "run_os.h")) {
+        switch os.readDirFileNames(include) {
+            .ok(names) :: {
+                for name in names {
+                    if cliEndsWith(name, ".h") { inputs = append(inputs, driverJoin(include, name)) }
+                }
+            },
+            .err(e) :: { return include + ": " + e },
+        }
+    }
+    return driverValidateOutputs(inputs, generated, output)
+}
+
+fun driverCompilerPath(issue &DriverInputError) string {
+    argv := os.args()
+    exe := argv[0]
+    if driverDir(exe) != "." { return exe }
+    switch exec.lookPath(exe) {
+        .ok(found) :: { return found },
+        .err(e) :: {
+            if os.isFile(exe) { return exe }
+            issue.diagnostic = "locating frontend: " + e + " (supply --runtime-prefix)"
+            return ""
+        },
+    }
+}
+
+fun driverRuntimePrefix(runtimePrefix string, issue &DriverInputError) string {
+    if runtimePrefix != "" { return runtimePrefix }
+    exe := driverCompilerPath(issue)
+    if issue.diagnostic != "" { return "" }
+    return driverJoin(driverDir(exe), "..")
+}
+
+// With no prefix override, resolve <prefix>/bin/runc1, including PATH launches.
+// With no retained C path, use a unique file and remove it after the child exits.
+fun driverBuildNative(code string, cPath string, outputPath string, runtimePrefix string) DriverBuildResult {
+    assembly := alloc([]string, 0)
+    if len(outputPath) == 0 { return driverFailure("empty binary output path") }
+    var issue = DriverInputError{diagnostic: ""}
+    prefix := driverRuntimePrefix(runtimePrefix, &issue)
+    if issue.diagnostic != "" { return driverFailure(issue.diagnostic) }
+    if len(cPath) > 0 {
+        collision := driverCheckPair(cPath, outputPath)
+        if len(collision) > 0 { return driverFailure(collision) }
+        switch os.writeFile(cPath, code) {
+            .ok :: { return driverNativeCc(cPath, outputPath, prefix, false, false, false, false, "", "", len(code), assembly) },
+            .err(e) :: { return driverFailure(cPath + ": " + e) },
+        }
+    }
+    var temporary = ""
+    switch os.writeTempFile(code) {
+        .ok(path) :: { temporary = path },
+        .err(e) :: { return driverFailure("writing temporary C file: " + e) },
+    }
+    result := driverNativeCc(temporary, outputPath, prefix, false, false, false, false, "", "", len(code), assembly)
+    switch os.remove(temporary) {
+        .ok :: {},
+        .err(e) :: { return driverFailure(temporary + ": " + e) },
+    }
+    return result
+}
+
+// Zig compiles each input separately. The final executable is written by
+// run-tools from those relocatable objects and the installed runtime exports.
+fun driverCompileTarget(cmd exec.Cmd, target string, sysroot string) {
+    if target != "" { exec.addArgsCmd(cmd, "-target", target) }
+    // Android armeabi-v7a passes floating arguments in core registers.
+    // Use VFPv3-D16 instructions instead of importing compiler-rt soft-float helpers.
+    if target == "arm-linux-androideabi" {
+        exec.addArgsCmd(cmd, "-mfloat-abi=softfp", "-mcpu=generic+v7a+vfp3d16-neon-d32")
+    }
+    if sysroot != "" {
+        exec.addArgsCmd(cmd, "--sysroot=" + sysroot)
+        if cliIOS(target) or cliAndroid(target) { exec.addArgsCmd(cmd, "-isystem", driverJoin(sysroot, "usr/include")) }
+    }
+    if cliIOS(target) or cliAndroid(target) { exec.addArgsCmd(cmd, "-fPIC") }
+    if cliAndroid(target) and sysroot != "" {
+        var abi = "aarch64-linux-android"
+        if target == "arm-linux-androideabi" { abi = "arm-linux-androideabi" }
+        if target == "x86-linux-android" { abi = "i686-linux-android" }
+        if target == "x86_64-linux-android" { abi = target }
+        exec.addArgsCmd(cmd, "-isystem", driverJoin(sysroot, "usr/include/" + abi))
+    }
+}
+
+fun driverNativeLink(cPath string, output string, prefix string, opts &CliBuild, size int, assembly []string) DriverBuildResult {
+    target := opts.target
+    runtime := driverLinkRuntime(prefix, target)
+    objects := alloc([]string, len(assembly) + 1)
+    var result = DriverBuildResult{status: 0, diagnostic: ""}
+    for i in 0..len(assembly) + 1 {
+        var obj = ""
+        switch os.writeTempFile("") {
+            .ok(path) :: { obj = path },
+            .err(e) :: { result = driverFailure(e)
+                break },
+        }
+        objects = append(objects, obj)
+        if i == 0 {
+            result = driverNativeCc(cPath, obj, prefix, true, false, false, true, target, opts.sysroot, size, assembly)
+        } else {
+            cmd := exec.command("zig")
+            exec.addArgsCmd(cmd, "cc", "-c")
+            driverCompileTarget(cmd, target, opts.sysroot)
+            exec.addArgsCmd(cmd, "-x", "assembler-with-cpp", driverOperand(assembly[i - 1]), "-o", driverOperand(obj))
+            result.status = cliRunChild(cmd)
+            exec.freeCmd(cmd)
+        }
+        if result.status != 0 { break }
+    }
+    if result.status == 0 { result.status = driverLinkObjects(prefix, target, opts.shared, output, runtime, objects) }
+    for obj in objects {
+        switch os.remove(obj) { .ok :: {}, .err(e) :: { if result.status == 0 { result = driverFailure(e) } } }
+    }
+    return result
+}
+
+// Run host tools beside the compiler when linking for another system.
+fun driverHelper(prefix string, target string) string {
+    var home = prefix
+    if target != "" {
+        var issue DriverInputError
+        home = driverRuntimePrefix("", &issue)
+    }
+    path := driverJoin(home, "bin/run-tools")
+    if os.isFile(path + ".exe") { return path + ".exe" }
+    return path
+}
+
+fun driverLinkRuntime(prefix string, target string) string {
+    if target == "wasm32-freestanding" { return "" }
+    if target == "wasm32-wasi" { return driverJoin(prefix, "lib") }
+    var library = "lib/librunrt-link.dylib"
+    if target == "" {
+        if os.isFile(driverJoin(prefix, "lib/librunrt-link.so")) { library = "lib/librunrt-link.so" }
+        if os.isFile(driverJoin(prefix, "bin/runrt-link.dll")) { library = "bin/runrt-link.dll" }
+    } else if cliEndsWith(target, "-linux-gnu") or cliAndroid(target) { library = "lib/librunrt-link.so" }
+    else if cliEndsWith(target, "-windows-gnu") { library = "bin/runrt-link.dll" }
+    return driverJoin(prefix, library)
+}
+
+fun driverLinkObjects(prefix string, target string, shared bool, output string, runtime string, objects []string) int {
+    helper := exec.command(driverHelper(prefix, target))
+    var selected = target
+    if selected == "" { selected = "native" }
+    var command = "link-objects"
+    if shared { command = "link-shared" }
+    exec.addArgsCmd(helper, "run", command, selected, output, runtime)
+    for obj in objects { exec.addArgsCmd(helper, obj) }
+    if cliAndroid(target) and runtime != "" {
+        for lib in []string{"libc.so", "libm.so", "libdl.so"} {
+            exec.addArgsCmd(helper, driverJoin(prefix, "lib/android-sdk/" + lib))
+        }
+    }
+    status := cliRunChild(helper)
+    exec.freeCmd(helper)
+    return status
+}
+
+fun driverValidateLinkRuntime(runtime string, target string, generated string, output string) string {
+    if target == "wasm32-wasi" and runtime != "" {
+        for file in []string{"crt1-command.o", "librunrt.a", "librunxev.a", "libc.a", "libzigc.a", "libcompiler_rt.a", "libubsan_rt.a"} {
+            path := driverJoin(runtime, file)
+            if not os.isFile(path) { return "missing WASI SDK input: " + path }
+            var problem = driverCheckPair(output, path)
+            if problem != "" { return problem }
+            problem = driverCheckPair(generated, path)
+            if problem != "" { return problem }
+        }
+        return ""
+    }
+    if runtime == "" { return "" }
+    if cliAndroid(target) {
+        for lib in []string{"libc.so", "libm.so", "libdl.so"} {
+            path := driverJoin(driverDir(runtime), "android-sdk/" + lib)
+            if not os.isFile(path) { return "missing Android SDK link input: " + path }
+            var collision = driverCheckPair(output, path)
+            if collision != "" { return collision }
+            collision = driverCheckPair(generated, path)
+            if collision != "" { return collision }
+        }
+    }
+    if not os.isFile(runtime) { return "missing Run linker runtime: " + runtime + " (supply --runtime-prefix for the target)" }
+    collision := driverCheckPair(output, runtime)
+    if collision != "" { return collision }
+    return driverCheckPair(generated, runtime)
+}

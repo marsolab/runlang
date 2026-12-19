@@ -1,0 +1,46 @@
+// expect: run.dev /work?q=Run true
+// expect: UrlError.emptyUrl
+// expect: UrlError.invalidEscapeSequence
+// expect: text/plain; charset=utf-8
+// expect: MimeError.invalidMediaType
+// expect: Run true lang=Run&lang=Go
+// expect: lang=Run&lang=Go&lang=Rust
+// expect: true
+package main
+
+use "fmt"
+use "url"
+use "mime"
+
+pub fun main() {
+    switch url.parse("https://run.dev:8443/work?q=Run#home") {
+        .ok(site) :: { fmt.println(site.hostname(), site.requestUri(), site.isAbs()) }
+        .err(e) :: { fmt.println(e) }
+    }
+    switch url.parse("") {
+        .ok(_) :: { fmt.println("unexpected") }
+        .err(e) :: { fmt.println(e) }
+    }
+    switch url.queryUnescape("a%zz") {
+        .ok(_) :: { fmt.println("unexpected") }
+        .err(e) :: { fmt.println(e) }
+    }
+    switch mime.parseMediaType("TEXT/PLAIN; charset=utf-8") {
+        .ok(m) :: { fmt.println(mime.formatMediaType(&m)) }
+        .err(e) :: { fmt.println(e) }
+    }
+    switch mime.parseMediaType("broken") {
+        .ok(_) :: { fmt.println("unexpected") }
+        .err(e) :: { fmt.println(e) }
+    }
+    switch url.parseQuery("lang=Run&lang=Go") {
+        .ok(query) :: {
+            fmt.println(query.get("lang"), query.get("missing") == "", query.encode())
+            query.add("lang", "Rust")
+            fmt.println(query.encode())
+            query.del("lang")
+            fmt.println(query.get("lang") == "")
+        }
+        .err(e) :: { fmt.println(e) }
+    }
+}

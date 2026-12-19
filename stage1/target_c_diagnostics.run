@@ -1,0 +1,112 @@
+package main
+
+fun tokenDisplayName(tag string) string {
+    if tag == "kw_import" { return "'use'" }
+    if isKeyword(tag) { return "'" + tag[3..] + "'" }
+    switch tag {
+        "int_literal" :: { return "integer literal" }
+        "float_literal" :: { return "float literal" }
+        "string_literal" :: { return "string literal" }
+        "char_literal" :: { return "character literal" }
+        "plus" :: { return "'+'" }
+        "minus" :: { return "'-'" }
+        "star" :: { return "'*'" }
+        "slash" :: { return "'/'" }
+        "percent" :: { return "'%'" }
+        "equal" :: { return "'='" }
+        "colon_equal" :: { return "':='" }
+        "equal_equal" :: { return "'=='" }
+        "bang_equal" :: { return "'!='" }
+        "less" :: { return "'<'" }
+        "greater" :: { return "'>'" }
+        "less_equal" :: { return "'<='" }
+        "greater_equal" :: { return "'>='" }
+        "bang" :: { return "'!'" }
+        "ampersand" :: { return "'&'" }
+        "at" :: { return "'@'" }
+        "arrow_left" :: { return "'<-'" }
+        "arrow_right" :: { return "'->'" }
+        "dot_dot" :: { return "'..'" }
+        "ellipsis" :: { return "'...'" }
+        "dot" :: { return "'.'" }
+        "pipe" :: { return "'|'" }
+        "hash" :: { return "'#'" }
+        "semicolon" :: { return "';'" }
+        "l_paren" :: { return "'('" }
+        "r_paren" :: { return "')'" }
+        "l_brace" :: { return "'{'" }
+        "r_brace" :: { return "'}'" }
+        "l_bracket" :: { return "'['" }
+        "r_bracket" :: { return "']'" }
+        "comma" :: { return "','" }
+        "colon" :: { return "':'" }
+        "colon_colon" :: { return "'::'" }
+        "question" :: { return "'?'" }
+        "eof" :: { return "end of file" }
+        "invalid" :: { return "invalid token" }
+    }
+    return tag
+}
+
+fun parseDiagnostic(source string, offset int, issue ParseError) string {
+    found := tokenDisplayName(issue.found)
+    if issue.found == "invalid" and offset < len(source) {
+        if isDigit(source[offset]) {
+            var why = "missing exponent digits"
+            if source[offset] == '0' and offset + 1 < len(source) and integerRadix(source[offset + 1]) != 10 {
+                token := number(source, offset)
+                why = if token.end == offset + 2 :: "expected integer digits" else "invalid digit in integer literal"
+            }
+            return "expected expression, found invalid token (" + why + ")"
+        }
+        if source[offset] == '"' { return "unterminated string literal" }
+        if source[offset] == '\'' {
+            end := charBoundary(source, offset)
+            if end == len(source) or source[end] != '\'' { return "unterminated character literal" }
+            if offset + 1 < end and source[offset + 1] == '\\' { return "invalid escape in character literal" }
+            return "character literal must contain exactly one Unicode scalar value"
+        }
+    }
+    switch issue.tag {
+        "invalid_separator" :: { return "invalid separator in integer literal" }
+        "array_length_overflow" :: { return "array length outside uint32 range" }
+        "expected_token" :: { return "expected " + tokenDisplayName(issue.expected) + ", found " + found }
+        "expected_expression" :: { return "expected expression, found " + found }
+        "expected_type" :: { return "expected type annotation, found " + found }
+        "expected_identifier" :: { return "expected identifier, found " + found }
+        "expected_block" :: { return "expected block '{', found " + found }
+        "expected_string_literal" :: { return "expected string literal, found " + found }
+        "expected_package_decl" :: { return "expected package declaration" }
+        "expected_main_entrypoint" :: { return "expected main entrypoint" }
+        "keyword_suggestion" :: {
+            token := nextToken(source, offset)
+            return "unknown keyword '" + source[token.start..token.end] + "'"
+        }
+        "unnecessary_semicolon" :: { return "unnecessary semicolon" }
+        "invalid_alloc_type" :: { return "invalid alloc type: alloc() requires a slice type like '[]T'" }
+        "expected_asm_register" :: { return "expected register name in assembly input binding" }
+        "expected_arrow_right" :: { return "expected '->' in assembly input binding" }
+        "unexpected_eof" :: { return "unexpected end of file" }
+    }
+    return "invalid token"
+}
+
+fun diagnosticType(ty string) string {
+    if rawFunctionType(ty) { return "fn" }
+    if isRuntimeInterface(ty) { return ty[6..] }
+    return ty
+}
+
+fun integerOperand(b &Backend, id int, v CValue, message string) CValue {
+    if not isNumber(v.ty) or isFloat(v.ty) { return badValue(b, id, message) }
+    return coerceValue(b, id, v, "int")
+}
+
+fun rangeBound(b &Backend, id int) CValue {
+    return integerOperand(b, id, backendExpr(b, id), "range bound must be an integer")
+}
+
+fun allocationSize(b &Backend, id int) string {
+    if id == 0 { return "0" }
+    return integerOperand(b, id, backendExpr(b, id), "allocation capacity must be an integer").code
+}

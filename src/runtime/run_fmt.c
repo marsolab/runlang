@@ -159,6 +159,24 @@ static void run_fmt_buf_append_cstr(fmt_buf_t *b, const char *s) {
     run_fmt_buf_append(b, s, strlen(s));
 }
 
+static void run_fmt_buf_number(fmt_buf_t *b, const char *spec, ...) {
+    char small[64];
+    va_list args;
+    va_start(args, spec);
+    va_list copy;
+    va_copy(copy, args);
+    int n = vsnprintf(small, sizeof(small), spec, copy);
+    va_end(copy);
+    if (n >= (int)sizeof(small)) {
+        run_fmt_buf_grow(b, (size_t)n + 1);
+        vsnprintf(b->data + b->len, (size_t)n + 1, spec, args);
+        b->len += (size_t)n;
+    } else if (n > 0) {
+        run_fmt_buf_append(b, small, (size_t)n);
+    }
+    va_end(args);
+}
+
 static run_string_t run_fmt_buf_to_string(fmt_buf_t *b) {
     if (b->len == 0) {
         free(b->data);
@@ -176,6 +194,15 @@ static run_string_t run_fmt_buf_to_string(fmt_buf_t *b) {
 static void run_fmt_any_default(fmt_buf_t *b, const run_any_t *a) {
     char tmp[64];
     switch (a->tag) {
+    case RUN_ANY_NULL:
+        run_fmt_buf_append_cstr(b, "null");
+        break;
+    case RUN_ANY_UINT: {
+        int n = snprintf(tmp, sizeof(tmp), "%" PRIu64, a->val.u);
+        if (n > 0)
+            run_fmt_buf_append(b, tmp, (size_t)n);
+        break;
+    }
     case RUN_ANY_INT: {
         int n = snprintf(tmp, sizeof(tmp), "%" PRId64, a->val.i);
         if (n > 0)
@@ -193,6 +220,10 @@ static void run_fmt_any_default(fmt_buf_t *b, const run_any_t *a) {
         break;
     case RUN_ANY_BOOL:
         run_fmt_buf_append_cstr(b, a->val.b ? "true" : "false");
+        break;
+    case RUN_ANY_INTERFACE:
+        run_fmt_buf_append_cstr(b, a->val.object.methods ? a->val.object.methods->type_id->name
+                                                         : "null");
         break;
     }
 }
@@ -270,8 +301,6 @@ static size_t run_fmt_process_verb(fmt_buf_t *buf, const char *fmt, size_t fmt_l
     const run_any_t *a = &args[*arg_idx];
     (*arg_idx)++;
 
-    char tmp[256];
-
     switch (verb) {
     case 'v': {
         // %v: default format — ignore width/precision for simplicity on v
@@ -279,19 +308,17 @@ static size_t run_fmt_process_verb(fmt_buf_t *buf, const char *fmt, size_t fmt_l
         break;
     }
     case 'd': {
-        spec[spec_len++] = PRId64[0];
-        if (sizeof(PRId64) > 1)
-            spec[spec_len++] = PRId64[1];
-        if (sizeof(PRId64) > 2)
-            spec[spec_len++] = PRId64[2];
-        spec[spec_len] = '\0';
+        const char *suffix = a->tag == RUN_ANY_UINT ? PRIu64 : PRId64;
+        snprintf(spec + spec_len, sizeof(spec) - spec_len, "%s", suffix);
+        if (a->tag == RUN_ANY_UINT) {
+            run_fmt_buf_number(buf, spec, a->val.u);
+            break;
+        }
         int64_t val = (a->tag == RUN_ANY_INT)     ? a->val.i
                       : (a->tag == RUN_ANY_FLOAT) ? (int64_t)a->val.f
                       : (a->tag == RUN_ANY_BOOL)  ? (int64_t)a->val.b
                                                   : 0;
-        int n = snprintf(tmp, sizeof(tmp), spec, val);
-        if (n > 0)
-            run_fmt_buf_append(buf, tmp, (size_t)n);
+        run_fmt_buf_number(buf, spec, val);
         break;
     }
     case 's': {
@@ -328,79 +355,40 @@ static size_t run_fmt_process_verb(fmt_buf_t *buf, const char *fmt, size_t fmt_l
         }
         break;
     }
-    case 'f': {
-        spec[spec_len++] = 'f';
-        spec[spec_len] = '\0';
-        double val = (a->tag == RUN_ANY_FLOAT) ? a->val.f
-                     : (a->tag == RUN_ANY_INT) ? (double)a->val.i
-                                               : 0.0;
-        int n = snprintf(tmp, sizeof(tmp), spec, val);
-        if (n > 0)
-            run_fmt_buf_append(buf, tmp, (size_t)n);
-        break;
-    }
-    case 'e': {
-        spec[spec_len++] = 'e';
-        spec[spec_len] = '\0';
-        double val = (a->tag == RUN_ANY_FLOAT) ? a->val.f
-                     : (a->tag == RUN_ANY_INT) ? (double)a->val.i
-                                               : 0.0;
-        int n = snprintf(tmp, sizeof(tmp), spec, val);
-        if (n > 0)
-            run_fmt_buf_append(buf, tmp, (size_t)n);
-        break;
-    }
+    case 'e':
+    case 'f':
     case 'g': {
-        spec[spec_len++] = 'g';
+        spec[spec_len++] = verb;
         spec[spec_len] = '\0';
-        double val = (a->tag == RUN_ANY_FLOAT) ? a->val.f
-                     : (a->tag == RUN_ANY_INT) ? (double)a->val.i
-                                               : 0.0;
-        int n = snprintf(tmp, sizeof(tmp), spec, val);
-        if (n > 0)
-            run_fmt_buf_append(buf, tmp, (size_t)n);
+        double val = (a->tag == RUN_ANY_FLOAT)  ? a->val.f
+                     : (a->tag == RUN_ANY_UINT) ? (double)a->val.u
+                     : (a->tag == RUN_ANY_INT)  ? (double)a->val.i
+                                                : 0.0;
+        run_fmt_buf_number(buf, spec, val);
         break;
     }
     case 't': {
-        bool val = (a->tag == RUN_ANY_BOOL)  ? a->val.b
-                   : (a->tag == RUN_ANY_INT) ? (a->val.i != 0)
-                                             : false;
+        bool val = (a->tag == RUN_ANY_BOOL)   ? a->val.b
+                   : (a->tag == RUN_ANY_UINT) ? (a->val.u != 0)
+                   : (a->tag == RUN_ANY_INT)  ? (a->val.i != 0)
+                                              : false;
         run_fmt_buf_append_cstr(buf, val ? "true" : "false");
         break;
     }
-    case 'x': {
-        spec[spec_len++] = PRIx64[0];
-        if (sizeof(PRIx64) > 1)
-            spec[spec_len++] = PRIx64[1];
-        if (sizeof(PRIx64) > 2)
-            spec[spec_len++] = PRIx64[2];
-        spec[spec_len] = '\0';
-        int64_t val = (a->tag == RUN_ANY_INT)     ? a->val.i
-                      : (a->tag == RUN_ANY_FLOAT) ? (int64_t)a->val.f
-                                                  : 0;
-        int n = snprintf(tmp, sizeof(tmp), spec, val);
-        if (n > 0)
-            run_fmt_buf_append(buf, tmp, (size_t)n);
-        break;
-    }
+    case 'x':
     case 'o': {
-        spec[spec_len++] = PRIo64[0];
-        if (sizeof(PRIo64) > 1)
-            spec[spec_len++] = PRIo64[1];
-        if (sizeof(PRIo64) > 2)
-            spec[spec_len++] = PRIo64[2];
-        spec[spec_len] = '\0';
-        int64_t val = (a->tag == RUN_ANY_INT)     ? a->val.i
-                      : (a->tag == RUN_ANY_FLOAT) ? (int64_t)a->val.f
-                                                  : 0;
-        int n = snprintf(tmp, sizeof(tmp), spec, val);
-        if (n > 0)
-            run_fmt_buf_append(buf, tmp, (size_t)n);
+        snprintf(spec + spec_len, sizeof(spec) - spec_len, "%s", verb == 'x' ? PRIx64 : PRIo64);
+        uint64_t val = (a->tag == RUN_ANY_UINT)    ? a->val.u
+                       : (a->tag == RUN_ANY_INT)   ? (uint64_t)a->val.i
+                       : (a->tag == RUN_ANY_FLOAT) ? (uint64_t)(int64_t)a->val.f
+                                                   : 0;
+        run_fmt_buf_number(buf, spec, val);
         break;
     }
     case 'b': {
         // Binary format — not in C printf, do it manually
-        uint64_t val = (a->tag == RUN_ANY_INT)     ? (uint64_t)a->val.i
+        uint64_t val = (a->tag == RUN_ANY_UINT)    ? a->val.u
+                       : (a->tag == RUN_ANY_INT)   ? (uint64_t)a->val.i
                        : (a->tag == RUN_ANY_FLOAT) ? (uint64_t)a->val.f
                                                    : 0;
         if (val == 0) {
@@ -418,8 +406,10 @@ static size_t run_fmt_process_verb(fmt_buf_t *buf, const char *fmt, size_t fmt_l
         break;
     }
     case 'c': {
-        int64_t val = (a->tag == RUN_ANY_INT) ? a->val.i : 0;
-        if (val >= 0 && val <= 127) {
+        uint64_t val = (a->tag == RUN_ANY_UINT)  ? a->val.u
+                       : (a->tag == RUN_ANY_INT) ? (uint64_t)a->val.i
+                                                 : 0;
+        if (val <= 127) {
             char ch = (char)val;
             run_fmt_buf_append(buf, &ch, 1);
         }
@@ -491,18 +481,26 @@ run_string_t run_fmt_sprintf_args(run_string_t format, const run_any_t *args, si
     return run_fmt_buf_to_string(&buf);
 }
 
-void run_fmt_println_args(const run_any_t *args, size_t nargs) {
+static void print_line(FILE *stream, const run_any_t *args, size_t nargs) {
     for (size_t i = 0; i < nargs; i++) {
         if (i > 0)
-            putchar(' ');
+            fputc(' ', stream);
         fmt_buf_t buf;
         run_fmt_buf_init(&buf);
         run_fmt_any_default(&buf, &args[i]);
         if (buf.len > 0)
-            fwrite(buf.data, 1, buf.len, stdout);
+            fwrite(buf.data, 1, buf.len, stream);
         free(buf.data);
     }
-    putchar('\n');
+    fputc('\n', stream);
+}
+
+void run_fmt_println_args(const run_any_t *args, size_t nargs) {
+    print_line(stdout, args, nargs);
+}
+
+void run_fmt_eprintln_args(const run_any_t *args, size_t nargs) {
+    print_line(stderr, args, nargs);
 }
 
 void run_fmt_print_args(const run_any_t *args, size_t nargs) {
@@ -535,4 +533,21 @@ run_string_t run_fmt_sprintln_args(const run_any_t *args, size_t nargs) {
     }
     run_fmt_buf_append(&buf, "\n", 1);
     return run_fmt_buf_to_string(&buf);
+}
+
+/* Scalar machine-code entry points use the same argument widths on every ABI. */
+void run_native_write_byte(int64_t err, int64_t value) {
+    fputc((unsigned char)value, err ? stderr : stdout);
+}
+
+void run_native_write_bool(int64_t err, int64_t value) {
+    fputs(value ? "true" : "false", err ? stderr : stdout);
+}
+
+void run_native_write_int(int64_t err, int64_t value) {
+    fprintf(err ? stderr : stdout, "%" PRId64, value);
+}
+
+void run_native_write_uint(int64_t err, int64_t value) {
+    fprintf(err ? stderr : stdout, "%" PRIu64, (uint64_t)value);
 }

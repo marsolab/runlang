@@ -24,16 +24,15 @@ architectures:
 
 parts:
   run:
-    plugin: dump
+    plugin: nil
     source: https://github.com/marsolab/runlang/releases/download/v${SNAPCRAFT_PROJECT_VERSION}/run-${SNAPCRAFT_PROJECT_VERSION}-linux-$CRAFT_ARCH_BUILD_FOR.tar.gz
-    organize:
-      run-*/bin/run: bin/run
-      run-*/lib/librunrt.a: lib/librunrt.a
-      run-*/include/run/: include/run/
-    stage:
-      - bin/run
-      - lib/librunrt.a
-      - include/run/
+    override-build: |
+      cd "$CRAFT_PART_SRC"
+      if [ -f install.sh ]; then
+        sh ./install.sh "$CRAFT_PART_INSTALL"
+      else
+        sh run-*/install.sh "$CRAFT_PART_INSTALL"
+      fi
 
 apps:
   run:

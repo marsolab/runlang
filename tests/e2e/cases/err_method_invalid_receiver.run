@@ -1,0 +1,6 @@
+// compile-error: requires addressable storage
+package main
+type Item struct {value int}
+fun (n &Item) bump() { n.value = n.value + 1 }
+fun fresh() Item { return Item{value: 1} }
+pub fun main() { fresh().bump() }

@@ -301,6 +301,18 @@ fun floatsQuicksort(s []f64, lo int, hi int) {
     }
 }
 
+// Compare UTF-8 strings in unsigned byte order, with a shorter prefix first.
+fun stringLess(a string, b string) bool {
+    var i = 0
+    for i < len(a) and i < len(b) {
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+        i = i + 1
+    }
+    return len(a) < len(b)
+}
+
 // stringsSort sorts a slice of strings in ascending order.
 pub fun stringsSort(s []string) {
     if len(s) <= 1 {
@@ -310,7 +322,7 @@ pub fun stringsSort(s []string) {
     var i = 1
     for i < len(s) {
         var j = i
-        for j > 0 and s[j] < s[j - 1] {
+        for j > 0 and stringLess(s[j], s[j - 1]) {
             var tmp = s[j]
             s[j] = s[j - 1]
             s[j - 1] = tmp
@@ -373,7 +385,7 @@ pub fun isSortedStrings(s []string) bool {
     }
     var i = 1
     for i < len(s) {
-        if s[i] < s[i - 1] {
+        if stringLess(s[i], s[i - 1]) {
             return false
         }
         i = i + 1
@@ -454,7 +466,7 @@ pub fun searchStrings(s []string, x string) int {
     var hi = len(s)
     for lo < hi {
         var mid = lo + (hi - lo) / 2
-        if s[mid] >= x {
+        if not stringLess(s[mid], x) {
             hi = mid
         } else {
             lo = mid + 1

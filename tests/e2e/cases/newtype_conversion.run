@@ -1,0 +1,17 @@
+// expect: -5
+// expect: 0
+package main
+
+use "fmt"
+
+type Duration = int
+Ticker struct { interval Duration }
+
+fun difference(a int, b int) Duration { return Duration(a - b) }
+
+pub fun main() {
+    var ticker = Ticker{ interval: difference(2, 7) }
+    fmt.println(int(ticker.interval))
+    ticker.interval = Duration(0)
+    fmt.println(int(ticker.interval))
+}

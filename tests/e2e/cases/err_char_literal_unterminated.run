@@ -1,0 +1,6 @@
+// compile-error: unterminated character literal
+package main
+
+pub fun main() {
+    let letter = 'x
+}

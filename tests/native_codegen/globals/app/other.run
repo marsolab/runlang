@@ -1,0 +1,10 @@
+package main
+
+use "shared"
+
+let imported = shared.next()
+
+fun change() int {
+    shared.counter = shared.counter + 30
+    return shared.next()
+}

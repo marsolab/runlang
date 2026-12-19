@@ -79,27 +79,11 @@ fi
 # ---------------------------------------------------------------------------
 
 DEB_ROOT="${WORKDIR}/deb-root"
-mkdir -p "${DEB_ROOT}/DEBIAN"
-mkdir -p "${DEB_ROOT}/usr/local/bin"
-mkdir -p "${DEB_ROOT}/usr/local/lib"
-mkdir -p "${DEB_ROOT}/usr/local/include/run"
+install -d -m 0755 "${DEB_ROOT}/DEBIAN"
 mkdir -p "${DEB_ROOT}/usr/share/doc/run"
 
 echo "==> Populating package tree..."
-
-# Binary.
-cp "${EXTRACTED_DIR}/bin/run" "${DEB_ROOT}/usr/local/bin/run"
-chmod 0755 "${DEB_ROOT}/usr/local/bin/run"
-
-# Runtime library.
-cp "${EXTRACTED_DIR}/lib/librunrt.a" "${DEB_ROOT}/usr/local/lib/librunrt.a"
-chmod 0644 "${DEB_ROOT}/usr/local/lib/librunrt.a"
-
-# Headers.
-for header in "${EXTRACTED_DIR}"/include/run/*.h; do
-    [[ -f "$header" ]] && cp "$header" "${DEB_ROOT}/usr/local/include/run/"
-done
-find "${DEB_ROOT}/usr/local/include" -type f -exec chmod 0644 {} +
+sh "${EXTRACTED_DIR}/install.sh" "${DEB_ROOT}/usr/local"
 
 # Documentation.
 if [[ -f "${REPO_ROOT}/LICENSE" ]]; then

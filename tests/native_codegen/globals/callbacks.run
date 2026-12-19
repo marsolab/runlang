@@ -1,0 +1,22 @@
+package main
+
+use "fmt"
+
+type Transform = fun(int) int
+let value = invoke(2)
+var current Transform = add
+let seed = initialize()
+
+fun initialize() int {
+    fmt.println("initialize")
+    return 40
+}
+
+fun add(n int) int { return seed + n }
+fun invoke(n int) int { return current(n) }
+
+pub fun main() {
+    let original = current
+    current = fun(n int) int { return seed - n }
+    fmt.println(value, invoke(2), original(2))
+}

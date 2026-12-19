@@ -8,7 +8,26 @@ sidebar:
 This page describes the self-hosted compiler in development. The build commands require a checkout with `stage1/` and `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
-Run is self-hosted. The installed compiler builds applications, libraries and its own compiler package. Its native backend emits C. Zig 0.16.0 compiles the objects. Select the Run linker with `--linker=run` during a build or use `run link` for existing objects and archives.
+Run is self-hosted. The installed compiler builds applications, libraries and its own compiler package. Its default backend emits C. Zig 0.16.0 compiles those objects. Select the Run linker with `--linker=run` during a build or use `run link` for existing objects and archives.
+
+## Direct machine-code generation
+
+`run build --backend=native` generates target instructions from checked Run source. The Run frontend lowers functions to an instruction stream with numbered local slots and branch destinations. The installed `run-tools` encodes those instructions and writes a relocatable object. Executable and shared-library builds then use the Run linker. This path works with a prebuilt runtime SDK and an empty `PATH`.
+
+```sh
+run build --backend=native -o app main.run
+run build --backend=native -c --target x86_64-windows-gnu -o math.obj math/
+run build --backend=native --target wasm32-freestanding -o math.wasm math/
+run build --backend=native --shared --target aarch64-ios --runtime-prefix sdk/ios-arm64 -o libmath.dylib math/
+```
+
+The native backend generates objects for every target below. It supports integer and floating-point arithmetic, vector operations lowered to individual lanes, functions and callbacks, globals, records, tagged values, checked references, strings, slices, maps, channels and tasks. Method calls through [interfaces](/tour/18-interfaces/) select an implementation at runtime. Both value and reference receivers work with local, imported and SDK contracts.
+
+Use `wasm32-freestanding` for scalar functions and immutable numeric globals that can run without a runtime. Use `wasm32-wasi` for a command with the Run runtime. For a C caller, export functions with 64-bit integer arguments and results. Managed values use an internal ABI. Use the default C backend for `-g` source debugging or C output. Unsupported requests fail with a diagnostic.
+
+Run `zig build test-native-codegen` for direct execution, C comparisons and ABI checks. On macOS and Linux, `zig build test-native-corpus` requires every valid fixture to run and every invalid input to fail for the expected reason. The [direct bootstrap](/reference/self-hosting-plan/) builds two generations of the compiler without invoking a C compiler.
+
+The matrix harness checks objects, links programs and tests independent consumers. Execution checks cover macOS arm64, both Linux architectures, both Windows architectures under Wine, all four Android ABIs in Bionic userspace, and both Wasm targets under Node. The Intel macOS executable and three iOS libraries have cross-link checks. Device behavior still needs separate verification.
 
 ## Link targets
 
@@ -65,13 +84,23 @@ The linkers cover the relocation types emitted for these Run builds and common C
 
 | Area | Verification |
 | --- | --- |
-| Frontend | The lexer and parser match 238 token and 386 AST expectations. |
-| Semantic checker | The regression suite covers 180 semantic cases and checks all 91 shipped standard library sources. |
-| Native backend | The installed compiler and its successor reproduce the expected output and termination of 125 programs and reject 55 invalid inputs. |
-| Self-compilation | Two generations emit byte-identical C on Linux arm64 and macOS arm64. |
+| Frontend | The lexer and parser match 282 token and 430 AST expectations. |
+| Semantic checker | The regression suite covers 180 semantic cases. It checks 91 standard library sources and rejects two deliberately introduced errors per file. |
+| Default C backend | The installed compiler and its successor reproduce the expected output and termination of 135 programs. All 59 invalid inputs must fail with the expected diagnostic in `check`, `build` and `ir`. |
+| Direct machine-code backend | All 135 valid programs reproduce the expected output and termination on macOS arm64. The compiler rejects 59 invalid programs with the expected diagnostics. |
+| Self-compilation | Two generations emit byte-identical C on Linux arm64 and macOS arm64. Direct self-compilation also checks the executable bytes on the same host. |
 | Tooling | The installed distribution supports formatting, language-server requests and source breakpoints. The browser playground uses the Run frontend. |
 
-Type checking covers more constructs than native execution. Dynamic interface dispatch and capturing closures are examples of limits in the native backend. Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+Type checking covers more constructs than native execution. Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. Closures that capture local variables remain unsupported. Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+
+## Behavior at the limits
+
+- `run run` and the `run file.run` shorthand use a temporary executable. Passing `-o` keeps the named executable after it exits. The compiler checks for aliases of input and SDK files before writing outputs.
+- Deeply nested syntax and long operator chains produce a source diagnostic. The parser limits recursive nesting to 128 levels and expression tree depth to 256. `run fmt` reports parse failures and leaves the failing file untouched.
+- The native backend loads `cmp`, `math/bits`, `mime`, `regex` and `url` from the installed standard library sources. Regex matching uses byte offsets. Group nesting is limited to 64 levels.
+- A channel send or a spawned task cannot copy interface values, including interfaces nested in a record. The compiler checks both user-defined and SDK interfaces. If an `any` value hides a receiver, the runtime checks it before transfer.
+- In the `context` package, call `result.cancel()` on the returned `CancelResult`. Cancellation is a method that uses storage owned by the result. Parent cancellation and automatic deadline notification remain incomplete.
+- The browser playground shares the compiler frontend. Its evaluator implements a subset of Run and checks the input before executing it.
 
 ## Compiler source
 
@@ -81,8 +110,11 @@ Type checking covers more constructs than native execution. Dynamic interface di
 | `stage1/lexer.run`, `stage1/parser*.run` | Tokens, syntax trees and parse errors |
 | `stage1/driver_sources.run`, `stage1/target_c_packages.run` | Package discovery, imports and symbol visibility |
 | `stage1/check*.run` | Semantic checks and source diagnostics |
+| `stage1/dispatch.run`, `stage1/target_c_dispatch.run`, `stage1/ir_interfaces.run` | Interface compatibility, method tables, checked receivers and indirect calls |
+| `stage1/literals.run`, `stage1/switch_patterns.run` | Literal validation, pattern binding and switch coverage |
 | `stage1/ir*.run` | Typed intermediate representation for `run ir` |
 | `stage1/target_c*.run` | C generation, including ownership, calls and task spawning |
+| `stage1/native_*.run`, `src/native_*.zig` | Direct instruction lowering, target encoding and object writers |
 | `stage1/driver_native.run` | Native compiler and linker invocation |
 | `src/runtime/` | Scheduler, channels, memory management and OS bindings |
 | `bootstrap/run.c` | Initial compiler snapshot for a clean build |

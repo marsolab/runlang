@@ -1,0 +1,41 @@
+// expect: input
+// expect: 195
+// expect: 169
+// expect: 0
+// expect: 0
+// expect: 195
+// expect: 2
+// expect: 0
+// expect: 233
+// expect: done
+package main
+
+use "fmt"
+
+type Record struct { bytes string }
+
+fun input() string {
+    fmt.println("input")
+    return "é\0"
+}
+
+pub fun main() {
+    for b in input().bytes {
+        fmt.println(b)
+    }
+    text := "é\0"
+    for i, b in text.bytes {
+        text = ""
+        if i == 1 {
+            continue
+        }
+        fmt.println(i)
+        fmt.println(b)
+    }
+    for _ in text.bytes {
+        fmt.println("unexpected")
+    }
+    record := Record{ bytes: "é" }
+    for ch in record.bytes { fmt.println(ch) }
+    fmt.println("done")
+}

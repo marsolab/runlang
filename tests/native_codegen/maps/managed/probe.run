@@ -1,0 +1,53 @@
+package main
+
+use "fmt"
+
+type Node struct {
+    label string
+    items []string
+}
+
+type Links struct { back map[int]Links }
+
+fun extract() []string {
+    var rows = alloc(map[string]map[int]Node)
+    rows["group"] = alloc(map[int]Node)
+    for i in 0..128 {
+        var key = fmt.sprint(i)
+        rows["group"][i] = Node{label: key, items: []string{key, key + "!"}}
+    }
+    return rows["group"][127].items
+}
+
+pub fun main() {
+    var cycle = alloc(map[int]Links)
+    cycle[1] = Links{back: cycle}
+    var nodes = alloc(map[string]Node)
+    var boxed = alloc(map[any]any)
+    for i in 0..128 {
+        var key = fmt.sprint(i)
+        nodes[key] = Node{label: key, items: []string{key}}
+        boxed[key] = key + "!"
+    }
+    for i in 0..128 {
+        var key = fmt.sprint(i)
+        if i % 2 == 0 {
+            delete(nodes, key)
+            delete(boxed, key)
+            continue
+        }
+        nodes[key] = Node{label: key + "!", items: []string{key, key}}
+        boxed[key] = key + "?"
+    }
+
+    var count = 0
+    for key, node in nodes {
+        if node.label == key + "!" and node.items[1] == key and boxed[key] == key + "?" {
+            count = count + 1
+        }
+    }
+    var escaped = extract()
+    if count != 64 or len(boxed) != 64 or escaped[1] != "127!" or len(cycle[1].back) != 1 {
+        fmt.eprintln("invalid managed map contents")
+    }
+}

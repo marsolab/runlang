@@ -1,0 +1,30 @@
+package main
+
+// The outermost function block has depth 1. Parameters occupy depth 0.
+// bindLocal records ownerDepth so stores to an outer variable can use its
+// declaration depth even when emitted inside a more deeply nested block.
+fun nativeScopeEnter(b &Backend,m &NativeLower) {
+    m.sliceDepth = m.sliceDepth+1
+    b.ownerDepth = m.sliceDepth
+}
+
+// Cleanup on an emitted control-flow edge does not close the compile-time
+// scope. Subsequent statements and sibling branches still see its bindings.
+fun nativeScopeLeave(b &Backend,m &NativeLower,firstDepth int) {
+    if m.sliceFrame < 0 { return }
+    depth := nativeConst(b,m,firstDepth)
+    nativeInvoke(b,m,"run_native_slice_frame_leave",false,[]int{m.sliceFrame,depth})
+}
+
+fun nativeScopeExit(b &Backend,m &NativeLower) {
+    nativeScopeLeave(b,m,m.sliceDepth)
+    m.sliceDepth = m.sliceDepth-1
+    b.ownerDepth = m.sliceDepth
+}
+
+fun nativeLoopCondition(b &Backend,m &NativeLower,id int) int {
+    nativeScopeEnter(b,m)
+    condition := nativeExpr(b,m,id)
+    nativeScopeExit(b,m)
+    return condition
+}

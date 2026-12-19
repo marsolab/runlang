@@ -1,0 +1,198 @@
+package main
+
+use "fmt"
+
+fun isChannel(ty string) bool { return len(ty) > 6 and ty[0..5] == "chan[" and ty[len(ty)-1] == ']' }
+
+fun backendOutline(b &Backend, code string) {
+    b.lines[b.outlineSlot] = b.lines[b.outlineSlot] + code + "\n"
+}
+
+// A task may outlive the scope that owns a borrowed backing store. Strings
+// and channels have independent copy operations. Records and variants carry
+// the lifetime requirements of each field, even when nested.
+fun taskCopySafe(b &Backend, ty string) bool {
+    return taskCopyFields(b, ty, alloc(map[string]int))
+}
+
+fun taskCopyFields(b &Backend, ty string, seen map[string]int) bool {
+    if isSlice(ty) or isMap(ty) or isRef(ty) or ty == "exec.Cmd" { return false }
+    if rawFunctionType(ty) or b.calls.signature[ty] != 0 { return false }
+    if b.interfaces[ty] != 0 or isRuntimeInterface(ty) { return false }
+    if isFixedArray(ty) { return taskCopyFields(b, arrayElementType(ty), seen) }
+    if isNullable(ty) or isResult(ty) { return taskCopyFields(b, ty[1..], seen) }
+    if seen[ty] != 0 { return seen[ty] == 2 }
+    seen[ty] = 1
+    alias := b.calls.aliases[ty]
+    if alias != 0 {
+        if not taskCopyFields(b, backendType(b, b.nodes[alias].lhs), seen) { return false }
+    } else if b.records[ty] != 0 {
+        fields := recordFields(b, ty)
+        for i in 0..fields.rhs {
+            if not taskCopyFields(b, fieldTypeAt(b, fields, i), seen) { return false }
+        }
+    }
+    seen[ty] = 2
+    return true
+}
+
+fun channelNew(b &Backend, id int, ty string, capacity int) CValue {
+    var size = "0"
+    if capacity != 0 {
+        value := backendExpr(b, capacity)
+        if not isNumber(value.ty) or isFloat(value.ty) { return badValue(b, id, "channel capacity must be an integer") }
+        size = value.code
+    }
+    elem := ty[5..len(ty)-1]
+    ct := backendCType(elem)
+    drop := ownerDrop(b, elem, "*(" + ct + " *)slot")
+    var cleanup = "NULL"
+    if drop != "" {
+        cleanup = "channel_drop_" + freshName(b)
+        backendOutline(b, "static void " + cleanup + "(void *slot) { " + drop + " }")
+    }
+    return tempValue(b, ty, "run_chan_new_managed(sizeof(" + ct + "), " + size + ", " + cleanup + ")")
+}
+
+fun checkTaskValue(b &Backend, ty string, expr string) {
+    name := ownerName(b, ty)
+    if name == "" or not ownerHasUniqueStorage(b, ty) { return }
+    b.dispatch.tasks = true
+    backendLine(b, name + "_task(&" + expr + ");")
+}
+
+fun channelSend(b &Backend, id int) {
+    n := b.nodes[id]
+    ch := backendExpr(b, n.lhs)
+    if not isChannel(ch.ty) { backendError(b, id, "send expects a channel")
+        return }
+    elem := ch.ty[5..len(ch.ty)-1]
+    if not taskCopySafe(b, elem) { backendError(b, id, "sending a value without a safe cross-task copy")
+        return }
+    raw := backendContext(b, n.rhs, elem)
+    value := coerceValue(b, id, raw, elem)
+    if b.diagnostic != "" {
+        if raw.ty != "invalid" { b.diagnostic = ""
+            backendError(b, id, "channel send expects " + elem + ", found " + raw.ty) }
+        return
+    }
+    packet := freshName(b)
+    checkTaskValue(b, elem, value.code)
+    backendLine(b, backendCType(elem) + " " + packet + " = " + ownerCopy(b, elem, value.code) + ";")
+    backendLine(b, "run_chan_send(" + ch.code + ", &" + packet + ");")
+}
+
+fun channelReceive(b &Backend, id int) CValue {
+    ch := backendExpr(b, b.nodes[id].lhs)
+    if not isChannel(ch.ty) { return badValue(b, id, "receive expects a channel") }
+    elem := ch.ty[5..len(ch.ty)-1]
+    raw := freshName(b)
+    backendLine(b, backendCType(elem) + " " + raw + "; run_chan_recv(" + ch.code + ", &" + raw + ");")
+    return tempValue(b, elem, raw)
+}
+
+fun taskFunction(b &Backend, id int) int {
+    n := b.nodes[id]
+    call := b.nodes[n.lhs]
+    var calleeId = n.lhs
+    var count = 0
+    if call.tag == "call" {
+        calleeId = call.lhs
+        count = listCount(b, call.rhs)
+    } else if call.tag != "closure" {
+        backendError(b, id, "expected function call or closure after run")
+        return 0
+    }
+
+    callee := b.nodes[calleeId]
+    var fid = calleeId
+    if callee.tag == "closure" {
+        if call.tag == "closure" and listCount(b, callee.lhs) != 0 {
+            backendError(b, id, "spawning a closure with missing arguments")
+            return 0
+        }
+    } else {
+        var name = backendMember(b, calleeId)
+        if callee.tag == "ident" {
+            raw := backendText(b, callee.mainToken)
+            if lookupLocal(b, raw) < 0 and not hiddenCapture(b, raw) { name = backendSymbol(b, id, raw) }
+        }
+        fid = b.functions[name]
+        if fid == 0 { backendError(b, id, "expected a declared task function")
+            return 0 }
+    }
+    f := b.nodes[fid]
+    if listCount(b, f.lhs) != count { backendError(b, id, "wrong number of spawn arguments")
+        return 0 }
+    for i in 0..count {
+        param := b.nodes[b.extra[f.lhs + i]]
+        if param.tag != "param" or not taskCopySafe(b, backendType(b, param.lhs)) {
+            backendError(b, id, "spawning with a value without a safe cross-task copy")
+            return 0
+        }
+    }
+    return fid
+}
+
+// The scheduler accepts void (*)(void *). Evaluate arguments in the caller,
+// then transfer an owned packet to a wrapper with that exact C signature.
+fun backendSpawn(b &Backend, id int) {
+    fid := taskFunction(b, id)
+    if fid == 0 { return }
+    n := b.nodes[id]
+    call := b.nodes[n.lhs]
+    f := b.nodes[fid]
+    count := listCount(b, f.lhs)
+    var target = ""
+    if f.tag == "closure" {
+        closureValue(b, fid)
+        target = closureName(fid)
+    } else { target = "f_" + backendSymbol(b, fid, backendText(b, f.mainToken + 1)) }
+    wrapper := "task_" + freshName(b)
+    packet := wrapper + "_args"
+    var fields = ""
+    var args = ""
+    var drops = ""
+    var setup = ""
+    var node = ""
+    if n.rhs != 0 {
+        affinity := backendExpr(b, n.rhs)
+        if not isNumber(affinity.ty) or isFloat(affinity.ty) { backendError(b, n.rhs, "NUMA node must be an integer")
+            return }
+        node = coerceValue(b, id, affinity, "int").code
+    }
+    local := freshName(b)
+    for i in 0..count {
+        param := b.nodes[b.extra[f.lhs + i]]
+        ty := backendType(b, param.lhs)
+        arg := backendExpected(b, b.extra[call.rhs + i], ty)
+        key := "arg" + fmt.sprint(i)
+        fields = fields + backendCType(ty) + " " + key + "; "
+        if i != 0 { args = args + ", " }
+        args = args + "p->" + key
+        checkTaskValue(b, ty, arg.code)
+        setup = setup + local + "->" + key + " = " + ownerCopy(b, ty, arg.code) + ";\n"
+        drops = drops + ownerDrop(b, ty, "p->" + key) + "\n"
+    }
+    result := functionResult(b, fid)
+    var invoke = target + "(" + args + ");"
+    if result != "void" {
+        drop := ownerDrop(b, result, "result")
+        if drop != "" { invoke = backendCType(result) + " result = " + invoke + " " + drop }
+    }
+    var ptr = "NULL"
+    if count == 0 {
+        backendOutline(b, "static void " + wrapper + "(void *unused) { (void)unused; " + invoke + " }")
+    } else {
+        backendOutline(b, "typedef struct { " + fields + "} " + packet + ";")
+        backendOutline(b, "static void " + wrapper + "(void *raw) { " + packet + " *p = raw; " + invoke + "\n" + drops + "free(p); }")
+        backendLine(b, packet + " *" + local + " = malloc(sizeof(*" + local + "));")
+        backendLine(b, "if (!" + local + ") abort();")
+        backendLine(b, setup)
+        ptr = local
+    }
+    if n.rhs == 0 { backendLine(b, "run_spawn(" + wrapper + ", " + ptr + ");") }
+    else {
+        backendLine(b, "run_spawn_on_node(" + wrapper + ", " + ptr + ", " + node + ");")
+    }
+}

@@ -1,0 +1,26 @@
+// The test host enters the scheduler after this function returns. The only
+// surviving handles then belong to the queued tasks and their buffers.
+package drain
+use "fmt"
+
+type Token struct { text string
+    number int }
+
+fun publish(box chan Token, n int) chan Token {
+    box <- Token{text: "pending", number: n}
+    return box
+}
+
+pub fun enqueue() {
+    for i in 0..32 {
+        inbox := alloc(chan[Token], 2)
+        inbox <- Token{text: "unread", number: i}
+        run publish(inbox, i)
+    }
+    run(node: 0) fun(box chan Token, payload Token) []Token {
+        box <- payload
+        value := <-box
+        fmt.println(value.text, value.number)
+        return []Token{value}
+    }(alloc(chan[Token], 1), Token{text: "delivered", number: 42})
+}

@@ -1,0 +1,47 @@
+// expect: input
+// expect: 233
+// expect: 27700
+// expect: 128512
+// expect: 0
+// expect: 65
+// expect: 0 65
+// expect: 1 233
+// expect: 6 128512
+// expect: 10 0
+// expect: 1
+// expect: 0 65533
+// expect: 1 65
+// expect: 2 65533
+// expect: 3 65533
+package main
+
+use "fmt"
+
+fun input() string {
+    fmt.println("input")
+    return "é水😀\0A"
+}
+
+pub fun main() {
+    for ch in input() {
+        fmt.println(ch)
+    }
+
+    text := "Aé水😀\0"
+    for offset, ch in text {
+        text = ""
+        if ch == '水' { continue }
+        fmt.println(offset, ch)
+    }
+    for _ in text { fmt.println("unexpected") }
+
+    count := 0
+    for _ in "😀" { count = count + 1 }
+    fmt.println(count)
+
+    // A stray continuation byte, ASCII, then a truncated three-byte encoding.
+    broken := "é"[1..] + "A" + "水"[..2]
+    for offset, ch in broken {
+        fmt.println(offset, ch)
+    }
+}

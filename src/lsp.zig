@@ -1,6 +1,6 @@
 const std = @import("std");
-const Lexer = @import("lexer.zig").Lexer;
-const Parser = @import("parser.zig").Parser;
+const frontend = @import("tool_client.zig");
+const snapshot = @import("tool_snapshot.zig");
 const Token = @import("token.zig").Token;
 const Ast = @import("ast.zig").Ast;
 const Node = @import("ast.zig").Node;
@@ -36,10 +36,7 @@ pub const Transport = struct {
         var content_length: ?usize = null;
 
         while (true) {
-            const line = self.reader.takeDelimiterExclusive('\n') catch |err| switch (err) {
-                error.EndOfStream => return error.EndOfStream,
-                else => return error.InvalidMessage,
-            };
+            const line = (self.reader.takeDelimiter('\n') catch return error.InvalidMessage) orelse return error.EndOfStream;
             // Strip trailing \r
             const trimmed = if (line.len > 0 and line[line.len - 1] == '\r') line[0 .. line.len - 1] else line;
 
@@ -71,6 +68,7 @@ pub const Transport = struct {
         const header = std.fmt.bufPrint(&header_buf, "Content-Length: {d}\r\n\r\n", .{json_bytes.len}) catch unreachable;
         try self.writer.writeAll(header);
         try self.writer.writeAll(json_bytes);
+        try self.writer.flush();
     }
 };
 
@@ -79,7 +77,6 @@ const Document = struct {
     source: []const u8,
     tokens: ?std.ArrayList(Token),
     tree: ?Ast,
-    parser: ?Parser,
     allocator: std.mem.Allocator,
 
     fn init(allocator: std.mem.Allocator, source: []const u8) Document {
@@ -88,22 +85,20 @@ const Document = struct {
             .source = owned,
             .tokens = null,
             .tree = null,
-            .parser = null,
             .allocator = allocator,
         };
     }
 
     fn deinit(self: *Document) void {
-        if (self.parser) |*p| p.deinit();
+        if (self.tree) |*t| t.deinit();
         if (self.tokens) |*t| t.deinit(self.allocator);
         self.allocator.free(self.source);
     }
 
     fn update(self: *Document, new_source: []const u8) void {
         // Clean up old parse results
-        if (self.parser) |*p| p.deinit();
+        if (self.tree) |*t| t.deinit();
         if (self.tokens) |*t| t.deinit(self.allocator);
-        self.parser = null;
         self.tokens = null;
         self.tree = null;
         self.allocator.free(self.source);
@@ -113,12 +108,11 @@ const Document = struct {
     fn ensureParsed(self: *Document) void {
         if (self.tree != null) return;
 
-        var lexer = Lexer.init(self.source);
-        self.tokens = lexer.tokenize(self.allocator) catch return;
-
-        self.parser = Parser.init(self.allocator, self.tokens.?.items, self.source);
-        _ = self.parser.?.parseFile() catch return;
-        self.tree = self.parser.?.tree;
+        const wire = frontend.snapshot(self.allocator, self.source) catch return;
+        defer self.allocator.free(wire);
+        const parsed = snapshot.decode(self.allocator, self.source, wire) catch return;
+        self.tree = parsed.tree;
+        self.tokens = parsed.tokens;
     }
 };
 
@@ -404,12 +398,7 @@ pub const Server = struct {
                     }
                     break :blk null;
                 },
-                .short_var_decl => blk: {
-                    if (tokens[node.main_token].tag == .identifier) {
-                        break :blk node.main_token;
-                    }
-                    break :blk null;
-                },
+                .short_var_decl => shortName(tree, tokens, node),
                 .struct_decl => blk: {
                     if (tokens[node.main_token].tag == .identifier) {
                         break :blk node.main_token;
@@ -537,11 +526,8 @@ pub const Server = struct {
                     }
                 },
                 .short_var_decl => {
-                    if (tokens[node.main_token].tag == .identifier and
-                        std.mem.eql(u8, tokens[node.main_token].slice(doc.source), name))
-                    {
-                        return "variable (short declaration)";
-                    }
+                    const nt = shortName(tree, tokens, node) orelse continue;
+                    if (std.mem.eql(u8, tokens[nt].slice(doc.source), name)) return "variable (short declaration)";
                 },
                 .struct_decl => {
                     if (tokens[node.main_token].tag == .identifier and
@@ -707,6 +693,11 @@ fn findTokenAtOffset(tokens: []const Token, offset: u32) ?usize {
     return null;
 }
 
+fn shortName(tree: Ast, tokens: []const Token, node: Node) ?u32 {
+    const lhs = tree.nodes.items[node.data.lhs];
+    return if (lhs.tag == .ident and tokens[lhs.main_token].tag == .identifier) lhs.main_token else null;
+}
+
 /// Find the definition token for an identifier name in the AST.
 fn findDefinition(tree: Ast, tokens: []const Token, name: []const u8) ?u32 {
     const source = tree.source;
@@ -729,11 +720,8 @@ fn findDefinition(tree: Ast, tokens: []const Token, name: []const u8) ?u32 {
                 }
             },
             .short_var_decl => {
-                if (tokens[node.main_token].tag == .identifier and
-                    std.mem.eql(u8, tokens[node.main_token].slice(source), name))
-                {
-                    return node.main_token;
-                }
+                const nt = shortName(tree, tokens, node) orelse continue;
+                if (std.mem.eql(u8, tokens[nt].slice(source), name)) return nt;
             },
             .struct_decl => {
                 if (tokens[node.main_token].tag == .identifier and
@@ -884,25 +872,19 @@ test "offsetToLineCol: basic" {
 }
 
 test "findTokenAtOffset: finds identifier" {
-    const source = "var x int";
-    var lexer = Lexer.init(source);
-    var tokens = try lexer.tokenize(std.testing.allocator);
-    defer tokens.deinit(std.testing.allocator);
+    const tokens = [_]Token{ .{ .tag = .kw_var, .loc = .{ .start = 0, .end = 3 } }, .{ .tag = .identifier, .loc = .{ .start = 4, .end = 5 } } };
 
     // 'x' starts at offset 4
-    const idx = findTokenAtOffset(tokens.items, 4);
+    const idx = findTokenAtOffset(&tokens, 4);
     try std.testing.expect(idx != null);
-    try std.testing.expectEqual(Token.Tag.identifier, tokens.items[idx.?].tag);
+    try std.testing.expectEqual(Token.Tag.identifier, tokens[idx.?].tag);
 }
 
 test "findTokenAtOffset: returns null for whitespace" {
-    const source = "var  x";
-    var lexer = Lexer.init(source);
-    var tokens = try lexer.tokenize(std.testing.allocator);
-    defer tokens.deinit(std.testing.allocator);
+    const tokens = [_]Token{ .{ .tag = .kw_var, .loc = .{ .start = 0, .end = 3 } }, .{ .tag = .identifier, .loc = .{ .start = 5, .end = 6 } } };
 
     // offset 4 is a space between 'var' and 'x'
-    const idx = findTokenAtOffset(tokens.items, 4);
+    const idx = findTokenAtOffset(&tokens, 4);
     try std.testing.expect(idx == null);
 }
 

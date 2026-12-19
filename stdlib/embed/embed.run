@@ -316,3 +316,11 @@ fun globMatch(pattern []byte, name []byte) bool {
     }
     return true
 }
+
+pub fun (entry @EmbedFileInfo) mod_time() int { return entry.modTime() }
+
+pub fun (entry @EmbedFileInfo) is_dir() bool { return entry.isDir() }
+
+pub fun (entry @EmbedDirEntry) is_dir() bool { return entry.isDir() }
+
+pub fun (entry @EmbedDirEntry) type_mode() fs.FileMode { return entry.typeMode() }

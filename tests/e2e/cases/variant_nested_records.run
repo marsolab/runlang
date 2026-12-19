@@ -1,0 +1,38 @@
+// expect: one
+// expect: two
+package main
+use "fmt"
+type Tree struct { children []Tree? }
+type Event = .none | .point(Point)
+type Holder struct { value Event? }
+type Point struct { label string }
+fun wrapped(x string) !struct { item Point? } {
+    return .{ item: .{ label: x } }
+}
+fun take(r struct { item Point? }) {
+    switch r.item {
+        .some(p) :: fmt.println(p.label),
+        .null :: fmt.println(0),
+    }
+}
+fun inspect(h Holder) {
+    switch h.value {
+        .some(e) :: {
+            switch e {
+                .none :: fmt.println(0),
+                .point(p) :: fmt.println(p.label),
+            }
+        },
+        .null :: fmt.println(0),
+    }
+}
+fun make(x string) Holder {
+    return .{ value: .point(.{ label: x }) }
+}
+pub fun main() {
+    switch wrapped("one") {
+        .ok(r) :: take(r),
+        .err(e) :: fmt.println(e),
+    }
+    inspect(make("two"))
+}

@@ -1,0 +1,175 @@
+package main
+
+// A slot whose address is taken gets a stable location for its lexical
+// lifetime. Plain integer-only functions do not need a managed frame.
+fun nativeAddresses(b &Backend) map[string]bool {
+    names := alloc(map[string]bool)
+    for _,n in b.nodes {
+        if n.tag == "addr_of" or n.tag == "addr_of_const" or n.tag == "field_access" {
+            base := b.nodes[n.lhs]
+            if base.tag == "ident" { names[backendText(b,base.mainToken)] = true }
+        }
+    }
+    return names
+}
+
+fun nativeCellRequired(b &Backend,m &NativeLower,name string,ty string) bool {
+    if name == "_" { return false }
+    if simdElement(ty) != "" { return true }
+    return m.addressTaken[name] and (not isRef(ty) or b.records[ty] != 0)
+}
+
+fun nativeLocalCell(b &Backend,m &NativeLower,index int,ty string,slot int,depth int) {
+    tmp := nativeObjectNew(b,m,1)
+    nativeObjectStoreDepth(b,m,tmp,0,ty,slot,depth)
+    stable := nativeSlot(m)
+    nativeManagedStore(b,m,3,stable,tmp,depth)
+    m.cells[index] = stable+1
+}
+
+fun nativeReferenceLoad(b &Backend,m &NativeLower,ref int,ty string) int {
+    value := nativeInvoke(b,m,"run_native_ref_load",true,[]int{ref})
+    return nativeResult(b,m,ty,value)
+}
+
+fun nativeBorrowedValue(b &Backend,m &NativeLower,ref int,write bool) int {
+    check := nativeConst(b,m,if write :: 1 else 0)
+    return nativeInvoke(b,m,"run_native_ref_get",true,[]int{ref,check})
+}
+
+fun nativeLocalRead(b &Backend,m &NativeLower,index int) int {
+    cell := m.cells[index]-1
+    if cell >= 0 { return nativeObjectLoad(b,m,cell,0,b.locals[index].value.ty) }
+    return m.locals[index]
+}
+
+fun nativeFieldRead(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    base := nativeValueType(b,n.lhs)
+    ty := pointee(base)
+    var obj = nativeExpr(b,m,n.lhs)
+    if isRef(base) and b.records[ty] != 0 {
+        // Project before copying. The runtime checks the generation and
+        // carries the receiver's access qualifier into the selected field.
+        member := nativeFieldIndex(b,id,ty,backendText(b,n.mainToken+1))
+        if member < 0 { return -1 }
+        value := nativeInvoke(b,m,"run_native_ref_field_load",true,[]int{obj,nativeConst(b,m,member)})
+        return nativeResult(b,m,fieldTypeAt(b,recordFields(b,ty),member),value)
+    }
+    if isRef(base) { obj = nativeReferenceLoad(b,m,obj,ty) }
+    if isNullable(ty) {
+        tag := nativeObjectGet(b,m,obj,0)
+        nativeInvoke(b,m,"run_native_require_some",false,[]int{tag})
+        obj = nativeObjectGet(b,m,obj,1)
+        ty = ty[1..]
+    }
+    name := backendText(b,n.mainToken+1)
+    if ty == "string" and name == "bytes" {
+        return nativeSliceAdopt(b,m,nativeInvoke(b,m,"run_native_slice_from_string",true,[]int{obj}))
+    }
+    index := nativeFieldIndex(b,id,ty,name)
+    if index < 0 { return -1 }
+    return nativeObjectLoad(b,m,obj,index,fieldTypeAt(b,recordFields(b,ty),index))
+}
+
+fun nativeAddress(b &Backend,m &NativeLower,id int,readOnly bool) int {
+    n := b.nodes[id]
+    if b.diagnostic != "" { return -1 }
+    gid := nativeGlobalId(b,id)
+    if gid != 0 { return nativeGlobalRef(b,m,gid,readOnly) }
+    if n.tag == "ident" {
+        local := lookupLocal(b,backendText(b,n.mainToken))
+        if local >= 0 and m.cells[local] > 0 { return nativeObjectRef(b,m,m.cells[local]-1,0,readOnly) }
+    }
+    if n.tag == "deref" {
+        return nativeSnapshot(b,m,nativeValueType(b,n.lhs),nativeExpr(b,m,n.lhs),readOnly)
+    }
+    if n.tag == "field_access" or n.tag == "index_access" {
+        base := nativeValueType(b,n.lhs)
+        ty := pointee(base)
+        ro := readOnly or constRef(base)
+        flag := nativeConst(b,m,if ro :: 1 else 0)
+        if n.tag == "index_access" and nativeSliceType(b,ty) {
+            var value = nativeExpr(b,m,n.lhs)
+            if isRef(base) { value = nativeReferenceLoad(b,m,value,ty) }
+            index := nativeExpr(b,m,n.rhs)
+            ref := nativeInvoke(b,m,"run_native_ref_slice",true,[]int{value,index,flag})
+            return nativeAdopt(b,m,4,ref)
+        }
+        var parent = -1
+        if isRef(base) { parent = nativeExpr(b,m,n.lhs) }
+        else { parent = nativeAddress(b,m,n.lhs,ro) }
+        var index = -1
+        if n.tag == "field_access" {
+            field := nativeFieldIndex(b,id,ty,backendText(b,n.mainToken+1))
+            index = nativeConst(b,m,field)
+        } else if simdElement(ty) != "" { index = nativeSimdIndex(b,m,n.rhs,ty) }
+        else if isFixedArray(ty) { index = nativeExpr(b,m,n.rhs) }
+        else { backendError(b,id,"unsupported indexed address on " + ty)
+            return -1 }
+        ref := nativeInvoke(b,m,"run_native_ref_project",true,[]int{parent,index,flag})
+        return nativeAdopt(b,m,4,ref)
+    }
+    // A temporary method receiver must stay alive through argument evaluation.
+    ty := nativeValueType(b,id)
+    cell := nativeObjectNew(b,m,1)
+    nativeObjectStore(b,m,cell,0,ty,nativeExpr(b,m,id))
+    return nativeObjectRef(b,m,cell,0,readOnly)
+}
+
+fun nativeMutableField(b &Backend,id int) bool {
+    var root = id
+    for b.nodes[root].tag == "field_access" { root = b.nodes[root].lhs }
+    if root == id or b.nodes[root].tag != "ident" { return false }
+    local := lookupLocal(b,backendText(b,b.nodes[root].mainToken))
+    if local < 0 { return false }
+    ty := b.locals[local].value.ty
+    return isRef(ty) and not constRef(ty)
+}
+
+fun nativeAssign(b &Backend,m &NativeLower,id int) {
+    n := b.nodes[id]
+    lhs := b.nodes[n.lhs]
+    if nativeGlobalAssign(b,m,n.lhs,n.rhs) { return }
+    if lhs.tag == "ident" {
+        name := backendText(b,lhs.mainToken)
+        local := lookupLocal(b,name)
+        if local < 0 { backendError(b,id,"unknown variable " + name)
+            return }
+        ty := b.locals[local].value.ty
+        value := nativeExpectedValue(b,m,n.rhs,ty)
+        slot := m.locals[local]
+        depth := b.locals[local].depth
+        if m.cells[local] > 0 { nativeObjectStoreDepth(b,m,m.cells[local]-1,0,ty,value,depth) }
+        else if nativeSliceType(b,ty) { nativeSliceStore(b,m,slot,value,depth) }
+        else if nativeManagedType(b,ty) { nativeManagedStore(b,m,nativeKind(b,ty),slot,value,depth) }
+        else { nativeValueCopy(b,m,ty,slot,value) }
+        return
+    }
+    if lhs.tag == "index_access" {
+        ty := nativeValueType(b,lhs.lhs)
+        if simdElement(pointee(ty)) != "" { nativeSimdAssign(b,m,id,ty)
+            return }
+        if isMap(pointee(ty)) { nativeMapAssign(b,m,id,ty)
+            return }
+        if nativeSliceType(b,ty) {
+            value := nativeExpectedValue(b,m,n.rhs,ty[2..])
+            src := nativeExpr(b,m,lhs.lhs)
+            index := nativeExpr(b,m,lhs.rhs)
+            if nativeKind(b,ty[2..]) >= 2 {
+                nativeInvoke(b,m,"run_native_slice_set_value",false,[]int{nativeSliceFrame(b,m),src,index,value})
+            } else { nativeInvoke(b,m,"run_native_slice_set",false,[]int{src,index,value}) }
+            return
+        }
+    }
+    ty := nativeValueType(b,n.lhs)
+    ref := nativeAddress(b,m,n.lhs,false)
+    if nativeKind(b,ty) >= 2 and nativeMutableField(b,n.lhs) and nativeMutableField(b,n.rhs) and ty == nativeValueType(b,n.rhs) {
+        source := nativeAddress(b,m,n.rhs,false)
+        nativeInvoke(b,m,"run_native_ref_move",false,[]int{nativeSliceFrame(b,m),ref,source})
+        return
+    }
+    value := nativeExpectedValue(b,m,n.rhs,ty)
+    kind := nativeConst(b,m,nativeKind(b,ty))
+    nativeInvoke(b,m,"run_native_ref_set",false,[]int{nativeSliceFrame(b,m),ref,kind,value})
+}

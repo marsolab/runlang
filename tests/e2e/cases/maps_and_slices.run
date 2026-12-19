@@ -1,0 +1,88 @@
+// expect: true true false true
+// expect: 3 null 0 false
+// expect: true true true
+// expect: false false
+// expect: true true
+// expect: 2 false true
+// expect: true true false
+// expect: 0 4 -1
+// expect: 3 0 1 2
+// expect: 0 2 1 -1
+// expect: true false
+// expect: 3 true true
+// expect: 2 1 1 true
+// expect: true true
+// expect: true false false false null
+package main
+
+use "maps"
+use "slices"
+use "fmt"
+
+fun narrowZero() i32 { return 0 }
+fun same(a any, b any) bool { return a == b }
+fun removeNull(key any, value any) bool { return key == 0 and value == null }
+
+fun compare(a any, b any) int {
+    var left int = a
+    var right int = b
+    return left - right
+}
+
+fun position(index int?) int {
+    var result = -1
+    switch index {
+        .some(i) :: { result = i }
+        .null :: {}
+    }
+    return result
+}
+
+pub fun main() {
+    var m = alloc(map[any]any)
+    m[0] = null
+    m[fmt.sprintf("%d", 0)] = 0
+    m[false] = false
+    var text = "x" + "0"
+    text = text[1..2]
+    fmt.println(maps.has(m, text), maps.has(m, 0), maps.has(m, null), maps.has(m, false))
+    fmt.println(len(m), m[0], m[text], m[false])
+    var copy = maps.clone(m)
+    fmt.println(maps.equal(m, copy), maps.equalFunc(m, copy, same), m["missing"] == null)
+    delete(copy, 0)
+    copy[null] = null
+    fmt.println(maps.equal(m, copy), maps.equalFunc(m, copy, same))
+    delete(copy, null)
+    maps.copy(copy, m)
+    fmt.println(maps.equal(m, copy), slices.contains(maps.keys(copy), false))
+    maps.deleteFunc(copy, removeNull)
+    fmt.println(len(copy), maps.has(copy, 0), slices.contains(maps.values(copy), 0))
+
+    var s = alloc([]any, 5)
+    s = append(s, 2)
+    s = append(s, 2)
+    s = append(s, 0)
+    s = append(s, 1)
+    s = append(s, 2)
+    fmt.println(slices.contains(s, 0), slices.contains(s, 1), slices.contains(s, "2"))
+    fmt.println(position(slices.index(s, 2)), position(slices.lastIndex(s, 2)), position(slices.index(s, false)))
+    var compacted = slices.compact(s)
+    var ordered = slices.delete(compacted, 3)
+    slices.sortFunc(ordered, compare)
+    fmt.println(len(ordered), ordered[0], ordered[1], ordered[2])
+    fmt.println(slices.minFunc(ordered, compare), slices.maxFunc(ordered, compare), position(slices.binarySearchFunc(ordered, 1, compare)), position(slices.binarySearchFunc(ordered, 8, compare)))
+    var grown = slices.grow(ordered, 3)
+    slices.reverse(grown)
+    fmt.println(slices.isSortedFunc(ordered, compare), slices.isSortedFunc(grown, compare))
+    var cloned = slices.clone(grown)
+    grown[0] = "2"
+    var inserted = slices.insert(cloned, 1, null)
+    fmt.println(len(cloned), cloned[0] == 2, inserted[1] == null)
+    var chunks = slices.chunk(ordered, 2)
+    fmt.println(len(chunks), len(chunks[1]), chunks[0][1], slices.equal(slices.concat(chunks), ordered))
+    var empty = alloc([]any, 0)
+    fmt.println(slices.minFunc(empty, compare) == null, slices.maxFunc(empty, compare) == null)
+    var number any = narrowZero()
+    var fraction any = 0.0
+    fmt.println(number == narrowZero(), number == 0, fraction == 0, false == number, null)
+}

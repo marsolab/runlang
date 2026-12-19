@@ -1,0 +1,29 @@
+package main
+
+// Explicit and inferred tuples share the checker's structural record layout.
+fun nativeTuple(b &Backend,m &NativeLower,id int,ty string) int {
+    n := b.nodes[id]
+    fields := recordFields(b,ty)
+    if not tupleFields(fields) or fields.rhs != listCount(b,n.rhs) {
+        backendError(b,id,"invalid tuple literal for " + ty)
+        return -1
+    }
+    tuple := nativeObjectNew(b,m,fields.rhs)
+    for i in 0..fields.rhs {
+        elem := fieldTypeAt(b,fields,i)
+        value := nativeExpectedValue(b,m,b.extra[n.rhs+i],elem)
+        nativeObjectStore(b,m,tuple,i,elem,value)
+    }
+    return tuple
+}
+
+fun nativeTupleIndex(b &Backend,m &NativeLower,id int,ty string) int {
+    n := b.nodes[id]
+    fields := recordFields(b,ty)
+    // The checker accepts only a decimal, in-bounds integer literal here.
+    index := arrayLength(backendText(b,b.nodes[n.rhs].mainToken))
+    if index < 0 or index >= fields.rhs { backendError(b,id,"tuple index out of range")
+        return -1 }
+    value := nativeExpr(b,m,n.lhs)
+    return nativeObjectLoad(b,m,value,index,fieldTypeAt(b,fields,index))
+}

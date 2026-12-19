@@ -1,0 +1,27 @@
+// expect: exec: not started
+// expect: exec: invalid argument
+// expect: exec: invalid executable
+package main
+
+use "os/exec"
+use "fmt"
+
+pub fun main() {
+    cmd := exec.command("zig")
+    switch exec.waitCmd(cmd) {
+        .ok :: fmt.println("unexpected wait"),
+        .err(e) :: fmt.println(e),
+    }
+    exec.addArgsCmd(cmd, "version\0truncated")
+    switch exec.startCmd(cmd) {
+        .ok :: fmt.println("unexpected launch"),
+        .err(e) :: fmt.println(e),
+    }
+    exec.freeCmd(cmd)
+    invalid := exec.command("zig\0truncated")
+    switch exec.runCmd(invalid) {
+        .ok :: fmt.println("unexpected executable"),
+        .err(e) :: fmt.println(e),
+    }
+    exec.freeCmd(invalid)
+}

@@ -1,0 +1,7 @@
+// compile-error: cannot call mutating method
+package main
+type Item struct {value int}
+type Bag struct { item &Item }
+fun (n &Item) bump() { n.value = n.value + 1 }
+fun modify(b @Bag) { b.item.bump() }
+pub fun main() {}

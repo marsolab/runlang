@@ -1,0 +1,35 @@
+// expect: true true true
+// expect: true true
+// expect: true true
+// expect: Runner 1
+// expect: 42
+package main
+
+use "fmt"
+
+fun probe(n any) int? { return n }
+fun probeString(n any) string? { return n }
+fun box(v int?) any { return v }
+fun boxString(v string?) any { return v }
+fun checked(v any) any? { return v }
+
+fun readOnce(count &int) any {
+    count.* = count.* + 1
+    return "Run" + "ner"
+}
+
+pub fun main() {
+    var count = 0
+    var narrow i32 = 4
+    fmt.println(probe(null) == null, probe("no") == null, probe(narrow) == null)
+    fmt.println(box(null) == null, box(42) == 42)
+    fmt.println(checked(null) == null, checked(false) != null)
+    switch probeString(readOnce(&count)) {
+        .some(text) :: { fmt.println(boxString(text), count) }
+        .null :: { fmt.println("unexpected") }
+    }
+    switch probe(box(42)) {
+        .some(n) :: { fmt.println(n) }
+        .null :: { fmt.println("unexpected") }
+    }
+}

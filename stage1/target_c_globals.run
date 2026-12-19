@@ -1,0 +1,204 @@
+package main
+
+type DeclEdge struct {
+    target int
+    next int
+}
+
+type GlobalState struct {
+    byName map[string]int
+    order []int
+    types map[int]string
+    bodies map[int]string
+    checking map[int]bool
+    edges map[int]DeclEdge
+    heads map[int]int
+    boxed map[int]string
+    calls map[int]string
+    edgeCount int
+    current int
+}
+
+fun newGlobalState() GlobalState {
+    return GlobalState{byName: alloc(map[string]int), order: alloc([]int, 0), types: alloc(map[int]string),
+        bodies: alloc(map[int]string), checking: alloc(map[int]bool), edges: alloc(map[int]DeclEdge),
+        heads: alloc(map[int]int), boxed: alloc(map[int]string), calls: alloc(map[int]string),
+        edgeCount: 0, current: 0}
+}
+
+fun globalName(b &Backend, id int) string { return backendSymbol(b, id, backendText(b, b.nodes[id].mainToken + 1)) }
+
+fun backendGlobalId(b &Backend, id int, name string) int { return b.globals.byName[backendSymbol(b, id, name)] }
+
+fun globalDependency(b &Backend, target int) {
+    if len(b.globals.order) == 0 or b.globals.current == 0 { return }
+    head := b.globals.heads[b.globals.current]
+    var it = head
+    for it != 0 {
+        edge := b.globals.edges[it]
+        if edge.target == target { return }
+        it = edge.next
+    }
+    b.globals.edgeCount = b.globals.edgeCount + 1
+    b.globals.edges[b.globals.edgeCount] = DeclEdge{target: target, next: head}
+    b.globals.heads[b.globals.current] = b.globals.edgeCount
+}
+
+fun backendGlobalValue(b &Backend, id int, globalId int, write bool) CValue {
+    if write and b.nodes[globalId].tag == "let_decl" { return badValue(b, id, "immutable global " + globalName(b, globalId)) }
+    globalDependency(b, globalId)
+    prepareGlobal(b, globalId)
+    return CValue{ty: b.globals.types[globalId], code: "g_" + globalName(b, globalId)}
+}
+
+fun prepareGlobal(b &Backend, id int) {
+    if b.globals.types[id] != "" or b.diagnostic != "" { return }
+    if b.globals.checking[id] { backendError(b, id, "global initialization cycle")
+        return }
+    b.globals.checking[id] = true
+    start := b.lineCount
+    slot := b.outlineSlot
+    previous := b.globals.current
+    b.globals.current = id
+    depth := b.ownerDepth
+    b.ownerDepth = 0
+    b.outlineSlot = start
+    backendLine(b, "")
+    name := globalName(b, id)
+    backendLine(b, "static void init_" + name + "(void) { run_owner_root_t *owners = NULL;")
+    ownerScope(b)
+    n := b.nodes[id]
+    var ty = ""
+    if n.lhs != 0 { ty = backendType(b, n.lhs) }
+    if n.rhs != 0 {
+        v := backendExpected(b, n.rhs, ty)
+        if ty == "" { ty = v.ty }
+        ownerStore(b, ty, "g_" + name, v.code)
+    } else if isSlice(ty) {
+        v := backendNewSlice(b, ty, "0")
+        ownerStore(b, ty, "g_" + name, v.code)
+    }
+    if ty == "" or ty == "void" or ty == "null" { backendError(b, id, "global requires a value type") }
+    backendLine(b, "}")
+    b.globals.types[id] = ty
+    b.globals.bodies[id] = backendJoin(b, start, b.lineCount)
+    b.lineCount = start
+    b.outlineSlot = slot
+    b.globals.current = previous
+    b.ownerDepth = depth
+    b.globals.checking[id] = false
+}
+
+fun declareGlobals(b &Backend) {
+    for id in b.globals.order {
+        prepareGlobal(b, id)
+        backendLine(b, "static " + backendCType(b.globals.types[id]) + " g_" + globalName(b, id) + ";")
+    }
+    for id in b.globals.order { backendLine(b, b.globals.bodies[id]) }
+}
+
+// A call in an initializer can depend on another global through any number
+// of functions. Only global nodes must already be initialized.
+fun globalsReady(b &Backend, id int, initialized map[int]bool, visited map[int]int, mark int) bool {
+    if visited[id] == mark { return true }
+    visited[id] = mark
+    var next = b.globals.heads[id]
+    for next != 0 {
+        edge := b.globals.edges[next]
+        if b.globals.types[edge.target] != "" {
+            if not initialized[edge.target] { return false }
+        } else if not globalsReady(b, edge.target, initialized, visited, mark) { return false }
+        next = edge.next
+    }
+    return true
+}
+
+// Boxing does not execute the methods of a value. Resolve the reachable
+// method slots separately for each initializer. A method body can in turn
+// introduce another concrete receiver or indirect call.
+fun globalBox(b &Backend, ty string) {
+    if len(b.globals.order) == 0 { return }
+    concrete := pointee(ty)
+    if implementationStart(b, concrete) < 0 { return }
+    decl := typeDeclaration(b, concrete)
+    b.globals.boxed[decl] = concrete
+    globalDependency(b, decl)
+}
+
+fun globalDispatch(b &Backend, ty string, sig int) {
+    if len(b.globals.order) == 0 { return }
+    b.globals.calls[sig] = ty
+    globalDependency(b, sig)
+}
+
+fun globalImplementation(b &Backend, ty string, sig int) int {
+    if not supportsProjection(b, ty, b.globals.calls[sig]) { return 0 }
+    return b.methods[ty + "." + backendText(b, b.nodes[sig].mainToken)]
+}
+
+fun resolveGlobalDispatch(b &Backend, id int) {
+    var work = []int{id}
+    var receivers = alloc([]string, 0)
+    var calls = alloc([]int, 0)
+    seen := alloc(map[int]bool)
+    previous := b.globals.current
+    b.globals.current = id
+    var pos = 0
+    for pos < len(work) {
+        node := work[pos]
+        pos = pos + 1
+        if seen[node] { continue }
+        seen[node] = true
+        var edge = b.globals.heads[node]
+        for edge != 0 {
+            work = append(work, b.globals.edges[edge].target)
+            edge = b.globals.edges[edge].next
+        }
+        concrete := b.globals.boxed[node]
+        if concrete != "" {
+            receivers = append(receivers, concrete)
+            for sig in calls {
+                fid := globalImplementation(b, concrete, sig)
+                if fid != 0 {
+                    globalDependency(b, fid)
+                    work = append(work, fid)
+                }
+            }
+        }
+        if b.globals.calls[node] != "" {
+            calls = append(calls, node)
+            for ty in receivers {
+                fid := globalImplementation(b, ty, node)
+                if fid != 0 {
+                    globalDependency(b, fid)
+                    work = append(work, fid)
+                }
+            }
+        }
+    }
+    b.globals.current = previous
+}
+
+fun initializeGlobals(b &Backend) {
+    if len(b.globals.calls) > 0 and len(b.globals.boxed) > 0 {
+        for id in b.globals.order { resolveGlobalDispatch(b, id) }
+    }
+    initialized := alloc(map[int]bool)
+    visited := alloc(map[int]int)
+    var mark = 0
+    for i in 0..len(b.globals.order) {
+        var ready = false
+        for id in b.globals.order {
+            if initialized[id] { continue }
+            mark = mark + 1
+            if globalsReady(b, id, initialized, visited, mark) {
+                backendLine(b, "init_" + globalName(b, id) + "();")
+                initialized[id] = true
+                ready = true
+                break
+            }
+        }
+        if not ready { backendError(b, b.globals.order[i], "global initialization cycle")
+            return }
+    }
+}

@@ -1,0 +1,27 @@
+// expect: true true false
+// expect: true true false
+// expect: 42 true true
+// expect: 0 0 0 0
+package main
+
+use "fmt"
+
+type Entry struct {
+    value int
+    label string
+    items []int
+}
+
+pub fun main() {
+    var table = alloc(map[string]int?)
+    table["present"] = 42
+    table["empty"] = null
+    fmt.println(hasKey(table, "empty"), hasKey(table, "present"), hasKey(table, "absent"))
+    fmt.println(table["empty"] == null, table["absent"] == null, table["present"] == null)
+    var value = __builtin_unwrap(table["present"])
+    var deleted = delete(table, "present")
+    fmt.println(value, deleted, table["present"] == null)
+    var rows = alloc(map[int]Entry)
+    var lists = alloc(map[int][]int)
+    fmt.println(rows[1].value, len(rows[2].label), len(rows[3].items), len(lists[4]))
+}

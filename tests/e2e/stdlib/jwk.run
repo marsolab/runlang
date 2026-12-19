@@ -1,0 +1,52 @@
+package jwk
+use "fmt"
+
+pub fun main() {
+    var json []byte = "{}"
+    switch parseKey(json) {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected key"),
+    }
+    switch parseKeySet(json) {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected key set"),
+    }
+    switch fetchKeySet("https://example.invalid/keys") {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected fetch"),
+    }
+    var first Key
+    first.kid = "first"
+    first.alg = "first match"
+    var second Key
+    second.kid = "second"
+    second.alg = "second match"
+    var later Key
+    later.kid = "first"
+    later.alg = "later duplicate"
+    var keys = alloc([]Key, 3)
+    keys = append(keys, first)
+    keys = append(keys, second)
+    keys = append(keys, later)
+    var set = KeySet{keys: keys}
+    switch set.findKey("first") {
+        .some(key) :: fmt.println(key.alg),
+        .null :: fmt.println("missing first"),
+    }
+    switch set.findKey("second") {
+        .some(key) :: fmt.println(key.alg),
+        .null :: fmt.println("missing second"),
+    }
+    switch set.findKey("absent") {
+        .some(key) :: fmt.println(key.alg),
+        .null :: fmt.println("absent"),
+    }
+    switch first.toJSON() {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected JSON"),
+    }
+    switch set.toJSON() {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected JSON"),
+    }
+}

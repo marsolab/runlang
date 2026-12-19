@@ -1,0 +1,10 @@
+package constants
+
+let left = 6 * 7
+let width byte = 257
+let enabled = true
+
+pub fun result(n int) int {
+    if enabled { return left + n - width }
+    return -1
+}

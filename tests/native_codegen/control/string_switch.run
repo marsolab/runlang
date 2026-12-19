@@ -1,0 +1,25 @@
+package main
+
+use "fmt"
+
+fun subject(value string) string {
+    fmt.eprintln("subject")
+    return value
+}
+
+fun classify(value string) int {
+    switch subject(value) {
+        "", "a\0b" :: { return 1 }
+        "a" :: { return 2 }
+        "😀" :: { return 3 }
+        _ :: { return 4 }
+    }
+}
+
+pub fun main() {
+    fmt.println(classify("a"+"\0b"),classify("a"),classify(""),classify("😀"),classify("a\0"))
+    switch "Z"[0] {
+        'A','Z' :: fmt.println(90)
+        _ :: fmt.println(999)
+    }
+}

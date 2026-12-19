@@ -1,0 +1,28 @@
+// expect: 0
+// expect: 1
+// expect: 3
+// expect: 12
+// expect: 22
+// expect: 2
+package main
+
+use "fmt"
+
+fun scoped() int {
+    var x = 20
+    defer fmt.println(x)
+    for i in 0..4 {
+        defer fmt.println(i)
+        if i == 0 { continue }
+        break
+    }
+    if x == 20 {
+        defer fmt.println(12)
+        x = 22
+        defer fmt.println(3)
+        return x - 20
+    }
+    return 0
+}
+
+pub fun main() { fmt.println(scoped()) }

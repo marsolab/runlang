@@ -1,0 +1,13 @@
+package model
+
+use "fmt"
+
+pub type Event = .skip | .value(Point)
+pub type Point struct { pub offset int }
+
+pub let base = seed()
+
+fun seed() int {
+    fmt.println("model")
+    return 40
+}

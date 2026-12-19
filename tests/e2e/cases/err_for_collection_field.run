@@ -1,0 +1,15 @@
+// compile-error: has no field 'offset'
+package main
+
+use "fmt"
+
+type Entry struct {
+    label string
+}
+
+pub fun main() {
+    entries := alloc([]Entry, 1)
+    for _, item in entries {
+        fmt.println(item.offset)
+    }
+}

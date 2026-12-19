@@ -1,0 +1,8 @@
+// compile-error: closures that capture outer variables
+package main
+
+pub fun main() {
+    let x = 42
+    let read = fun() int { return x }
+    read()
+}

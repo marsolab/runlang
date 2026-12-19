@@ -1,0 +1,115 @@
+package main
+
+// The map itself is a checked resource. Each entry has the same cell kind
+// used by fields and slices, including the dynamic box for an any key.
+fun nativeMapType(b &Backend, ty string) bool {
+    key := ty[4..mapSplit(ty)]
+    elem := checkElement(ty)
+    return (key == "int" or key == "string" or key == "any") and not isRef(elem) and nativeSupported(b,elem)
+}
+
+fun nativeMapNew(b &Backend, m &NativeLower, id int, ty string) int {
+    n := b.nodes[id]
+    if not nativeMapType(b,ty) { backendError(b,id,"unsupported native map type: " + ty)
+        return -1 }
+    if b.extra[n.rhs+1] != 0 { backendError(b,id,"unsupported allocator")
+        return -1 }
+    // As on the C path, a capacity hint is evaluated once even though the
+    // runtime grows the table on demand.
+    if b.extra[n.rhs] != 0 { nativeExpr(b,m,b.extra[n.rhs]) }
+    key := ty[4..mapSplit(ty)]
+    value := checkElement(ty)
+    keyKind := nativeConst(b,m,nativeKind(b,key))
+    valueKind := nativeConst(b,m,nativeKind(b,value))
+    unique := nativeConst(b,m,if ownerHasUniqueStorage(b,key) or ownerHasUniqueStorage(b,value) :: 1 else 0)
+    return nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_map_new",true,[]int{keyKind,valueKind,unique}))
+}
+
+// Freeze the handle before evaluating the key. A call in the key can replace
+// the original variable, in which case the checked borrow must go stale.
+fun nativeMapView(b &Backend, m &NativeLower, id int, ty string) int {
+    src := nativeExpr(b,m,id)
+    if isRef(ty) { return nativeReferenceLoad(b,m,src,pointee(ty)) }
+    return nativeSnapshot(b,m,ty,src,false)
+}
+
+fun nativeMapIndex(b &Backend, m &NativeLower, id int, source string) int {
+    n := b.nodes[id]
+    ty := pointee(source)
+    view := nativeMapView(b,m,n.lhs,source)
+    key := nativeExpectedValue(b,m,n.rhs,ty[4..mapSplit(ty)])
+    elem := checkElement(ty)
+    result := nativeInvoke(b,m,"run_native_map_get",true,[]int{view,key})
+    nativeResult(b,m,elem,result)
+    // A missing scalar or string is already represented by zero. Materialize
+    // empty descriptors and inactive tags only on the missing path.
+    if nativeKind(b,elem) >= 2 and not isMap(elem) {
+        miss := nativeJump(b,result)
+        done := nativeJump(b,-1)
+        nativeTarget(b,miss,nativeHere(b,m))
+        nativeCopy(b,result,nativeZero(b,m,elem))
+        nativeTarget(b,done,nativeHere(b,m))
+    }
+    return result
+}
+
+fun nativeMapAssign(b &Backend, m &NativeLower, id int, source string) {
+    n := b.nodes[id]
+    lhs := b.nodes[n.lhs]
+    ty := pointee(source)
+    // Indexed stores evaluate the right-hand side before either operand of
+    // the destination. A managed snapshot survives subsequent key calls.
+    elem := checkElement(ty)
+    value := nativeExpectedValue(b,m,n.rhs,elem)
+    view := nativeMapView(b,m,lhs.lhs,source)
+    key := nativeExpectedValue(b,m,lhs.rhs,ty[4..mapSplit(ty)])
+    nativeInvoke(b,m,"run_native_map_set",false,[]int{nativeSliceFrame(b,m),view,key,value})
+}
+
+fun nativeMapBuiltin(b &Backend, m &NativeLower, id int, name string, ty string) int {
+    args := b.nodes[id].rhs
+    if name == "len" {
+        return nativeInvoke(b,m,"run_native_map_len",true,[]int{nativeExpr(b,m,b.extra[args])})
+    }
+    view := nativeMapView(b,m,b.extra[args],ty)
+    key := nativeExpectedValue(b,m,b.extra[args+1],ty[4..mapSplit(ty)])
+    symbol := if name == "delete" :: "run_native_map_delete" else "run_native_map_has"
+    return nativeInvoke(b,m,symbol,true,[]int{view,key})
+}
+
+fun nativeMapBinding(b &Backend, m &NativeLower, id int, ty string, view int, cursor int, part int) {
+    if id == 0 { return }
+    name := backendText(b,b.nodes[id].mainToken)
+    if name == "_" { return }
+    which := nativeConst(b,m,part)
+    word := nativeInvoke(b,m,"run_native_map_entry",true,[]int{view,cursor,which})
+    value := nativeResult(b,m,ty,word)
+    index := b.localCount
+    nativeBind(b,m,id,name,ty,value)
+    if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,value,m.sliceDepth) }
+}
+
+fun nativeMapLoop(b &Backend, m &NativeLower, id int, iterable int, ty string) {
+    n := b.nodes[id]
+    view := nativeMapView(b,m,iterable,ty)
+    cursor := nativeConst(b,m,0)
+    mark := len(m.breaks)
+    locals := b.localCount
+    scope := b.scopeStart
+    b.scopeStart = locals
+    nativeScopeEnter(b,m)
+    // The loop owns copies of the bindings, never bucket addresses. Close
+    // them on a back-edge (including continue) or on exit (including break).
+    start := nativeHere(b,m)
+    nativeScopeLeave(b,m,m.sliceDepth)
+    next := nativeInvoke(b,m,"run_native_map_next",true,[]int{view,cursor})
+    nativeCopy(b,cursor,next)
+    m.breaks = append(m.breaks,nativeJump(b,cursor))
+    nativePoll(b,m)
+    nativeMapBinding(b,m,b.extra[n.lhs],ty[4..mapSplit(ty)],view,cursor,0)
+    nativeMapBinding(b,m,b.extra[n.lhs+1],checkElement(ty),view,cursor,1)
+    nativeLoopBody(b,m,n.rhs,start,mark)
+    nativeScopeExit(b,m)
+    b.localCount = locals
+    b.scopeStart = scope
+}

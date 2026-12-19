@@ -84,7 +84,7 @@ pub fun (v Value) asBool() bool? {
 }
 
 // asArray returns the array if the Value is an array, or null.
-pub fun (v Value) asArray() []Value? {
+pub fun (v Value) asArray() ([]Value)? {
     switch v {
         .array(arr) :: { return .some(arr) },
         _ :: { return null },
@@ -92,7 +92,7 @@ pub fun (v Value) asArray() []Value? {
 }
 
 // asObject returns the object if the Value is an object, or null.
-pub fun (v Value) asObject() map[string]Value? {
+pub fun (v Value) asObject() (map[string]Value)? {
     switch v {
         .object(m) :: { return .some(m) },
         _ :: { return null },
@@ -264,35 +264,26 @@ fun writeJsonValue(b &Builder, v Value, prefix string, indent string, depth int)
             }
         },
         .object(m) :: {
-            var keys = mapKeys(m)
-            if len(keys) == 0 {
+            if len(m) == 0 {
                 b.writeString("{}")
             } else {
                 b.writeByte(123) // '{'
-                var i = 0
-                for i < len(keys) {
-                    if i > 0 {
+                var first = true
+                for key, value in m {
+                    if !first {
                         b.writeByte(44) // ','
                     }
+                    first = false
                     if pretty {
                         b.writeByte(10) // '\n'
                         writeIndent(b, prefix, indent, depth + 1)
                     }
-                    writeJsonString(b, keys[i])
+                    writeJsonString(b, key)
                     b.writeByte(58) // ':'
                     if pretty {
                         b.writeByte(32) // ' '
                     }
-                    var val = m[keys[i]]
-                    switch val {
-                        .some(inner) :: {
-                            writeJsonValue(b, inner, prefix, indent, depth + 1)
-                        },
-                        null :: {
-                            b.writeString("null")
-                        },
-                    }
-                    i = i + 1
+                    writeJsonValue(b, value, prefix, indent, depth + 1)
                 }
                 if pretty {
                     b.writeByte(10) // '\n'
@@ -453,14 +444,6 @@ fun f64FromInt(n int) f64 {
         i = i + 1
     }
     return result
-}
-
-fun mapKeys(m map[string]Value) []string {
-    var keys = alloc([]string, 0)
-    for k, _ in m {
-        keys = append(keys, k)
-    }
-    return keys
 }
 
 // --------------------------------------------------------------------------
@@ -1149,7 +1132,7 @@ pub fun unmarshal(data []byte, v &any) !void {
     var result = parse(data)
     switch result {
         .err(e) :: { return .err(e) },
-        .ok(_) :: { return .ok(void) },
+        .ok(_) :: { return },
     }
 }
 
@@ -1188,7 +1171,7 @@ pub fun (enc &Encoder) encode(v any) !void {
     // Append newline.
     data = append(data, 10) // '\n'
     enc.writer.write(data)
-    return .ok(void)
+    return
 }
 
 // setIndent sets the indentation for subsequent encoding.
@@ -1219,7 +1202,7 @@ pub fun (dec &Decoder) decode(v &any) !void {
     // Read all available data into buffer.
     if !dec.done {
         var chunk = alloc([]byte, 4096)
-        var n = dec.reader.read(chunk)
+        var n = try dec.reader.read(chunk)
         if n > 0 {
             var i = 0
             for i < n {
@@ -1237,7 +1220,7 @@ pub fun (dec &Decoder) decode(v &any) !void {
     var result = parse(dec.buf)
     switch result {
         .err(e) :: { return .err(e) },
-        .ok(_) :: { return .ok(void) },
+        .ok(_) :: { return },
     }
 }
 

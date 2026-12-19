@@ -1,0 +1,50 @@
+package main
+
+use "fmt"
+
+// Join records in balanced batches so large documents do not copy their entire
+// accumulated snapshot once per token.
+fun toolsJoin(lines []string, start int, end int) string {
+    if start == end { return "" }
+    if start + 1 == end { return lines[start] }
+    middle := start + (end - start) / 2
+    return toolsJoin(lines, start, middle) + toolsJoin(lines, middle, end)
+}
+
+fun toolsSnapshot(source string) string {
+    return toolsSnapshotMode(source, false)
+}
+
+fun toolsSnapshotMode(source string, tokensOnly bool) string {
+    tokens := tokenize(source)
+    parser := Parser{
+        source: source, tokens: tokens, pos: 0, packageNameTok: -1,
+        nodes: alloc(map[int]AstNode), extra: alloc(map[int]int), errors: alloc(map[int]ParseError),
+        nodeCount: 0, extraCount: 0, errorCount: 0, allowStructLiterals: true,
+    }
+    if tokensOnly { addNode(&parser, "root", 0, 0, 0) } else { parseFile(&parser) }
+    var lines = alloc([]string, len(tokens) + parser.nodeCount + parser.extraCount + parser.errorCount)
+    for token in tokens {
+        lines = append(lines, fmt.sprintf("T %s %d %d\n", token.tag, token.start, token.end))
+    }
+    for i in 0..parser.nodeCount {
+        n := parser.nodes[i]
+        lines = append(lines, fmt.sprintf("N %s %d %d %d\n", n.tag, n.mainToken, n.lhs, n.rhs))
+    }
+    for i in 0..parser.extraCount {
+        lines = append(lines, fmt.sprintf("X %d\n", parser.extra[i]))
+    }
+    for i in 0..parser.errorCount {
+        issue := parser.errors[i]
+        var end = issue.offset
+        var lo = 0
+        var hi = len(tokens)
+        for lo < hi {
+            mid := lo + (hi - lo) / 2
+            if tokens[mid].start < issue.offset { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < len(tokens) and tokens[lo].start == issue.offset { end = tokens[lo].end }
+        lines = append(lines, fmt.sprintf("E %s %d %d\n", issue.tag, issue.offset, end))
+    }
+    return "run-tool-snapshot-v1\n" + toolsJoin(lines, 0, len(lines)) + "end\n"
+}

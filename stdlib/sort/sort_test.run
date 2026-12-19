@@ -1,0 +1,24 @@
+package sorttest
+
+use "testing"
+use "sort"
+
+// string sort and lower bound share bytewise ordering.
+fun test_string_order(t &testing.T) {
+    var words = alloc([]string, 0)
+    words = append(words, "é")
+    words = append(words, "aa")
+    words = append(words, "")
+    words = append(words, "a")
+    words = append(words, "a")
+    t.assert(not sort.isSortedStrings(words))
+    sort.stringsSort(words)
+    t.assert(sort.isSortedStrings(words))
+    t.assertEqual(words[0], "")
+    t.assertEqual(words[1], "a")
+    t.assertEqual(words[2], "a")
+    t.assertEqual(words[3], "aa")
+    t.assertEqual(words[4], "é")
+    t.assertEqual(sort.searchStrings(words, "a"), 1)
+    t.assertEqual(sort.searchStrings(words, "z"), 4)
+}

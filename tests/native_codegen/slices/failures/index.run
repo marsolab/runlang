@@ -1,0 +1,7 @@
+package main
+use "fmt"
+
+pub fun main() {
+    values := []string{"one", "two"}
+    fmt.println(values[2])
+}

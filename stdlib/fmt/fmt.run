@@ -4,15 +4,15 @@ use "io"
 use "os"
 
 // --- Type assertion helpers ---
-// TODO: type assertions require runtime type information; using identity returns for now.
+// Optional conversions let each formatting verb try its supported dynamic types.
 
-fun toStr(val any) string { return val }
-fun toInt(val any) int { return val }
-fun toF64(val any) f64 { return val }
-fun toByte(val any) byte { return val }
-fun toBool(val any) bool { return val }
-fun toStringer(val any) Stringer { return val }
-fun toHasMessage(val any) HasMessage { return val }
+fun toStr(val any) string? { return val }
+fun toInt(val any) int? { return val }
+fun toF64(val any) f64? { return val }
+fun toByte(val any) byte? { return val }
+fun toBool(val any) bool? { return val }
+fun toStringer(val any) Stringer? { return val }
+fun toHasMessage(val any) HasMessage? { return val }
 fun byteToInt(val byte) int { return val }
 fun intToF64(val int) f64 { return val }
 fun f64ToInt(val f64) int { return val }
@@ -124,42 +124,44 @@ fun writeFloat(w io.Writer, val f64, prec int) !int {
 // This is used for the %v verb and for println/sprint/sprintln.
 fun formatAny(w io.Writer, val any) !int {
     // Try Stringer interface first.
-    var s = toStringer(val)
-    if s != null {
-        return try io.writeString(w, s.string())
+    switch toStringer(val) {
+        .some(s) :: { return try io.writeString(w, s.string()) },
+        .null :: {},
     }
     // Try error-like types (has message() method).
-    var m = toHasMessage(val)
-    if m != null {
-        return try io.writeString(w, m.message())
+    switch toHasMessage(val) {
+        .some(m) :: { return try io.writeString(w, m.message()) },
+        .null :: {},
     }
     // Try string.
-    var str = toStr(val)
-    if str != null {
-        return try io.writeString(w, str)
+    switch toStr(val) {
+        .some(str) :: { return try io.writeString(w, str) },
+        .null :: {},
     }
     // Try int.
-    var i = toInt(val)
-    if i != null {
-        return try writeInt(w, i, 10)
+    switch toInt(val) {
+        .some(i) :: { return try writeInt(w, i, 10) },
+        .null :: {},
     }
     // Try bool.
-    var b = toBool(val)
-    if b != null {
-        if b {
-            return try io.writeString(w, "true")
-        }
-        return try io.writeString(w, "false")
+    switch toBool(val) {
+        .some(b) :: {
+            if b {
+                return try io.writeString(w, "true")
+            }
+            return try io.writeString(w, "false")
+        },
+        .null :: {},
     }
     // Try f64.
-    var f = toF64(val)
-    if f != null {
-        return try writeFloat(w, f, 6)
+    switch toF64(val) {
+        .some(f) :: { return try writeFloat(w, f, 6) },
+        .null :: {},
     }
     // Try byte.
-    var by = toByte(val)
-    if by != null {
-        return try writeInt(w, byteToInt(by), 10)
+    switch toByte(val) {
+        .some(by) :: { return try writeInt(w, byteToInt(by), 10) },
+        .null :: {},
     }
     // Fallback for unknown types.
     return try io.writeString(w, "<?>")
@@ -171,37 +173,37 @@ fun formatVerb(w io.Writer, arg any, verb byte) !int {
     switch verb {
         // 'd' = 100: integer in decimal
         100 :: {
-            var i = toInt(arg)
-            if i != null {
-                return try writeInt(w, i, 10)
+            switch toInt(arg) {
+                .some(i) :: { return try writeInt(w, i, 10) },
+                .null :: {},
             }
-            var by = toByte(arg)
-            if by != null {
-                return try writeInt(w, byteToInt(by), 10)
+            switch toByte(arg) {
+                .some(by) :: { return try writeInt(w, byteToInt(by), 10) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
         // 's' = 115: string
         115 :: {
-            var s = toStringer(arg)
-            if s != null {
-                return try io.writeString(w, s.string())
+            switch toStringer(arg) {
+                .some(s) :: { return try io.writeString(w, s.string()) },
+                .null :: {},
             }
-            var m = toHasMessage(arg)
-            if m != null {
-                return try io.writeString(w, m.message())
+            switch toHasMessage(arg) {
+                .some(m) :: { return try io.writeString(w, m.message()) },
+                .null :: {},
             }
-            var str = toStr(arg)
-            if str != null {
-                return try io.writeString(w, str)
+            switch toStr(arg) {
+                .some(str) :: { return try io.writeString(w, str) },
+                .null :: {},
             }
             return try formatAny(w, arg)
         },
         // 'f' = 102: float in decimal
         102 :: {
-            var f = toF64(arg)
-            if f != null {
-                return try writeFloat(w, f, 6)
+            switch toF64(arg) {
+                .some(f) :: { return try writeFloat(w, f, 6) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
@@ -211,52 +213,54 @@ fun formatVerb(w io.Writer, arg any, verb byte) !int {
         },
         // 't' = 116: boolean
         116 :: {
-            var b = toBool(arg)
-            if b != null {
-                if b {
-                    return try io.writeString(w, "true")
-                }
-                return try io.writeString(w, "false")
+            switch toBool(arg) {
+                .some(b) :: {
+                    if b {
+                        return try io.writeString(w, "true")
+                    }
+                    return try io.writeString(w, "false")
+                },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
         // 'x' = 120: hexadecimal
         120 :: {
-            var i = toInt(arg)
-            if i != null {
-                return try writeInt(w, i, 16)
+            switch toInt(arg) {
+                .some(i) :: { return try writeInt(w, i, 16) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
         // 'o' = 111: octal
         111 :: {
-            var i = toInt(arg)
-            if i != null {
-                return try writeInt(w, i, 8)
+            switch toInt(arg) {
+                .some(i) :: { return try writeInt(w, i, 8) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
         // 'b' = 98: binary
         98 :: {
-            var i = toInt(arg)
-            if i != null {
-                return try writeInt(w, i, 2)
+            switch toInt(arg) {
+                .some(i) :: { return try writeInt(w, i, 2) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
         // 'e' = 101: scientific notation (simplified: same as 'f' for now)
         101 :: {
-            var f = toF64(arg)
-            if f != null {
-                return try writeFloat(w, f, 6)
+            switch toF64(arg) {
+                .some(f) :: { return try writeFloat(w, f, 6) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },
         // 'g' = 103: shortest float representation (simplified: same as 'f')
         103 :: {
-            var f = toF64(arg)
-            if f != null {
-                return try writeFloat(w, f, 6)
+            switch toF64(arg) {
+                .some(f) :: { return try writeFloat(w, f, 6) },
+                .null :: {},
             }
             return try io.writeString(w, "%!(BADTYPE)")
         },

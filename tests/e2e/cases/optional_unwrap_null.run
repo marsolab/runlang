@@ -1,0 +1,9 @@
+// expect-stderr: run: cannot unwrap null
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+pub fun main() {
+    var missing string? = null
+    __builtin_unwrap(missing)
+}

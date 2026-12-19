@@ -1,0 +1,16 @@
+package main
+use "fmt"
+
+fun hidden() int { return 60 }
+fun twice(n int) int { return n * 2 }
+fun forward(n int) int { return twice(n) }
+
+pub fun main() {
+    x := 1 + 2 + 3
+    x = x + 4
+    if true { fmt.println(x, forward(x)) } else { fmt.println("unreachable") }
+    fmt.println(9223372036854775807 + 1)
+    fmt.println(2 + 3, 10 - 3, 4 * 5, 10 / 3, 10 % 3, -42)
+    fmt.println(true and false, true or false, !true, 5 > 3, 3 > 5)
+    fmt.println(5 == 5, 5 != 5, 3 <= 5, 3 >= 5, true == false)
+}

@@ -1,5 +1,6 @@
 package zip
 
+use "errors"
 use "io"
 use "time"
 
@@ -179,7 +180,7 @@ pub fun (r @Reader) files() []File {
 
 // open opens a specific file in the archive for reading.
 pub fun (r @Reader) open(name string) !io.ReadCloser {
-    return null
+    return errors.new("archive/zip: open is not implemented")
 }
 
 // Writer writes a zip archive.
@@ -294,7 +295,7 @@ pub fun (w &Writer) create(name string) !io.Writer {
 // Writes a local file header and returns a Writer for the file contents.
 pub fun (w &Writer) createHeader(fh @File) !io.Writer {
     if w.closed {
-        return null
+        return errors.new("zip: writer is closed")
     }
 
     var nameBytes = stringToBytes(fh.name)
@@ -369,10 +370,17 @@ pub fun (w &Writer) createHeader(fh @File) !io.Writer {
     }
     w.written = w.written + 30 + nameLen
 
-    // Return null; caller should use write to add data, then createHeader
-    // or close for the next entry. In a full implementation this would
-    // return a constrained writer that tracks CRC and size.
-    return null
+    return HeaderOnlyWriter{}
+}
+
+HeaderOnlyWriter struct {
+    implements { io.Writer }
+}
+
+// Header creation is supported. Entry payload encoding is still unavailable.
+pub fun (w @HeaderOnlyWriter) write(data []byte) !int {
+    if len(data) == 0 { return 0 }
+    return errors.new("zip: writing entry data is not implemented")
 }
 
 // setComment sets the end-of-central-directory comment field.

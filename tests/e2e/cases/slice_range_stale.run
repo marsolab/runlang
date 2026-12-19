@@ -1,0 +1,14 @@
+// expect-stderr: run: use-after-free detected (memory has been freed)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+pub fun main() {
+    xs := alloc([]int, 1)
+    xs = append(xs, 42)
+    v := xs[..]
+    xs = append(xs, 7)
+    fmt.println(v[0])
+}

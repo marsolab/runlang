@@ -1,0 +1,43 @@
+package main
+
+use "fmt"
+
+fun makeInts(seed int) []int {
+    var values []int
+    values = append(values, seed)
+    values = append(values, seed + 3)
+    values = append(values, -7)
+    return values
+}
+
+fun change(xs []int, index int) { xs[index] = xs[index] * 2 - 1 }
+
+fun makeWords(base string) []string {
+    words := []string{"head", base + " λ", "tail"}
+    words[0] = base + "!"
+    return words
+}
+
+fun tail(words []string) []string { return words[1..] }
+
+fun caption(words []string) string {
+    return words[0] + "/" + words[len(words)-1]
+}
+
+pub fun main() {
+    var numbers []int
+    var words []string
+    fmt.println(len(numbers), len(words))
+    words = append(words, "hé")
+    numbers = makeInts(-4294967296)
+    window := numbers[..2]
+    change(window, 1)
+    fmt.println(len(numbers), numbers[0], numbers[1], numbers[2])
+    fmt.println(len(window[1..1]), len(numbers[1..]), len(numbers[..]))
+    literal := []int{3, 5, 8}
+    numbers[2] = literal[1] + literal[2]
+    fmt.println(numbers[2], caption(tail(makeWords(words[0]))))
+    a := makeWords("☕")
+    a[1..][0] = a[0] + " new"
+    fmt.println(a[0], a[1], a[2])
+}

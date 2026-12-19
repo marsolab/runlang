@@ -1,0 +1,42 @@
+// expect: payload=detail
+// expect: payload=detail
+// expect: payload=detail
+// expect: bad input
+package main
+
+use "errors"
+use "fmt"
+
+Message struct {
+    implements(errors.Error)
+    text string
+}
+
+fun (m @Message) message() string {
+    return "payload=" + m.text
+}
+
+fun named(value errors.Error) !int { return value }
+fun explicit(value errors.Error) !int { return .err(value) }
+fun existing(value errors.Error) !errors.Error { return value }
+fun make() !int { return errors.new("bad" + " input") }
+
+pub fun main() {
+    var e errors.Error = Message{ text: "detail" }
+    switch named(e) {
+        .err(text) :: fmt.println(text)
+        .ok(i) :: fmt.println(i)
+    }
+    switch explicit(e) {
+        .err(text) :: fmt.println(text)
+        .ok(i) :: fmt.println(i)
+    }
+    switch existing(e) {
+        .err(text) :: fmt.println("unexpected", text)
+        .ok(saved) :: fmt.println(saved.message())
+    }
+    switch make() {
+        .err(text) :: fmt.println(text)
+        .ok(i) :: fmt.println(i)
+    }
+}

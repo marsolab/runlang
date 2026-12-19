@@ -1,0 +1,49 @@
+// expect: 1 1024 523776
+// expect: 512 512 262144
+// expect: first 1 1001
+// expect: 21 7
+package main
+
+use "fmt"
+
+fun once(calls &int) int {
+    calls.* = calls.* + 1
+    return 16
+}
+
+fun step(order &int, digit int) int {
+    order.* = order.* * 10 + digit
+    return 7
+}
+
+pub fun main() {
+    var calls = 0
+    var numbers = alloc(map[int]int, once(&calls))
+    for i in 0..1024 { numbers[i] = i * 2 }
+    var total = 0
+    for key, value in numbers {
+        if value != key * 2 { break }
+        total = total + key
+    }
+    fmt.println(calls, len(numbers), total)
+    var removed = 0
+    for i in 0..1024 {
+        if i % 2 == 1 { continue }
+        if delete(numbers, i) and not delete(numbers, i) { removed = removed + 1 }
+    }
+    var sum = 0
+    for key in numbers { sum = sum + key }
+    fmt.println(removed, len(numbers), sum)
+
+    var text = alloc(map[string]string)
+    text["fir" + "st"] = "1"
+    for key, value in text {
+        // Force growth with both loop bindings in use.
+        for i in 0..1000 { text[fmt.sprint(i)] = value + "!" }
+        fmt.println(key, value, len(text))
+        break
+    }
+    var order = 0
+    numbers[step(&order, 1)] = step(&order, 2)
+    fmt.println(order, numbers[7])
+}

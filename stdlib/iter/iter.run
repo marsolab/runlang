@@ -204,7 +204,7 @@ FlatMapIterator struct {
 
     source  Iterator
     f       fun(any) Iterator
-    current Iterator
+    current Iterator?
     started bool
 }
 

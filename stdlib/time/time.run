@@ -373,7 +373,7 @@ pub fun (t Time) add(d int) Time {
 pub fun (t Time) sub(u Time) Duration {
     var secDiff = t.seconds - u.seconds
     var nsDiff = t.nanoseconds - u.nanoseconds
-    return secDiff * 1000000000 + nsDiff
+    return Duration(secDiff * 1000000000 + nsDiff)
 }
 
 // before reports whether the time instant t is before u.
@@ -650,10 +650,10 @@ pub Ticker struct {
 // the current time on the channel after each tick.
 // Note: actual tick scheduling requires runtime support.
 pub fun newTicker(d int) Ticker {
-    return Ticker{ c: alloc(chan Time), interval: d }
+    return Ticker{ c: alloc(chan Time), interval: Duration(d) }
 }
 
 // stop turns off a ticker. After stop, no more ticks will be sent.
 pub fun (t &Ticker) stop() {
-    t.interval = 0
+    t.interval = Duration(0)
 }

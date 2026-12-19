@@ -1,0 +1,73 @@
+package main
+
+use "fmt"
+use "os"
+
+fun cliMakeDir(path string, allowExisting bool) bool {
+    switch os.mkdir(path) {
+        .ok :: {},
+        .err(e) :: {
+            if e == "already exists" {
+                if allowExisting {
+                    switch os.readDirFileNames(path) {
+                        .ok :: { return true },
+                        .err(issue) :: { fmt.eprintln("error: failed to open directory '" + path + "': " + issue)
+                            return false },
+                    }
+                }
+                fmt.eprintln("error: directory '" + path + "' already exists (use --force to overwrite)")
+            } else { fmt.eprintln("error: failed to create directory '" + path + "': " + e) }
+            return false
+        },
+    }
+    return true
+}
+
+fun cliWriteProjectFile(dir string, file string, content string, force bool) bool {
+    path := driverJoin(dir, file)
+    if not force and os.isFile(path) {
+        fmt.eprintln("warning: '" + file + "' already exists, skipping (use --force to overwrite)")
+        return true
+    }
+    switch os.writeFile(path, content) {
+        .ok :: {},
+        .err(e) :: { fmt.eprintln("error: failed to write '" + file + "': " + e)
+            return false },
+    }
+    return true
+}
+
+fun cliInit(args []string) int {
+    var dir = ""
+    var force = false
+    for i in 2..len(args) {
+        if args[i] == "--force" { force = true }
+        else { dir = args[i] }
+    }
+    if dir == "" {
+        fmt.eprintln("Error: missing project name\nUsage: run init <name> [--force]\n       run init . [--force]")
+        return 1
+    }
+    var name = dir
+    if dir == "." {
+        switch os.cwd() {
+            .ok(path) :: { name = cliBase(path) },
+            .err(e) :: { fmt.eprintln("Error: failed to determine current directory name: " + e)
+                return 1 },
+        }
+    } else if not cliMakeDir(dir, force) { return 1 }
+    for sub in []string{"cmd", "pkg", "lib"} {
+        if not cliMakeDir(driverJoin(dir, sub), true) { return 1 }
+    }
+    source := "package main\n\nuse \"fmt\"\n\npub fn main() {\n    fmt.println(\"Hello from " + name + "!\")\n}\n"
+    manifest := "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nrun-version = \"0.1.0\"\n"
+    readme := "# " + name + "\n\nA Run language project.\n\n## Getting Started\n\n```bash\nrun run cmd/main.run\n```\n"
+    ignored := "# Build output\n*.o\n*.a\n*.so\n*.dylib\n\n# Editor files\n.vscode/\n.idea/\n*~\n*.swp\n*.swo\n\n# OS files\n.DS_Store\nThumbs.db\n"
+    if not cliWriteProjectFile(dir, "cmd/main.run", source, force) { return 1 }
+    if not cliWriteProjectFile(dir, ".gitignore", ignored, force) { return 1 }
+    if not cliWriteProjectFile(dir, "run.toml", manifest, force) { return 1 }
+    if not cliWriteProjectFile(dir, "README.md", readme, force) { return 1 }
+    if dir == "." { fmt.println("Initialized project '" + name + "' in current directory") }
+    else { fmt.println("Initialized project '" + name + "' in ./" + dir + "/") }
+    return 0
+}

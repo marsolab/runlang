@@ -1,0 +1,43 @@
+package main
+
+use "fmt"
+
+type Binary = fun(f32, f32) f64
+type Pair struct {
+    first f32
+    second f64
+}
+
+let initial = apply(40.5, 1.5)
+var apply Binary = add
+
+fun add(x f32, y f32) f64 { return x + y }
+fun divide(x f64, y f64) f64 { return x / y }
+
+fun doubles(x f64, y f64) {
+    fmt.println(x + y, x - y, x * y, x / y)
+    fmt.println(x == y, x != y, x < y, x <= y, x > y, x >= y)
+}
+
+fun singles(x f32, y f32) {
+    fmt.println(x + y, x - y, x * y, x / y)
+    fmt.println(x == y, x != y, x < y, x <= y, x > y, x >= y)
+}
+
+fun unordered(x f64, y f32) {
+    fmt.println(x == x, x != x, x < 1.0, x <= 1.0, 1.0 > x, 1.0 >= x)
+    fmt.println(y == y, y != y, y < y, y <= y, y > y, y >= y)
+}
+
+pub fun main() {
+    doubles(-7.5, 2.5)
+    singles(9.5, -2.0)
+    unordered(divide(0.0, 0.0), f32(divide(0.0, -0.0)))
+
+    let pair = Pair{first: 1.25, second: 8.5}
+    fmt.println(initial, pair.first, pair.second, pair.first + pair.second)
+    fmt.println(int(pair.second), f64(-7), f32(11), -pair.first)
+    fmt.println(apply(16777216.0, 1.0) == 16777216.0, 16777216.0 + 1.0 == 16777217.0)
+    fmt.println(f64(f32(16777217.0)) == 16777216.0, divide(1.0, -0.0) < 0.0)
+    fmt.println(f32(1.25) + 2, 2.5 * 8, -3.5 / 2, 1_000.5 - 0.5)
+}

@@ -1,0 +1,28 @@
+run-native 1
+fn callback 0 1 0 1
+call observe 0 0
+ret 0
+end
+fn get_callback 1 0 1 1
+addr 0 callback
+ret 1 0
+end
+fn invoke_task 1 2 0 2
+indirect 0 0 1
+ret 0
+end
+fn invoke_weighted 1 1 1 12
+imm 1 1
+imm 2 2
+imm 3 3
+imm 4 4
+imm 5 5
+imm 6 6
+imm 7 7
+imm 8 8
+imm 9 9
+imm 10 10
+imm 11 -4294967297
+indirect 0 1 0 11 10 9 8 7 6 5 4 3 2 1
+ret 1 0
+end

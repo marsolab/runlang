@@ -1,0 +1,10 @@
+// compile-error: expected literal switch pattern
+package main
+
+pub fun main() {
+    n := 1
+    switch n {
+        n :: {}
+        _ :: {}
+    }
+}

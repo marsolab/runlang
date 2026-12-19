@@ -1,0 +1,60 @@
+package main
+
+use "fmt"
+
+fun bound(x int) int {
+    fmt.println(x)
+    return x
+}
+
+fun classify(x int) int {
+    switch x {
+        1, 4294967297 :: { return 10 }
+        'A' :: { return 11 }
+        _ :: { return 12 }
+    }
+}
+
+pub fun main() {
+    var limit = 4
+    var total = 0
+    var i = 60
+    for i in bound(-1)..bound(limit) {
+        limit = 0
+        switch i {
+            0, 1 :: { continue }
+            3 :: { break }
+        }
+        for j in 1..4 {
+            if j == 1 { continue }
+            if j == 3 { break }
+            total = total+i*j
+        }
+    }
+    fmt.println(i, total)
+    limit = 3
+    for _ in 0..limit {
+        limit = 0
+        total = total+1
+    }
+    for _ in 1..1 { fmt.println(999) }
+    for _ in 5..2 { fmt.println(999) }
+    for j in 9223372036854775806..9223372036854775807 { fmt.println(j) }
+    fmt.println(total)
+    switch bound(2) {
+        1, 2 :: fmt.println(20)
+        3 :: fmt.println(999)
+        _ :: fmt.println(999)
+    }
+    switch total == 5 {
+        false :: fmt.println(999)
+        true :: fmt.println(21)
+    }
+    var small i8 = 257
+    var high u32 = 4294967295
+    switch small { 1 :: fmt.println(22) }
+    switch high { 4294967295 :: fmt.println(23) }
+    for k in small..3 { fmt.println(k) }
+    fmt.println(classify(4294967297), classify(65), classify(-1))
+    for value in []int{1, 2} { fmt.println(value) }
+}

@@ -177,7 +177,11 @@ pub fun walkDir(fsys ReadDirFS, root string, callback WalkFunc) {
 
 // walkDirRecursive is the internal recursive walker.
 fun walkDirRecursive(fsys ReadDirFS, dir string, callback WalkFunc) {
-    var entries = fsys.readDir(dir)
+    var entries []DirEntry
+    switch fsys.readDir(dir) {
+        .ok(items) :: { entries = items },
+        .err(e) :: { return },
+    }
 
     var i = 0
     for i < len(entries) {
@@ -244,18 +248,18 @@ pub fun glob(fsys ReadDirFS, pattern string) ![]string {
     var patParts = splitPath(pattern)
 
     // Start matching from root.
-    matches = globRecursive(fsys, ".", patParts, 0, matches)
+    matches = try globRecursive(fsys, ".", patParts, 0, matches)
 
     return matches
 }
 
 // globRecursive matches path segments against pattern parts.
-fun globRecursive(fsys ReadDirFS, dir string, parts []string, depth int, matches []string) []string {
+fun globRecursive(fsys ReadDirFS, dir string, parts []string, depth int, matches []string) ![]string {
     if depth >= len(parts) {
         return matches
     }
 
-    var entries = fsys.readDir(dir)
+    var entries = try fsys.readDir(dir)
     let pat = parts[depth]
     let isLast = depth == len(parts) - 1
 
@@ -272,7 +276,7 @@ fun globRecursive(fsys ReadDirFS, dir string, parts []string, depth int, matches
                 result = append(result, path)
             } else {
                 if entry.is_dir() {
-                    result = globRecursive(fsys, path, parts, depth + 1, result)
+                    result = try globRecursive(fsys, path, parts, depth + 1, result)
                 }
             }
         }

@@ -1,6 +1,7 @@
 package ecdsa
 
 use "crypto"
+use "errors"
 use "crypto/rand"
 use "crypto/sha256"
 use "crypto/sha512"
@@ -368,7 +369,12 @@ pub fun verifyASN1(publicKey @PublicKey, hash []byte, sig []byte) bool {
 }
 
 // public returns the public key for this private key.
-pub fun (priv @PrivateKey) public() PublicKey {
+pub fun (priv @PrivateKey) public() crypto.PublicKey {
+    return priv.concretePublic()
+}
+
+// concretePublic returns the package-specific public key.
+pub fun (priv @PrivateKey) concretePublic() PublicKey {
     return priv.publicKey
 }
 
@@ -395,4 +401,13 @@ pub fun (pub @PublicKey) bytes() []byte {
 // bytes returns the raw bytes of the private key.
 pub fun (priv @PrivateKey) bytes() []byte {
     return priv.d
+}
+
+// publicKey exposes the public half through the Signer interface.
+pub fun (priv @PrivateKey) publicKey() crypto.PublicKey {
+    return priv.public()
+}
+
+pub fun (priv @PrivateKey) sign(message []byte) ![]byte {
+    return errors.new("ecdsa: choose the digest explicitly and call signASN1")
 }

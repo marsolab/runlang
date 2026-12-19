@@ -1,0 +1,8 @@
+// compile-error: string index must be an integer
+package main
+
+use "fmt"
+
+pub fun main() {
+    fmt.println("abc"[true])
+}

@@ -1,0 +1,12 @@
+// expect-stderr: run: slice range out of bounds
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+pub fun main() {
+    xs := alloc([]int, 1)
+    xs = append(xs, 7)
+    fmt.println(len(xs[1..0]))
+}

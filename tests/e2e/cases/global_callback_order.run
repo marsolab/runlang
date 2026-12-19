@@ -1,0 +1,23 @@
+// expect: initialized
+// expect: 40 41
+package main
+
+use "fmt"
+
+type Callback = fun() int
+
+let result = apply()
+let callback Callback = readSeed
+let nested Callback = fun() int { return readSeed() + 1 }
+let closureResult = nested()
+let seed = initial()
+
+fun apply() int { return callback() }
+fun readSeed() int { return seed }
+
+fun initial() int {
+    fmt.println("initialized")
+    return 40
+}
+
+pub fun main() { fmt.println(result, closureResult) }

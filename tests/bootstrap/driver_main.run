@@ -1,0 +1,30 @@
+package main
+
+use "fmt"
+use "os"
+
+// Test frontend built together with the production driver files.
+pub fun main() {
+    argv := os.args()
+    issue := DriverInputError{diagnostic: ""}
+    paths := driverSourcePaths(argv[2], &issue)
+    sources := driverReadSources(paths, &issue)
+    if len(issue.diagnostic) > 0 {
+        fmt.eprintln(issue.diagnostic)
+        os.exit(1)
+    }
+    if argv[1] == "list" {
+        for i in 0..len(paths) {
+            fmt.print(paths[i], "\n", sources[i], "\n")
+        }
+        return
+    }
+    problem := driverValidateOutputs(paths, argv[3], argv[4])
+    if len(problem) > 0 {
+        fmt.eprintln(problem)
+        os.exit(1)
+    }
+    result := driverBuildNative(sources[0], argv[3], argv[4], argv[5])
+    if result.status != 0 { fmt.eprintln(result.diagnostic) }
+    os.exit(result.status)
+}

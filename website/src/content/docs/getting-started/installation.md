@@ -99,7 +99,7 @@ sudo snap install run-lang
 
 ## From Source
 
-Building from source requires [Zig](https://ziglang.org/) version 0.16 or later.
+Building from source requires [Zig](https://ziglang.org/) version 0.16.0.
 
 ```bash
 git clone https://github.com/marsolab/runlang.git
@@ -107,16 +107,11 @@ cd runlang
 zig build
 ```
 
-The compiled binary will be at `zig-out/bin/run`. You can move it to a directory on your `PATH`:
-
-```bash
-sudo cp zig-out/bin/run /usr/local/bin/
-```
-
-Or install directly:
+The build installs `zig-out/bin/run` alongside its runtime, standard library and tool helper. To install under a directory already on your PATH, choose its parent as the prefix.
 
 ```bash
 zig build -p ~/.local
+~/.local/bin/run --version
 ```
 
 :::note
@@ -134,13 +129,17 @@ run --version
 You should see output like:
 
 ```
-run 0.1.0
+run 0.1.0-alpha.1
 ```
 
 You can also run a quick test:
 
 ```bash
-echo 'fun main() { fmt.println("Hello, World!") }' > hello.run
+cat > hello.run <<'EOF'
+package main
+use "fmt"
+pub fun main() { fmt.println("Hello, World!") }
+EOF
 run run hello.run
 ```
 
@@ -188,19 +187,11 @@ sudo snap remove run-lang
 
 ### From Source
 
-Simply remove the binary from wherever you placed it:
-
-```bash
-sudo rm /usr/local/bin/run
-```
+Remove the installed Run files from the prefix you chose. These include `bin/run`, `bin/run-tools`, `lib/librunrt.a`, `lib/librunxev.a`, `include/run/` and `share/run/stdlib/`.
 
 ## Note about Zig
 
-Run's compiler is written in [Zig](https://ziglang.org/), a systems programming language focused on correctness and performance. If you are building from source, you need Zig version **0.16 or later** installed on your system.
-
-:::caution
-Older versions of Zig (0.14 and below) are not compatible with the Run compiler due to breaking API changes in the Zig standard library.
-:::
+Run's self-hosted compiler translates Run source into C. Building native programs requires Zig 0.16.0 on PATH. The source distribution includes the C snapshot used to start a clean build.
 
 You can install Zig from [ziglang.org/download](https://ziglang.org/download/) or via your system's package manager:
 

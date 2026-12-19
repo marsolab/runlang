@@ -1,0 +1,6 @@
+package main
+use "fmt"
+fun narrow(v byte) byte { return v }
+pub fun main() {
+fmt.println(narrow(258))
+}

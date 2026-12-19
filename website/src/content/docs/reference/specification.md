@@ -193,6 +193,14 @@ try save("output.txt")
 - No generics needed — `!T` is a built-in language construct
 - Bare `!` is equivalent to an error union with a void success type
 
+A failable function can construct the result explicitly with `.ok(value)` or
+`.err(message)`. A sum whose variants carry no payload can serve as an error
+set. For example, returning `ParseIssue.empty` from a function returning
+`!int` exposes the message `"ParseIssue.empty"` in the caller's `.err` arm.
+Returning the same value from a function returning `!ParseIssue` succeeds.
+Constructors declared on the success type take precedence over implicit
+result constructors.
+
 ### Error Context
 
 When propagating errors with `try`, you can attach context using `::`:
@@ -216,12 +224,20 @@ Plain `try` (without context) still propagates errors unchanged.
 - **Boolean**: `bool`
 - **String**: `string` — UTF-8 byte slice
 
+### Character literals
+
+A single-quoted character literal has type `int` and evaluates to the Unicode
+scalar value it contains. For example, `'a'` is 97 and `'é'` is 233.
+A literal accepts one UTF-8 scalar or one of the escapes `\n`, `\r`, `\t`,
+`\0`, `\\`, `\'`, and `\"`. A physical line break ends an unterminated literal.
+String indexing yields a byte, so `s[i] == 'a'` compares an ASCII byte directly.
+
 ### Strings
 
-- UTF-8 encoded byte slices
-- Default iteration yields characters (unicode codepoints):
-  - `for c in s { }` — iterate over characters
-  - `for b in s.bytes { }` — iterate over raw bytes
+- `for ch in s { }` decodes UTF-8 and yields each Unicode code point as an `int`. An embedded NUL yields 0.
+- `for i, ch in s { }` also binds the starting byte offset of each code point. An invalid UTF-8 sequence yields U+FFFD and advances one byte.
+- `for b in s.bytes { }` yields raw `byte` values. In the indexed form, `for i, b in s.bytes { }`, `b` equals `s[i]`.
+- String length, indexing, and range bounds use bytes.
 
 ### Structs
 
@@ -238,29 +254,32 @@ pub type Point struct {
 
 ### Interfaces (Explicit)
 
-```
+```go
 pub type Stringer interface {
-    fun to_string() string
+    describe() string
 }
 
 pub type Point struct {
-    implements(
-        Stringer
-    )
+    implements(Stringer)
 
     x f64
     y f64
 }
 
-fun (p @Point) to_string() string {
+fun (p @Point) describe() string {
     return fmt.sprintf("(%f, %f)", p.x, p.y)
+}
+
+fun describePoint(value Stringer) string {
+    return value.describe()
 }
 ```
 
-- `interface` defines a set of method signatures (no receiver in signatures)
-- Structs declare which interfaces they implement via an `implements` block
-- Method implementations remain outside the struct with a receiver (Go-style)
-- No operator overloading
+A struct or named scalar declares its contracts with `implements`. Every required method must have the declared parameter types, variadic marker and result type. Implementations may accept a value, a mutable reference (`&T`) or a read-only reference (`@T`). The receiver is omitted from the interface signature.
+
+A value passed as an interface has its own receiver storage. A reference preserves the original address, generation and access mode. A read-only reference cannot satisfy a contract that needs a mutable receiver. A call evaluates the receiver once, evaluates the arguments, validates the receiver and invokes the matching method on its concrete type. Calling a method on an uninitialized interface or an expired reference traps.
+
+An interface value can be used where a subset of its method signatures is required. Methods are matched by name and signature, independent of declaration order. Converting a value of type `any` to `I?` yields null if the stored value cannot provide the requested contract. The non-optional assertion requires a matching implementation.
 
 ### Sum Types / Tagged Unions
 
@@ -292,6 +311,17 @@ switch x {
 - `Type?` denotes a nullable type
 - Must handle null explicitly before use
 
+Assigning an `any` value to a nullable scalar or string checks the dynamic
+type and numeric width. A mismatch yields `null`. Assigning to a required
+scalar or string checks the same tag and stops the program on a mismatch.
+Converting a nullable scalar or string back to `any` preserves its value
+or its absence.
+
+```run
+fun asInt(value any) int? { return value }
+// asInt(42) holds 42. Both asInt("42") and asInt(null) return null.
+```
+
 ### Newtype
 
 ```
@@ -309,8 +339,10 @@ type Email = string
 for { }                          // infinite loop
 for condition { }                // while loop
 for i in 0..10 { }              // range iteration
-for item in collection { }      // iterator
-for i, item in collection { }   // index + value
+for item in slice { }           // element
+for i, item in slice { }        // zero-based index and element
+for key in table { }            // map key
+for key, value in table { }     // map key and value
 ```
 
 - `break` and `continue` supported

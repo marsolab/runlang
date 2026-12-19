@@ -1,0 +1,7 @@
+// compile-error: channel send expects
+package main
+
+pub fun main() {
+    var ch = alloc(chan[string])
+    ch <- 1
+}

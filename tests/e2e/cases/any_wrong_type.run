@@ -1,0 +1,12 @@
+// expect-stderr: run: any value does not contain int
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+pub fun main() {
+    var value any = false
+    var number int = value
+    fmt.println(number)
+}

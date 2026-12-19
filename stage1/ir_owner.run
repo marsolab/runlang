@@ -1,0 +1,60 @@
+package main
+
+// Unique backing storage and generational references are observable in Run:
+// copying a slice header borrows it, growing the owner invalidates earlier
+// references, and moving a returned value preserves its backing allocation.
+// The owner instructions operate on the same lexical root stack as Stage 1's
+// ownerTemp, ownerTransfer and ownerStoreAt. Depth zero denotes an escape.
+// A root is registered only on a path that actually executes the instruction.
+//
+// owner_root v depth   Register an owned temporary and yield its borrowed view.
+// owner_bind slot d    Track the initialized local until depth d unwinds.
+// owner_move v depth   Claim matching temporaries and deeper lexical owners.
+// owner_replace p v    Claim eligible donors, release *p, then move v into *p.
+// owner_unwind d 0     Release roots at depths >= d, newest first.
+// owner_copy v ro      Copy managed aggregate leaves, projecting readonly at ro=1.
+fun irManaged(b &Backend, ty string) bool {
+    if ty == "" { return false }
+    return ownerHasUniqueStorage(b, ty)
+}
+
+fun irBorrow(b &Backend, m &IrModule, ty string, value int, readOnly bool) int {
+    if isSlice(ty) or isRef(ty) {
+        target := if isSlice(ty) :: "run_slice_borrow" else "run_gen_ref_borrow"
+        borrow := irCall(m, "call", target, irType(b, ty), irArg(value), false, 0, 0)
+        if isSlice(ty) and readOnly { return irCall(m, "call", "run_slice_readonly", "run_slice_t", irArg(borrow), false, 0, 0) }
+        return borrow
+    }
+    return irValue(m, "owner_copy", value, if readOnly :: 1 else 0)
+}
+
+fun irOwnedExpr(b &Backend, m &IrModule, id int, value int) int {
+    if value == 0 { return 0 }
+    ty := irExprType(b, id)
+    n := b.nodes[id]
+    if n.tag == "addr_of" or n.tag == "addr_of_const" or n.tag == "ident" or n.tag == "deref" or n.tag == "field_access" or n.tag == "index_access" {
+        if not irManaged(b, ty) { return value }
+        return irBorrow(b, m, ty, value, b.constExprs[id] != 0)
+    }
+    return irOwnedTemp(b, m, ty, value)
+}
+
+fun irOwnedTemp(b &Backend, m &IrModule, ty string, value int) int {
+    if value == 0 or not irManaged(b, ty) { return value }
+    m.roots = m.roots + 1
+    return irValue(m, "owner_root", value, m.depth)
+}
+
+fun irOwnSlot(m &IrModule, slot int) {
+    irEmit(m, "owner_bind", 0, slot, m.depth)
+    m.roots = m.roots + 1
+}
+
+fun irUnwind(m &IrModule, depth int, before int) {
+    if m.roots != before { irEmit(m, "owner_unwind", 0, depth, 0) }
+}
+
+fun irMove(b &Backend, m &IrModule, ty string, value int, depth int) int {
+    if value != 0 and irManaged(b, ty) { return irValue(m, "owner_move", value, depth) }
+    return value
+}

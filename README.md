@@ -47,7 +47,7 @@ pub fun main() {
 
 ### Prerequisites
 
-Run's compiler is written in [Zig](https://ziglang.org/). You need **Zig 0.16** or later.
+Run's compiler is written in Run. Install **Zig 0.16.0** to build the bootstrap C snapshot, native runtime and tool adapters.
 
 ### Build from Source
 
@@ -67,6 +67,9 @@ zig build run -- run hello.run
 
 # Compile to a native binary
 zig build run -- build hello.run
+
+# Generate machine code and link with the installed Run tools
+zig-out/bin/run build --backend=native -o hello hello.run
 
 # Type-check without compiling
 zig build run -- check hello.run
@@ -91,7 +94,18 @@ zig build test
 
 ## Current Status
 
-Run is in **active development**. The compiler can compile and run simple programs through C code generation. The runtime library includes working green threads, channels, strings, slices, and allocator support, with multi-P scheduling, broader runtime APIs, and more stdlib coverage still in progress.
+The default build installs the self-hosted Run compiler. It starts from the C snapshot in `bootstrap/run.c` and compiles the package in `stage1/`. The default backend uses `zig cc`. With an installed SDK, `run build --backend=native -o app main.run` generates instructions, writes an object and links it with Run. Use `--linker=run` on its own to link C-generated objects with Run. Desktop, WASI and mobile target names and examples are in the [compiler reference](website/src/content/docs/reference/compiler-status.md).
+
+```sh
+zig build
+zig-out/bin/run build -o hello tests/e2e/cases/fn_params.run
+./hello    # prints 7
+zig build bootstrap verify-seed
+zig build test-stage1-parity
+zig build -Doptimize=ReleaseFast bootstrap-native test-native-corpus
+```
+
+The bootstrap gate compares the generated C across two compiler generations. The parity gate checks native behavior and diagnostics against fixture expectations, including package loading and lifetime checks. [Bootstrap instructions](bootstrap/README.md)
 
 | Component | Status |
 |---|---|
@@ -100,8 +114,8 @@ Run is in **active development**. The compiler can compile and run simple progra
 | Naming conventions | Complete |
 | Name resolution | Complete |
 | Type checking | In progress |
-| IR lowering | Complete |
-| C code generation | Complete |
+| IR lowering and C code generation | Reproduces the compiler snapshot |
+| Direct code generation | Rebuilds the compiler and emits Mach-O, ELF, COFF and WebAssembly objects |
 | Runtime library | MVP |
 | Standard library | In progress |
 
@@ -110,33 +124,14 @@ This is a great time to get involved — the language design is taking shape, an
 ## Project Structure
 
 ```
-src/
-├── main.zig          CLI entry point and command dispatch
-├── token.zig         Token types (~90 variants) and keyword map
-├── lexer.zig         Single-pass stateless scanner
-├── parser.zig        Recursive descent parser with precedence climbing
-├── ast.zig           Flat AST representation (node array + extra_data)
-├── naming.zig        Naming convention enforcement
-├── resolve.zig       Name resolution and scope analysis
-├── symbol.zig        Symbol table types
-├── typecheck.zig     Type checking pass
-├── types.zig         Type representation
-├── diagnostics.zig   Diagnostic reporting infrastructure
-├── lower.zig         AST-to-IR lowering
-├── ir.zig            Intermediate representation
-├── codegen_c.zig     C code generation backend
-├── driver.zig        Compilation pipeline orchestration
-├── root.zig          Module re-exports and test discovery
-└── runtime/          C runtime library (librunrt.a)
-    ├── run_alloc.c/h     Generational memory allocation
-    ├── run_string.c/h    Length-tracked strings
-    ├── run_slice.c/h     Dynamic arrays
-    ├── run_fmt.c/h       Print functions
-    ├── run_scheduler.c/h Green thread scheduler
-    ├── run_chan.c/h       Channel implementation
-    ├── run_error.h       Error union macro
-    ├── run_main.c        Program entry point
-    └── run_runtime.h     Umbrella header
+bootstrap/        C snapshot, checksum and reproduction tools
+stage1/           Run compiler, native driver and CLI commands
+src/              Shared syntax data, editor tooling and browser adapters
+src/runtime/      C runtime, scheduler, channels and runtime tests
+stdlib/           Standard library packages shipped with the compiler
+tests/            Frontend, semantic, native, package and bootstrap tests
+tools/playground/ Browser reactor using the Run frontend
+archive/stage0/   Historical Zig frontend sources
 ```
 
 ## Contributing

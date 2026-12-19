@@ -1,0 +1,305 @@
+package main
+
+fun backendAssign(b &Backend, id int) {
+    n := b.nodes[id]
+    target := b.nodes[n.lhs]
+    if target.tag == "index_access" {
+        rhs := backendExpr(b, n.rhs)
+        storage := backendStorage(b, target.lhs)
+        if storage.readOnly { backendError(b, id, "cannot assign through read-only reference")
+            return }
+        if simdElement(storage.value.ty) != "" {
+            if b.nodes[target.lhs].tag != "ident" { backendError(b, id, "SIMD lane assignment target must be a local identifier or parameter")
+                return }
+            index := lookupLocal(b, backendText(b, b.nodes[target.lhs].mainToken))
+            if index < 0 { backendError(b, id, "SIMD lane assignment target must be a local identifier or parameter")
+                return }
+            slot := b.locals[index]
+            if not slot.writable and slot.depth != 0 { backendError(b, id, "cannot assign to immutable variable '" + slot.name + "'")
+                return }
+            lane := simdLane(b, target.rhs, storage.value, backendExpr(b, target.rhs))
+            v := coerceValue(b, id, rhs, lane.ty)
+            backendLine(b, lane.code + " = " + v.code + ";")
+            return
+        }
+        if isFixedArray(storage.value.ty) {
+            if not storage.addressable { backendError(b, id, "array assignment requires addressable storage")
+                return }
+            p := fixedArrayElement(b, id, storage, backendExpr(b, target.rhs))
+            v := coerceValue(b, id, rhs, p.value.ty)
+            if p.writeCheck != "" { backendLine(b, p.writeCheck) }
+            ownerStore(b, p.value.ty, p.value.code, v.code)
+            return
+        }
+        base := loadStorage(b, storage)
+        if readOnlyPath(b, target.lhs) { backendError(b, id, "cannot assign through read-only reference")
+            return }
+        key := backendExpr(b, target.rhs)
+        if isMap(base.ty) {
+            mid := mapSplit(base.ty)
+            k := coerceValue(b, id, key, base.ty[4..mid])
+            v := coerceValue(b, id, rhs, base.ty[mid + 1..])
+            kt := copiedValue(b, k.ty, k.code)
+            ownerMapSet(b, base, kt, v)
+        } else if isSlice(base.ty) {
+            k := integerOperand(b, target.rhs, key, "slice index must be an integer expression")
+            v := coerceValue(b, id, rhs, base.ty[2..])
+            ownerStore(b, v.ty, "*(" + backendCType(v.ty) + " *)run_slice_get_mut(&" + base.code + ", " + k.code + ")", v.code)
+        } else { backendError(b, id, "cannot index a value of type '" + base.ty + "'") }
+        return
+    }
+    place := backendPlace(b, n.lhs, true)
+    rhs := backendExpected(b, n.rhs, place.ty)
+    var depth = -1
+    if target.tag == "ident" {
+        index := lookupLocal(b, backendText(b, target.mainToken))
+        if index >= 0 { depth = b.locals[index].depth }
+    }
+    var donors = "owners"
+    if depth < 0 { donors = ownerDonor(b, n.rhs, place.ty) }
+    ownerStoreAt(b, place.ty, place.code, rhs.code, depth, donors)
+}
+
+fun backendForIn(b &Backend, n AstNode, id int) {
+    first := b.nodes[b.extra[n.lhs]]
+    second := b.extra[n.lhs + 1]
+    iterId := b.extra[n.lhs + 2]
+    iter := b.nodes[iterId]
+    name := backendText(b, first.mainToken)
+    if first.tag != "ident" or (second != 0 and b.nodes[second].tag != "ident") {
+        backendError(b, id, "expected identifier loop binding")
+        return
+    }
+    mark := b.localCount
+    scope := b.scopeStart
+    b.scopeStart = mark
+    counter := freshName(b)
+    if iter.tag == "range" {
+        if second != 0 or iter.lhs == 0 or iter.rhs == 0 { backendError(b, id, "expected one binding and closed range bounds")
+            return }
+        lo := rangeBound(b, iter.lhs)
+        hi := rangeBound(b, iter.rhs)
+        backendLine(b, "for (int64_t " + counter + " = " + lo.code + "; " + counter + " < " + hi.code + "; ++" + counter + ") {")
+        backendLine(b, "run_preemption_check();")
+        ownerEnterScope(b)
+        bindLocal(b, id, name, CValue{ty: "int", code: counter}, false)
+    } else {
+        var base = CValue{ty: "", code: ""}
+        var rawBytes = false
+        if iter.tag == "field_access" and backendText(b, iter.mainToken + 1) == "bytes" {
+            receiver := backendExpr(b, iter.lhs)
+            if receiver.ty == "string" {
+                base = receiver
+                rawBytes = true
+            } else {
+                field := backendField(b, iterId, receiver)
+                base = copiedValue(b, field.ty, field.code)
+            }
+        } else { base = backendExpr(b, iterId) }
+        if isMap(base.ty) {
+            mapIteration(b, id, n, base, name, second)
+            b.scopeStart = scope
+            b.localCount = mark
+            return
+        }
+        if not isSlice(base.ty) and base.ty != "string" { backendError(b, id, "unsupported iteration over " + base.ty)
+            return }
+        decode := base.ty == "string" and not rawBytes
+        var step = "++" + counter
+        if decode { step = "" }
+        backendLine(b, "for (int64_t " + counter + " = 0; " + counter + " < (int64_t)" + base.code + ".len; " + step + ") {")
+        backendLine(b, "run_preemption_check();")
+        ownerEnterScope(b)
+        var element = CValue{ty: "", code: ""}
+        var index = CValue{ty: "int", code: counter}
+        if decode {
+            if second != 0 and name != "_" { index = tempValue(b, "int", counter) }
+            element = tempValue(b, "int", "run_string_next_codepoint(" + base.code + ", &" + counter + ")")
+        } else if rawBytes {
+            element = tempValue(b, "byte", "run_string_byte_at(" + base.code + ", " + counter + ")")
+        } else {
+            ty := base.ty[2..]
+            entry := "*(" + backendCType(ty) + " *)run_slice_get(&" + base.code + ", " + counter + ")"
+            element = tempValue(b, ty, ownerQualifiedCopy(b, ty, entry, base.code + ".read_only"))
+        }
+        var elementName = name
+        if second != 0 {
+            if name != "_" { bindLocal(b, id, name, index, false) }
+            elementName = backendText(b, b.nodes[second].mainToken)
+        }
+        if elementName != "_" { bindLocal(b, id, elementName, element, false) }
+    }
+    b.loopDepth = b.loopDepth + 1
+    backendStmt(b, n.rhs)
+    b.loopDepth = b.loopDepth - 1
+    backendLine(b, "}")
+    b.ownerDepth = b.ownerDepth - 1
+    b.scopeStart = scope
+    b.localCount = mark
+}
+
+fun backendSwitch(b &Backend, n AstNode) bool {
+    subject := backendExpr(b, n.lhs)
+    if isRef(subject.ty) { subject = loadStorage(b, checkedStorage(subject)) }
+    coverage := switchCoverage(b, subject.ty)
+    var returns = true
+    for i in 0..listCount(b, n.rhs) {
+        arm := b.nodes[b.extra[n.rhs + i]]
+        pattern := resolveSwitchPattern(b, arm.lhs, &coverage)
+        if b.diagnostic != "" { return false }
+        mark := b.localCount
+        scope := b.scopeStart
+        b.scopeStart = mark
+        var cond = ""
+        if pattern.wildcard { cond = "true" }
+        else if pattern.name == "" { cond = scalarPattern(b, arm.lhs, &coverage, subject.code) }
+        else { cond = taggedPattern(b, arm.lhs, subject, pattern) }
+        // No fallthrough is possible after the last statically covered tag.
+        if coverage.complete {
+            if i == 0 { backendLine(b, "{") } else { backendLine(b, "else {") }
+        } else if i == 0 { backendLine(b, "if (" + cond + ") {") }
+        else { backendLine(b, "else if (" + cond + ") {") }
+        var done = false
+        if b.nodes[arm.rhs].tag == "block" { done = backendStmt(b, arm.rhs) } else { backendExpr(b, arm.rhs) }
+        returns = returns and done
+        backendLine(b, "}")
+        b.localCount = mark
+        b.scopeStart = scope
+    }
+    finishSwitch(b, n.lhs, &coverage)
+    return coverage.complete and returns
+}
+
+fun backendReturnValue(b &Backend, id int) CValue {
+    if errorConstructor(b, id) {
+        if not isResult(b.returnType) { return badValue(b, id, "expected errors.new(message) in a failable function") }
+        msg := errorMessage(b, id)
+        return CValue{ty: "error", code: msg.code}
+    }
+    value := backendContext(b, id, b.returnType)
+    if implicitErrorSet(b, b.returnType, value.ty) {
+        return CValue{ty: "error", code: errorSetMessage(b, value)}
+    }
+    return value
+}
+
+fun backendStmt(b &Backend, id int) bool {
+    if not b.debug.enabled { return backendStmtBody(b, id) }
+    previous := b.debug.node
+    b.debug.node = id
+    returns := backendStmtBody(b, id)
+    b.debug.node = previous
+    return returns
+}
+
+fun backendStmtBody(b &Backend, id int) bool {
+    if b.diagnostic != "" { return false }
+    n := b.nodes[id]
+    switch n.tag {
+        "defer_stmt" :: { registerDefer(b, n.lhs) }
+        "block" :: {
+            deferMark := b.calls.deferCount
+            mark := b.localCount
+            scope := b.scopeStart
+            b.scopeStart = mark
+            backendLine(b, "{")
+            ownerEnterScope(b)
+            var returns = false
+            for i in 0..n.rhs {
+                done := backendStmt(b, b.extra[n.lhs + i])
+                returns = returns or done
+            }
+            if not returns { emitDefers(b, deferMark) }
+            b.calls.deferCount = deferMark
+            backendLine(b, "}")
+            b.localCount = mark
+            b.scopeStart = scope
+            b.ownerDepth = b.ownerDepth - 1
+            return returns
+        }
+        "short_var_decl", "var_decl", "let_decl" :: {
+            var name = backendText(b, n.mainToken + 1)
+            var ty = ""
+            if n.tag == "short_var_decl" {
+                lhs := b.nodes[n.lhs]
+                if lhs.tag != "ident" { backendError(b, id, "expected local identifier") }
+                name = backendText(b, lhs.mainToken)
+            } else if n.lhs != 0 { ty = backendType(b, n.lhs) }
+            backendName(b, id, name, false)
+            var v = CValue{ty: ty, code: "{0}"}
+            if n.rhs == 0 and isSlice(ty) { v = backendNewSlice(b, ty, "0") }
+            if n.rhs == 0 and isMap(ty) { backendError(b, id, "map local requires an initializer") }
+            if n.rhs != 0 {
+                v = backendExpected(b, n.rhs, ty)
+            }
+            if v.ty == "" or v.ty == "null" or v.ty == "void" { backendError(b, id, "unsupported local type " + v.ty) }
+            var init = v.code
+            if init != "{0}" { init = ownerTransfer(b, v.ty, init, "owners", b.ownerDepth) }
+            local := ownerTemp(b, v.ty, init, false)
+            bindLocal(b, id, name, local, n.tag != "let_decl")
+        }
+        "chan_send" :: { channelSend(b, id) }
+        "run_stmt" :: { backendSpawn(b, id) }
+        "assign" :: { backendAssign(b, id) }
+        "expr_stmt" :: { backendExpr(b, n.lhs) }
+        "return_stmt" :: {
+            if n.lhs == 0 {
+                emitDefers(b, 0)
+                if b.returnType == "!void" { backendLine(b, "return (run_err_void){0};") } else {
+                    if b.returnType != "void" { backendError(b, id, "missing return value") }
+                    backendLine(b, "return;")
+                }
+            } else {
+                v := backendReturnValue(b, n.lhs)
+                emitDefers(b, 0)
+                if isResult(b.returnType) and v.ty == "error" {
+                    backendLine(b, "return (" + backendCType(b.returnType) + "){.is_error=true,.error_msg=" + ownerCopy(b, "string", v.code) + "};")
+                } else if isResult(b.returnType) and v.ty != b.returnType {
+                    inner := coerceValue(b, id, v, b.returnType[1..])
+                    backendLine(b, "return (" + backendCType(b.returnType) + "){.value=" + ownerEscape(b, inner.ty, inner.code) + "};")
+                } else {
+                    value := coerceValue(b, id, v, b.returnType)
+                    backendLine(b, "return " + ownerEscape(b, value.ty, value.code) + ";")
+                }
+            }
+            return true
+        }
+        "if_stmt" :: {
+            cond := coerceValue(b, id, backendExpr(b, n.lhs), "bool")
+            backendLine(b, "if (" + cond.code + ")")
+            yes := backendStmt(b, b.extra[n.rhs])
+            other := b.extra[n.rhs + 1]
+            if other != 0 {
+                backendLine(b, "else {")
+                no := backendStmt(b, other)
+                backendLine(b, "}")
+                return yes and no
+            }
+        }
+        "for_stmt" :: {
+            backendLine(b, "for (;;) {")
+            backendLine(b, "run_preemption_check();")
+            if n.lhs != 0 {
+                cond := coerceValue(b, id, backendExpr(b, n.lhs), "bool")
+                backendLine(b, "if (!(" + cond.code + ")) break;")
+            }
+            b.loopDepth = b.loopDepth + 1
+            b.loopBreaks[b.loopDepth] = false
+            backendStmt(b, n.rhs)
+            exits := b.loopBreaks[b.loopDepth]
+            b.loopDepth = b.loopDepth - 1
+            backendLine(b, "}")
+            return n.lhs == 0 and not exits
+        }
+        "for_in_stmt" :: { backendForIn(b, n, id) }
+        "break_stmt", "continue_stmt" :: {
+            if b.loopDepth == 0 { backendError(b, id, "'" + backendText(b, n.mainToken) + "' outside of loop") }
+            if n.tag == "break_stmt" { b.loopBreaks[b.loopDepth] = true }
+            emitLoopDefers(b)
+            backendLine(b, backendText(b, n.mainToken) + ";")
+        }
+        "switch_stmt" :: { return backendSwitch(b, n) }
+        _ :: { backendError(b, id, "unsupported statement " + n.tag) }
+    }
+    return false
+}

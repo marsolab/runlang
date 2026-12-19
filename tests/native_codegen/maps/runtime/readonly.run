@@ -1,0 +1,19 @@
+// expect-stderr: run: cannot mutate a read-only slice range
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+type Bag struct { items map[int][]int }
+
+fun view(b @Bag) map[int][]int { return b.items }
+
+pub fun main() {
+    var b = Bag{items: alloc(map[int][]int)}
+    b.items[1] = []int{1}
+    var x = view(@b)
+    var a = x[1]
+    a[0] = 2
+    fmt.println(b.items[1][0])
+}

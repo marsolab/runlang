@@ -1,0 +1,13 @@
+package model
+
+pub type Fault = .absent | .busy
+pub type Item = .text(string) | .end
+
+pub fun read(n int) !Item? {
+    if n == 0 { return null }
+    if n == 1 { return .text("Run" + "!") }
+    if n == 2 { return .end }
+    return Fault.absent
+}
+
+pub fun typed() !Fault? { return Fault.busy }

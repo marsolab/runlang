@@ -1,0 +1,20 @@
+package slices
+
+fun makeWords(base string) []string {
+    words := alloc([]string, 2)
+    words = append(words, base + " λ")
+    words = append(words, words[0] + "!")
+    return words
+}
+
+pub fun probe(count int) int {
+    var sum = 0
+    for i in 0..count {
+        words := makeWords("slice")
+        xs := alloc([]int, 2048)
+        xs = append(xs, i)
+        xs[0] = xs[0] + len(words[1])
+        sum = sum + xs[0]
+    }
+    return sum
+}

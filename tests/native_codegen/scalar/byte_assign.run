@@ -1,0 +1,8 @@
+package main
+use "fmt"
+
+pub fun main() {
+var b byte = 255
+b = b + 2
+fmt.println(b)
+}

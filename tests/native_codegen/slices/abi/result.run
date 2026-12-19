@@ -1,0 +1,5 @@
+package library
+
+fun makeNumbers() []int { return []int{42} }
+
+pub fun exported() []int { return makeNumbers() }

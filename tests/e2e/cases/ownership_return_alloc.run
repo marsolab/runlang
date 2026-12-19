@@ -1,0 +1,51 @@
+// expect: 1
+// expect: 1
+// expect: 1
+// expect: 8
+// expect: failed
+package main
+
+use "fmt"
+
+fun fresh() &[1]int { return alloc([1]int) }
+
+fun observe(value &[1]int) int {
+    value.* = value.*
+    return 1
+}
+
+fun choose(p &[1]int, local bool) &[1]int {
+    q := fresh()
+    if local { return q }
+    return p
+}
+
+fun build(fail bool) ![]int {
+    xs := alloc([]int, 1)
+    xs = append(xs, 8)
+    if fail { return errors.new("failed") }
+    return xs
+}
+
+fun first() !int {
+    xs := try build(false)
+    return xs[0]
+}
+
+pub fun main() {
+    p := fresh()
+    if observe(p) == 1 {
+        q := choose(p, false)
+        fmt.println(observe(q))
+    }
+    fmt.println(observe(choose(p, true)))
+    fmt.println(observe(p))
+    switch first() {
+        .ok(n) :: fmt.println(n),
+        .err(e) :: fmt.println(e),
+    }
+    switch build(true) {
+        .ok :: fmt.println("unexpected success"),
+        .err(e) :: fmt.println(e),
+    }
+}

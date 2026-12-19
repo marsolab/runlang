@@ -1,0 +1,8 @@
+package main
+
+use "scanner"
+use "source"
+
+fun score(input string) int {
+    return scanner.count(input) + source.count(input)
+}

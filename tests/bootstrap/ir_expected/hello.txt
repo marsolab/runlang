@@ -1,0 +1,8 @@
+=== optimized IR ===
+string 0 "Hello, World!"
+call 0 run_fmt_println_args -> void variadic %1
+fn run_main__main -> void
+  block 0
+    %1 = const_string 0 0
+    %0 = call 0 0
+    %0 = ret_void 0 0

@@ -99,7 +99,7 @@ pub fun contains(b []byte, sub []byte) bool {
 // or null if sub is not present.
 pub fun index(b []byte, sub []byte) int? {
     if len(sub) == 0 {
-        return .some(0)
+        return 0
     }
     if len(sub) > len(b) {
         return null
@@ -117,7 +117,7 @@ pub fun index(b []byte, sub []byte) int? {
             j = j + 1
         }
         if match {
-            return .some(i)
+            return i
         }
         i = i + 1
     }
@@ -131,9 +131,7 @@ pub fun split(b []byte, sep []byte) [][]byte {
         // Split into individual bytes.
         var i = 0
         for i < len(b) {
-            var single = alloc([]byte, 1)
-            single[0] = b[i]
-            result = append(result, single)
+            result = append(result, b[i..i + 1])
             i = i + 1
         }
         return result
@@ -316,7 +314,7 @@ pub fun toLower(b []byte) []byte {
                 c = c + 32
             }
         }
-        result[i] = c
+        result = append(result, c)
         i = i + 1
     }
     return result
@@ -333,7 +331,7 @@ pub fun toUpper(b []byte) []byte {
                 c = c - 32
             }
         }
-        result[i] = c
+        result = append(result, c)
         i = i + 1
     }
     return result

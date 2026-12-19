@@ -1,0 +1,218 @@
+package main
+
+use "fmt"
+
+fun scalarCType(ty string) string {
+    switch ty {
+        "i8" :: { return "int8_t" }
+        "i16" :: { return "int16_t" }
+        "i32" :: { return "int32_t" }
+        "int", "i64" :: { return "int64_t" }
+        "byte" :: { return "uint8_t" }
+        "u32" :: { return "uint32_t" }
+        "uint", "u64" :: { return "uint64_t" }
+        "f32" :: { return "float" }
+        "f64" :: { return "double" }
+    }
+    return ""
+}
+
+fun isArchitectureQuery(name string) bool {
+    return name == "__builtin_is_x86_64" or name == "__builtin_is_aarch64" or name == "__builtin_is_riscv64" or name == "__builtin_is_wasm32"
+}
+
+fun anyKind(ty string) string {
+    switch ty {
+        "i64" :: { return "int" }
+        "u64" :: { return "uint" }
+        "f64" :: { return "float" }
+        "null" :: { return "null" }
+        "bool", "string" :: { return ty }
+    }
+    if isNumber(ty) { return ty }
+    return ""
+}
+
+fun anyPresenceTest(ty string) string {
+    if ty == "any" { return "run_any_has_value" }
+    return "run_any_is_" + anyKind(ty)
+}
+
+fun boxedValue(b &Backend, id int, v CValue) CValue {
+    if v.ty == "any" { return v }
+    if v.ty == "null" { return tempValue(b, "any", "run_any_null()") }
+    var ty = v.ty
+    var code = v.code
+    if isNullable(ty) {
+        ty = ty[1..]
+        code = code + ".value"
+    }
+    if ty != "any" {
+        kind := anyKind(ty)
+        if kind == "" {
+            if not isNullable(v.ty) { return boxDynamic(b, id, v) }
+            obj := tempValue(b, "any", "run_any_null()")
+            backendLine(b, "if (" + v.code + ".has_value) {")
+            payload := boxDynamic(b, id, CValue{ty: ty, code: code})
+            ownerInit(b, "any", obj.code, payload.code)
+            backendLine(b, "}")
+            return obj
+        }
+        code = "run_any_" + kind + "(" + code + ")"
+    }
+    if isNullable(v.ty) { code = "(" + v.code + ".has_value ? " + code + " : run_any_null())" }
+    return copiedValue(b, "any", code)
+}
+
+fun isFloat(ty string) bool { return ty == "f32" or ty == "f64" }
+
+// Accumulate the magnitude in uint. Check the last digit before arithmetic
+// so both INT64_MIN and a contextual UINT64_MAX are exactly representable.
+fun integerBits(b &Backend, id int, s string, negative bool, unsigned bool) int {
+    token := b.tokens[b.nodes[id].mainToken]
+    if token.tag == "int_literal" and token.end < len(b.source) and isLetter(b.source[token.end]) {
+        backendError(b, id, "invalid suffix in integer literal")
+        return 0
+    }
+    var base = 10
+    var start = 0
+    if len(s) >= 2 and s[0] == '0' { base = integerRadix(s[1]) }
+    if base != 10 { start = 2 }
+    if start == len(s) { backendError(b, id, "expected integer digits")
+        return 0 }
+    var limit uint = 9223372036854775807
+    if negative { limit = limit + 1 }
+    else if unsigned { limit = -1 }
+    cutoff := limit / base
+    lastDigit := limit % base
+    var value uint = 0
+    for i in start..len(s) {
+        c := s[i]
+        if c == '_' {
+            if i == start or i + 1 == len(s) or s[i - 1] == '_' {
+                backendError(b, id, "invalid separator in integer literal")
+                return 0
+            }
+            continue
+        }
+        digit := digitValue(c)
+        if digit >= base { backendError(b, id, "invalid digit in integer literal")
+            return 0 }
+        if value > cutoff or (value == cutoff and digit > lastDigit) {
+            if unsigned { backendError(b, id, "integer literal outside uint64 range") }
+            else { backendError(b, id, "integer literal outside int range") }
+            return 0
+        }
+        value = value * base + digit
+    }
+    if negative { return 0 - value }
+    return value
+}
+
+fun integerLiteralValue(b &Backend, id int, s string, negative bool) int {
+    return integerBits(b, id, s, negative, false)
+}
+
+fun integerSpelling(value int) string {
+    if value == -9223372036854775807 - 1 { return "INT64_MIN" }
+    return "INT64_C(" + fmt.sprint(value) + ")"
+}
+
+fun signedIntegerConstant(b &Backend, id int, s string, negative bool) CValue {
+    return CValue{ty: "int", code: integerSpelling(integerLiteralValue(b, id, s, negative))}
+}
+
+fun integerConstant(b &Backend, id int, s string) CValue {
+    return signedIntegerConstant(b, id, s, false)
+}
+
+fun mapPredicate(b &Backend, id int, name string, start int, count int) CValue {
+    if count != 2 { return badValue(b, id, "expected map and key") }
+    m := backendExpr(b, b.extra[start])
+    if name == "delete" and readOnlyPath(b,b.extra[start]) {
+        return badValue(b,id,"cannot delete through read-only reference (@T)")
+    }
+    if not isMap(m.ty) { return badValue(b, id, "expected map") }
+    k := coerceValue(b, id, backendExpr(b, b.extra[start + 1]), m.ty[4..mapSplit(m.ty)])
+    key := copiedValue(b, k.ty, k.code)
+    if name == "hasKey" { return tempValue(b, "bool", "run_map_has(" + ownerMap(m.code) + ", &" + key.code + ")") }
+    return tempValue(b, "bool", "run_owner_map_delete(" + m.code + ", &" + key.code + ")")
+}
+
+fun mapIteration(b &Backend, id int, n AstNode, base CValue, name string, second int) {
+    it := freshName(b)
+    k := freshName(b)
+    v := freshName(b)
+    backendLine(b, "run_map_iter_t " + it + "; run_map_iter_init(&" + it + ", " + ownerMap(base.code) + ");")
+    backendLine(b, "const void *" + k + ", *" + v + ";")
+    backendLine(b, "while (run_owner_map_next(" + base.code + ", &" + it + ", &" + k + ", &" + v + ")) {")
+    backendLine(b, "run_preemption_check();")
+    ownerEnterScope(b)
+    mid := mapSplit(base.ty)
+    if name != "_" {
+        keyTy := base.ty[4..mid]
+        key := tempValue(b, keyTy, ownerQualifiedCopy(b, keyTy, "*(" + backendCType(keyTy) + " const *)" + k, base.code + ".read_only"))
+        bindLocal(b, id, name, key, false)
+    }
+    if second != 0 {
+        valName := backendText(b, b.nodes[second].mainToken)
+        if valName != "_" {
+            valTy := base.ty[mid + 1..]
+            value := tempValue(b, valTy, ownerQualifiedCopy(b, valTy, "*(" + backendCType(valTy) + " const *)" + v, base.code + ".read_only"))
+            bindLocal(b, id, valName, value, false)
+        }
+    }
+    b.loopDepth = b.loopDepth + 1
+    backendStmt(b, n.rhs)
+    b.loopDepth = b.loopDepth - 1
+    b.ownerDepth = b.ownerDepth - 1
+    backendLine(b, "}")
+}
+
+// Evaluate a literal divisor before lowering. A dynamic operand is unknown.
+fun constantInteger(b &Backend, id int) int? {
+    n := b.nodes[id]
+    if n.tag == "char_literal" { return n.lhs }
+    if n.tag == "int_literal" { return integerLiteralValue(b, id, backendText(b, n.mainToken), false) }
+    if n.tag != "unary_op" and n.tag != "binary_op" { return null }
+    op := backendText(b, n.mainToken)
+    if n.tag == "unary_op" and op == "-" and b.nodes[n.lhs].tag == "int_literal" {
+        return integerLiteralValue(b, n.lhs, backendText(b, b.nodes[n.lhs].mainToken), true)
+    }
+    var left int = 0
+    switch constantInteger(b, n.lhs) {
+        .some(v) :: { left = v },
+        .null :: { return null },
+    }
+    if n.tag == "unary_op" {
+        if op == "-" { return irSigned(irUnsigned(0) - irUnsigned(left)) }
+        return null
+    }
+    var right int = 0
+    switch constantInteger(b, n.rhs) {
+        .some(v) :: { right = v },
+        .null :: { return null },
+    }
+    return foldInteger(irOpcode(op), left, right, false)
+}
+
+fun wideUnsigned(ty string) bool { return ty == "uint" or ty == "u64" }
+
+fun checkConstantDivisor(b &Backend, id int) {
+    if b.diagnostic != "" { return }
+    switch constantInteger(b, b.nodes[id].rhs) {
+        .some(v) :: { if v == 0 { backendError(b, id, "division by zero") } },
+        .null :: {},
+    }
+}
+
+fun integerOperation(b &Backend, id int, op string, left CValue, right CValue) CValue {
+    if op == "+" or op == "-" or op == "*" {
+        return tempValue(b, "int", "(int64_t)((uint64_t)(" + left.code + ") " + op + " (uint64_t)(" + right.code + "))")
+    }
+    checkConstantDivisor(b, id)
+    var prefix = "run_int_"
+    if wideUnsigned(left.ty) or wideUnsigned(right.ty) { prefix = "run_uint_" }
+    fnName := prefix + (if op == "/" :: "div" else "rem")
+    return tempValue(b, "int", fnName + "(" + left.code + ", " + right.code + ")")
+}

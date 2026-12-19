@@ -1,0 +1,117 @@
+package main
+
+use "fmt"
+
+type NativeCallSpec struct {
+    first string
+    second string
+    result string
+    callee string
+}
+
+fun nativeSpec(first string, second string, result string, callee string) NativeCallSpec {
+    return NativeCallSpec{first: first, second: second, result: result, callee: callee}
+}
+
+// These native signatures are shared by the checker and C backend. The only
+// variadic entry adds each argument to the command in its original order.
+fun nativeCliSpec(name string) NativeCallSpec {
+    switch name {
+        "exec.command" :: { return nativeSpec("string", "", "exec.Cmd", "run_exec_owned_command") }
+        "exec.lookPath" :: { return nativeSpec("string", "", "!string", "run_exec_find_path") }
+        "exec.addArgsCmd" :: { return nativeSpec("exec.Cmd", "...string", "void", "run_exec_cmd_add_arg") }
+        "exec.setDirCmd" :: { return nativeSpec("exec.Cmd", "string", "void", "run_exec_cmd_set_dir") }
+        "exec.setEnvCmd" :: { return nativeSpec("exec.Cmd", "[]string", "void", "run_exec_cmd_set_env") }
+        "exec.runCmd" :: { return nativeSpec("exec.Cmd", "", "!void", "run_exec_cmd_run") }
+        "exec.startCmd" :: { return nativeSpec("exec.Cmd", "", "!void", "run_exec_cmd_start") }
+        "exec.waitCmd" :: { return nativeSpec("exec.Cmd", "", "!void", "run_exec_cmd_wait") }
+        "exec.outputCmd" :: { return nativeSpec("exec.Cmd", "", "![]byte", "run_exec_cmd_output") }
+        "exec.combinedOutputCmd" :: { return nativeSpec("exec.Cmd", "", "![]byte", "run_exec_cmd_combined_output") }
+        "exec.stdinPipeCmd" :: { return nativeSpec("exec.Cmd", "", "!int", "run_exec_cmd_stdin_pipe") }
+        "exec.stdoutPipeCmd" :: { return nativeSpec("exec.Cmd", "", "!int", "run_exec_cmd_stdout_pipe") }
+        "exec.stderrPipeCmd" :: { return nativeSpec("exec.Cmd", "", "!int", "run_exec_cmd_stderr_pipe") }
+        "exec.processStateCmd" :: { return nativeSpec("exec.Cmd", "", "exec.ProcessState", "run_exec_cmd_state") }
+        "exec.exitStatusCmd" :: { return nativeSpec("exec.Cmd", "", "int", "run_exec_cmd_exit_status") }
+        "exec.freeCmd" :: { return nativeSpec("exec.Cmd", "", "void", "run_exec_cmd_free") }
+        "os.args" :: { return nativeSpec("", "", "[]string", "run_os_args") }
+        "os.cwd" :: { return nativeSpec("", "", "!string", "run_os_cwd") }
+        "os.monotonicMillis" :: { return nativeSpec("", "", "int", "run_os_monotonic_millis") }
+        "os.exit" :: { return nativeSpec("int", "", "void", "run_os_exit") }
+        "os.fillRandom" :: { return nativeSpec("[]byte", "", "!void", "run_os_fill_random") }
+        "os.readFile" :: { return nativeSpec("string", "", "![]byte", "run_os_read_file") }
+        "os.writeFile" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_file") }
+        "os.mkdir" :: { return nativeSpec("string", "", "!void", "run_os_mkdir") }
+        "os.remove" :: { return nativeSpec("string", "", "!void", "run_os_remove") }
+        "os.isFile" :: { return nativeSpec("string", "", "bool", "run_os_is_file") }
+        "os.readDirFileNames" :: { return nativeSpec("string", "", "![]string", "run_os_read_dir_file_names") }
+        "os.readDirDirectoryNames" :: { return nativeSpec("string", "", "![]string", "run_os_read_dir_directory_names") }
+        "os.requireDistinctFiles" :: { return nativeSpec("string", "string", "!void", "run_os_require_distinct_files") }
+        "os.writeTempFile" :: { return nativeSpec("string", "", "!string", "run_os_write_temp_file") }
+        "os.cacheNativeInput" :: { return nativeSpec("string", "bool", "!string", "run_os_cache_native_input") }
+        "os.requireOutsideCache" :: { return nativeSpec("string", "", "!void", "run_os_require_outside_cache") }
+    }
+    return nativeSpec("", "", "", "")
+}
+
+fun nativeCountError(spec &NativeCallSpec, name string, count int) string {
+    var expected = 0
+    if spec.first != "" { expected = 1 }
+    if spec.second == "...string" {
+        if count >= expected { return "" }
+        return fmt.sprintf("%s expects at least %d argument(s), got %d", name, expected, count)
+    }
+    if spec.second != "" { expected = 2 }
+    if count != expected { return fmt.sprintf("%s expects %d argument(s), got %d", name, expected, count) }
+    return ""
+}
+
+fun nativeExpectedType(spec &NativeCallSpec, index int) string {
+    if index == 0 { return spec.first }
+    if spec.second == "...string" { return "string" }
+    return spec.second
+}
+
+fun nativeTypeError(name string, index int, want string, got string) string {
+    if want == got { return "" }
+    if name == "os.writeFile" and index == 1 and got == "string" { return "" }
+    if name == "os.exit" and isNumber(got) and not isFloat(got) { return "" }
+    return fmt.sprintf("%s argument %d expects %s", name, index + 1, want)
+}
+
+fun backendNativeCli(b &Backend, id int, name string, start int, count int) CValue {
+    spec := nativeCliSpec(name)
+    if spec.result == "" { return badValue(b, id, "unsupported native call " + name) }
+    arity := nativeCountError(&spec, name, count)
+    if arity != "" { return badValue(b, id, arity) }
+    var args = ""
+    var first = ""
+    var additions = ""
+    var callee = spec.callee
+    for i in 0..count {
+        arg := b.extra[start + i]
+        value := backendExpr(b, arg)
+        reason := nativeTypeError(name, i, nativeExpectedType(&spec, i), value.ty)
+        if reason != "" { return badValue(b, arg, reason) }
+        if i == 0 { first = value.code }
+        if spec.second == "...string" {
+            if i > 0 { additions = additions + callee + "(" + first + ", " + value.code + ");\n" }
+        } else {
+            if name == "os.writeFile" and i == 1 and value.ty == "string" { callee = "run_os_write_string" }
+            if i > 0 { args = args + ", " }
+            args = args + value.code
+        }
+    }
+    if spec.second == "...string" {
+        backendLine(b, additions)
+        return CValue{ty: "void", code: ""}
+    }
+    call := callee + "(" + args + ")"
+    if spec.result == "!string" { return nativeStringResult(b, call) }
+    if spec.result == "!int" {
+        raw := freshName(b)
+        backendLine(b, "__auto_type " + raw + " = " + call + ";")
+        return tempValue(b, "!int", "(result_int){.is_error=" + raw + ".is_error,.error_msg=" + raw + ".error_msg,.value=" + raw + ".value}")
+    }
+    if spec.result == "![]string" { return tempValue(b, spec.result, "run_owner_adopt_names(" + call + ")") }
+    return tempValue(b, spec.result, call)
+}

@@ -1,0 +1,79 @@
+// expect: false false false
+// expect: 7 0 0 11 0 7
+// expect: 42 26 10 9
+// expect: 6 105 true false
+// expect: true 42
+// expect: false 2 8 9 8
+package main
+
+use "fmt"
+
+type Key interface { value() int }
+
+Box struct {
+    implements(Key)
+    n int
+}
+
+fun (b Box) value() int { return b.n }
+
+type Meter int { implements(Key) }
+
+fun (m Meter) value() int { return int(m) }
+
+type Holder struct { item any }
+type Row struct { items []int }
+
+type Pair struct {
+    left Box
+    right Box
+}
+
+var shared any = Box{n: 26}
+
+fun read(m map[any]int, key any) int { return m[key] }
+
+pub fun main() {
+    var m = alloc(map[any]int)
+    var box = Box{n: 7}
+    var view Key = box
+    var key any = view
+    var other any = Box{n: 7}
+    var copied any = key
+    var number any = Meter(7)
+    var same any = Meter(7)
+    m[key] = 7
+    m[number] = 11
+    fmt.println(key == other, key == copied, number == same)
+    fmt.println(m[key], m[other], m[copied], m[number], m[same], read(m, key))
+
+    var holder = Holder{item: Box{n: 42}}
+    var list = []any{Box{n: 10}}
+    var ref any = &box
+    m[holder.item] = 42
+    m[shared] = 26
+    m[list[0]] = 10
+    m[ref] = 9
+    fmt.println(m[holder.item], m[shared], m[list[0]], m[&box])
+    var total = 0
+    for k in m { total = total + m[k] }
+    var count = len(m)
+    var deleted = delete(m, key)
+    fmt.println(count, total, deleted, hasKey(m, key))
+
+    // A key's backing storage still belongs to its original binding.
+    var managed any = Row{items: []int{42}}
+    m[managed] = 5
+    var removed = delete(m, managed)
+    var row Row = managed
+    fmt.println(removed, row.items[0])
+
+    // Two paths in a single allocation share the same checked root.
+    var pair = Pair{left: Box{n: 42}, right: Box{n: 42}}
+    var left any = &pair.left
+    var right any = &pair.right
+    var paths = alloc(map[any]int)
+    paths[left] = 8
+    paths[right] = 9
+    fmt.println(left == right, len(paths), paths[&pair.left], paths[&pair.right], paths[@pair.left])
+}

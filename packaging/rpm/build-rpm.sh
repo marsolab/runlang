@@ -89,7 +89,8 @@ cp "$SPEC_FILE" "${RPMBUILD_DIR}/SPECS/run.spec"
 echo "==> Building RPM for ${RPM_ARCH}..."
 rpmbuild \
     --define "_topdir ${RPMBUILD_DIR}" \
-    --define "version ${VERSION}" \
+    --define "_run_version ${VERSION}" \
+    --define "_run_rpm_version ${VERSION//-/\~}" \
     --define "_run_arch ${RUN_ARCH}" \
     --target "${RPM_ARCH}" \
     -bb "${RPMBUILD_DIR}/SPECS/run.spec"

@@ -1,0 +1,45 @@
+package runtimepolicy
+
+// Keep platform discovery in C. This rule is independent of the scheduler.
+pub fun normalizeCpuCount(count int) int {
+    if count < 1 { return 1 }
+    return count
+}
+
+type DecodedRune struct {
+    scalar int
+    width int
+}
+
+// Decode a borrowed window of up to four bytes. Invalid input consumes
+// only the lead byte so iteration can resume at the next byte.
+pub fun decodeUtf8(input string) DecodedRune {
+    invalid := DecodedRune{scalar: 0xfffd, width: 1}
+    lead := int(input[0])
+    if lead < 0x80 { return DecodedRune{scalar: lead, width: 1} }
+    if lead < 0xc2 or lead > 0xf4 { return invalid }
+
+    width := 2
+    scalar := lead - 0xc0
+    minimum := 0x80
+    if lead >= 0xf0 {
+        width = 4
+        scalar = lead - 0xf0
+        minimum = 0x10000
+    } else if lead >= 0xe0 {
+        width = 3
+        scalar = lead - 0xe0
+        minimum = 0x800
+    }
+    if len(input) < width { return invalid }
+    i := 1
+    for i < width {
+        next := int(input[i])
+        if next < 0x80 or next >= 0xc0 { return invalid }
+        scalar = scalar * 64 + next - 0x80
+        i = i + 1
+    }
+    if scalar < minimum or scalar > 0x10ffff { return invalid }
+    if scalar >= 0xd800 and scalar <= 0xdfff { return invalid }
+    return DecodedRune{scalar: scalar, width: width}
+}

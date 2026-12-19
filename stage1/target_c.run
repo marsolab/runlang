@@ -1,0 +1,689 @@
+package main
+
+use "fmt"
+
+type BackendResult struct {
+    code string
+    diagnostic string
+}
+
+type CValue struct {
+    ty string
+    code string
+}
+
+type Local struct {
+    name string
+    value CValue
+    writable bool
+    depth int
+}
+
+type DeferredCall struct {
+    expr int
+    locals int
+    loopDepth int
+}
+
+type CallState struct {
+    aliases map[string]int
+    aliasState map[string]int
+    rawByShape map[string]string
+    rawByNode map[int]string
+    signature map[string]int
+    closures map[int]int
+    closureSeen map[int]int
+    enclosing map[int]int
+    hidden map[string]int
+    closureCount int
+    currentClosure int
+    prototypes string
+    defers map[int]DeferredCall
+    deferCount int
+}
+
+type Backend struct {
+    irMode bool
+    irTypes map[int]string
+    checkStyle CheckStyle
+    checkErrorCount int
+    checkErrors string
+    checkMove map[int]int
+    checking bool
+    objectOnly bool
+    noDce bool
+    debug SourceMap
+    calls CallState
+    source string
+    paths []string
+    starts []int
+    tokens []Token
+    nodes map[int]AstNode
+    extra map[int]int
+    functions map[string]int
+    methods map[string]int
+    publicMethods map[int]int
+    constExprs map[int]int
+    records map[string]int
+    shapes map[string]int
+    pendingLayouts map[int]string
+    layoutOrigins map[string]int
+    tupleElements map[int]string
+    layouts map[int]string
+    layoutCount int
+    forwards string
+    expandingDefaults map[int]bool
+    recordState map[string]int
+    packageIds []int
+    targets map[string]int
+    interfaces map[string]int
+    dispatch DispatchState
+    loopBreaks map[int]bool
+    exports map[string]int
+    stdlib string
+    importPaths map[string]string
+    contracts RuntimeContracts
+    imports map[string]int
+    locals map[int]Local
+    localCount int
+    localFloor int
+    scopeStart int
+    loopDepth int
+    returnType string
+    lines map[int]string
+    lineCount int
+    globals GlobalState
+    outlineSlot int
+    serial int
+    ownerIds map[string]int
+    ownerTypes map[int]string
+    ownerCount int
+    ownerDepth int
+    diagnostic string
+}
+
+fun backendText(b &Backend, tok int) string {
+    t := b.tokens[tok]
+    return b.source[t.start..t.end]
+}
+
+fun backendFile(b &Backend, offset int) int {
+    var i = len(b.starts) - 1
+    for i > 0 and offset < b.starts[i] { i = i - 1 }
+    return i
+}
+
+fun importKey(b &Backend, id int, name string) string {
+    index := backendFile(b, b.tokens[b.nodes[id].mainToken].start)
+    return fmt.sprintf("%d:%s", index, name)
+}
+
+fun backendError(b &Backend, id int, message string) {
+    if b.diagnostic != "" { return }
+    n := b.nodes[id]
+    tok := b.tokens[n.mainToken]
+    file := backendFile(b, tok.start)
+    if b.checking {
+        checkReportToken(b, n.mainToken, message, "", "", "")
+        return
+    }
+    b.diagnostic = fmt.sprintf("%s: error at byte %d (%s): %s", b.paths[file], tok.start - b.starts[file], n.tag, message)
+}
+
+fun badValue(b &Backend, id int, message string) CValue {
+    backendError(b, id, message)
+    return CValue{ty: "invalid", code: "0"}
+}
+
+fun backendLine(b &Backend, s string) {
+    if b.debug.node != 0 {
+        b.lines[b.lineCount] = debugDirective(b) + s
+    } else { b.lines[b.lineCount] = s }
+    b.lineCount = b.lineCount + 1
+}
+
+// Join a translation unit without repeatedly copying its entire prefix.
+fun backendJoin(b &Backend, lo int, hi int) string {
+    if lo == hi { return "" }
+    if hi == lo + 1 { return b.lines[lo] + "\n" }
+    mid := lo + (hi - lo) / 2
+    return backendJoin(b, lo, mid) + backendJoin(b, mid, hi)
+}
+
+fun freshName(b &Backend) string {
+    b.serial = b.serial + 1
+    return fmt.sprintf("t%d", b.serial)
+}
+
+fun listCount(b &Backend, start int) int {
+    var n = 0
+    for b.extra[start + n] != n { n = n + 1 }
+    return n
+}
+
+fun isSlice(ty string) bool { return len(ty) > 2 and ty[0..2] == "[]" }
+fun isMap(ty string) bool { return len(ty) > 4 and ty[0..4] == "map[" }
+fun isRef(ty string) bool { return len(ty) > 1 and (ty[0] == '&' or ty[0] == '@') }
+fun isNumber(ty string) bool { return scalarCType(ty) != "" }
+
+fun isResult(ty string) bool { return len(ty) > 1 and ty[0] == '!' }
+
+fun backendName(b &Backend, id int, name string, upper bool) {
+    var valid = len(name) > 0
+    if valid {
+        c := name[0]
+        valid = if upper :: c >= 'A' and c <= 'Z' else c >= 'a' and c <= 'z'
+        for i in 1..len(name) {
+            if name[i] == '_' or (not isLetter(name[i]) and not isDigit(name[i])) { valid = false }
+        }
+    }
+    if not valid { backendError(b, id, "naming violation: " + name) }
+}
+
+fun mapSplit(ty string) int {
+    var i = 4
+    for i < len(ty) and ty[i] != ']' { i = i + 1 }
+    return i
+}
+
+fun backendType(b &Backend, id int) string {
+    if id == 0 { return "void" }
+    n := b.nodes[id]
+    if n.tag == "type_fn" { return rawSignature(b, id) }
+    if n.tag == "type_name" {
+        s := backendText(b, n.mainToken)
+        if simdElement(s) != "" or isNumber(s) or s == "bool" or s == "string" or s == "void" or s == "any" { return s }
+        if backendPackage(b, id) < 0 { return contractLocalType(b, id, s) }
+        key := backendSymbol(b, id, s)
+        if b.records[key] != 0 or b.interfaces[key] != 0 { return key }
+        if b.calls.aliases[key] != 0 { return key }
+    }
+    if n.tag == "field_access" {
+        key := backendMember(b, id)
+        if key != "" and (b.records[key] != 0 or b.interfaces[key] != 0 or b.calls.aliases[key] != 0) { return key }
+        qualifier := b.nodes[n.lhs]
+        if key != "" {
+            backendError(b,id,"'" + backendText(b,qualifier.mainToken) + "." + backendText(b,n.mainToken+1) + "' is not a type")
+            return "invalid"
+        }
+        if qualifier.tag == "field_access" {
+            backendError(b,id,"unexpected selector after qualified type")
+            return "invalid"
+        }
+        return runtimeType(b, id, backendText(b, qualifier.mainToken), backendText(b, n.mainToken + 1))
+    }
+    if n.tag == "type_chan" {
+        ty := backendType(b, n.lhs)
+        if ty == "void" or isRef(ty) { backendError(b, id, "invalid channel element " + ty) }
+        return "chan[" + ty + "]"
+    }
+    if n.tag == "type_anon_struct" or n.tag == "type_tuple" { return anonymousType(b, id) }
+    if n.tag == "type_nullable" {
+        inner := backendType(b, n.lhs)
+        if inner == "void" { backendError(b, id, "nullable payload cannot be void") }
+        ty := "?" + inner
+        queueLayout(b, id, ty)
+        return ty
+    }
+    if n.tag == "type_error_union" {
+        inner := backendType(b, n.lhs)
+        ty := "!" + inner
+        if inner != "void" and inner != "string" and inner != "int" and not isSlice(inner) { queueLayout(b, id, ty) }
+        return ty
+    }
+    if n.tag == "type_array" {
+        inner := backendType(b, n.lhs)
+        if inner == "void" { backendError(b, id, "void array element") }
+        ty := fmt.sprintf("[%d]%s", n.rhs, inner)
+        queueLayout(b, id, ty)
+        return ty
+    }
+    if n.tag == "type_slice" or n.tag == "type_ptr" or n.tag == "type_const_ptr" {
+        inner := backendType(b, n.lhs)
+        if inner == "void" { backendError(b, id, "unsupported element type " + inner) }
+        if n.tag == "type_slice" { return "[]" + inner }
+        if n.tag == "type_const_ptr" { return "@" + inner }
+        return "&" + inner
+    }
+    if n.tag == "type_map" {
+        k := backendType(b, b.extra[n.lhs])
+        if not b.checking and k != "int" and k != "string" and k != "any" { backendError(b, id, "expected int or string map key") }
+        v := backendType(b, b.extra[n.lhs + 1])
+        if v == "void" or (not b.checking and isRef(v)) { backendError(b, id, "unsupported map value type " + v) }
+        return "map[" + k + "]" + v
+    }
+    if b.checking {
+        backendError(b,id,"undefined type '" + backendText(b,n.mainToken) + "'")
+        return "invalid"
+    }
+    backendError(b, id, "unsupported type " + backendText(b, n.mainToken))
+    return "invalid"
+}
+
+fun backendCType(ty string) string {
+    if isRuntimeInterface(ty) { return "run_interface_t" }
+    if simdElement(ty) != "" { return "run_simd_" + ty + "_t" }
+    if isChannel(ty) { return "run_chan_t *" }
+    if ty == "any" { return "run_any_t" }
+    if isNumber(ty) { return scalarCType(ty) }
+    if rawFunctionType(ty) { return "stage1_fn" }
+    switch ty {
+        "void" :: { return "void" }
+        "bool" :: { return "bool" }
+        "byte" :: { return "uint8_t" }
+        "int" :: { return "int64_t" }
+        "string" :: { return "run_string_t" }
+        "exec.Cmd" :: { return "run_exec_handle_t" }
+        "exec.ProcessState" :: { return "run_exec_state_t" }
+        "!int" :: { return "result_int" }
+        "!string" :: { return "result_string" }
+        "!void" :: { return "run_err_void" }
+    }
+    if isResult(ty) and isSlice(ty[1..]) { return "run_err_run_slice_t" }
+    if isResult(ty) or isNullable(ty) or isFixedArray(ty) { return compoundCName(ty) }
+    if isSlice(ty) { return "run_slice_t" }
+    if isMap(ty) or isRef(ty) { return "run_gen_ref_t" }
+    return "s_" + ty
+}
+
+fun tempValue(b &Backend, ty string, expr string) CValue {
+    return ownerTemp(b, ty, expr, true)
+}
+
+fun bindLocal(b &Backend, id int, name string, value CValue, writable bool) {
+    for i in b.scopeStart..b.localCount {
+        if b.locals[i].name == name { backendError(b, id, "duplicate local " + name) }
+    }
+    b.locals[b.localCount] = Local{name: name, value: value, writable: writable, depth: b.ownerDepth}
+    b.localCount = b.localCount + 1
+}
+
+fun lookupLocal(b &Backend, name string) int {
+    var i = b.localCount
+    for i > b.localFloor {
+        i = i - 1
+        if b.locals[i].name == name { return i }
+    }
+    return -1
+}
+
+fun coerceValue(b &Backend, id int, v CValue, ty string) CValue {
+    return coerceTypedValue(b, id, v, ty, 0)
+}
+
+fun coerceTypedValue(b &Backend, id int, v CValue, ty string, argument int) CValue {
+    if v.ty == ty and ty != "void" { return v }
+    if ty == "any" { return boxedValue(b, id, v) }
+    if (v.ty == "any" or b.interfaces[v.ty] != 0) and dynamicConcrete(b, ty) {
+        return dynamicExtraction(b, id, v, ty, false)
+    }
+    if b.interfaces[ty] != 0 {
+        if v.ty == "any" { return dynamicExtraction(b, id, v, ty, false) }
+        return interfaceConversion(b, id, v, ty)
+    }
+    if v.ty == "any" and anyKind(ty) != "" { return copiedValue(b, ty, "run_any_as_" + anyKind(ty) + "(" + v.code + ")") }
+    if constRef(ty) and isRef(v.ty) and pointee(v.ty) == pointee(ty) {
+        return CValue{ty: ty, code: v.code}
+    }
+    if isNullable(ty) { return nullableValue(b, id, v, ty) }
+    if (rawFunctionType(ty) or rawFunctionType(v.ty)) and b.calls.signature[ty] != 0 and b.calls.signature[ty] == b.calls.signature[v.ty] {
+        return CValue{ty: ty, code: v.code}
+    }
+    if isNumber(ty) and isNumber(v.ty) { return tempValue(b, ty, "(" + backendCType(ty) + ")(" + v.code + ")") }
+    if ty == "string" and v.ty == "[]byte" { return tempValue(b, ty, "run_owner_from_bytes(" + v.code + ")") }
+    if ty == "[]byte" and v.ty == "string" { return tempValue(b, ty, "run_string_to_bytes(" + v.code + ")") }
+    if argument > 0 {
+        return badValue(b, id, fmt.sprintf("argument %d type mismatch: expected '%s', got '%s'", argument, diagnosticType(ty), diagnosticType(v.ty)))
+    }
+    return badValue(b, id, "expected " + ty + ", found " + v.ty)
+}
+
+fun functionHead(b &Backend, id int) string {
+    n := b.nodes[id]
+    name := backendSymbol(b, id, backendText(b, n.mainToken + 1))
+    count := listCount(b, n.lhs)
+    var symbol = "f_" + name
+    var params = ""
+    var receiver = 0
+    if n.tag == "closure" { symbol = closureName(id) } else { receiver = receiverId(b, id) }
+    if receiver != 0 {
+        rn := b.nodes[receiver]
+        ty := backendType(b, rn.lhs)
+        recvName := backendText(b, rn.mainToken)
+        backendName(b, receiver, recvName, false)
+        bindLocal(b, receiver, recvName, CValue{ty: ty, code: "self"}, false)
+        params = backendCType(ty) + " self"
+        symbol = methodSymbol(b, receiver)
+    }
+    for i in 0..count {
+        p := b.nodes[b.extra[n.lhs + i]]
+        paramName := backendText(b, p.mainToken)
+        if paramName != "_" { backendName(b, id, paramName, false) }
+        ty := parameterType(b, b.extra[n.lhs + i], i, count)
+        if ty == "void" { backendError(b, id, "void parameter") }
+        if params != "" { params = params + ", " }
+        var varName string = fmt.sprintf("p%d", i)
+        params = params + backendCType(ty) + " " + varName
+        if paramName != "_" { bindLocal(b, id, paramName, CValue{ty: ty, code: varName}, false) }
+    }
+    if params == "" { params = "void" }
+    b.returnType = functionResult(b, id)
+    var linkage = "static "
+    if b.objectOnly and n.tag == "fn_decl" and backendPackage(b, id) == 0 {
+        if receiver == 0 and b.exports[name] == 1 { linkage = ""
+            symbol = "run_main__" + name
+        } else if receiver != 0 and b.publicMethods[id] == 1 { linkage = ""
+            symbol = "run_main__" + pointee(backendType(b,b.nodes[receiver].lhs)) + "__" + methodName(b,receiver)
+        }
+    }
+    if b.noDce { linkage = linkage + "__attribute__((used)) " }
+    return linkage + backendCType(b.returnType) + " " + symbol + "(" + params + ")"
+}
+
+fun emitCallBody(b &Backend, id int, head string) {
+    n := b.nodes[id]
+    b.outlineSlot = b.lineCount
+    backendLine(b, "")
+    if b.debug.enabled { b.debug.node = id }
+    backendLine(b, head + " {")
+    backendLine(b, "run_owner_root_t *owners = NULL;")
+    backendLine(b, "{ char probe; run_stack_check(&probe); }")
+    ownerScope(b)
+    returns := backendStmt(b, n.rhs)
+    if not returns {
+        if b.returnType == "!void" { backendLine(b, "return (run_err_void){0};") } else if b.returnType != "void" { backendError(b, id, "missing return") }
+    }
+    backendLine(b, "}")
+    if b.debug.enabled {
+        b.debug.node = 0
+        backendLine(b, "#line 1 \"<run-generated>\"")
+    }
+}
+
+fun defineRecord(b &Backend, id int) {
+    n := b.nodes[id]
+    var raw = backendText(b, n.mainToken + 1)
+    if n.tag == "struct_decl" { raw = backendText(b, n.mainToken) }
+    name := backendSymbol(b, id, raw)
+    defineAggregate(b, name)
+}
+
+fun backendUnit(b &Backend) {
+    root := b.nodes[0]
+    var mainId = 0
+    backendLine(b, "#include \"run_owner.h\"")
+    backendLine(b, "typedef void (*stage1_fn)(void);")
+    backendLine(b, "typedef struct { bool is_error; run_string_t error_msg; int64_t value; } result_int;")
+    backendLine(b, "typedef struct { bool is_error; run_string_t error_msg, value; } result_string;")
+    for i in 0..root.rhs {
+        var id = b.extra[root.lhs + i]
+        var n = b.nodes[id]
+        var exported = false
+        if n.tag == "pub_decl" { exported = true
+            id = n.lhs
+            n = b.nodes[id]
+        }
+        if n.tag == "package_decl" or n.tag == "import_decl" {
+            continue
+        } else if n.tag == "interface_decl" {
+            registerInterface(b, id)
+        } else if n.tag == "let_decl" or n.tag == "var_decl" {
+            name := globalName(b, id)
+            backendName(b, id, backendText(b, n.mainToken + 1), false)
+            if b.functions[name] != 0 or b.records[name] != 0 or b.globals.byName[name] != 0 { backendError(b, id, "duplicate definition of '" + name + "'") }
+            b.globals.byName[name] = id
+            b.globals.order = append(b.globals.order, id)
+        } else if n.tag == "fn_decl" or n.tag == "type_decl" or n.tag == "struct_decl" or n.tag == "type_alias" {
+            if n.tag == "fn_decl" and receiverId(b, id) != 0 {
+                if n.rhs == 0 { backendError(b, id, "method requires a body") }
+                continue
+            }
+            var raw = backendText(b, n.mainToken + 1)
+            if n.tag == "struct_decl" { raw = backendText(b, n.mainToken) }
+            name := backendSymbol(b, id, raw)
+            if b.functions[name] != 0 or b.records[name] != 0 { backendError(b, id, "duplicate definition of '" + name + "'") }
+            if n.tag == "fn_decl" {
+                if raw == "(" or n.rhs == 0 { backendError(b, id, "method or bodyless function unsupported") }
+                b.functions[name] = id
+                if name == "main" and exported { mainId = id }
+            } else {
+                backendName(b, id, raw, true)
+                if n.tag == "type_decl" and (b.nodes[n.lhs].tag == "type_name" or b.nodes[n.lhs].tag == "type_fn") {
+                    b.calls.aliases[name] = id
+                    continue
+                }
+                if n.tag == "type_decl" and b.nodes[n.lhs].tag != "type_anon_struct" { backendError(b, id, "unsupported type declaration") }
+                b.records[name] = id
+                backendLine(b, "typedef struct s_" + name + " s_" + name + ";")
+            }
+        } else { backendError(b, id, "unsupported declaration " + n.tag) }
+        if b.diagnostic != "" { return }
+    }
+    for i in 0..root.rhs {
+        var id = b.extra[root.lhs + i]
+        if b.nodes[id].tag == "pub_decl" { id = b.nodes[id].lhs }
+        if b.nodes[id].tag == "type_decl" { defineCallAlias(b, backendSymbol(b, id, backendText(b, b.nodes[id].mainToken + 1))) }
+        if b.diagnostic != "" { return }
+    }
+    layoutSlot := b.lineCount
+    backendLine(b, "")
+    for i in 0..root.rhs {
+        var id = b.extra[root.lhs + i]
+        exported := b.nodes[id].tag == "pub_decl"
+        if exported { id = b.nodes[id].lhs }
+        tag := b.nodes[id].tag
+        if (tag == "type_decl" and b.nodes[b.nodes[id].lhs].tag == "type_anon_struct") or tag == "struct_decl" or tag == "type_alias" { defineRecord(b, id) }
+        if tag == "interface_decl" { validateInterface(b, id) }
+        if tag == "fn_decl" {
+            receiver := receiverId(b, id)
+            if receiver != 0 { registerMethod(b, id, receiver, exported) }
+        }
+        if b.diagnostic != "" { return }
+    }
+    if b.objectOnly { librarySymbols(b) }
+    ownerSlot := b.lineCount
+    backendLine(b, "")
+    closureSlot := b.lineCount
+    backendLine(b, "")
+    var dispatchSlot = 0
+    for pass in 0..2 {
+        if pass == 1 {
+            dispatchSlot = b.lineCount
+            backendLine(b, "")
+            b.localCount = 0
+            b.scopeStart = 0
+            b.returnType = "void"
+            declareGlobals(b)
+            // An unused default is still part of the declaration. Validate it
+            // with global types available and no calling function's locals.
+            b.globals.current = 0
+            for i in 0..root.rhs {
+                id := checkDecl(b, b.extra[root.lhs + i])
+                rec := b.nodes[id]
+                if rec.tag != "type_decl" and rec.tag != "struct_decl" { continue }
+                var name = backendText(b, rec.mainToken + 1)
+                if rec.tag == "struct_decl" { name = backendText(b, rec.mainToken) }
+                key := backendSymbol(b, id, name)
+                if b.records[key] != 0 { checkFieldDefaults(b, key) }
+                if b.diagnostic != "" { return }
+            }
+        }
+        for i in 0..root.rhs {
+            var id = b.extra[root.lhs + i]
+            if b.nodes[id].tag == "pub_decl" { id = b.nodes[id].lhs }
+            n := b.nodes[id]
+            if pass == 0 { validateImplements(b, id) }
+            if n.tag != "fn_decl" { continue }
+            b.globals.current = id
+            b.localCount = 0
+            b.scopeStart = 0
+            head := functionHead(b, id)
+            if pass == 0 { backendLine(b, head + ";") } else {
+                emitCallBody(b, id, head)
+            }
+            if b.diagnostic != "" { return }
+        }
+    }
+    var closureIndex = 0
+    for closureIndex < b.calls.closureCount {
+        id := b.calls.closures[closureIndex]
+        b.calls.currentClosure = id
+        b.globals.current = id
+        b.localCount = 0
+        b.scopeStart = 0
+        emitCallBody(b, id, functionHead(b, id))
+        if b.diagnostic != "" { return }
+        closureIndex = closureIndex + 1
+    }
+    b.calls.currentClosure = 0
+    b.lines[closureSlot] = b.calls.prototypes
+    emitDispatch(b, dispatchSlot)
+    if b.diagnostic != "" { return }
+    var nextLayout = 0
+    for nextLayout < len(b.pendingLayouts) {
+        ty := b.pendingLayouts[nextLayout]
+        defineValueLayout(b, b.layoutOrigins[ty], ty)
+        nextLayout = nextLayout + 1
+    }
+    var layouts = b.forwards
+    for i in 0..b.layoutCount { layouts = layouts + b.layouts[i] + "\n" }
+    b.lines[layoutSlot] = layouts
+    if b.objectOnly {
+        if len(b.globals.order) > 0 {
+            backendLine(b, "__attribute__((constructor)) static void run_library_init(void) {")
+            initializeGlobals(b)
+            backendLine(b, "}")
+        }
+        emitOwnerTypes(b, ownerSlot)
+        return
+    }
+    if mainId == 0 and b.irMode and irLibrary(b) {
+        initializeGlobals(b)
+        return
+    }
+    checkMainSignature(b, mainId)
+    if b.diagnostic != "" { return }
+    backendLine(b, "void run_main__main(void) {")
+    initializeGlobals(b)
+    backendLine(b, "f_main();")
+    // The scheduler exits the process when main returns. Outstanding tasks
+    // retain access to globals until that exit. An embedded single-thread
+    // invocation also tears down and resets globals before its next run.
+    if len(b.globals.order) > 0 {
+        backendLine(b, "if (run_scheduler_goroutine_count() > (run_current_g() != NULL)) return;")
+    }
+    var i = len(b.globals.order)
+    for i > 0 {
+        i = i - 1
+        gid := b.globals.order[i]
+        ty := b.globals.types[gid]
+        slot := "g_" + globalName(b, gid)
+        backendLine(b, ownerDrop(b, ty, slot))
+        backendLine(b, slot + " = (" + backendCType(ty) + "){0};")
+    }
+    backendLine(b, "}")
+    emitOwnerTypes(b, ownerSlot)
+}
+
+// Source locations are global byte offsets internally. Each parser invocation
+// sees its own EOF. Only top-level declaration IDs are merged across files.
+fun backendCompilePackage(paths []string, graph &PackageGraph) BackendResult {
+    return backendCompilePackageMode(paths, graph, false, false)
+}
+
+fun backendCompileLibrary(paths []string, graph &PackageGraph) BackendResult {
+    return backendCompilePackageMode(paths, graph, true, false)
+}
+
+fun backendCompilePackageMode(paths []string, graph &PackageGraph, objectOnly bool, noDce bool) BackendResult {
+    return analyzePackage(paths, graph, objectOnly, noDce, false)
+}
+
+fun analyzePackage(paths []string, graph &PackageGraph, objectOnly bool, noDce bool, checking bool) BackendResult {
+    return analyzePackageIR(paths, graph, objectOnly, noDce, checking, false)
+}
+
+fun backendCompileIR(paths []string, graph &PackageGraph, noDce bool) BackendResult {
+    return analyzePackageIR(paths, graph, false, noDce, false, true)
+}
+
+fun analyzePackageIR(paths []string, graph &PackageGraph, objectOnly bool, noDce bool, checking bool, irMode bool) BackendResult {
+    var rootName = ""
+    packageIds := alloc([]int, len(paths))
+    starts := alloc([]int, len(paths))
+    ends := alloc([]int, len(paths))
+    tokens := alloc([]Token, 256)
+    var source = ""
+    for i in 0..len(paths) {
+        file := graph.files[i]
+        part := file.source
+        packageIds = append(packageIds, file.packageId)
+        offset := len(source)
+        starts = append(starts, offset)
+        localTokens := tokenize(part)
+        for t in localTokens {
+            tokens = append(tokens, Token{tag: t.tag, start: t.start + offset, end: t.end + offset})
+        }
+        ends = append(ends, len(tokens))
+        source = source + part + "\n"
+    }
+    parser := Parser{
+        source: source, tokens: tokens, pos: 0, packageNameTok: -1,
+        nodes: alloc(map[int]AstNode), extra: alloc(map[int]int), errors: alloc(map[int]ParseError),
+        nodeCount: 0, extraCount: 0, errorCount: 0, allowStructLiterals: true,
+    }
+    addNode(&parser, "root", 0, 0, 0)
+    decls := alloc([]int, 32)
+    for i in 0..len(paths) {
+        parser.tokens = tokens[..ends[i]]
+        root := parseFileRoot(&parser)
+        if parser.errorCount != 0 {
+            issue := parser.errors[0]
+            return BackendResult{code: "", diagnostic: fmt.sprintf("%s: parse error at byte %d: %s", paths[i], issue.offset - starts[i], parseDiagnostic(graph.files[i].source, issue.offset - starts[i], issue))}
+        }
+        var hasPackage = false
+        for j in 0..root.rhs {
+            id := parser.extra[root.lhs + j]
+            n := parser.nodes[id]
+            if n.tag == "package_decl" {
+                expected := graph.names[packageIds[i]]
+                if packageIds[i] == 0 {
+                    if rootName == "" { rootName = tokenText(&parser, n.mainToken) }
+                    expected = rootName
+                    graph.names[0] = rootName
+                }
+                found := tokenText(&parser, n.mainToken)
+                if hasPackage or found != expected {
+                    location := checkLocation(paths[i], source, starts[i], tokens[n.mainToken].start)
+                    if hasPackage { return BackendResult{code: "", diagnostic: location + ": duplicate package declaration"} }
+                    return BackendResult{code: "", diagnostic: location + ": expected package '" + expected + "', found '" + found + "'"}
+                }
+                hasPackage = true
+            }
+            decls = append(decls, id)
+        }
+        if not hasPackage { return BackendResult{code: "", diagnostic: paths[i] + ": missing package declaration"} }
+        parser.pos = ends[i]
+    }
+    start := parser.extraCount
+    appendExtra(&parser, decls)
+    parser.nodes[0] = AstNode{tag: "root", mainToken: 0, lhs: start, rhs: len(decls)}
+    b := Backend{checkStyle: graph.checkStyle, checkErrorCount: 0, checkErrors: "", checkMove: alloc(map[int]int), debug: debugSourceMap(graph, tokens, ends), irMode: irMode, irTypes: alloc(map[int]string), checking: checking, objectOnly: objectOnly, noDce: noDce, calls: newCallState(), source: source, starts: starts, paths: paths, tokens: tokens, nodes: parser.nodes, extra: parser.extra,
+        methods: alloc(map[string]int), publicMethods: alloc(map[int]int), constExprs: alloc(map[int]int),
+        pendingLayouts: alloc(map[int]string), layoutOrigins: alloc(map[string]int), tupleElements: alloc(map[int]string),
+        shapes: alloc(map[string]int), layouts: alloc(map[int]string), layoutCount: 0, forwards: "",
+        functions: alloc(map[string]int), records: alloc(map[string]int), expandingDefaults: alloc(map[int]bool), recordState: alloc(map[string]int),
+        interfaces: alloc(map[string]int), dispatch: newDispatchState(), loopBreaks: alloc(map[int]bool), packageIds: packageIds, targets: graph.targets, exports: alloc(map[string]int), stdlib: graph.stdlib, importPaths: alloc(map[string]string), contracts: newRuntimeContracts(graph), imports: alloc(map[string]int), locals: alloc(map[int]Local), lines: alloc(map[int]string), localCount: 0, localFloor: 0, scopeStart: 0, loopDepth: 0, returnType: "", lineCount: 0, globals: newGlobalState(), outlineSlot: 0, serial: 0, ownerIds: alloc(map[string]int), ownerTypes: alloc(map[int]string), ownerCount: 0, ownerDepth: 0, diagnostic: ""}
+    collectPackageNames(&b)
+    if checking {
+        if b.diagnostic == "" { checkUnit(&b, graph) }
+        checkRecordError(&b)
+        report := checkReportResult(&b)
+        if report == "" and graph.nativeTarget != "" { return nativeLower(&b,graph) }
+        return BackendResult{code: "", diagnostic: report}
+    }
+    if b.diagnostic == "" { backendUnit(&b) }
+    if b.diagnostic != "" { return BackendResult{code: "", diagnostic: b.diagnostic} }
+    if irMode { return irLowerPackage(&b, not noDce) }
+    return BackendResult{code: backendJoin(&b, 0, b.lineCount), diagnostic: ""}
+}

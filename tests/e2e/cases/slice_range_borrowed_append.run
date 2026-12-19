@@ -1,0 +1,17 @@
+// expect-stderr: run: cannot append to a borrowed slice range
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+fun grow(items []int) {
+    v := append(items, 99)
+    fmt.println(len(v))
+}
+
+pub fun main() {
+    xs := alloc([]int, 8)
+    xs = append(xs, 7)
+    grow(xs[..])
+}

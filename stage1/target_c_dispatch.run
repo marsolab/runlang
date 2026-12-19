@@ -1,0 +1,256 @@
+package main
+
+use "fmt"
+
+// Register receivers and views in source encounter order. Only emit tables
+// for pairs the program can form, once all implementations are declared.
+type DispatchState struct {
+    receivers []string
+    views []string
+    known map[string]bool
+    tasks bool
+}
+
+fun newDispatchState() DispatchState {
+    return DispatchState{receivers: alloc([]string, 0), views: alloc([]string, 0),
+        known: alloc(map[string]bool), tasks: false}
+}
+
+fun dispatchView(b &Backend, ty string) string {
+    if not b.dispatch.known[ty] {
+        b.dispatch.views = append(b.dispatch.views, ty)
+        b.dispatch.known[ty] = true
+    }
+    return fmt.sprintf("view_%d", b.interfaces[ty])
+}
+
+fun dispatchReceiver(b &Backend, ty string) string {
+    if not b.dispatch.known[ty] {
+        b.dispatch.receivers = append(b.dispatch.receivers, ty)
+        b.dispatch.known[ty] = true
+    }
+    return fmt.sprintf("receiver_%d", typeDeclaration(b, ty))
+}
+
+// A reference preserves the original generation and address. A value
+// gets its own storage with the usual record visitor for nested owners.
+fun boxReceiver(b &Backend, v CValue, ty string) CValue {
+    globalBox(b, v.ty)
+    concrete := pointee(v.ty)
+    key := dispatchReceiver(b, concrete)
+    var table = "&" + key + "_any"
+    if ty != "any" { table = "&" + dispatchView(b, ty) + "_" + key + ".header" }
+    var ref = v
+    if not isRef(v.ty) {
+        ref = ownerNewArray(b, concrete)
+        ownerInit(b, concrete, "*(" + backendCType(concrete) + " *)" + ref.code + ".ptr", v.code)
+    }
+    ro := if constRef(v.ty) :: "true" else "false"
+    byValue := if isRef(v.ty) :: "false" else "true"
+    obj := "(run_interface_t){.data=run_gen_ref_borrow(" + ref.code + "),.methods=" + table + ",.read_only=" + ro + ",.by_value=" + byValue + "}"
+    if ty == "any" { return tempValue(b, ty, "(run_any_t){.tag=RUN_ANY_INTERFACE,.val.object=" + obj + "}") }
+    return tempValue(b, ty, obj)
+}
+
+fun boxDynamic(b &Backend, id int, v CValue) CValue {
+    if b.interfaces[v.ty] != 0 {
+        return copiedValue(b, "any", "(run_any_t){.tag=RUN_ANY_INTERFACE,.val.object=" + v.code + "}")
+    }
+    if dynamicConcrete(b, pointee(v.ty)) { return boxReceiver(b, v, "any") }
+    return badValue(b, id, "cannot box " + v.ty)
+}
+
+fun interfaceCast(b &Backend, id int, ty string) CValue {
+    call := b.nodes[id]
+    if listCount(b, call.rhs) != 1 { return badValue(b, id, "type conversion expects one argument") }
+    return backendExpected(b, b.extra[call.rhs], ty)
+}
+
+fun interfaceConversion(b &Backend, id int, v CValue, ty string) CValue {
+    if not interfaceAssignable(b, v.ty, ty) {
+        return badValue(b, id, "cannot convert " + packageTypeName(b, v.ty) + " to " + packageTypeName(b, ty))
+    }
+    if b.interfaces[pointee(v.ty)] == 0 { return boxReceiver(b, v, ty) }
+    var source = v
+    if isRef(v.ty) { source = loadStorage(b, checkedStorage(v)) }
+    if source.ty == ty { return source }
+    view := dispatchView(b, ty)
+    return copiedValue(b, ty, view + "_project(" + source.code + ", false)")
+}
+
+fun dynamicExtraction(b &Backend, id int, v CValue, ty string, optional bool) CValue {
+    handle := freshName(b)
+    var raw = v.code
+    if v.ty == "any" {
+        raw = "(" + v.code + ".tag == RUN_ANY_INTERFACE ? " + v.code + ".val.object : (run_interface_t){0})"
+    }
+    backendLine(b, "run_interface_t " + handle + " = " + raw + ";")
+    var payload = handle
+    if b.interfaces[ty] != 0 {
+        backendLine(b, handle + " = " + dispatchView(b, ty) + "_project(" + handle + ", true);")
+    } else if dynamicConcrete(b, ty) {
+        key := dispatchReceiver(b, ty)
+        backendLine(b, "if (" + handle + ".methods && " + handle + ".methods->type_id != &" + key + ") " + handle + ".methods = NULL;")
+        payload = "*(" + backendCType(ty) + " *)run_gen_ref_deref(" + handle + ".data)"
+    } else { return badValue(b, id, "unsupported dynamic conversion to " + ty) }
+    if not optional {
+        backendLine(b, "run_interface_require(" + handle + ", " + debugFilename(packageTypeName(b, ty)) + ");")
+        return tempValue(b, ty, ownerQualifiedCopy(b, ty, payload, handle + ".read_only"))
+    }
+    result := tempValue(b, "?" + ty, "{0}")
+    backendLine(b, "if (" + handle + ".methods) {")
+    backendLine(b, result.code + ".value = " + ownerQualifiedCopy(b, ty, payload, handle + ".read_only") + ";")
+    backendLine(b, result.code + ".has_value = true; }")
+    return result
+}
+
+fun dispatchCall(b &Backend, id int, recv Storage, ty string, sig int) CValue {
+    globalDispatch(b, ty, sig)
+    call := b.nodes[id]
+    var place = recv
+    if isRef(place.value.ty) { place = followReference(b, place) }
+    // Evaluate the receiver once. Arguments may reassign the variable or
+    // invalidate a borrowed element, so the thunk checks after evaluation.
+    value := loadStorage(b, place)
+    args := callArguments(b, id, sig, call.rhs, listCount(b, call.rhs))
+    view := dispatchView(b, ty)
+    var all = value.code
+    if args != "" { all = all + ", " + args }
+    return tempValue(b, functionResult(b, sig), view + fmt.sprintf("_call_%d(", sig) + all + ")")
+}
+
+fun dispatchParams(b &Backend, sig int, namesOnly bool) string {
+    n := b.nodes[sig]
+    count := listCount(b, n.lhs)
+    var params = ""
+    for i in 0..count {
+        params = params + ", "
+        if not namesOnly { params = params + backendCType(parameterType(b, b.extra[n.lhs + i], i, count)) + " " }
+        params = params + fmt.sprintf("a%d", i)
+    }
+    return params
+}
+
+fun dispatchSlotName(sig int) string { return fmt.sprintf("slot_%d", sig) }
+
+// The typed slot and the adapter share an exact prototype, including
+// variadic slices and aggregate returns. No function-pointer cast is used.
+fun emitDispatchView(b &Backend, ty string) {
+    view := dispatchView(b, ty)
+    contract := b.nodes[b.interfaces[ty]]
+    backendLine(b, "typedef struct { run_interface_table_t header;")
+    for i in 0..contract.rhs {
+        sig := b.extra[contract.lhs + i]
+        result := backendCType(functionResult(b, sig))
+        backendLine(b, result + " (*" + dispatchSlotName(sig) + ")(run_interface_t" + dispatchParams(b, sig, false) + ");")
+    }
+    backendLine(b, "} " + view + ";")
+    for i in 0..contract.rhs {
+        sig := b.extra[contract.lhs + i]
+        ret := backendCType(functionResult(b, sig))
+        prefix := if ret == "void" :: "" else "return "
+        backendLine(b, "static " + ret + " " + view + fmt.sprintf("_call_%d(run_interface_t v", sig) + dispatchParams(b, sig, false) + ") {")
+        backendLine(b, "if (!v.methods) run_interface_check(v, false);")
+        backendLine(b, prefix + "((const " + view + " *)v.methods)->" + dispatchSlotName(sig) + "(v" + dispatchParams(b, sig, true) + "); }")
+    }
+}
+
+fun emitDispatchTable(b &Backend, ty string, concrete string) {
+    key := dispatchReceiver(b, concrete)
+    name := dispatchView(b, ty) + "_" + key
+    contract := b.nodes[b.interfaces[ty]]
+    var slots = ""
+    var mutates = "false"
+    for i in 0..contract.rhs {
+        sig := b.extra[contract.lhs + i]
+        method := backendText(b, b.nodes[sig].mainToken)
+        fid := b.methods[concrete + "." + method]
+        if fid == 0 or rawSignature(b, fid) != rawSignature(b, sig) {
+            backendError(b, sig, "invalid implementation of " + method + " on " + concrete)
+            return
+        }
+        receiver := receiverId(b, fid)
+        ref := backendType(b, b.nodes[receiver].lhs)
+        ret := backendCType(functionResult(b, sig))
+        prefix := if ret == "void" :: "" else "return "
+        mutable := if mutatingReceiver(b, fid) :: "true" else "false"
+        if mutable == "true" { mutates = "true" }
+        slot := dispatchSlotName(sig)
+        adapter := name + "_" + slot
+        backendLine(b, "static " + ret + " " + adapter + "(run_interface_t v" + dispatchParams(b, sig, false) + ") {")
+        backendLine(b, "run_interface_check(v, " + mutable + ");")
+        var actual = "run_gen_ref_borrow(v.data)"
+        var finish = ""
+        var start = prefix
+        if not isRef(ref) {
+            ct := backendCType(concrete)
+            actual = "*(const " + ct + " *)v.data.ptr"
+            if ownerName(b, concrete) != "" {
+                backendLine(b, ct + " self = " + ownerQualifiedCopy(b, concrete, actual, "v.read_only") + ";")
+                actual = "self"
+                finish = ownerDrop(b, concrete, "self")
+                if ret != "void" {
+                    start = ret + " result = "
+                    finish = finish + "return result;"
+                }
+            }
+        }
+        backendLine(b, start + methodSymbol(b, receiver) + "(" + actual + dispatchParams(b, sig, true) + "); " + finish + "}")
+        slots = slots + ", ." + slot + "=" + adapter
+    }
+    header := "{&" + key + ", " + mutates + "}"
+    backendLine(b, "static const " + dispatchView(b, ty) + " " + name + " = {.header=" + header + slots + "};")
+}
+
+fun supportsProjection(b &Backend, concrete string, ty string) bool {
+    start := implementationStart(b, concrete)
+    if start < 0 { return false }
+    for i in 0..b.extra[start] {
+        if interfaceSubset(b, backendType(b, b.extra[start + 1 + i]), ty) { return true }
+    }
+    return false
+}
+
+fun emitReceiverType(b &Backend, ty string) {
+    key := dispatchReceiver(b, ty)
+    ct := backendCType(ty)
+    backendLine(b, "static run_gen_ref_t " + key + "_copy(run_gen_ref_t source, bool ro) {")
+    backendLine(b, "const " + ct + " *v = run_gen_ref_deref(source);")
+    backendLine(b, ct + " *copy = run_gen_alloc_aligned(sizeof(*copy), _Alignof(" + ct + "));")
+    backendLine(b, "run_gen_set_element_visitor(copy, sizeof(*copy), " + ownerVisitor(b, ty) + ");")
+    backendLine(b, "*copy = " + ownerQualifiedCopy(b, ty, "*v", "ro") + "; return run_gen_ref_owned(copy); }")
+    var claim = "NULL"
+    if ownerHasUniqueStorage(b, ty) {
+        claim = key + "_claim"
+        backendLine(b, "static void " + claim + "(run_gen_ref_t ref, run_owner_root_t *roots, int depth) {")
+        backendLine(b, ownerName(b, ty) + "_claim(run_gen_ref_deref(ref), roots, depth); }")
+    }
+    backendLine(b, "static const run_dynamic_type_t " + key + " = {" + debugFilename(packageTypeName(b, ty)) + ", " + key + "_copy, " + claim + "};")
+    backendLine(b, "static const run_interface_table_t " + key + "_any = {&" + key + ", false};")
+}
+
+fun emitDispatch(b &Backend, slot int) {
+    begin := b.lineCount
+    for concrete in b.dispatch.receivers {
+        emitReceiverType(b, concrete)
+    }
+    for ty in b.dispatch.views {
+        view := dispatchView(b, ty)
+        emitDispatchView(b, ty)
+        var cases = ""
+        for concrete in b.dispatch.receivers {
+            explicit := declaresInterface(b, concrete, ty)
+            if not explicit and not supportsProjection(b, concrete, ty) { continue }
+            emitDispatchTable(b, ty, concrete)
+            if b.diagnostic != "" { return }
+            key := dispatchReceiver(b, concrete)
+            guard := if explicit :: "" else "(!require_declared || v.methods == &" + view + "_" + key + ".header) && "
+            cases = cases + "if (" + guard + "v.methods->type_id == &" + key + ") { v.methods = &" + view + "_" + key + ".header; if (v.read_only && v.methods->mutates && require_declared) return (run_interface_t){0}; return v; }\n"
+        }
+        backendLine(b, "static run_interface_t " + view + "_project(run_interface_t v, bool require_declared) {")
+        backendLine(b, "if (!v.methods) return (run_interface_t){0};")
+        backendLine(b, cases + "return (run_interface_t){0}; }")
+    }
+    b.lines[slot] = backendJoin(b, begin, b.lineCount)
+    b.lineCount = begin
+}

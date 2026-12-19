@@ -31,20 +31,11 @@ pub fun clone(m map[any]any) map[any]any {
 
 // equal reports whether two maps contain the same key/value pairs.
 pub fun equal(a map[any]any, b map[any]any) bool {
-    // Check that every key in a exists in b with the same value.
-    for key, value in a {
-        var bv = b[key]
-        if bv == null {
-            return false
-        }
-        if bv != value {
-            return false
-        }
+    if len(a) != len(b) {
+        return false
     }
-    // Check that every key in b exists in a.
-    for key, _ in b {
-        var av = a[key]
-        if av == null {
+    for key, value in a {
+        if not hasKey(b, key) or b[key] != value {
             return false
         }
     }
@@ -54,18 +45,11 @@ pub fun equal(a map[any]any, b map[any]any) bool {
 // equalFunc reports whether two maps contain the same keys and
 // the values satisfy the provided equality function.
 pub fun equalFunc(a map[any]any, b map[any]any, eq fun(v1 any, v2 any) bool) bool {
-    for key, va in a {
-        var vb = b[key]
-        if vb == null {
-            return false
-        }
-        if not eq(va, vb) {
-            return false
-        }
+    if len(a) != len(b) {
+        return false
     }
-    for key, _ in b {
-        var va = a[key]
-        if va == null {
+    for key, value in a {
+        if not hasKey(b, key) or not eq(value, b[key]) {
             return false
         }
     }
@@ -97,6 +81,5 @@ pub fun copy(dst map[any]any, src map[any]any) {
 
 // has reports whether the map contains the given key.
 pub fun has(m map[any]any, key any) bool {
-    var val = m[key]
-    return val != null
+    return hasKey(m, key)
 }

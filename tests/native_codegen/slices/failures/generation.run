@@ -1,0 +1,12 @@
+package main
+use "fmt"
+
+pub fun main() {
+    xs := alloc([]int, 1)
+    xs = append(xs, 11)
+    old := xs[..]
+    xs = append(xs, 22)
+    other := alloc([]int, 1)
+    other = append(other, 33)
+    fmt.println(old[0] + other[0])
+}

@@ -72,15 +72,18 @@ mkdir -p "${DMG_CONTENT}/bin"
 mkdir -p "${DMG_CONTENT}/lib"
 mkdir -p "${DMG_CONTENT}/include/run"
 
-# Copy files.
-cp "$BINARY_PATH" "${DMG_CONTENT}/bin/run"
-chmod +x "${DMG_CONTENT}/bin/run"
-
-cp "$LIB_PATH" "${DMG_CONTENT}/lib/librunrt.a"
-
-for header in "${INCLUDE_DIR}"/*.h; do
-    [[ -f "$header" ]] && cp "$header" "${DMG_CONTENT}/include/run/"
-done
+# Copy both binaries, both archives and the architecture-independent resources.
+install -m 755 "$BINARY_PATH" "${DMG_CONTENT}/bin/run"
+install -m 755 "$(dirname "$BINARY_PATH")/run-tools" "${DMG_CONTENT}/bin/run-tools"
+install -m 644 "$LIB_PATH" "${DMG_CONTENT}/lib/librunrt.a"
+install -m 644 "$(dirname "$LIB_PATH")/librunxev.a" "${DMG_CONTENT}/lib/librunxev.a"
+if [[ -f "$(dirname "$LIB_PATH")/librunrt-link.dylib" ]]; then
+    install -m 755 "$(dirname "$LIB_PATH")/librunrt-link.dylib" "${DMG_CONTENT}/lib/"
+fi
+cp -R "$INCLUDE_DIR/." "${DMG_CONTENT}/include/run/"
+mkdir -p "${DMG_CONTENT}/share/run"
+cp -R "$INCLUDE_DIR/../../share/run/." "${DMG_CONTENT}/share/run/"
+test -f "${DMG_CONTENT}/share/run/stdlib/packages.txt"
 
 # Copy LICENSE if available in the repo root.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -98,17 +101,13 @@ Run Language Compiler v${VERSION}
 Run is a systems programming language with Go simplicity and low-level control.
 
 Contents:
-  bin/run            — the compiler binary
-  lib/librunrt.a     — the runtime static library
-  include/run/*.h    — public C headers for the runtime
+  bin/run, bin/run-tools        — compiler and developer tools
+  lib/librunrt.a, librunxev.a   — runtime and event loop libraries
+  include/run/                  — runtime headers
+  share/run/                    — compiler resources and standard library
 
-Quick install:
-  Run the included install.sh script, or manually copy the files:
-
-    sudo cp bin/run /usr/local/bin/
-    sudo cp lib/librunrt.a /usr/local/lib/
-    sudo mkdir -p /usr/local/include/run
-    sudo cp include/run/*.h /usr/local/include/run/
+Run \`sudo ./install.sh\` to install in /usr/local, or pass a different prefix
+as the first argument to ./install.sh.
 
 Prerequisites:
   - Zig >= 0.16 must be installed (the compiler shells out to 'zig cc')
@@ -121,34 +120,7 @@ EOF
 # install.sh (bundled installer)
 # ---------------------------------------------------------------------------
 
-cat > "${DMG_CONTENT}/install.sh" <<'INSTALLER'
-#!/bin/sh
-#
-# Install Run compiler to /usr/local.
-# Run with: sh install.sh
-#
-set -eu
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-echo "==> Installing Run compiler to /usr/local..."
-
-sudo mkdir -p /usr/local/bin
-sudo mkdir -p /usr/local/lib
-sudo mkdir -p /usr/local/include/run
-
-sudo cp "${SCRIPT_DIR}/bin/run" /usr/local/bin/run
-sudo chmod +x /usr/local/bin/run
-
-sudo cp "${SCRIPT_DIR}/lib/librunrt.a" /usr/local/lib/librunrt.a
-
-for header in "${SCRIPT_DIR}"/include/run/*.h; do
-    [ -f "$header" ] && sudo cp "$header" /usr/local/include/run/
-done
-
-echo "==> Done! Run 'run --version' to verify."
-INSTALLER
-chmod +x "${DMG_CONTENT}/install.sh"
+install -m 755 "${SCRIPT_DIR}/install-prefix.sh" "${DMG_CONTENT}/install.sh"
 
 # ---------------------------------------------------------------------------
 # Sign the binary (if identity provided)
@@ -156,9 +128,10 @@ chmod +x "${DMG_CONTENT}/install.sh"
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
     echo "==> Signing binary with identity: ${SIGN_IDENTITY}"
-    codesign --force --options runtime --timestamp \
-        --sign "$SIGN_IDENTITY" "${DMG_CONTENT}/bin/run"
-    codesign --verify --verbose=2 "${DMG_CONTENT}/bin/run"
+    for binary in "${DMG_CONTENT}/bin/run" "${DMG_CONTENT}/bin/run-tools"; do
+        codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$binary"
+        codesign --verify --verbose=2 "$binary"
+    done
 fi
 
 # ---------------------------------------------------------------------------

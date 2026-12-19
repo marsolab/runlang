@@ -1,0 +1,19 @@
+package model
+
+type Detail struct { value int }
+type Back struct { link @Link, value int }
+
+pub fun make() Token {
+    return Token{detail: Detail{value: 4}}
+}
+
+pub fun (token Token) score() int {
+    return token.detail.value + 10
+}
+
+pub fun follow(value int) int {
+    var back Back
+    back.value = value
+    link := Link{next: &back}
+    return link.next.value
+}

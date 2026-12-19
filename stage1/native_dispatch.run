@@ -1,0 +1,213 @@
+package main
+
+// The first four fields hold the concrete type, payload, access mode and
+// current interface. Each method follows as a code address and receiver mode.
+// All IDs are local to this compilation, including qualified nominal types.
+fun nativeTypeId(b &Backend,ty string) int {
+    if ty == "null" { return 0 }
+    base := pointee(ty)
+    if dynamicConcrete(b,base) { return 256 + typeDeclaration(b,base) }
+    // A primitive tag describes its bits, never a reference descriptor.
+    if isRef(ty) { return 0 }
+    return 1 + nativeFormatKind(base)
+}
+
+fun nativeReceiverMode(ty string) int {
+    if constRef(ty) { return 2 }
+    if isRef(ty) { return 1 }
+    return 0
+}
+
+fun nativeFillMethods(b &Backend,m &NativeLower,obj int,concrete string,view string) {
+    contract := b.nodes[b.interfaces[view]]
+    for i in 0..contract.rhs {
+        sig := b.nodes[b.extra[contract.lhs+i]]
+        method := b.methods[concrete+"."+backendText(b,sig.mainToken)]
+        if method == 0 {
+            backendError(b,b.interfaces[view],"missing method for " + concrete)
+            return
+        }
+        receiver := backendType(b,b.nodes[receiverId(b,method)].lhs)
+        nativeObjectStore(b,m,obj,4+2*i,"int",nativeFunctionValue(b,m,method))
+        nativeObjectStore(b,m,obj,5+2*i,"int",nativeConst(b,m,nativeReceiverMode(receiver)))
+    }
+}
+
+fun nativeInterfaceIndex(b &Backend,ty string,name string) int {
+    contract := b.nodes[b.interfaces[ty]]
+    for i in 0..contract.rhs {
+        if backendText(b,b.nodes[b.extra[contract.lhs+i]].mainToken) == name { return i }
+    }
+    backendError(b,b.interfaces[ty],"unknown interface method " + name)
+    return -1
+}
+
+fun nativeProject(b &Backend,m &NativeLower,source int,view string) int {
+    contract := b.interfaces[view]
+    tag := nativeConst(b,m,contract)
+    size := nativeConst(b,m,b.nodes[contract].rhs)
+    obj := nativeInvoke(b,m,"run_native_dynamic_project",true,[]int{source,tag,size})
+    return nativeAdopt(b,m,3,obj)
+}
+
+// A narrower contract can reorder its slots. Only copy the methods explicitly
+// named by the target, keeping the original receiver and access mode.
+fun nativeNarrowView(b &Backend,m &NativeLower,source int,from string,view string) int {
+    obj := nativeProject(b,m,source,view)
+    contract := b.nodes[b.interfaces[view]]
+    nonempty := nativeJump(b,nativeObjectGet(b,m,source,0))
+    for i in 0..contract.rhs {
+        sig := b.nodes[b.extra[contract.lhs+i]]
+        j := nativeInterfaceIndex(b,from,backendText(b,sig.mainToken))
+        for k in 0..2 {
+            nativeObjectStore(b,m,obj,4+2*i+k,"int",nativeObjectGet(b,m,source,4+2*j+k))
+        }
+    }
+    nativeTarget(b,nonempty,nativeHere(b,m))
+    return obj
+}
+
+fun nativeBoxValue(b &Backend,m &NativeLower,id int,ty string,value int,want string) int {
+    if isNullable(ty) {
+        dst := nativeSlot(m)
+        no := nativeJump(b,nativeObjectGet(b,m,value,0))
+        item := nativeObjectLoad(b,m,value,1,ty[1..])
+        nativeValueCopy(b,m,want,dst,nativeBoxValue(b,m,id,ty[1..],item,want))
+        end := nativeJump(b,-1)
+        nativeTarget(b,no,nativeHere(b,m))
+        nativeValueCopy(b,m,want,dst,nativeZero(b,m,want))
+        nativeTarget(b,end,nativeHere(b,m))
+        return dst
+    }
+    if ty == "any" or b.interfaces[ty] != 0 {
+        if ty == want or want == "any" { return value }
+        return nativeNarrowView(b,m,value,ty,want)
+    }
+    if ty == "null" { return nativeZero(b,m,want) }
+    tag := nativeTypeId(b,ty)
+    if tag == 0 { backendError(b,id,"cannot box " + ty)
+        return -1 }
+    contract := b.interfaces[want]
+    var slots = 0
+    if contract != 0 { slots = b.nodes[contract].rhs }
+    obj := nativeObjectNew(b,m,4+2*slots)
+    nativeObjectStore(b,m,obj,0,"int",nativeConst(b,m,tag))
+    nativeObjectStore(b,m,obj,1,ty,value)
+    nativeObjectStore(b,m,obj,2,"int",nativeConst(b,m,nativeReceiverMode(ty)))
+    nativeObjectStore(b,m,obj,3,"int",nativeConst(b,m,contract))
+    if contract != 0 { nativeFillMethods(b,m,obj,pointee(ty),want) }
+    return obj
+}
+
+fun nativeBox(b &Backend,m &NativeLower,id int,want string) int {
+    ty := nativeValueType(b,id)
+    if ty == "null" { return nativeZero(b,m,want) }
+    if ty == "any" and want != "any" { return nativeAnyCast(b,m,id,want) }
+    value := nativeExprContext(b,m,id,want)
+    if isRef(ty) and b.interfaces[pointee(ty)] != 0 {
+        return nativeBoxValue(b,m,id,pointee(ty),nativeReferenceLoad(b,m,value,pointee(ty)),want)
+    }
+    return nativeBoxValue(b,m,id,ty,value,want)
+}
+
+fun nativeAssertDynamic(b &Backend,m &NativeLower,ok int,name string,primitive bool) {
+    success := nativeBinary(b,m,"eq",ok,nativeConst(b,m,0))
+    end := nativeJump(b,success)
+    label := nativeStringBytes(b,m,packageTypeName(b,name))
+    scalar := nativeConst(b,m,if primitive :: 1 else 0)
+    nativeInvoke(b,m,"run_native_dynamic_require",false,[]int{ok,label,scalar})
+    nativeTarget(b,end,nativeHere(b,m))
+}
+
+fun nativeDynamicView(b &Backend,m &NativeLower,source int,view string,optional bool) int {
+    dst := nativeSlot(m)
+    ty := if optional :: "?"+view else view
+    actual := nativeObjectGet(b,m,source,0)
+    done := alloc([]int,0)
+    root := b.nodes[0]
+    for i in 0..root.rhs {
+        id := checkDecl(b,b.extra[root.lhs+i])
+        decl := b.nodes[id]
+        if decl.tag != "struct_decl" and decl.tag != "type_decl" { continue }
+        key := backendSymbol(b,id,backendText(b,decl.mainToken+1))
+        if decl.tag == "struct_decl" { key = backendSymbol(b,id,backendText(b,decl.mainToken)) }
+        if not supportsProjection(b,key,view) { continue }
+        var match = nativeBinary(b,m,"eq",actual,nativeConst(b,m,nativeTypeId(b,key)))
+        if not declaresInterface(b,key,view) {
+            same := nativeBinary(b,m,"eq",nativeObjectGet(b,m,source,3),nativeConst(b,m,b.interfaces[view]))
+            match = nativeBinary(b,m,"bit_and",match,same)
+        }
+        contract := b.nodes[b.interfaces[view]]
+        for j in 0..contract.rhs {
+            name := backendText(b,b.nodes[b.extra[contract.lhs+j]].mainToken)
+            if mutatingReceiver(b,b.methods[key+"."+name]) {
+                mutable := nativeBinary(b,m,"ne",nativeObjectGet(b,m,source,2),nativeConst(b,m,2))
+                match = nativeBinary(b,m,"bit_and",match,mutable)
+                break
+            }
+        }
+        miss := nativeJump(b,match)
+        var result = nativeProject(b,m,source,view)
+        nativeFillMethods(b,m,result,key,view)
+        if optional { result = nativeTagged(b,m,1,view,result) }
+        nativeValueCopy(b,m,ty,dst,result)
+        done = append(done,nativeJump(b,-1))
+        nativeTarget(b,miss,nativeHere(b,m))
+    }
+    if not optional { nativeAssertDynamic(b,m,nativeConst(b,m,0),view,false) }
+    nativeValueCopy(b,m,ty,dst,nativeZero(b,m,ty))
+    for jump in done { nativeTarget(b,jump,nativeHere(b,m)) }
+    return dst
+}
+
+fun nativeAnyCast(b &Backend,m &NativeLower,id int,want string) int {
+    value := nativeExpr(b,m,id)
+    optional := isNullable(want)
+    ty := if optional :: want[1..] else want
+    if b.interfaces[ty] != 0 { return nativeDynamicView(b,m,value,ty,optional) }
+    tag := nativeObjectGet(b,m,value,0)
+    var ok = tag
+    if ty != "any" {
+        typeId := nativeTypeId(b,ty)
+        if typeId == 0 { backendError(b,id,"unsupported dynamic conversion to " + ty)
+            return -1 }
+        ok = nativeBinary(b,m,"eq",tag,nativeConst(b,m,typeId))
+    }
+    var no = -1
+    if optional { no = nativeJump(b,ok) }
+    else { nativeAssertDynamic(b,m,ok,ty,not dynamicConcrete(b,ty)) }
+    var payload = value
+    if ty != "any" {
+        payload = nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_dynamic_get",true,[]int{value}))
+    }
+    if not optional { return payload }
+    dst := nativeSlot(m)
+    nativeValueCopy(b,m,want,dst,nativeTagged(b,m,1,ty,payload))
+    done := nativeJump(b,-1)
+    nativeTarget(b,no,nativeHere(b,m))
+    nativeValueCopy(b,m,want,dst,nativeZero(b,m,want))
+    nativeTarget(b,done,nativeHere(b,m))
+    return dst
+}
+
+fun nativeInterfaceCall(b &Backend,m &NativeLower,id int,base int,ty string,name string) int {
+    var obj = -1
+    if b.nodes[base].tag == "ident" {
+        local := lookupLocal(b,backendText(b,b.nodes[base].mainToken))
+        if local >= 0 and m.cells[local] > 0 { obj = nativeObjectGet(b,m,m.cells[local]-1,0) }
+    }
+    if obj < 0 { obj = nativeExpr(b,m,base) }
+    if isRef(nativeValueType(b,base)) { obj = nativeReferenceLoad(b,m,obj,ty) }
+    index := nativeConst(b,m,nativeInterfaceIndex(b,ty,name))
+    prepared := nativeAdopt(b,m,3,nativeInvoke(b,m,"run_native_dispatch_prepare",true,[]int{obj,index}))
+    pointer := nativeObjectGet(b,m,prepared,0)
+    sig := interfaceMethod(b,ty,name)
+    receiver := nativeSlot(m)
+    args := nativeArguments(b,m,id,sig,receiver)
+    frame := nativeSliceFrame(b,m)
+    slot := nativeConst(b,m,receiver)
+    depth := nativeConst(b,m,m.sliceDepth)
+    resolved := nativeInvoke(b,m,"run_native_dispatch_receiver",true,[]int{frame,slot,prepared,depth})
+    nativeCopy(b,receiver,resolved)
+    return nativeIndirect(b,m,pointer,functionResult(b,sig),args)
+}

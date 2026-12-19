@@ -1,0 +1,15 @@
+// expect: aЖb
+// expect: 44 true
+package main
+
+use "fmt"
+
+type Mode = .ready | .done
+
+fun selected() string? { return "aЖ" + "b" }
+
+pub fun main() {
+    raw := __builtin_to_bytes(__builtin_unwrap(selected()))
+    fmt.println(__builtin_to_string(raw))
+    fmt.println(int(byte(300)), Mode.ready != Mode.done)
+}

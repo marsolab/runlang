@@ -1,0 +1,7 @@
+package main
+
+use "fmt"
+
+pub fun main() {
+    fmt.println(score("run"))
+}

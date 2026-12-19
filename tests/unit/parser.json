@@ -1,0 +1,953 @@
+[
+  {
+    "name": "parse var declaration",
+    "source": "var x int = 42",
+    "out": "[   0]                 root token=            var lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]          int_literal token=             42 lhs=0 rhs=0\n[   3]             var_decl token=            var lhs=1 rhs=2\n",
+    "err": "",
+    "layout": [
+      "0 2 4 0 ",
+      "3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse var declaration without init",
+    "source": "var x int",
+    "out": "[   0]                 root token=            var lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]             var_decl token=            var lhs=1 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 2 0 ",
+      "2 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse let declaration",
+    "source": "let x int = 42",
+    "out": "[   0]                 root token=            let lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]          int_literal token=             42 lhs=0 rhs=0\n[   3]             let_decl token=            let lhs=1 rhs=2\n",
+    "err": "",
+    "layout": [
+      "0 2 4 0 ",
+      "3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse let declaration without type",
+    "source": "let x = 42",
+    "out": "[   0]                 root token=            let lhs=0 rhs=1\n[   1]          int_literal token=             42 lhs=0 rhs=0\n[   2]             let_decl token=            let lhs=0 rhs=1\n",
+    "err": "",
+    "layout": [
+      "0 3 0 ",
+      "2 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse short variable declaration",
+    "source": "fn main() {\n    x := 42\n}",
+    "out": "[   0]                 root token=             fn lhs=4 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]          int_literal token=             42 lhs=0 rhs=0\n[   3]       short_var_decl token=             := lhs=1 rhs=2\n[   4]                block token=              { lhs=3 rhs=1\n[   5]              fn_decl token=             fn lhs=0 rhs=4\n",
+    "err": "",
+    "layout": [
+      "0 6 8 7 4 0 ",
+      "0 0 0 3 5 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse var and let in function body",
+    "source": "fn main() {\n    var x int = 0\n    let y int = 42\n    x = 10\n}",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]          int_literal token=              0 lhs=0 rhs=0\n[   3]             var_decl token=            var lhs=1 rhs=2\n[   4]            type_name token=            int lhs=0 rhs=0\n[   5]          int_literal token=             42 lhs=0 rhs=0\n[   6]             let_decl token=            let lhs=4 rhs=5\n[   7]                ident token=              x lhs=0 rhs=0\n[   8]          int_literal token=             10 lhs=0 rhs=0\n[   9]               assign token=              = lhs=7 rhs=8\n[  10]                block token=              { lhs=3 rhs=3\n[  11]              fn_decl token=             fn lhs=0 rhs=10\n",
+    "err": "",
+    "layout": [
+      "0 8 10 6 14 16 12 18 20 19 4 0 ",
+      "0 0 0 3 6 9 11 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse function definition",
+    "source": "pub fn add(a int, b int) int {\n    return a + b\n}",
+    "out": "[   0]                 root token=            pub lhs=6 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]                param token=              a lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]                param token=              b lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]                ident token=              a lhs=0 rhs=0\n[   7]                ident token=              b lhs=0 rhs=0\n[   8]            binary_op token=              + lhs=6 rhs=7\n[   9]          return_stmt token=         return lhs=8 rhs=0\n[  10]                block token=              { lhs=5 rhs=1\n[  11]              fn_decl token=             fn lhs=0 rhs=10\n[  12]             pub_decl token=            pub lhs=11 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 5 4 8 7 10 14 16 15 13 11 1 0 ",
+      "2 4 2 0 5 9 12 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse function named map",
+    "source": "pub fun map(it Iterator) Iterator {\n    return it\n}",
+    "out": "[   0]                 root token=            pub lhs=5 rhs=1\n[   1]            type_name token=       Iterator lhs=0 rhs=0\n[   2]                param token=             it lhs=1 rhs=0\n[   3]            type_name token=       Iterator lhs=0 rhs=0\n[   4]                ident token=             it lhs=0 rhs=0\n[   5]          return_stmt token=         return lhs=4 rhs=0\n[   6]                block token=              { lhs=4 rhs=1\n[   7]              fn_decl token=            fun lhs=0 rhs=6\n[   8]             pub_decl token=            pub lhs=7 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 5 4 7 11 10 8 1 0 ",
+      "2 1 0 3 5 8 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct",
+    "source": "Point struct {\n    x f64,\n    y f64\n}",
+    "out": "[   0]                 root token=          Point lhs=3 rhs=1\n[   1]            type_name token=            f64 lhs=0 rhs=0\n[   2]           field_decl token=              x lhs=1 rhs=0\n[   3]            type_name token=            f64 lhs=0 rhs=0\n[   4]           field_decl token=              y lhs=3 rhs=0\n[   5]          struct_decl token=          Point lhs=0 rhs=2\n",
+    "err": "",
+    "layout": [
+      "0 5 4 9 8 0 ",
+      "0 2 4 5 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse pub struct",
+    "source": "pub Rectangle struct {\n    x int\n    y int\n}",
+    "out": "[   0]                 root token=            pub lhs=3 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]           field_decl token=              x lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]           field_decl token=              y lhs=3 rhs=0\n[   5]          struct_decl token=      Rectangle lhs=0 rhs=2\n[   6]             pub_decl token=            pub lhs=5 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 6 5 9 8 1 0 ",
+      "0 2 4 6 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct with implements",
+    "source": "pub Rectangle struct {\n    implements (\n        Figure,\n    )\n\n    x int\n    y int\n}",
+    "out": "[   0]                 root token=            pub lhs=4 rhs=1\n[   1]            type_name token=         Figure lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]           field_decl token=              x lhs=2 rhs=0\n[   4]            type_name token=            int lhs=0 rhs=0\n[   5]           field_decl token=              y lhs=4 rhs=0\n[   6]          struct_decl token=      Rectangle lhs=0 rhs=2\n[   7]             pub_decl token=            pub lhs=6 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 8 15 14 18 17 1 0 ",
+      "1 1 3 5 7 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct with implements braces",
+    "source": "pub Rectangle struct {\n    implements {\n        Figure\n        Writer\n    }\n\n    x int\n    y int\n}",
+    "out": "[   0]                 root token=            pub lhs=5 rhs=1\n[   1]            type_name token=         Figure lhs=0 rhs=0\n[   2]            type_name token=         Writer lhs=0 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]           field_decl token=              x lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]           field_decl token=              y lhs=5 rhs=0\n[   7]          struct_decl token=      Rectangle lhs=0 rhs=2\n[   8]             pub_decl token=            pub lhs=7 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 8 10 16 15 19 18 1 0 ",
+      "2 1 2 4 6 8 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct with qualified implements",
+    "source": "pub Buffer struct {\n    implements {\n        io.Reader\n        io.Writer\n    }\n\n    buf []byte\n}",
+    "out": "[   0]                 root token=            pub lhs=4 rhs=1\n[   1]            type_name token=             io lhs=0 rhs=0\n[   2]         field_access token=              . lhs=1 rhs=0\n[   3]            type_name token=             io lhs=0 rhs=0\n[   4]         field_access token=              . lhs=3 rhs=0\n[   5]            type_name token=           byte lhs=0 rhs=0\n[   6]           type_slice token=              [ lhs=5 rhs=0\n[   7]           field_decl token=            buf lhs=6 rhs=0\n[   8]          struct_decl token=         Buffer lhs=0 rhs=1\n[   9]             pub_decl token=            pub lhs=8 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 8 9 12 13 22 20 19 1 0 ",
+      "2 2 4 7 9 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct with implements and colons",
+    "source": "pub Point struct {\n    implements (\n        Stringer,\n        Writer,\n    )\n\n    x: f64\n    y: f64\n}",
+    "out": "[   0]                 root token=            pub lhs=5 rhs=1\n[   1]            type_name token=       Stringer lhs=0 rhs=0\n[   2]            type_name token=         Writer lhs=0 rhs=0\n[   3]            type_name token=            f64 lhs=0 rhs=0\n[   4]           field_decl token=              x lhs=3 rhs=0\n[   5]            type_name token=            f64 lhs=0 rhs=0\n[   6]           field_decl token=              y lhs=5 rhs=0\n[   7]          struct_decl token=          Point lhs=0 rhs=2\n[   8]             pub_decl token=            pub lhs=7 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 8 11 19 17 23 21 1 0 ",
+      "2 1 2 4 6 8 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse interface",
+    "source": "pub type Stringer interface {\n    string() string\n}",
+    "out": "[   0]                 root token=            pub lhs=3 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]           method_sig token=         string lhs=0 rhs=0\n[   3]       interface_decl token=           type lhs=2 rhs=1\n[   4]             pub_decl token=            pub lhs=3 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 9 6 1 0 ",
+      "0 1 2 4 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse interface with multiple methods",
+    "source": "type ReadWriter interface {\n    read(buf: []byte) !int\n    write(buf: []byte) !int\n}",
+    "out": "[   0]                 root token=           type lhs=8 rhs=1\n[   1]            type_name token=           byte lhs=0 rhs=0\n[   2]           type_slice token=              [ lhs=1 rhs=0\n[   3]                param token=            buf lhs=2 rhs=0\n[   4]            type_name token=            int lhs=0 rhs=0\n[   5]     type_error_union token=              ! lhs=4 rhs=0\n[   6]           method_sig token=           read lhs=0 rhs=0\n[   7]            type_name token=           byte lhs=0 rhs=0\n[   8]           type_slice token=              [ lhs=7 rhs=0\n[   9]                param token=            buf lhs=8 rhs=0\n[  10]            type_name token=            int lhs=0 rhs=0\n[  11]     type_error_union token=              ! lhs=10 rhs=0\n[  12]           method_sig token=          write lhs=3 rhs=0\n[  13]       interface_decl token=           type lhs=6 rhs=2\n",
+    "err": "",
+    "layout": [
+      "0 11 9 7 14 13 5 22 20 18 25 24 16 0 ",
+      "3 1 5 9 1 11 6 12 13 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse shorthand pub interface",
+    "source": "pub interface Error {\n    message() string\n}",
+    "out": "[   0]                 root token=            pub lhs=3 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]           method_sig token=        message lhs=0 rhs=0\n[   3]       interface_decl token=      interface lhs=2 rhs=1\n[   4]             pub_decl token=            pub lhs=3 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 8 5 1 0 ",
+      "0 1 2 4 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse sum type",
+    "source": "type State = .loading | .ready(Data) | .error(string)",
+    "out": "[   0]                 root token=           type lhs=3 rhs=1\n[   1]              variant token=              . lhs=0 rhs=0\n[   2]            type_name token=           Data lhs=0 rhs=0\n[   3]              variant token=              . lhs=2 rhs=0\n[   4]            type_name token=         string lhs=0 rhs=0\n[   5]              variant token=              . lhs=4 rhs=0\n[   6]           type_alias token=           type lhs=0 rhs=3\n",
+    "err": "",
+    "layout": [
+      "0 3 9 6 15 12 0 ",
+      "1 3 5 6 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse sum type with keyword variants",
+    "source": "type Value = .null | .bool(bool)\ntype Status = .continue | .ok",
+    "out": "[   0]                 root token=           type lhs=4 rhs=2\n[   1]              variant token=              . lhs=0 rhs=0\n[   2]            type_name token=           bool lhs=0 rhs=0\n[   3]              variant token=              . lhs=2 rhs=0\n[   4]           type_alias token=           type lhs=0 rhs=2\n[   5]              variant token=              . lhs=0 rhs=0\n[   6]              variant token=              . lhs=0 rhs=0\n[   7]           type_alias token=           type lhs=2 rhs=2\n",
+    "err": "",
+    "layout": [
+      "0 3 9 6 0 15 18 12 ",
+      "1 3 5 6 4 7 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse method with receiver",
+    "source": "fn (p &Point) distance(other @Point) f64 {\n    return 0.0\n}",
+    "out": "[   0]                 root token=             fn lhs=5 rhs=1\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]             type_ptr token=              & lhs=1 rhs=0\n[   3]             receiver token=              p lhs=2 rhs=0\n[   4]            type_name token=          Point lhs=0 rhs=0\n[   5]       type_const_ptr token=              @ lhs=4 rhs=0\n[   6]                param token=          other lhs=5 rhs=0\n[   7]            type_name token=            f64 lhs=0 rhs=0\n[   8]        float_literal token=            0.0 lhs=0 rhs=0\n[   9]          return_stmt token=         return lhs=8 rhs=0\n[  10]                block token=              { lhs=4 rhs=1\n[  11]              fn_decl token=             fn lhs=0 rhs=10\n",
+    "err": "",
+    "layout": [
+      "0 4 3 2 10 9 8 12 16 15 13 0 ",
+      "6 1 3 7 9 11 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse method with receiver using colons",
+    "source": "fn (self: @Point) string() string {\n    return \"point\"\n}",
+    "out": "[   0]                 root token=             fn lhs=4 rhs=1\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]       type_const_ptr token=              @ lhs=1 rhs=0\n[   3]             receiver token=           self lhs=2 rhs=0\n[   4]            type_name token=         string lhs=0 rhs=0\n[   5]       string_literal token=        \"point\" lhs=0 rhs=0\n[   6]          return_stmt token=         return lhs=5 rhs=0\n[   7]                block token=              { lhs=3 rhs=1\n[   8]              fn_decl token=             fn lhs=0 rhs=7\n",
+    "err": "",
+    "layout": [
+      "0 5 4 2 10 14 13 11 0 ",
+      "0 3 4 6 8 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse fun keyword as alias for fn",
+    "source": "pub fun main() {\n    return\n}",
+    "out": "[   0]                 root token=            pub lhs=4 rhs=1\n[   1]          return_stmt token=         return lhs=0 rhs=0\n[   2]                block token=              { lhs=3 rhs=1\n[   3]              fn_decl token=            fun lhs=0 rhs=2\n[   4]             pub_decl token=            pub lhs=3 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 7 5 1 0 ",
+      "0 0 0 1 4 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse ternary if expression in assignment",
+    "source": "fn main() {\n    x := if a < b :: 1 else 2\n}",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]                ident token=              a lhs=0 rhs=0\n[   3]                ident token=              b lhs=0 rhs=0\n[   4]            binary_op token=              < lhs=2 rhs=3\n[   5]          int_literal token=              1 lhs=0 rhs=0\n[   6]          int_literal token=              2 lhs=0 rhs=0\n[   7]              if_expr token=             if lhs=4 rhs=3\n[   8]       short_var_decl token=             := lhs=1 rhs=7\n[   9]                block token=              { lhs=5 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 6 9 11 10 13 15 8 7 4 0 ",
+      "0 0 0 5 6 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse ternary if expression as statement",
+    "source": "fn main() {\n    if x > 0 :: foo() else bar()\n}",
+    "out": "[   0]                 root token=             fn lhs=8 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]          int_literal token=              0 lhs=0 rhs=0\n[   3]            binary_op token=              > lhs=1 rhs=2\n[   4]                ident token=            foo lhs=0 rhs=0\n[   5]                 call token=              ( lhs=4 rhs=3\n[   6]                ident token=            bar lhs=0 rhs=0\n[   7]                 call token=              ( lhs=6 rhs=4\n[   8]              if_expr token=             if lhs=3 rhs=5\n[   9]                block token=              { lhs=7 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 7 9 8 11 12 15 16 6 4 0 ",
+      "0 0 0 0 0 5 7 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse nested ternary if expression",
+    "source": "fn main() {\n    x := if a :: if b :: 1 else 2 else 3\n}",
+    "out": "[   0]                 root token=             fn lhs=8 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]                ident token=              a lhs=0 rhs=0\n[   3]                ident token=              b lhs=0 rhs=0\n[   4]          int_literal token=              1 lhs=0 rhs=0\n[   5]          int_literal token=              2 lhs=0 rhs=0\n[   6]              if_expr token=             if lhs=3 rhs=3\n[   7]          int_literal token=              3 lhs=0 rhs=0\n[   8]              if_expr token=             if lhs=2 rhs=5\n[   9]       short_var_decl token=             := lhs=1 rhs=8\n[  10]                block token=              { lhs=7 rhs=1\n[  11]              fn_decl token=             fn lhs=0 rhs=10\n",
+    "err": "",
+    "layout": [
+      "0 6 9 12 14 16 11 18 8 7 4 0 ",
+      "0 0 0 4 5 6 7 9 11 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse for-in string iteration",
+    "source": "fn main() {\n    for ch in s {\n        foo(ch)\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=10 rhs=1\n[   1]                ident token=             ch lhs=0 rhs=0\n[   2]                ident token=              s lhs=0 rhs=0\n[   3]                ident token=            foo lhs=0 rhs=0\n[   4]                ident token=             ch lhs=0 rhs=0\n[   5]                 call token=              ( lhs=3 rhs=6\n[   6]            expr_stmt token=              \n lhs=5 rhs=0\n[   7]                block token=              { lhs=8 rhs=1\n[   8]          for_in_stmt token=            for lhs=3 rhs=7\n[   9]                block token=              { lhs=9 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 7 9 12 14 13 16 10 6 4 0 ",
+      "0 0 0 1 0 2 4 1 6 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse for-in string.bytes iteration",
+    "source": "fn main() {\n    for b in s.bytes {\n        foo(b)\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=10 rhs=1\n[   1]                ident token=              b lhs=0 rhs=0\n[   2]                ident token=              s lhs=0 rhs=0\n[   3]         field_access token=              . lhs=2 rhs=0\n[   4]                ident token=            foo lhs=0 rhs=0\n[   5]                ident token=              b lhs=0 rhs=0\n[   6]                 call token=              ( lhs=4 rhs=6\n[   7]            expr_stmt token=              \n lhs=6 rhs=0\n[   8]                block token=              { lhs=8 rhs=1\n[   9]          for_in_stmt token=            for lhs=3 rhs=8\n[  10]                block token=              { lhs=9 rhs=1\n[  11]              fn_decl token=             fn lhs=0 rhs=10\n",
+    "err": "",
+    "layout": [
+      "0 7 9 10 14 16 15 18 12 6 4 0 ",
+      "0 0 0 1 0 3 5 1 7 9 11 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse function returning anonymous struct",
+    "source": "fn divmod(a int, b int) struct { quotient int, remainder int } {\n    return .{ quotient: a / b, remainder: a % b }\n}",
+    "out": "[   0]                 root token=             fn lhs=11 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]                param token=              a lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]                param token=              b lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]           field_decl token=       quotient lhs=5 rhs=0\n[   7]            type_name token=            int lhs=0 rhs=0\n[   8]           field_decl token=      remainder lhs=7 rhs=0\n[   9]     type_anon_struct token=         struct lhs=5 rhs=2\n[  10]                ident token=              a lhs=0 rhs=0\n[  11]                ident token=              b lhs=0 rhs=0\n[  12]            binary_op token=              / lhs=10 rhs=11\n[  13]    struct_field_init token=       quotient lhs=12 rhs=0\n[  14]                ident token=              a lhs=0 rhs=0\n[  15]                ident token=              b lhs=0 rhs=0\n[  16]            binary_op token=              % lhs=14 rhs=15\n[  17]    struct_field_init token=      remainder lhs=16 rhs=0\n[  18]  anon_struct_literal token=              . lhs=0 rhs=7\n[  19]          return_stmt token=         return lhs=18 rhs=0\n[  20]                block token=              { lhs=10 rhs=1\n[  21]              fn_decl token=             fn lhs=0 rhs=20\n",
+    "err": "",
+    "layout": [
+      "0 4 3 7 6 12 11 15 14 9 24 26 25 22 30 32 31 28 20 19 17 0 ",
+      "2 4 2 0 9 6 8 13 17 2 19 21 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse anonymous struct literal",
+    "source": "fn main() {\n    result := .{ x: 1, y: 2 }\n}",
+    "out": "[   0]                 root token=             fn lhs=7 rhs=1\n[   1]                ident token=         result lhs=0 rhs=0\n[   2]          int_literal token=              1 lhs=0 rhs=0\n[   3]    struct_field_init token=              x lhs=2 rhs=0\n[   4]          int_literal token=              2 lhs=0 rhs=0\n[   5]    struct_field_init token=              y lhs=4 rhs=0\n[   6]  anon_struct_literal token=              . lhs=0 rhs=3\n[   7]       short_var_decl token=             := lhs=1 rhs=6\n[   8]                block token=              { lhs=6 rhs=1\n[   9]              fn_decl token=             fn lhs=0 rhs=8\n",
+    "err": "",
+    "layout": [
+      "0 6 12 10 16 14 8 7 4 0 ",
+      "0 0 0 3 5 2 7 9 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct literal with trailing comma",
+    "source": "fn main() {\n    p := Point{\n        x: 1,\n        y: 2,\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=7 rhs=1\n[   1]                ident token=              p lhs=0 rhs=0\n[   2]                ident token=          Point lhs=0 rhs=0\n[   3]          int_literal token=              1 lhs=0 rhs=0\n[   4]    struct_field_init token=              x lhs=3 rhs=0\n[   5]          int_literal token=              2 lhs=0 rhs=0\n[   6]    struct_field_init token=              y lhs=5 rhs=0\n[   7]       struct_literal token=              { lhs=2 rhs=3\n[   8]       short_var_decl token=             := lhs=1 rhs=7\n[   9]                block token=              { lhs=6 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 6 8 13 11 18 16 9 7 4 0 ",
+      "0 0 0 4 6 2 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse SIMD literal",
+    "source": "fn main() {\n    v := v4f32{ 1.0, 2.0, 3.0, 4.0 }\n}",
+    "out": "[   0]                 root token=             fn lhs=9 rhs=1\n[   1]                ident token=              v lhs=0 rhs=0\n[   2]                ident token=          v4f32 lhs=0 rhs=0\n[   3]        float_literal token=            1.0 lhs=0 rhs=0\n[   4]        float_literal token=            2.0 lhs=0 rhs=0\n[   5]        float_literal token=            3.0 lhs=0 rhs=0\n[   6]        float_literal token=            4.0 lhs=0 rhs=0\n[   7]         simd_literal token=              { lhs=2 rhs=3\n[   8]       short_var_decl token=             := lhs=1 rhs=7\n[   9]                block token=              { lhs=8 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 6 8 10 12 14 16 9 7 4 0 ",
+      "0 0 0 3 4 5 6 4 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct literal still uses named fields",
+    "source": "fn main() {\n    p := Point{ x: 1, y: 2 }\n}",
+    "out": "[   0]                 root token=             fn lhs=7 rhs=1\n[   1]                ident token=              p lhs=0 rhs=0\n[   2]                ident token=          Point lhs=0 rhs=0\n[   3]          int_literal token=              1 lhs=0 rhs=0\n[   4]    struct_field_init token=              x lhs=3 rhs=0\n[   5]          int_literal token=              2 lhs=0 rhs=0\n[   6]    struct_field_init token=              y lhs=5 rhs=0\n[   7]       struct_literal token=              { lhs=2 rhs=3\n[   8]       short_var_decl token=             := lhs=1 rhs=7\n[   9]                block token=              { lhs=6 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 6 8 12 10 16 14 9 7 4 0 ",
+      "0 0 0 4 6 2 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse anonymous struct type with field colons",
+    "source": "fn swap(a int, b int) struct { first: int, second: int } {\n    return .{ first: b, second: a }\n}",
+    "out": "[   0]                 root token=             fn lhs=11 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]                param token=              a lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]                param token=              b lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]           field_decl token=          first lhs=5 rhs=0\n[   7]            type_name token=            int lhs=0 rhs=0\n[   8]           field_decl token=         second lhs=7 rhs=0\n[   9]     type_anon_struct token=         struct lhs=5 rhs=2\n[  10]                ident token=              b lhs=0 rhs=0\n[  11]    struct_field_init token=          first lhs=10 rhs=0\n[  12]                ident token=              a lhs=0 rhs=0\n[  13]    struct_field_init token=         second lhs=12 rhs=0\n[  14]  anon_struct_literal token=              . lhs=0 rhs=7\n[  15]          return_stmt token=         return lhs=14 rhs=0\n[  16]                block token=              { lhs=10 rhs=1\n[  17]              fn_decl token=             fn lhs=0 rhs=16\n",
+    "err": "",
+    "layout": [
+      "0 4 3 7 6 13 11 17 15 9 26 24 30 28 22 21 19 0 ",
+      "2 4 2 0 9 6 8 11 13 2 15 17 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse error union of anonymous struct",
+    "source": "fn parse(s string) !struct { value int, rest string } {\n    return .{ value: 0, rest: s }\n}",
+    "out": "[   0]                 root token=             fn lhs=10 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]                param token=              s lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]           field_decl token=          value lhs=3 rhs=0\n[   5]            type_name token=         string lhs=0 rhs=0\n[   6]           field_decl token=           rest lhs=5 rhs=0\n[   7]     type_anon_struct token=         struct lhs=4 rhs=2\n[   8]     type_error_union token=              ! lhs=7 rhs=0\n[   9]          int_literal token=              0 lhs=0 rhs=0\n[  10]    struct_field_init token=          value lhs=9 rhs=0\n[  11]                ident token=              s lhs=0 rhs=0\n[  12]    struct_field_init token=           rest lhs=11 rhs=0\n[  13]  anon_struct_literal token=              . lhs=0 rhs=6\n[  14]          return_stmt token=         return lhs=13 rhs=0\n[  15]                block token=              { lhs=9 rhs=1\n[  16]              fn_decl token=             fn lhs=0 rhs=15\n",
+    "err": "",
+    "layout": [
+      "0 4 3 10 9 13 12 7 6 22 20 26 24 18 17 15 0 ",
+      "2 1 0 8 4 6 10 12 2 14 16 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse bare ! void error union return type",
+    "source": "fn save(path string) ! {\n    try writeFile(path)\n}",
+    "out": "[   0]                 root token=             fn lhs=7 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]                param token=           path lhs=1 rhs=0\n[   3]     type_error_union token=              ! lhs=0 rhs=0\n[   4]                ident token=      writeFile lhs=0 rhs=0\n[   5]                ident token=           path lhs=0 rhs=0\n[   6]                 call token=              ( lhs=4 rhs=4\n[   7]             try_expr token=            try lhs=6 rhs=0\n[   8]            expr_stmt token=              \n lhs=7 rhs=0\n[   9]                block token=              { lhs=6 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 4 3 6 10 12 11 9 14 7 0 ",
+      "2 1 0 3 5 1 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse anonymous struct in closure return type",
+    "source": "fn main() {\n    f := fn(x int) struct { doubled int, tripled int } {\n        return .{ doubled: x * 2, tripled: x * 3 }\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=13 rhs=1\n[   1]                ident token=              f lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]                param token=              x lhs=2 rhs=0\n[   4]            type_name token=            int lhs=0 rhs=0\n[   5]           field_decl token=        doubled lhs=4 rhs=0\n[   6]            type_name token=            int lhs=0 rhs=0\n[   7]           field_decl token=        tripled lhs=6 rhs=0\n[   8]     type_anon_struct token=         struct lhs=6 rhs=2\n[   9]                ident token=              x lhs=0 rhs=0\n[  10]          int_literal token=              2 lhs=0 rhs=0\n[  11]            binary_op token=              * lhs=9 rhs=10\n[  12]    struct_field_init token=        doubled lhs=11 rhs=0\n[  13]                ident token=              x lhs=0 rhs=0\n[  14]          int_literal token=              3 lhs=0 rhs=0\n[  15]            binary_op token=              * lhs=13 rhs=14\n[  16]    struct_field_init token=        tripled lhs=15 rhs=0\n[  17]  anon_struct_literal token=              . lhs=0 rhs=8\n[  18]          return_stmt token=         return lhs=17 rhs=0\n[  19]                block token=              { lhs=11 rhs=1\n[  20]              closure token=             fn lhs=3 rhs=19\n[  21]       short_var_decl token=             := lhs=1 rhs=20\n[  22]                block token=              { lhs=12 rhs=1\n[  23]              fn_decl token=             fn lhs=0 rhs=22\n",
+    "err": "",
+    "layout": [
+      "0 6 11 10 16 15 19 18 13 28 30 29 26 34 36 35 32 24 23 21 8 7 4 0 ",
+      "0 0 0 3 1 8 5 7 12 16 2 18 21 23 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse anonymous struct with newline-separated fields",
+    "source": "fn coords() struct {\n    x int\n    y int\n    z int\n} {\n    return .{ x: 1, y: 2, z: 3 }\n}",
+    "out": "[   0]                 root token=             fn lhs=11 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]           field_decl token=              x lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]           field_decl token=              y lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]           field_decl token=              z lhs=5 rhs=0\n[   7]     type_anon_struct token=         struct lhs=3 rhs=3\n[   8]          int_literal token=              1 lhs=0 rhs=0\n[   9]    struct_field_init token=              x lhs=8 rhs=0\n[  10]          int_literal token=              2 lhs=0 rhs=0\n[  11]    struct_field_init token=              y lhs=10 rhs=0\n[  12]          int_literal token=              3 lhs=0 rhs=0\n[  13]    struct_field_init token=              z lhs=12 rhs=0\n[  14]  anon_struct_literal token=              . lhs=0 rhs=6\n[  15]          return_stmt token=         return lhs=14 rhs=0\n[  16]                block token=              { lhs=10 rhs=1\n[  17]              fn_decl token=             fn lhs=0 rhs=16\n",
+    "err": "",
+    "layout": [
+      "0 8 7 11 10 14 13 4 24 22 28 26 32 30 20 19 17 0 ",
+      "0 0 7 2 4 6 9 11 13 3 15 17 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse syscall keyword builtin call",
+    "source": "fn main() {\n    _ = syscall.getpid()\n}",
+    "out": "[   0]                 root token=             fn lhs=5 rhs=1\n[   1]                ident token=              _ lhs=0 rhs=0\n[   2]                ident token=        syscall lhs=0 rhs=0\n[   3]         field_access token=              . lhs=2 rhs=0\n[   4]                 call token=              ( lhs=3 rhs=3\n[   5]               assign token=              = lhs=1 rhs=4\n[   6]                block token=              { lhs=4 rhs=1\n[   7]              fn_decl token=             fn lhs=0 rhs=6\n",
+    "err": "",
+    "layout": [
+      "0 6 8 9 11 7 4 0 ",
+      "0 0 0 0 5 7 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse pointer to anonymous struct type",
+    "source": "fn make() &struct { x int, y int } {\n    return .{ x: 0, y: 0 }\n}",
+    "out": "[   0]                 root token=             fn lhs=9 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]           field_decl token=              x lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]           field_decl token=              y lhs=3 rhs=0\n[   5]     type_anon_struct token=         struct lhs=3 rhs=2\n[   6]             type_ptr token=              & lhs=5 rhs=0\n[   7]          int_literal token=              0 lhs=0 rhs=0\n[   8]    struct_field_init token=              x lhs=7 rhs=0\n[   9]          int_literal token=              0 lhs=0 rhs=0\n[  10]    struct_field_init token=              y lhs=9 rhs=0\n[  11]  anon_struct_literal token=              . lhs=0 rhs=5\n[  12]          return_stmt token=         return lhs=11 rhs=0\n[  13]                block token=              { lhs=8 rhs=1\n[  14]              fn_decl token=             fn lhs=0 rhs=13\n",
+    "err": "",
+    "layout": [
+      "0 8 7 11 10 5 4 20 18 24 22 16 15 13 0 ",
+      "0 0 6 2 4 8 10 2 12 14 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse method returning anonymous struct",
+    "source": "fn (p @Point) decompose() struct { x f64, y f64 } {\n    return .{ x: p.x, y: p.y }\n}",
+    "out": "[   0]                 root token=             fn lhs=9 rhs=1\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]       type_const_ptr token=              @ lhs=1 rhs=0\n[   3]             receiver token=              p lhs=2 rhs=0\n[   4]            type_name token=            f64 lhs=0 rhs=0\n[   5]           field_decl token=              x lhs=4 rhs=0\n[   6]            type_name token=            f64 lhs=0 rhs=0\n[   7]           field_decl token=              y lhs=6 rhs=0\n[   8]     type_anon_struct token=         struct lhs=3 rhs=2\n[   9]                ident token=              p lhs=0 rhs=0\n[  10]         field_access token=              . lhs=9 rhs=0\n[  11]    struct_field_init token=              x lhs=10 rhs=0\n[  12]                ident token=              p lhs=0 rhs=0\n[  13]         field_access token=              . lhs=12 rhs=0\n[  14]    struct_field_init token=              y lhs=13 rhs=0\n[  15]  anon_struct_literal token=              . lhs=0 rhs=5\n[  16]          return_stmt token=         return lhs=15 rhs=0\n[  17]                block token=              { lhs=8 rhs=1\n[  18]              fn_decl token=             fn lhs=0 rhs=17\n",
+    "err": "",
+    "layout": [
+      "0 4 3 2 12 11 15 14 9 24 25 22 30 31 28 20 19 17 0 ",
+      "0 3 8 5 7 11 14 2 16 18 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse public method with receiver",
+    "source": "pub fn (p &Point) translate(dx f64, dy f64) {\n    p.x = p.x + dx\n}",
+    "out": "[   0]                 root token=            pub lhs=6 rhs=1\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]             type_ptr token=              & lhs=1 rhs=0\n[   3]             receiver token=              p lhs=2 rhs=0\n[   4]            type_name token=            f64 lhs=0 rhs=0\n[   5]                param token=             dx lhs=4 rhs=0\n[   6]            type_name token=            f64 lhs=0 rhs=0\n[   7]                param token=             dy lhs=6 rhs=0\n[   8]                ident token=              p lhs=0 rhs=0\n[   9]         field_access token=              . lhs=8 rhs=0\n[  10]                ident token=              p lhs=0 rhs=0\n[  11]         field_access token=              . lhs=10 rhs=0\n[  12]                ident token=             dx lhs=0 rhs=0\n[  13]            binary_op token=              + lhs=11 rhs=12\n[  14]               assign token=              = lhs=9 rhs=13\n[  15]                block token=              { lhs=5 rhs=1\n[  16]              fn_decl token=             fn lhs=0 rhs=15\n[  17]             pub_decl token=            pub lhs=16 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 5 4 3 10 9 13 12 17 18 21 22 25 24 20 15 1 0 ",
+      "5 7 2 3 0 14 17 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse method with value receiver",
+    "source": "fn (p Point) area() f64 {\n    return 0.0\n}",
+    "out": "[   0]                 root token=             fn lhs=4 rhs=1\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]             receiver token=              p lhs=1 rhs=0\n[   3]            type_name token=            f64 lhs=0 rhs=0\n[   4]        float_literal token=            0.0 lhs=0 rhs=0\n[   5]          return_stmt token=         return lhs=4 rhs=0\n[   6]                block token=              { lhs=3 rhs=1\n[   7]              fn_decl token=             fn lhs=0 rhs=6\n",
+    "err": "",
+    "layout": [
+      "0 3 2 8 12 11 9 0 ",
+      "0 2 3 5 7 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse method with error union return type",
+    "source": "fn (c &Connection) read(buf []byte) !int {\n    return 0\n}",
+    "out": "[   0]                 root token=             fn lhs=5 rhs=1\n[   1]            type_name token=     Connection lhs=0 rhs=0\n[   2]             type_ptr token=              & lhs=1 rhs=0\n[   3]             receiver token=              c lhs=2 rhs=0\n[   4]            type_name token=           byte lhs=0 rhs=0\n[   5]           type_slice token=              [ lhs=4 rhs=0\n[   6]                param token=            buf lhs=5 rhs=0\n[   7]            type_name token=            int lhs=0 rhs=0\n[   8]     type_error_union token=              ! lhs=7 rhs=0\n[   9]          int_literal token=              0 lhs=0 rhs=0\n[  10]          return_stmt token=         return lhs=9 rhs=0\n[  11]                block token=              { lhs=4 rhs=1\n[  12]              fn_decl token=             fn lhs=0 rhs=11\n",
+    "err": "",
+    "layout": [
+      "0 4 3 2 11 9 8 14 13 18 17 15 0 ",
+      "6 1 3 8 10 12 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse method with no params",
+    "source": "fn (s @Circle) area() f64 {\n    return 0.0\n}",
+    "out": "[   0]                 root token=             fn lhs=4 rhs=1\n[   1]            type_name token=         Circle lhs=0 rhs=0\n[   2]       type_const_ptr token=              @ lhs=1 rhs=0\n[   3]             receiver token=              s lhs=2 rhs=0\n[   4]            type_name token=            f64 lhs=0 rhs=0\n[   5]        float_literal token=            0.0 lhs=0 rhs=0\n[   6]          return_stmt token=         return lhs=5 rhs=0\n[   7]                block token=              { lhs=3 rhs=1\n[   8]              fn_decl token=             fn lhs=0 rhs=7\n",
+    "err": "",
+    "layout": [
+      "0 4 3 2 9 13 12 10 0 ",
+      "0 3 4 6 8 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "receiver main_token points to name identifier",
+    "source": "fn (self &Point) origin() {\n    return\n}",
+    "out": "[   0]                 root token=             fn lhs=4 rhs=1\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]             type_ptr token=              & lhs=1 rhs=0\n[   3]             receiver token=           self lhs=2 rhs=0\n[   4]          return_stmt token=         return lhs=0 rhs=0\n[   5]                block token=              { lhs=3 rhs=1\n[   6]              fn_decl token=             fn lhs=0 rhs=5\n",
+    "err": "",
+    "layout": [
+      "0 4 3 2 11 9 0 ",
+      "0 3 0 4 6 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse multiple methods on same type",
+    "source": "fn (p &Point) getX() f64 {\n    return 0.0\n}\nfn (p &Point) getY() f64 {\n    return 0.0\n}",
+    "out": "[   0]                 root token=             fn lhs=8 rhs=2\n[   1]            type_name token=          Point lhs=0 rhs=0\n[   2]             type_ptr token=              & lhs=1 rhs=0\n[   3]             receiver token=              p lhs=2 rhs=0\n[   4]            type_name token=            f64 lhs=0 rhs=0\n[   5]        float_literal token=            0.0 lhs=0 rhs=0\n[   6]          return_stmt token=         return lhs=5 rhs=0\n[   7]                block token=              { lhs=3 rhs=1\n[   8]              fn_decl token=             fn lhs=0 rhs=7\n[   9]            type_name token=          Point lhs=0 rhs=0\n[  10]             type_ptr token=              & lhs=9 rhs=0\n[  11]             receiver token=              p lhs=10 rhs=0\n[  12]            type_name token=            f64 lhs=0 rhs=0\n[  13]        float_literal token=            0.0 lhs=0 rhs=0\n[  14]          return_stmt token=         return lhs=13 rhs=0\n[  15]                block token=              { lhs=7 rhs=1\n[  16]              fn_decl token=             fn lhs=4 rhs=15\n",
+    "err": "",
+    "layout": [
+      "0 4 3 2 9 13 12 10 0 21 20 19 26 30 29 27 17 ",
+      "0 3 4 6 0 11 12 14 8 16 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse type declaration with simple type",
+    "source": "type A int",
+    "out": "[   0]                 root token=           type lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]            type_decl token=           type lhs=1 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 2 0 ",
+      "2 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse pub type declaration",
+    "source": "pub type A int",
+    "out": "[   0]                 root token=            pub lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]            type_decl token=           type lhs=1 rhs=0\n[   3]             pub_decl token=            pub lhs=2 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 3 1 0 ",
+      "3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse type declaration with float type",
+    "source": "type B f64",
+    "out": "[   0]                 root token=           type lhs=0 rhs=1\n[   1]            type_name token=            f64 lhs=0 rhs=0\n[   2]            type_decl token=           type lhs=1 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 2 0 ",
+      "2 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse type declaration with pointer type",
+    "source": "type Ref &int",
+    "out": "[   0]                 root token=           type lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]             type_ptr token=              & lhs=1 rhs=0\n[   3]            type_decl token=           type lhs=2 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 3 2 0 ",
+      "3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse type declaration with slice type",
+    "source": "type Bytes []byte",
+    "out": "[   0]                 root token=           type lhs=0 rhs=1\n[   1]            type_name token=           byte lhs=0 rhs=0\n[   2]           type_slice token=              [ lhs=1 rhs=0\n[   3]            type_decl token=           type lhs=2 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 4 2 0 ",
+      "3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse type declaration with equals and function type",
+    "source": "type CancelFunc = fun()",
+    "out": "[   0]                 root token=           type lhs=1 rhs=1\n[   1]              type_fn token=            fun lhs=0 rhs=0\n[   2]            type_decl token=           type lhs=1 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 3 0 ",
+      "0 2 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse function type with unnamed params",
+    "source": "type Mapper = fun(any) any",
+    "out": "[   0]                 root token=           type lhs=2 rhs=1\n[   1]            type_name token=            any lhs=0 rhs=0\n[   2]                param token=            any lhs=1 rhs=0\n[   3]            type_name token=            any lhs=0 rhs=0\n[   4]              type_fn token=            fun lhs=0 rhs=3\n[   5]            type_decl token=           type lhs=4 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 5 5 7 3 0 ",
+      "2 1 5 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse array type",
+    "source": "type Digest [32]byte",
+    "out": "[   0]                 root token=           type lhs=0 rhs=1\n[   1]            type_name token=           byte lhs=0 rhs=0\n[   2]           type_array token=              [ lhs=1 rhs=32\n[   3]            type_decl token=           type lhs=2 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 5 2 0 ",
+      "3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse bracket array literal",
+    "source": "fn main() {\n    parts := [wd, path]\n}",
+    "out": "[   0]                 root token=             fn lhs=7 rhs=1\n[   1]                ident token=          parts lhs=0 rhs=0\n[   2]                ident token=             wd lhs=0 rhs=0\n[   3]                ident token=           path lhs=0 rhs=0\n[   4]        array_literal token=              [ lhs=0 rhs=3\n[   5]       short_var_decl token=             := lhs=1 rhs=4\n[   6]                block token=              { lhs=6 rhs=1\n[   7]              fn_decl token=             fn lhs=0 rhs=6\n",
+    "err": "",
+    "layout": [
+      "0 6 9 11 8 7 4 0 ",
+      "0 0 0 2 3 2 5 7 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse typed array literal",
+    "source": "fn main() {\n    return [32]byte{}\n}",
+    "out": "[   0]                 root token=             fn lhs=5 rhs=1\n[   1]            type_name token=           byte lhs=0 rhs=0\n[   2]           type_array token=              [ lhs=1 rhs=32\n[   3]        array_literal token=              [ lhs=2 rhs=3\n[   4]          return_stmt token=         return lhs=3 rhs=0\n[   5]                block token=              { lhs=4 rhs=1\n[   6]              fn_decl token=             fn lhs=0 rhs=5\n",
+    "err": "",
+    "layout": [
+      "0 10 7 7 6 4 0 ",
+      "0 0 0 0 4 6 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse multiple type declarations",
+    "source": "pub type A int\ntype B f64",
+    "out": "[   0]                 root token=            pub lhs=0 rhs=2\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]            type_decl token=           type lhs=1 rhs=0\n[   3]             pub_decl token=            pub lhs=2 rhs=0\n[   4]            type_name token=            f64 lhs=0 rhs=0\n[   5]            type_decl token=           type lhs=4 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 3 1 0 7 5 ",
+      "3 5 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse try without context",
+    "source": "fn main() {\n    x := try do_work()\n}",
+    "out": "[   0]                 root token=             fn lhs=5 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]                ident token=        do_work lhs=0 rhs=0\n[   3]                 call token=              ( lhs=2 rhs=3\n[   4]             try_expr token=            try lhs=3 rhs=0\n[   5]       short_var_decl token=             := lhs=1 rhs=4\n[   6]                block token=              { lhs=4 rhs=1\n[   7]              fn_decl token=             fn lhs=0 rhs=6\n",
+    "err": "",
+    "layout": [
+      "0 6 9 10 8 7 4 0 ",
+      "0 0 0 0 5 7 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse if condition ending with field access before block",
+    "source": "fn main() {\n    if br.pos < br.end {\n        return\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=7 rhs=1\n[   1]                ident token=             br lhs=0 rhs=0\n[   2]         field_access token=              . lhs=1 rhs=0\n[   3]                ident token=             br lhs=0 rhs=0\n[   4]         field_access token=              . lhs=3 rhs=0\n[   5]            binary_op token=              < lhs=2 rhs=4\n[   6]          return_stmt token=         return lhs=0 rhs=0\n[   7]                block token=              { lhs=3 rhs=1\n[   8]              if_stmt token=             if lhs=5 rhs=4\n[   9]                block token=              { lhs=6 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 7 8 11 12 10 16 14 6 4 0 ",
+      "0 0 0 6 7 0 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse try with context string",
+    "source": "fn main() {\n    x := try readFile(path) :: \"loading config\"\n}",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]                ident token=       readFile lhs=0 rhs=0\n[   3]                ident token=           path lhs=0 rhs=0\n[   4]                 call token=              ( lhs=2 rhs=3\n[   5]       string_literal token=\"loading config\" lhs=0 rhs=0\n[   6]             try_expr token=            try lhs=4 rhs=5\n[   7]       short_var_decl token=             := lhs=1 rhs=6\n[   8]                block token=              { lhs=5 rhs=1\n[   9]              fn_decl token=             fn lhs=0 rhs=8\n",
+    "err": "",
+    "layout": [
+      "0 6 9 11 10 14 8 7 4 0 ",
+      "0 0 0 3 1 7 9 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse try context in return statement",
+    "source": "fn load() !int {\n    return try parse(data) :: \"parsing data\"\n}",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]     type_error_union token=              ! lhs=1 rhs=0\n[   3]                ident token=          parse lhs=0 rhs=0\n[   4]                ident token=           data lhs=0 rhs=0\n[   5]                 call token=              ( lhs=3 rhs=3\n[   6]       string_literal token= \"parsing data\" lhs=0 rhs=0\n[   7]             try_expr token=            try lhs=5 rhs=6\n[   8]          return_stmt token=         return lhs=7 rhs=0\n[   9]                block token=              { lhs=5 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 5 4 10 12 11 15 9 8 6 0 ",
+      "0 0 2 4 1 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse try context error on missing string",
+    "source": "fn main() {\n    x := try do_work() :: 42\n}",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]                ident token=        do_work lhs=0 rhs=0\n[   3]                 call token=              ( lhs=2 rhs=3\n[   4]             try_expr token=            try lhs=3 rhs=0\n[   5]       short_var_decl token=             := lhs=1 rhs=4\n[   6]          int_literal token=             42 lhs=0 rhs=0\n[   7]            expr_stmt token=              \n lhs=6 rhs=0\n[   8]                block token=              { lhs=4 rhs=2\n[   9]              fn_decl token=             fn lhs=0 rhs=8\n",
+    "err": "error: expected_string_literal at offset 38\n",
+    "layout": [
+      "0 6 9 10 8 7 13 14 4 0 ",
+      "0 0 0 0 5 7 9 ",
+      "-1",
+      "expected_string_literal 38 - int_literal"
+    ]
+  },
+  {
+    "name": "parse alloc expression for slice/map/channel",
+    "source": "fn main() {\n    a := alloc([]int, 50)\n    b := alloc(map[string]string, 10)\n    c := alloc(chan[int], allocator: mem.arena)\n}\n",
+    "out": "[   0]                 root token=             fn lhs=14 rhs=1\n[   1]                ident token=              a lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]           type_slice token=              [ lhs=2 rhs=0\n[   4]          int_literal token=             50 lhs=0 rhs=0\n[   5]           alloc_expr token=          alloc lhs=3 rhs=3\n[   6]       short_var_decl token=             := lhs=1 rhs=5\n[   7]                ident token=              b lhs=0 rhs=0\n[   8]            type_name token=         string lhs=0 rhs=0\n[   9]            type_name token=         string lhs=0 rhs=0\n[  10]             type_map token=            map lhs=5 rhs=0\n[  11]          int_literal token=             10 lhs=0 rhs=0\n[  12]           alloc_expr token=          alloc lhs=10 rhs=7\n[  13]       short_var_decl token=             := lhs=7 rhs=12\n[  14]                ident token=              c lhs=0 rhs=0\n[  15]            type_name token=            int lhs=0 rhs=0\n[  16]            type_chan token=           chan lhs=15 rhs=0\n[  17]                ident token=            mem lhs=0 rhs=0\n[  18]         field_access token=              . lhs=17 rhs=0\n[  19]           alloc_expr token=          alloc lhs=16 rhs=9\n[  20]       short_var_decl token=             := lhs=14 rhs=19\n[  21]                block token=              { lhs=11 rhs=3\n[  22]              fn_decl token=             fn lhs=0 rhs=21\n",
+    "err": "",
+    "layout": [
+      "0 6 12 10 14 8 7 17 23 25 21 27 19 18 30 36 34 41 42 32 31 4 0 ",
+      "0 0 0 4 0 8 9 11 0 0 18 6 13 20 22 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse alloc defaults without capacity",
+    "source": "fn main() {\n    s := alloc([]int)\n    m := alloc(map[string]string)\n    c := alloc(chan[int])\n}\n",
+    "out": "[   0]                 root token=             fn lhs=14 rhs=1\n[   1]                ident token=              s lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]           type_slice token=              [ lhs=2 rhs=0\n[   4]           alloc_expr token=          alloc lhs=3 rhs=3\n[   5]       short_var_decl token=             := lhs=1 rhs=4\n[   6]                ident token=              m lhs=0 rhs=0\n[   7]            type_name token=         string lhs=0 rhs=0\n[   8]            type_name token=         string lhs=0 rhs=0\n[   9]             type_map token=            map lhs=5 rhs=0\n[  10]           alloc_expr token=          alloc lhs=9 rhs=7\n[  11]       short_var_decl token=             := lhs=6 rhs=10\n[  12]                ident token=              c lhs=0 rhs=0\n[  13]            type_name token=            int lhs=0 rhs=0\n[  14]            type_chan token=           chan lhs=13 rhs=0\n[  15]           alloc_expr token=          alloc lhs=14 rhs=9\n[  16]       short_var_decl token=             := lhs=12 rhs=15\n[  17]                block token=              { lhs=11 rhs=3\n[  18]              fn_decl token=             fn lhs=0 rhs=17\n",
+    "err": "",
+    "layout": [
+      "0 6 12 10 8 7 15 21 23 19 17 16 26 32 30 28 27 4 0 ",
+      "0 0 0 0 0 7 8 0 0 0 0 5 11 16 18 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse alloc rejects non-collection type",
+    "source": "fn main() {\n    a := alloc(int, 1)\n}\n",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]                ident token=              a lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]          int_literal token=              1 lhs=0 rhs=0\n[   4]           alloc_expr token=          alloc lhs=2 rhs=3\n[   5]       short_var_decl token=             := lhs=1 rhs=4\n[   6]                block token=              { lhs=5 rhs=1\n[   7]              fn_decl token=             fn lhs=0 rhs=6\n",
+    "err": "error: invalid_alloc_type at offset 30\n",
+    "layout": [
+      "0 6 10 12 8 7 4 0 ",
+      "0 0 0 3 0 5 7 ",
+      "-1",
+      "invalid_alloc_type 30 - comma"
+    ]
+  },
+  {
+    "name": "parse alloc named allocator after capacity",
+    "source": "fn main() {\n    s := alloc([]int, 32, allocator: mem.arena)\n}\n",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]                ident token=              s lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]           type_slice token=              [ lhs=2 rhs=0\n[   4]          int_literal token=             32 lhs=0 rhs=0\n[   5]                ident token=            mem lhs=0 rhs=0\n[   6]         field_access token=              . lhs=5 rhs=0\n[   7]           alloc_expr token=          alloc lhs=3 rhs=3\n[   8]       short_var_decl token=             := lhs=1 rhs=7\n[   9]                block token=              { lhs=5 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 6 12 10 14 18 19 8 7 4 0 ",
+      "0 0 0 4 6 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse alloc rejects positional third argument",
+    "source": "fn main() {\n    s := alloc([]int, 32, mem.arena)\n}\n",
+    "out": "[   0]                 root token=             fn lhs=6 rhs=1\n[   1]                ident token=              s lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]           type_slice token=              [ lhs=2 rhs=0\n[   4]          int_literal token=             32 lhs=0 rhs=0\n[   5]                ident token=            mem lhs=0 rhs=0\n[   6]         field_access token=              . lhs=5 rhs=0\n[   7]           alloc_expr token=          alloc lhs=3 rhs=3\n[   8]       short_var_decl token=             := lhs=1 rhs=7\n[   9]                block token=              { lhs=5 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "error: expected_identifier at offset 38\n",
+    "layout": [
+      "0 6 12 10 14 16 17 8 7 4 0 ",
+      "0 0 0 4 0 8 10 ",
+      "-1",
+      "expected_identifier 38 - identifier"
+    ]
+  },
+  {
+    "name": "parse package declaration and use import",
+    "source": "package main\nuse \"fmt\"\npub fn main() {\n    fmt.println(\"hi\")\n}",
+    "out": "[   0]                 root token=        package lhs=6 rhs=3\n[   1]         package_decl token=           main lhs=0 rhs=0\n[   2]          import_decl token=          \"fmt\" lhs=0 rhs=0\n[   3]                ident token=            fmt lhs=0 rhs=0\n[   4]         field_access token=              . lhs=3 rhs=0\n[   5]       string_literal token=           \"hi\" lhs=0 rhs=0\n[   6]                 call token=              ( lhs=4 rhs=3\n[   7]            expr_stmt token=              \n lhs=6 rhs=0\n[   8]                block token=              { lhs=5 rhs=1\n[   9]              fn_decl token=             fn lhs=0 rhs=8\n[  10]             pub_decl token=            pub lhs=9 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 1 4 13 14 17 16 19 11 7 6 ",
+      "0 0 0 5 1 7 1 2 10 ",
+      "1"
+    ]
+  },
+  {
+    "name": "parse basic inline asm expression",
+    "source": "fn main() {\n    x := asm(a -> r0, b -> r1) u64 {\n        add r0, r0, r1\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=10 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]                ident token=              a lhs=0 rhs=0\n[   3]            asm_input token=             r0 lhs=2 rhs=0\n[   4]                ident token=              b lhs=0 rhs=0\n[   5]            asm_input token=             r1 lhs=4 rhs=0\n[   6]            type_name token=            u64 lhs=0 rhs=0\n[   7]      asm_simple_body token=            add lhs=57 rhs=76\n[   8]             asm_body token=              { lhs=3 rhs=1\n[   9]             asm_expr token=            asm lhs=4 rhs=8\n[  10]       short_var_decl token=             := lhs=1 rhs=9\n[  11]                block token=              { lhs=9 rhs=1\n[  12]              fn_decl token=             fn lhs=0 rhs=11\n",
+    "err": "",
+    "layout": [
+      "0 6 10 12 14 16 18 21 19 8 7 4 0 ",
+      "0 0 0 7 2 3 5 0 6 10 12 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse asm with clobber list",
+    "source": "fn main() {\n    asm(x -> r0; clobber: r2, r3) {\n        mov r2, r0\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=11 rhs=1\n[   1]                ident token=              x lhs=0 rhs=0\n[   2]            asm_input token=             r0 lhs=1 rhs=0\n[   3]                ident token=             r2 lhs=0 rhs=0\n[   4]                ident token=             r3 lhs=0 rhs=0\n[   5]      asm_simple_body token=            mov lhs=56 rhs=71\n[   6]             asm_body token=              { lhs=3 rhs=1\n[   7]             asm_expr token=            asm lhs=4 rhs=6\n[   8]            expr_stmt token=              \n lhs=7 rhs=0\n[   9]                block token=              { lhs=10 rhs=1\n[  10]              fn_decl token=             fn lhs=0 rhs=9\n",
+    "err": "",
+    "layout": [
+      "0 8 10 14 16 20 18 6 26 4 0 ",
+      "0 0 0 5 1 2 2 3 4 0 8 10 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse asm with no inputs",
+    "source": "fn main() {\n    asm() {\n        nop\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=8 rhs=1\n[   1]      asm_simple_body token=            nop lhs=32 rhs=40\n[   2]             asm_body token=              { lhs=3 rhs=1\n[   3]             asm_expr token=            asm lhs=4 rhs=2\n[   4]            expr_stmt token=              \n lhs=3 rhs=0\n[   5]                block token=              { lhs=7 rhs=1\n[   6]              fn_decl token=             fn lhs=0 rhs=5\n",
+    "err": "",
+    "layout": [
+      "0 11 9 6 14 4 0 ",
+      "0 0 0 1 0 0 0 4 6 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse asm with platform conditionals",
+    "source": "fn main() {\n    asm(data -> r0) {\n        #x86_64 {\n            popcnt r0, r0\n        }\n        #arm64 {\n            cnt v0.8b, v0.8b\n        }\n    }\n}",
+    "out": "[   0]                 root token=             fn lhs=10 rhs=1\n[   1]                ident token=           data lhs=0 rhs=0\n[   2]            asm_input token=             r0 lhs=1 rhs=0\n[   3]         asm_platform token=              # lhs=51 rhs=86\n[   4]         asm_platform token=              # lhs=104 rhs=142\n[   5]             asm_body token=              { lhs=3 rhs=2\n[   6]             asm_expr token=            asm lhs=5 rhs=5\n[   7]            expr_stmt token=              \n lhs=6 rhs=0\n[   8]                block token=              { lhs=9 rhs=1\n[   9]              fn_decl token=             fn lhs=0 rhs=8\n",
+    "err": "",
+    "layout": [
+      "0 8 10 14 25 12 6 43 4 0 ",
+      "0 0 0 3 4 1 2 0 0 7 9 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse inline function",
+    "source": "inline fun add(a int, b int) int {\n    return a + b\n}",
+    "out": "[   0]                 root token=         inline lhs=6 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]                param token=              a lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]                param token=              b lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]                ident token=              a lhs=0 rhs=0\n[   7]                ident token=              b lhs=0 rhs=0\n[   8]            binary_op token=              + lhs=6 rhs=7\n[   9]          return_stmt token=         return lhs=8 rhs=0\n[  10]                block token=              { lhs=5 rhs=1\n[  11]              fn_decl token=            fun lhs=0 rhs=10\n[  12]          inline_decl token=         inline lhs=11 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 5 4 8 7 10 14 16 15 13 11 1 0 ",
+      "2 4 2 0 5 9 12 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse inline pub function",
+    "source": "inline pub fun sub(a int, b int) int {\n    return a - b\n}",
+    "out": "[   0]                 root token=         inline lhs=6 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]                param token=              a lhs=1 rhs=0\n[   3]            type_name token=            int lhs=0 rhs=0\n[   4]                param token=              b lhs=3 rhs=0\n[   5]            type_name token=            int lhs=0 rhs=0\n[   6]                ident token=              a lhs=0 rhs=0\n[   7]                ident token=              b lhs=0 rhs=0\n[   8]            binary_op token=              - lhs=6 rhs=7\n[   9]          return_stmt token=         return lhs=8 rhs=0\n[  10]                block token=              { lhs=5 rhs=1\n[  11]              fn_decl token=            fun lhs=0 rhs=10\n[  12]             pub_decl token=            pub lhs=11 rhs=0\n[  13]          inline_decl token=         inline lhs=12 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 6 5 9 8 11 15 17 16 14 12 2 1 0 ",
+      "2 4 2 0 5 9 13 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse pub inline is error",
+    "source": "pub inline fun add(a int, b int) int {\n    return a + b\n}",
+    "out": "[   0]                 root token=            pub lhs=6 rhs=2\n[   1]             pub_decl token=            pub lhs=0 rhs=0\n[   2]            type_name token=            int lhs=0 rhs=0\n[   3]                param token=              a lhs=2 rhs=0\n[   4]            type_name token=            int lhs=0 rhs=0\n[   5]                param token=              b lhs=4 rhs=0\n[   6]            type_name token=            int lhs=0 rhs=0\n[   7]                ident token=              a lhs=0 rhs=0\n[   8]                ident token=              b lhs=0 rhs=0\n[   9]            binary_op token=              + lhs=7 rhs=8\n[  10]          return_stmt token=         return lhs=9 rhs=0\n[  11]                block token=              { lhs=5 rhs=1\n[  12]              fn_decl token=            fun lhs=0 rhs=11\n[  13]          inline_decl token=         inline lhs=12 rhs=0\n",
+    "err": "error: expected_expression at offset 4\n",
+    "layout": [
+      "0 0 6 5 9 8 11 15 17 16 14 12 2 1 ",
+      "3 5 2 0 6 10 1 13 ",
+      "-1",
+      "expected_expression 4 - kw_inline"
+    ]
+  },
+  {
+    "name": "parse qualified type paths",
+    "source": "package csv\n\nuse \"io\"\n\npub Reader struct {\n    reader io.Reader\n}\n\npub fun newReader(r io.Reader) Reader {\n    return Reader{ reader: r }\n}",
+    "out": "[   0]                 root token=        package lhs=9 rhs=4\n[   1]         package_decl token=            csv lhs=0 rhs=0\n[   2]          import_decl token=           \"io\" lhs=0 rhs=0\n[   3]            type_name token=             io lhs=0 rhs=0\n[   4]         field_access token=              . lhs=3 rhs=0\n[   5]           field_decl token=         reader lhs=4 rhs=0\n[   6]          struct_decl token=         Reader lhs=0 rhs=1\n[   7]             pub_decl token=            pub lhs=6 rhs=0\n[   8]            type_name token=             io lhs=0 rhs=0\n[   9]         field_access token=              . lhs=8 rhs=0\n[  10]                param token=              r lhs=9 rhs=0\n[  11]            type_name token=         Reader lhs=0 rhs=0\n[  12]                ident token=         Reader lhs=0 rhs=0\n[  13]                ident token=              r lhs=0 rhs=0\n[  14]    struct_field_init token=         reader lhs=13 rhs=0\n[  15]       struct_literal token=              { lhs=12 rhs=6\n[  16]          return_stmt token=         return lhs=15 rhs=0\n[  17]                block token=              { lhs=8 rhs=1\n[  18]              fn_decl token=            fun lhs=2 rhs=17\n[  19]             pub_decl token=            pub lhs=18 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 1 5 14 15 13 9 8 26 27 25 30 34 38 36 35 33 31 22 21 ",
+      "0 5 10 1 0 11 14 1 16 1 2 7 19 ",
+      "1"
+    ]
+  },
+  {
+    "name": "recover from malformed qualified type",
+    "source": "package broken\n\nBad struct {\n    reader io.\n    next int\n}",
+    "out": "[   0]                 root token=        package lhs=3 rhs=2\n[   1]         package_decl token=         broken lhs=0 rhs=0\n[   2]            type_name token=             io lhs=0 rhs=0\n[   3]           field_decl token=         reader lhs=2 rhs=0\n[   4]            type_name token=            int lhs=0 rhs=0\n[   5]           field_decl token=           next lhs=4 rhs=0\n[   6]          struct_decl token=            Bad lhs=0 rhs=2\n",
+    "err": "error: expected_identifier at offset 43\n",
+    "layout": [
+      "0 1 9 8 13 12 4 ",
+      "0 3 5 1 6 ",
+      "1",
+      "expected_identifier 43 - newline"
+    ]
+  },
+  {
+    "name": "parse pub named interface declaration",
+    "source": "pub Hash interface {\n    size() int\n}",
+    "out": "[   0]                 root token=            pub lhs=3 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]           method_sig token=           size lhs=0 rhs=0\n[   3]       interface_decl token=           Hash lhs=2 rhs=1\n[   4]             pub_decl token=            pub lhs=3 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 8 5 1 0 ",
+      "0 1 2 4 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse keyword receiver and keyword method name",
+    "source": "Key struct { data []byte }\nRouter struct {}\nfun (pub @Key) bytes() []byte {\n    return pub.data\n}\nfun (r &Router) use(mw ...Middleware) {}",
+    "out": "[   0]                 root token=            Key lhs=11 rhs=4\n[   1]            type_name token=           byte lhs=0 rhs=0\n[   2]           type_slice token=              [ lhs=1 rhs=0\n[   3]           field_decl token=           data lhs=2 rhs=0\n[   4]          struct_decl token=            Key lhs=0 rhs=1\n[   5]          struct_decl token=         Router lhs=2 rhs=0\n[   6]            type_name token=            Key lhs=0 rhs=0\n[   7]       type_const_ptr token=              @ lhs=6 rhs=0\n[   8]             receiver token=            pub lhs=7 rhs=0\n[   9]            type_name token=           byte lhs=0 rhs=0\n[  10]           type_slice token=              [ lhs=9 rhs=0\n[  11]                ident token=            pub lhs=0 rhs=0\n[  12]         field_access token=              . lhs=11 rhs=0\n[  13]          return_stmt token=         return lhs=12 rhs=0\n[  14]                block token=              { lhs=6 rhs=1\n[  15]              fn_decl token=            fun lhs=3 rhs=14\n[  16]            type_name token=         Router lhs=0 rhs=0\n[  17]             type_ptr token=              & lhs=16 rhs=0\n[  18]             receiver token=              r lhs=17 rhs=0\n[  19]            type_name token=     Middleware lhs=0 rhs=0\n[  20]       variadic_param token=             mw lhs=19 rhs=0\n[  21]                block token=              { lhs=11 rhs=0\n[  22]              fn_decl token=            fun lhs=7 rhs=21\n",
+    "err": "",
+    "layout": [
+      "0 6 4 3 0 9 18 17 16 25 23 29 30 28 26 14 39 38 37 45 43 47 35 ",
+      "0 3 0 0 8 10 13 20 1 18 0 4 5 15 22 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse tuple return type and tuple literal",
+    "source": "A struct {}\nB struct {}\nfun generate() !(A, B) {\n    return (A{}, B{})\n}",
+    "out": "[   0]                 root token=              A lhs=13 rhs=3\n[   1]          struct_decl token=              A lhs=0 rhs=0\n[   2]          struct_decl token=              B lhs=1 rhs=0\n[   3]            type_name token=              A lhs=0 rhs=0\n[   4]            type_name token=              B lhs=0 rhs=0\n[   5]           type_tuple token=              ( lhs=5 rhs=2\n[   6]     type_error_union token=              ! lhs=5 rhs=0\n[   7]                ident token=              A lhs=0 rhs=0\n[   8]         simd_literal token=              { lhs=7 rhs=7\n[   9]                ident token=              B lhs=0 rhs=0\n[  10]         simd_literal token=              { lhs=9 rhs=8\n[  11]        tuple_literal token=              ( lhs=0 rhs=9\n[  12]          return_stmt token=         return lhs=11 rhs=0\n[  13]                block token=              { lhs=12 rhs=1\n[  14]              fn_decl token=            fun lhs=2 rhs=13\n",
+    "err": "",
+    "layout": [
+      "0 0 5 16 18 15 14 24 25 28 29 23 22 20 10 ",
+      "0 0 0 0 6 3 4 0 0 8 10 2 12 1 2 14 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse struct literal in for in loop body",
+    "source": "Entry struct { name string }\nfun main(items []Raw) {\n    for raw in items {\n        entry := Entry{ name: raw.name }\n    }\n}",
+    "out": "[   0]                 root token=          Entry lhs=13 rhs=2\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]           field_decl token=           name lhs=1 rhs=0\n[   3]          struct_decl token=          Entry lhs=0 rhs=1\n[   4]            type_name token=            Raw lhs=0 rhs=0\n[   5]           type_slice token=              [ lhs=4 rhs=0\n[   6]                param token=          items lhs=5 rhs=0\n[   7]                ident token=            raw lhs=0 rhs=0\n[   8]                ident token=          items lhs=0 rhs=0\n[   9]                ident token=          entry lhs=0 rhs=0\n[  10]                ident token=          Entry lhs=0 rhs=0\n[  11]                ident token=            raw lhs=0 rhs=0\n[  12]         field_access token=              . lhs=11 rhs=0\n[  13]    struct_field_init token=           name lhs=12 rhs=0\n[  14]       struct_literal token=              { lhs=10 rhs=9\n[  15]       short_var_decl token=             := lhs=9 rhs=14\n[  16]                block token=              { lhs=11 rhs=1\n[  17]          for_in_stmt token=            for lhs=6 rhs=16\n[  18]                block token=              { lhs=12 rhs=1\n[  19]              fn_decl token=            fun lhs=2 rhs=18\n",
+    "err": "",
+    "layout": [
+      "0 4 3 0 13 11 10 18 20 23 25 29 30 27 26 24 21 17 15 7 ",
+      "0 2 6 1 0 0 7 0 8 13 1 15 17 3 19 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse newtype with implements",
+    "source": "type Email string {\n    implements(\n        Stringer,\n    )\n}",
+    "out": "[   0]                 root token=           type lhs=2 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]            type_name token=       Stringer lhs=0 rhs=0\n[   3]            type_decl token=           type lhs=1 rhs=1\n",
+    "err": "",
+    "layout": [
+      "0 2 8 0 ",
+      "1 2 3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse newtype with multiple implements",
+    "source": "type ID int {\n    implements(\n        Stringer,\n        Hasher,\n    )\n}",
+    "out": "[   0]                 root token=           type lhs=3 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]            type_name token=       Stringer lhs=0 rhs=0\n[   3]            type_name token=         Hasher lhs=0 rhs=0\n[   4]            type_decl token=           type lhs=1 rhs=1\n",
+    "err": "",
+    "layout": [
+      "0 2 8 11 0 ",
+      "2 2 3 4 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse newtype with implements braces",
+    "source": "type Email string {\n    implements {\n        Stringer\n    }\n}",
+    "out": "[   0]                 root token=           type lhs=2 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]            type_name token=       Stringer lhs=0 rhs=0\n[   3]            type_decl token=           type lhs=1 rhs=1\n",
+    "err": "",
+    "layout": [
+      "0 2 8 0 ",
+      "1 2 3 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse simple newtype has no implements",
+    "source": "type UserID int",
+    "out": "[   0]                 root token=           type lhs=0 rhs=1\n[   1]            type_name token=            int lhs=0 rhs=0\n[   2]            type_decl token=           type lhs=1 rhs=0\n",
+    "err": "",
+    "layout": [
+      "0 2 0 ",
+      "2 ",
+      "-1"
+    ]
+  },
+  {
+    "name": "parse newtype with qualified implements",
+    "source": "type Email string {\n    implements(\n        fmt.Stringer,\n    )\n}",
+    "out": "[   0]                 root token=           type lhs=2 rhs=1\n[   1]            type_name token=         string lhs=0 rhs=0\n[   2]            type_name token=            fmt lhs=0 rhs=0\n[   3]         field_access token=              . lhs=2 rhs=0\n[   4]            type_decl token=           type lhs=1 rhs=1\n",
+    "err": "",
+    "layout": [
+      "0 2 8 9 0 ",
+      "1 3 4 ",
+      "-1"
+    ]
+  }
+]

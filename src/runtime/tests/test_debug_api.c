@@ -1,5 +1,6 @@
 #include "../run_debug_api.h"
 #include "../run_string.h"
+#include "../run_owner.h"
 #include "test_framework.h"
 
 #include <stdbool.h>
@@ -60,6 +61,7 @@ static void test_debug_format_stack(void) {
     run_string_t s = run_debug_format_stack(frames);
     RUN_ASSERT(s.ptr != NULL);
     RUN_ASSERT(s.len > 0);
+    run_owner_string_drop(&s);
     run_slice_free(&frames);
 #endif
 }

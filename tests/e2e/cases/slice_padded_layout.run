@@ -1,0 +1,24 @@
+// expect: 11
+// expect: 42
+package main
+use "fmt"
+
+type Entry struct {
+    flag bool
+    value int
+}
+
+fun set(e &Entry, n int) {
+    e.value = n
+}
+
+pub fun main() {
+    xs := alloc([]Entry, 1)
+    xs = append(xs, Entry{flag: true, value: 11})
+    xs = append(xs, Entry{flag: false, value: 22})
+    e := xs[1]
+    set(&e, 42)
+    xs[1] = e
+    fmt.println(xs[0].value)
+    fmt.println(xs[1].value)
+}

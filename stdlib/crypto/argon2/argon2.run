@@ -18,21 +18,21 @@ let blockSize = 1024
 // pass and data-dependent addressing for the second half, providing
 // resistance against both side-channel and GPU attacks.
 // Recommended parameters: time=3, memory=65536 (64 MB), threads=1.
-pub fun idKey(password []byte, salt []byte, time u32, memory u32, threads u8, keyLen u32) []byte {
+pub fun idKey(password []byte, salt []byte, time u32, memory u32, threads byte, keyLen u32) []byte {
     return deriveKey(typeID, password, salt, alloc([]byte, 0), alloc([]byte, 0), time, memory, threads, keyLen)
 }
 
 // key derives a key using Argon2i (data-independent addressing).
 // Argon2id is preferred in most cases; use this only when data-independent
 // memory access is required for side-channel resistance.
-pub fun key(password []byte, salt []byte, time u32, memory u32, threads u8, keyLen u32) []byte {
+pub fun key(password []byte, salt []byte, time u32, memory u32, threads byte, keyLen u32) []byte {
     return deriveKey(typeI, password, salt, alloc([]byte, 0), alloc([]byte, 0), time, memory, threads, keyLen)
 }
 
 // dKey derives a key using Argon2d (data-dependent addressing).
 // Provides maximum resistance against GPU cracking but is vulnerable
 // to side-channel attacks. Use Argon2id unless you have specific needs.
-pub fun dKey(password []byte, salt []byte, time u32, memory u32, threads u8, keyLen u32) []byte {
+pub fun dKey(password []byte, salt []byte, time u32, memory u32, threads byte, keyLen u32) []byte {
     return deriveKey(typeD, password, salt, alloc([]byte, 0), alloc([]byte, 0), time, memory, threads, keyLen)
 }
 
@@ -280,7 +280,7 @@ fun copyToMem(mem []byte, offset int, block []byte) {
 // For longer outputs, uses the Blake2b variable-length hash construction.
 fun blake2bHash(input []byte, outLen int) []byte {
     if outLen <= 64 {
-        var h = blake2b.new()
+        var h = blake2b.new512(alloc([]byte, 0))
         // Prefix with output length as LE32.
         var lenBuf = alloc([]byte, 4)
         lenBuf[0] = outLen % 256
@@ -307,7 +307,7 @@ fun blake2bHash(input []byte, outLen int) []byte {
     var remaining = outLen
 
     // First block: V1 = Blake2b-64(LE32(outLen) || input)
-    var h = blake2b.new()
+    var h = blake2b.new512(alloc([]byte, 0))
     var lenBuf = alloc([]byte, 4)
     lenBuf[0] = outLen % 256
     lenBuf[1] = (outLen / 256) % 256
@@ -329,7 +329,7 @@ fun blake2bHash(input []byte, outLen int) []byte {
 
     // Subsequent blocks: Vi = Blake2b-64(Vi-1), take first 32 bytes.
     for remaining > 64 {
-        h = blake2b.new()
+        h = blake2b.new512(alloc([]byte, 0))
         h.write(prev)
         prev = h.sum(alloc([]byte, 0))
         k = 0
@@ -344,7 +344,7 @@ fun blake2bHash(input []byte, outLen int) []byte {
 
     // Final block: take remaining bytes.
     if remaining > 0 {
-        h = blake2b.new()
+        h = blake2b.new512(alloc([]byte, 0))
         h.write(prev)
         prev = h.sum(alloc([]byte, 0))
         k = 0

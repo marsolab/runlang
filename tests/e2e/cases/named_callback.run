@@ -1,0 +1,23 @@
+// expect: 42 45
+package main
+
+use "fmt"
+
+type Transform = fun(x int) struct { value int }
+type Config struct { callback Transform }
+
+fun plusTwo(x int) struct { value int } {
+    return .{value: x + 2}
+}
+
+fun plusFive() Transform {
+    return fun(x int) struct { value int } {
+        return .{value: x + 5}
+    }
+}
+
+pub fun main() {
+    var config = Config{callback: plusTwo}
+    var callback = plusFive()
+    fmt.println(config.callback(40).value, callback(40).value)
+}

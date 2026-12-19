@@ -1,5 +1,6 @@
 package grpc
 
+use "errors"
 use "context"
 use "time"
 use "net"
@@ -154,12 +155,12 @@ pub fun (cc &ClientConn) invoke(ctx context.Context, method string, req []byte) 
 
 // newStream creates a new client stream for the given method.
 pub fun (cc &ClientConn) newStream(ctx context.Context, method string) !ClientStream {
-    return null
+    return errors.new("net/grpc: newStream is not implemented")
 }
 
 // withInsecure returns a DialOption that disables transport security.
 pub fun withInsecure() DialOption {
-    return DialOption{ insecure: true, tlsConfig: null, timeout: 0 }
+    return DialOption{ insecure: true, tlsConfig: null, timeout: time.Duration(0) }
 }
 
 // withTimeout returns a DialOption with a connection timeout.

@@ -1,0 +1,31 @@
+package main
+
+// Only the installed os and os/exec packages use the runtime calling convention.
+fun checkNativeCli(b &Backend, id int, pkg string, member string, imported int) string {
+    if imported == 0 { return "" }
+    if pkg == "exec" {
+        if imported != b.targets["os/exec"] { return "" }
+    } else if pkg == "os" {
+        if imported != b.targets["os"] { return "" }
+    } else { return "" }
+    name := pkg + "." + member
+    spec := nativeCliSpec(name)
+    if spec.result == "" { return "" }
+    n := b.nodes[id]
+    count := listCount(b, n.rhs)
+    arity := nativeCountError(&spec, name, count)
+    if arity != "" { return checkFail(b, id, arity) }
+    for i in 0..count {
+        arg := b.extra[n.rhs + i]
+        expected := nativeExpectedType(&spec, i)
+        var context = expected
+        if pkg == "exec" and expected == "exec.Cmd" { context = packageSymbol(imported, "Cmd") }
+        var got = checkExpr(b, arg, context)
+        if pkg == "exec" and got == packageSymbol(imported, "Cmd") { got = "exec.Cmd" }
+        reason := nativeTypeError(name, i, expected, got)
+        if reason != "" { return checkFail(b, arg, reason) }
+    }
+    if spec.result == "exec.Cmd" { return packageSymbol(imported, "Cmd") }
+    if spec.result == "exec.ProcessState" { return packageSymbol(imported, "ProcessState") }
+    return spec.result
+}

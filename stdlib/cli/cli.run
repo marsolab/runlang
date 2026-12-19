@@ -35,7 +35,7 @@ pub Command struct {
     argsValidator   ArgsValidator?
     flags            flag.FlagSet
     persistentFlags flag.FlagSet
-    parent           &Command?
+    parent           (&Command)?
     commands         []&Command
     useStderr       bool
     silenceErrors   bool
@@ -165,19 +165,19 @@ pub fun (c @Command) hasSubcommands() bool {
 }
 
 // parent returns the parent command, or null if this is the root.
-pub fun (c @Command) parent() &Command? {
+pub fun (c @Command) parent() (&Command)? {
     return c.parent
 }
 
 // root walks up the parent chain and returns the root command.
-pub fun (c @Command) root() &Command {
+pub fun (c @Command) root() (&Command)? {
     return null
 }
 
 // findCommand walks the command tree to find the command matching
 // the given argument path. Returns the matched command and any
 // remaining (non-command) arguments.
-pub fun (c @Command) findCommand(args []string) struct { cmd &Command, remaining []string } {
+pub fun (c @Command) findCommand(args []string) struct { cmd (&Command)?, remaining []string } {
     return .{ cmd: null, remaining: alloc([]string, 0) }
 }
 
@@ -185,13 +185,13 @@ pub fun (c @Command) findCommand(args []string) struct { cmd &Command, remaining
 
 // flags returns the local FlagSet for this command only.
 pub fun (c &Command) flags() &flag.FlagSet {
-    return null
+    return &c.flags
 }
 
 // persistentFlags returns the persistent FlagSet for this command.
 // Persistent flags are inherited by all subcommands.
 pub fun (c &Command) persistentFlags() &flag.FlagSet {
-    return null
+    return &c.persistentFlags
 }
 
 // inheritedFlags returns metadata for all persistent flags inherited

@@ -1,0 +1,83 @@
+package main
+
+use "fmt"
+
+fun report(value int) int {
+    fmt.println(value)
+    return value
+}
+
+fun nested() int {
+    var value = 1
+    defer report(value)
+    for i in 0..3 {
+        defer report(10+i)
+        if i == 0 {
+            value = 2
+            continue
+        }
+        var j = 0
+        for j < 4 {
+            j = j+1
+            defer report(20+j)
+            switch j {
+                1 :: { continue }
+                2 :: { break }
+            }
+        }
+        if i == 1 {
+            var value = 3
+            defer report(value)
+            return report(30)
+        }
+    }
+    return 0
+}
+
+fun finish(value string) string {
+    defer fmt.println("outer", value)
+    if true {
+        local := value + "!"
+        defer fmt.println("inner", local)
+        return local
+    }
+    return ""
+}
+
+fun normal() {
+    var x = 40
+    defer report(x)
+    if true {
+        defer report(x)
+        var x = 50
+        defer report(x)
+        x = 51
+    }
+    x = 41
+}
+
+fun appendOne(value string) string {
+    defer fmt.sprint(value, "discard")
+    return value + "!"
+}
+
+fun managedReturns() {
+    var text = "ok"
+    original := text
+    for _ in 0..200 { text = appendOne(text) }
+    fmt.println(len(text), original)
+}
+
+fun early() {
+    defer report(60)
+    return
+    defer report(999)
+}
+
+pub fun main() {
+    fmt.println(nested())
+    fmt.println(finish("kept"))
+    managedReturns()
+    normal()
+    early()
+}

@@ -1,0 +1,142 @@
+package main
+
+fun parseAsmExpr(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_asm")
+    expectToken(parser, "l_paren")
+
+    var inputs = alloc([]int, 4)
+
+    for peekTag(parser) != "r_paren" and peekTag(parser) != "semicolon" and not isAtEnd(parser) {
+        expr := parseExpr(parser)
+
+        if peekTag(parser) != "arrow_right" {
+            report(parser, "expected_arrow_right", "")
+            break
+        }
+        advance(parser)
+
+        if peekTag(parser) != "identifier" {
+            report(parser, "expected_asm_register", "")
+            break
+        }
+        regTok := parser.pos
+        advance(parser)
+
+        inputNode := addNode(parser, "asm_input", regTok, expr, 0)
+        inputs = append(inputs, inputNode)
+
+        if peekTag(parser) == "comma" {
+            advance(parser)
+        } else {
+            break
+        }
+    }
+
+    var clobbers = alloc([]int, 4)
+
+    if peekTag(parser) == "semicolon" {
+        advance(parser)
+        skipNewlines(parser)
+        if peekTag(parser) == "kw_clobber" {
+            advance(parser)
+            expectToken(parser, "colon")
+            for peekTag(parser) == "identifier" and not isAtEnd(parser) {
+                clobberTok := parser.pos
+                advance(parser)
+                clobberNode := addNode(parser, "ident", clobberTok, 0, 0)
+                clobbers = append(clobbers, clobberNode)
+                if peekTag(parser) == "comma" {
+                    advance(parser)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    expectToken(parser, "r_paren")
+
+    var retType = 0
+    if isTypeStart(parser) {
+        retType = parseType(parser)
+    }
+
+    skipNewlines(parser)
+
+    body := parseAsmBody(parser)
+
+    extraStart := parser.extraCount
+    addExtra(parser, len(inputs))
+    appendExtra(parser, inputs)
+    addExtra(parser, len(clobbers))
+    appendExtra(parser, clobbers)
+    addExtra(parser, retType)
+
+    return addNode(parser, "asm_expr", tok, extraStart, body)
+}
+
+fun parseAsmBody(parser &Parser) int {
+    tok := parser.pos
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var items = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        if peekTag(parser) == "hash" {
+            hashTok := parser.pos
+            advance(parser)
+
+            if peekTag(parser) != "identifier" {
+                report(parser, "expected_identifier", "")
+                break
+            }
+            advance(parser)
+            skipNewlines(parser)
+
+            if peekTag(parser) != "l_brace" {
+                report(parser, "expected_block", "")
+                break
+            }
+
+            advance(parser)
+            bodyStart := parser.pos
+            var depth = 1
+            for depth > 0 and not isAtEnd(parser) {
+                if peekTag(parser) == "l_brace" { depth = depth + 1 }
+                if peekTag(parser) == "r_brace" { depth = depth - 1 }
+                if depth > 0 { advance(parser) }
+            }
+            bodyEnd := parser.pos
+            if peekTag(parser) == "r_brace" { advance(parser) }
+
+            srcStart := if bodyStart < len(parser.tokens) :: parser.tokens[bodyStart].start else 0
+            srcEnd := if bodyEnd < len(parser.tokens) :: parser.tokens[bodyEnd].start else srcStart
+
+            platformNode := addNode(parser, "asm_platform", hashTok, srcStart, srcEnd)
+            items = append(items, platformNode)
+        } else {
+            textStartTok := parser.pos
+            srcStart := parser.tokens[textStartTok].start
+            for peekTag(parser) != "r_brace" and peekTag(parser) != "hash" and not isAtEnd(parser) {
+                advance(parser)
+            }
+            srcEnd := if parser.pos < len(parser.tokens) :: parser.tokens[parser.pos].start else srcStart
+
+            textNode := addNode(parser, "asm_simple_body", textStartTok, srcStart, srcEnd)
+            items = append(items, textNode)
+        }
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    extraStart := parser.extraCount
+    appendExtra(parser, items)
+    count := len(items)
+
+    return addNode(parser, "asm_body", tok, extraStart, count)
+}

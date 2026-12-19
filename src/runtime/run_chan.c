@@ -2,6 +2,7 @@
 
 #include "run_scheduler.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,8 @@
 struct run_chan {
     run_mutex_t lock;
 
+    _Atomic size_t references;
+    void (*drop)(void *);
     size_t elem_size;  /* size of each element in bytes */
     size_t buffer_cap; /* buffer capacity (0 = unbuffered) */
     size_t buffer_len; /* current number of elements in buffer */
@@ -31,12 +34,18 @@ struct run_chan {
  * ======================================================================== */
 
 run_chan_t *run_chan_new(size_t elem_size, size_t buffer_cap) {
+    return run_chan_new_managed(elem_size, buffer_cap, NULL);
+}
+
+run_chan_t *run_chan_new_managed(size_t elem_size, size_t buffer_cap, void (*drop)(void *)) {
     run_chan_t *ch = (run_chan_t *)calloc(1, sizeof(run_chan_t));
     if (!ch) {
         fprintf(stderr, "run: failed to allocate channel\n");
         abort();
     }
 
+    atomic_init(&ch->references, 1);
+    ch->drop = drop;
     run_mutex_init(&ch->lock);
     ch->elem_size = elem_size;
     ch->buffer_cap = buffer_cap;
@@ -60,8 +69,24 @@ run_chan_t *run_chan_new(size_t elem_size, size_t buffer_cap) {
 }
 
 void run_chan_free(run_chan_t *ch) {
-    if (!ch)
+    run_chan_release(ch);
+}
+
+run_chan_t *run_chan_retain(run_chan_t *ch) {
+    if (ch)
+        atomic_fetch_add_explicit(&ch->references, 1, memory_order_relaxed);
+    return ch;
+}
+
+void run_chan_release(run_chan_t *ch) {
+    if (!ch || atomic_fetch_sub_explicit(&ch->references, 1, memory_order_acq_rel) != 1)
         return;
+    if (ch->drop) {
+        for (size_t i = 0; i < ch->buffer_len; i++) {
+            size_t slot = (ch->recv_idx + i) % ch->buffer_cap;
+            ch->drop((char *)ch->buffer + slot * ch->elem_size);
+        }
+    }
     run_mutex_destroy(&ch->lock);
     free(ch->buffer);
     free(ch);

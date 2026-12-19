@@ -1,0 +1,618 @@
+package main
+
+fun parseFile(parser &Parser) {
+    addNode(parser, "root", 0, 0, 0)
+    root := parseFileRoot(parser)
+    parser.nodes[0] = root
+}
+
+fun parseFileRoot(parser &Parser) AstNode {
+    fileNodeStart := parser.nodeCount
+    fileExtraStart := parser.extraCount
+    parser.stopped = false
+    var decls = alloc([]int, 8)
+    skipNewlines(parser)
+    for not isAtEnd(parser) {
+        if peekTag(parser) == "newline" {
+            advance(parser)
+        } else {
+            decl := parseTopLevel(parser)
+            if decl != 0 { decls = append(decls, decl) }
+        }
+    }
+    if parser.stopped {
+        parser.nodeCount = fileNodeStart
+        parser.extraCount = fileExtraStart
+        return AstNode{tag: "root", mainToken: 0, lhs: fileExtraStart, rhs: 0}
+    }
+    start := parser.extraCount
+    appendExtra(parser, decls)
+    return AstNode{tag: "root", mainToken: 0, lhs: start, rhs: len(decls)}
+}
+
+fun parsePackageDecl(parser &Parser) int {
+    if peekTag(parser) != "kw_package" { return 0 }
+
+    advance(parser)
+
+    if peekTag(parser) != "identifier" and not isKeyword(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+
+    pkgTok := parser.pos
+    advance(parser)
+
+    parser.packageNameTok = pkgTok
+
+    packageNode := addNode(parser, "package_decl", pkgTok, 0, 0)
+    skipNewlines(parser)
+    return packageNode
+}
+
+fun parseTopLevel(parser &Parser) int {
+    switch peekTag(parser) {
+        "kw_pub" :: { return parsePubDecl(parser) }
+        "kw_inline" :: { return parseInlineDecl(parser) }
+        "kw_package" :: { return parsePackageDecl(parser) }
+        "kw_import" :: { return parseImportDecl(parser) }
+    }
+    return parseDeclaration(parser, true)
+}
+
+// pub wraps the inner node even when its declaration fails.
+fun parseDeclaration(parser &Parser, consumeInvalid bool) int {
+    switch peekTag(parser) {
+        "kw_fun" :: { return parseFnDecl(parser) }
+        "kw_interface" :: { return parseInterfaceDeclShorthand(parser) }
+        "kw_type" :: { return parseTypeAlias(parser) }
+        "kw_var" :: { return parseVarDecl(parser) }
+        "kw_let" :: { return parseLetDecl(parser) }
+        "identifier" :: {
+            name := tokenText(parser, parser.pos)
+            if name == "func" or name == "function" or name == "def" {
+                report(parser, "keyword_suggestion", "kw_fun")
+                for not isAtEnd(parser) and peekTag(parser) != "newline" {
+                    advance(parser)
+                }
+                return 0
+            }
+            if peekTagAt(parser, 1) == "kw_struct" { return parseStructDecl(parser) }
+            if peekTagAt(parser, 1) == "kw_interface" { return parseNamedInterfaceDecl(parser) }
+        }
+    }
+    report(parser, "expected_expression", "")
+    if consumeInvalid { advance(parser) }
+    return 0
+}
+
+fun parsePubDecl(parser &Parser) int {
+    tok := parser.pos
+    advance(parser)
+    inner := parseDeclaration(parser, false)
+    return addNode(parser, "pub_decl", tok, inner, 0)
+}
+
+fun parseInlineDecl(parser &Parser) int {
+    tok := parser.pos
+    advance(parser)
+    var inner = 0
+    if peekTag(parser) == "kw_pub" {
+        inner = parsePubDecl(parser)
+    } else if peekTag(parser) == "kw_fun" {
+        inner = parseFnDecl(parser)
+    } else {
+        report(parser, "expected_expression", "")
+    }
+    return addNode(parser, "inline_decl", tok, inner, 0)
+}
+
+fun parseFnDecl(parser &Parser) int {
+    fnTok := parser.pos
+    expect(parser, "kw_fun")
+
+    var receiverNode = 0
+    if peekTag(parser) == "l_paren" {
+        receiverNode = parseReceiver(parser)
+    }
+
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    paramsStart := parseParamList(parser)
+
+    receiverSlot := addExtra(parser, 0)
+    retTypeSlot := addExtra(parser, 0)
+
+    var retType = 0
+    if isTypeStart(parser) {
+        retType = parseType(parser)
+    }
+
+    skipNewlines(parser)
+
+    var body = 0
+    if peekTag(parser) == "l_brace" {
+        body = parseBlock(parser)
+    }
+
+    parser.extra[receiverSlot] = receiverNode
+    parser.extra[retTypeSlot] = retType
+
+    return addNode(parser, "fn_decl", fnTok, paramsStart, body)
+}
+
+fun parseReceiver(parser &Parser) int {
+    expect(parser, "l_paren")
+
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    tok := parser.pos
+    advance(parser)
+
+    if peekTag(parser) == "colon" { advance(parser) }
+
+    typeNode := parseType(parser)
+
+    expectToken(parser, "r_paren")
+
+    return addNode(parser, "receiver", tok, typeNode, 0)
+}
+
+fun parseParamList(parser &Parser) int {
+    expectToken(parser, "l_paren")
+
+    var params = alloc([]int, 4)
+
+    for peekTag(parser) != "r_paren" and not isAtEnd(parser) {
+        if len(params) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == "r_paren" { break }
+        }
+        startPos := parser.pos
+        param := parseParam(parser)
+        if param != 0 {
+            params = append(params, param)
+        }
+        recoverLoopProgress(parser, startPos)
+    }
+    expectToken(parser, "r_paren")
+
+    start := parser.extraCount
+    appendExtra(parser, params)
+    addExtra(parser, len(params))
+    return start
+}
+
+fun parseParam(parser &Parser) int {
+    tok := parser.pos
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    if peekTag(parser) == "colon" { advance(parser) }
+
+    if peekTag(parser) == "ellipsis" {
+        advance(parser)
+        typeNode := parseType(parser)
+        return addNode(parser, "variadic_param", tok, typeNode, 0)
+    }
+    typeNode := parseType(parser)
+    return addNode(parser, "param", tok, typeNode, 0)
+}
+
+fun parseFnTypeParamList(parser &Parser) int {
+    expectToken(parser, "l_paren")
+
+    var params = alloc([]int, 4)
+
+    for peekTag(parser) != "r_paren" and not isAtEnd(parser) {
+        if len(params) > 0 {
+            expectToken(parser, "comma")
+            skipNewlines(parser)
+            if peekTag(parser) == "r_paren" { break }
+        }
+        startPos := parser.pos
+        param := parseFnTypeParam(parser)
+        if param != 0 {
+            params = append(params, param)
+        }
+        recoverLoopProgress(parser, startPos)
+    }
+    expectToken(parser, "r_paren")
+
+    start := parser.extraCount
+    appendExtra(parser, params)
+    addExtra(parser, len(params))
+    return start
+}
+
+fun parseFnTypeParam(parser &Parser) int {
+    tok := parser.pos
+
+    if isNameToken(peekTag(parser)) and not isUnnamedFnTypeParam(parser) {
+        advance(parser)
+        if peekTag(parser) == "colon" { advance(parser) }
+        if peekTag(parser) == "ellipsis" {
+            advance(parser)
+            typeNode := parseType(parser)
+            return addNode(parser, "variadic_param", tok, typeNode, 0)
+        }
+        typeNode := parseType(parser)
+        return addNode(parser, "param", tok, typeNode, 0)
+    }
+
+    if not isTypeStart(parser) {
+        report(parser, "expected_type", "")
+        return 0
+    }
+
+    if peekTag(parser) == "ellipsis" {
+        advance(parser)
+        typeNode := parseType(parser)
+        return addNode(parser, "variadic_param", tok, typeNode, 0)
+    }
+
+    typeNode := parseType(parser)
+    return addNode(parser, "param", tok, typeNode, 0)
+}
+
+fun isUnnamedFnTypeParam(parser &Parser) bool {
+    if peekTag(parser) != "identifier" { return false }
+
+    var idx = parser.pos + 1
+    for idx + 1 < len(parser.tokens) and parser.tokens[idx].tag == "dot" and parser.tokens[idx + 1].tag == "identifier" {
+        idx = idx + 2
+    }
+
+    if idx < len(parser.tokens) and parser.tokens[idx].tag == "question" {
+        idx = idx + 1
+    }
+
+    if idx >= len(parser.tokens) { return false }
+    return parser.tokens[idx].tag == "comma" or parser.tokens[idx].tag == "r_paren"
+}
+
+fun parseImplementsBlock(parser &Parser) int {
+    implStart := parser.extraCount
+    var implementsCount = 0
+
+    addExtra(parser, 0)
+
+    if peekTag(parser) == "kw_implements" {
+        advance(parser)
+        skipNewlines(parser)
+        var closeTag = "r_brace"
+        if peekTag(parser) == "l_paren" {
+            advance(parser)
+            closeTag = "r_paren"
+        } else {
+            expectToken(parser, "l_brace")
+        }
+        skipNewlines(parser)
+
+        for peekTag(parser) != closeTag and not isAtEnd(parser) {
+            skipNewlines(parser)
+            if peekTag(parser) == closeTag { break }
+
+            if not isNameToken(peekTag(parser)) {
+                report(parser, "expected_identifier", "")
+                break
+            }
+            ifaceNode := parseTypeNamePath(parser)
+            addExtra(parser, ifaceNode)
+            implementsCount = implementsCount + 1
+
+            skipNewlines(parser)
+            if peekTag(parser) == "comma" { advance(parser) }
+            skipNewlines(parser)
+        }
+        expectToken(parser, closeTag)
+        skipNewlines(parser)
+    }
+
+    parser.extra[implStart] = implementsCount
+    return implStart
+}
+
+fun parseStructDecl(parser &Parser) int {
+    tok := parser.pos
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+    expect(parser, "kw_struct")
+
+    skipNewlines(parser)
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    start := parseImplementsBlock(parser)
+
+    var fieldNodes = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        startPos := parser.pos
+        field := parseFieldDecl(parser)
+        if field != 0 {
+            fieldNodes = append(fieldNodes, field)
+        }
+        recoverLoopProgress(parser, startPos)
+
+        skipNewlines(parser)
+
+        if peekTag(parser) == "comma" { advance(parser) }
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    implEnd := start + 1 + parser.extra[start]
+    var header = start
+    if implEnd != parser.extraCount {
+        header = parser.extraCount
+        for i in start..implEnd { addExtra(parser, parser.extra[i]) }
+    }
+    appendExtra(parser, fieldNodes)
+    return addNode(parser, "struct_decl", tok, header, len(fieldNodes))
+}
+
+fun parseFieldDecl(parser &Parser) int {
+    if peekTag(parser) == "kw_pub" and isNameToken(peekTagAt(parser, 1)) {
+        afterName := peekTagAt(parser, 2)
+        if afterName == "colon" or isTypeStartTag(afterName) { advance(parser) }
+    }
+    tok := parser.pos
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    if peekTag(parser) == "colon" { advance(parser) }
+    typeNode := parseType(parser)
+
+    var defaultVal = 0
+    if peekTag(parser) == "equal" {
+        advance(parser)
+        defaultVal = parseExpr(parser)
+    }
+
+    return addNode(parser, "field_decl", tok, typeNode, defaultVal)
+}
+
+fun parseInterfaceBody(parser &Parser, typeTok int) int {
+    expect(parser, "kw_interface")
+    return parseInterfaceBlock(parser, typeTok)
+}
+
+fun parseInterfaceDeclShorthand(parser &Parser) int {
+    interfaceTok := parser.pos
+    expect(parser, "kw_interface")
+
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    return parseInterfaceBlock(parser, interfaceTok)
+}
+
+fun parseNamedInterfaceDecl(parser &Parser) int {
+    nameTok := parser.pos
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+    expect(parser, "kw_interface")
+    return parseInterfaceBlock(parser, nameTok)
+}
+
+fun parseInterfaceBlock(parser &Parser, mainTok int) int {
+    skipNewlines(parser)
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var methods = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+        startPos := parser.pos
+        method := parseMethodSig(parser)
+        if method != 0 {
+            methods = append(methods, method)
+        }
+        recoverLoopProgress(parser, startPos)
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, methods)
+
+    return addNode(parser, "interface_decl", mainTok, start, len(methods))
+}
+
+fun parseMethodSig(parser &Parser) int {
+    if peekTag(parser) == "kw_fun" { advance(parser) }
+    tok := parser.pos
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    paramsStart := parseParamList(parser)
+
+    retSlot := addExtra(parser, 0)
+    if isTypeStart(parser) {
+        retType := parseType(parser)
+        parser.extra[retSlot] = retType
+    }
+
+    return addNode(parser, "method_sig", tok, paramsStart, 0)
+}
+
+fun parseTypeAlias(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_type")
+
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    if peekTag(parser) == "kw_interface" {
+        return parseInterfaceBody(parser, tok)
+    }
+
+    if peekTag(parser) == "equal" {
+        advance(parser)
+
+        if peekTag(parser) == "dot" {
+            var variants = alloc([]int, 4)
+
+            firstVariant := parseVariantDef(parser)
+            variants = append(variants, firstVariant)
+
+            for true {
+                skipNewlines(parser)
+                if peekTag(parser) != "pipe" { break }
+                advance(parser)
+                skipNewlines(parser)
+                v := parseVariantDef(parser)
+                variants = append(variants, v)
+            }
+
+            start := parser.extraCount
+            appendExtra(parser, variants)
+            count := len(variants)
+
+            return addNode(parser, "type_alias", tok, start, count)
+        }
+    }
+
+    if not isTypeStart(parser) {
+        report(parser, "expected_type", "")
+        return 0
+    }
+    // Both named struct spellings accept implements before the fields.
+    // Keep the implementation list outside the anonymous field layout.
+    var typeNode = 0
+    var implementsRhs = 0
+    if peekTag(parser) == "kw_struct" {
+        structTok := parser.pos
+        advance(parser)
+        skipNewlines(parser)
+        expectToken(parser, "l_brace")
+        skipNewlines(parser)
+        if peekTag(parser) == "kw_implements" { implementsRhs = parseImplementsBlock(parser) + 1 }
+        typeNode = parseStructFields(parser, structTok)
+    } else { typeNode = parseType(parser) }
+
+    skipNewlines(parser)
+    if implementsRhs == 0 and peekTag(parser) == "l_brace" {
+        advance(parser)
+        skipNewlines(parser)
+
+        implStart := parseImplementsBlock(parser)
+
+        implementsRhs = implStart + 1
+
+        expectToken(parser, "r_brace")
+    }
+
+    return addNode(parser, "type_decl", tok, typeNode, implementsRhs)
+}
+
+fun parseVariantDef(parser &Parser) int {
+    tok := parser.pos
+    expectToken(parser, "dot")
+    if not isNameToken(peekTag(parser)) {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    var dataType = 0
+    if peekTag(parser) == "l_paren" {
+        advance(parser)
+        dataType = parseType(parser)
+        expectToken(parser, "r_paren")
+    }
+
+    return addNode(parser, "variant", tok, dataType, 0)
+}
+
+fun parseImportDecl(parser &Parser) int {
+    expect(parser, "kw_import")
+
+    if peekTag(parser) != "string_literal" {
+        report(parser, "expected_expression", "")
+        return 0
+    }
+    strTok := parser.pos
+    advance(parser)
+
+    return addNode(parser, "import_decl", strTok, 0, 0)
+}
+
+fun parseVarDecl(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_var")
+
+    if peekTag(parser) != "identifier" {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    var typeNode = 0
+    if isTypeStart(parser) {
+        typeNode = parseType(parser)
+    }
+
+    var initExpr = 0
+    if peekTag(parser) == "equal" {
+        advance(parser)
+        initExpr = parseExpr(parser)
+    }
+
+    return addNode(parser, "var_decl", tok, typeNode, initExpr)
+}
+
+fun parseLetDecl(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_let")
+
+    if peekTag(parser) != "identifier" {
+        report(parser, "expected_identifier", "")
+        return 0
+    }
+    advance(parser)
+
+    var typeNode = 0
+    if isTypeStart(parser) {
+        typeNode = parseType(parser)
+    }
+
+    expectToken(parser, "equal")
+    initExpr := parseExpr(parser)
+
+    return addNode(parser, "let_decl", tok, typeNode, initExpr)
+}

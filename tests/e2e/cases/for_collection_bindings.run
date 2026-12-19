@@ -1,0 +1,45 @@
+// expect: outer
+// expect: token
+// expect: 0
+// expect: token
+// expect: outer
+// expect: key
+// expect: token
+// expect: key
+// expect: token!
+package main
+
+use "fmt"
+
+type Entry struct {
+    label string
+}
+
+pub fun main() {
+    entries := alloc([]Entry, 1)
+    entries = append(entries, Entry{ label: "token" })
+    item := "outer"
+    fmt.println(item)
+    for item in entries {
+        fmt.println(item.label)
+        for item, entry in entries {
+            fmt.println(item)
+            fmt.println(entry.label)
+        }
+    }
+    fmt.println(item)
+    table := alloc(map[string]Entry)
+    table["key"] = entries[0]
+    for key, item in table {
+        fmt.println(key)
+        fmt.println(item.label)
+    }
+    for key in table {
+        fmt.println(key)
+    }
+    labels := alloc([]string, 1)
+    labels = append(labels, "token")
+    for labels in labels {
+        fmt.println(labels + "!")
+    }
+}

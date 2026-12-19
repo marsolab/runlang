@@ -240,8 +240,7 @@ Green thread stacks require special allocation strategies. See [scheduler.md](sc
 
 ### Phase 2: Growable Stacks
 
-- Reserve 1 MB of address space via `mmap(PROT_NONE)`
-- Commit initial 8 KB at the top via `mprotect(PROT_READ|PROT_WRITE)`
-- Install a `SIGSEGV` handler that checks if the fault is in a stack guard region
-- On stack overflow: commit the next page, resume execution
-- Maximum stack size configurable via `RUN_STACK_MAX` environment variable (default 1 MB)
+- Reserve 8 MiB of usable address space plus a permanent guard page on native POSIX targets.
+- Commit the top 8 KiB or one system page, whichever is larger.
+- Generated native code probes large frames page by page. Faults inside the reservation grow the stack. Touching the guard terminates the process with a stack overflow diagnostic.
+- Set `RUN_STACK_MAX` to a byte limit. The runtime rounds down to a whole page.

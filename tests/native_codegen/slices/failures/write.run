@@ -1,0 +1,6 @@
+package main
+
+pub fun main() {
+    xs := []int{4}
+    xs[1] = 7
+}

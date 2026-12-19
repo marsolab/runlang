@@ -1,0 +1,17 @@
+package model
+
+pub fun (token @Token) score() int {
+    return token.internal()
+}
+
+fun (token @Token) internal() int {
+    return token.value
+}
+
+pub fun (token &Token) add(other Token) {
+    token.value = token.value + other.value
+}
+
+pub fun choice(token Token) Choice {
+    return .token(token)
+}

@@ -1,0 +1,26 @@
+// expect: ref! 42
+package main
+
+use "fmt"
+
+type Choice = .empty | .item(string)
+
+fun inspect(s @Choice) string {
+    switch s {
+        .item(v) :: { return v }
+        .empty :: { return "" }
+    }
+}
+
+fun inspectOptional(n &(int?)) int {
+    switch n {
+        .some(v) :: { return v }
+        .null :: { return -1 }
+    }
+}
+
+pub fun main() {
+    var value Choice = .item("ref" + "!")
+    var n int? = 42
+    fmt.println(inspect(@value), inspectOptional(&n))
+}

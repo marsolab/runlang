@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("ir.zig");
+const FunctionName = struct { mangled_name: []const u8, original_name: []const u8 };
 const gdb_mi = @import("gdb_mi.zig");
 
 /// Breakpoint information returned to the DAP layer.
@@ -133,13 +133,14 @@ pub const DebugEngine = union(enum) {
 /// GDB/LLDB-backed debug engine implementation.
 /// Supports both GDB and LLDB via the shared MI protocol.
 pub const GdbEngine = struct {
-    gdb: gdb_mi.GdbMi,
+    gdb: *gdb_mi.GdbMi,
+    started: bool = false,
     allocator: std.mem.Allocator,
     next_bp_id: u32,
     /// Debug info for function name demangling.
-    func_debug_infos: []const ir.FunctionDebugInfo,
+    func_debug_infos: []const FunctionName,
 
-    pub fn init(allocator: std.mem.Allocator, binary_path: []const u8, func_debug_infos: []const ir.FunctionDebugInfo) !GdbEngine {
+    pub fn init(allocator: std.mem.Allocator, binary_path: []const u8, func_debug_infos: []const FunctionName) !GdbEngine {
         return .{
             .gdb = try gdb_mi.GdbMi.init(allocator, binary_path),
             .allocator = allocator,
@@ -150,7 +151,7 @@ pub const GdbEngine = struct {
 
     /// Initialize with auto-detection of the best available debugger.
     /// Tries GDB first, falls back to LLDB MI.
-    pub fn initAutoDetect(allocator: std.mem.Allocator, binary_path: []const u8, func_debug_infos: []const ir.FunctionDebugInfo) !GdbEngine {
+    pub fn initAutoDetect(allocator: std.mem.Allocator, binary_path: []const u8, func_debug_infos: []const FunctionName) !GdbEngine {
         const backend = gdb_mi.GdbMi.detectBackend(allocator) catch
             return error.NoDebuggerFound;
         return .{
@@ -169,9 +170,12 @@ pub const GdbEngine = struct {
     }
 
     pub fn setBreakpoint(self: *GdbEngine, file: []const u8, line: u32, condition: ?[]const u8, hit_condition: ?[]const u8) !Breakpoint {
-        var cmd_buf: [512]u8 = undefined;
-        const cmd = std.fmt.bufPrint(&cmd_buf, "-break-insert {s}:{d}", .{ file, line }) catch
-            return error.CommandTooLong;
+        const location = try std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ file, line });
+        defer self.allocator.free(location);
+        const quoted = try std.json.Stringify.valueAlloc(self.allocator, location, .{});
+        defer self.allocator.free(quoted);
+        const cmd = try std.fmt.allocPrint(self.allocator, "-break-insert {s}", .{quoted});
+        defer self.allocator.free(cmd);
         const response = try self.gdb.sendCommand(cmd);
 
         const bp_id = self.next_bp_id;
@@ -215,7 +219,9 @@ pub const GdbEngine = struct {
     }
 
     pub fn continue_(self: *GdbEngine) !StopEvent {
-        _ = try self.gdb.sendCommand("-exec-continue");
+        const result = try self.gdb.sendCommand(if (self.started) "-exec-continue" else "-exec-run");
+        if (result.result_class == .@"error") return error.DebuggerFailed;
+        self.started = true;
         const stop = try self.gdb.waitForStop();
         return self.parseStopEvent(stop);
     }

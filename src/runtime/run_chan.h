@@ -11,6 +11,12 @@ typedef struct run_chan run_chan_t;
  * buffer_cap: buffer capacity (0 for unbuffered, >0 for buffered) */
 run_chan_t *run_chan_new(size_t elem_size, size_t buffer_cap);
 
+/* Managed elements transfer one reference into send and out of receive.
+ * Destruction visits values still in the buffer. */
+run_chan_t *run_chan_new_managed(size_t elem_size, size_t buffer_cap, void (*drop)(void *));
+run_chan_t *run_chan_retain(run_chan_t *ch);
+void run_chan_release(run_chan_t *ch);
+
 /* Send data to channel. Blocks if buffer is full or no receiver (unbuffered). */
 void run_chan_send(run_chan_t *ch, const void *data);
 

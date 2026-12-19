@@ -1,0 +1,21 @@
+// expect: 5 3 9 1
+// expect: 2 4 true false
+package main
+
+use "fmt"
+
+pub fun main() {
+    var keys = alloc(map[any]int)
+    var narrow f32 = 0.0
+    var opposite f32 = -0.0
+    var fraction f32 = 2.5
+    keys[0] = 1
+    keys[2.5] = 2
+    keys[0.0] = 7
+    keys[-0.0] = 3
+    keys[fraction] = 4
+    keys[opposite] = 9
+    fmt.println(len(keys), keys[0.0], keys[narrow], keys[0])
+    var removed = delete(keys, narrow)
+    fmt.println(keys[2.5], keys[fraction], removed, hasKey(keys, opposite))
+}

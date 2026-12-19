@@ -1,0 +1,12 @@
+package main
+use "fmt"
+fun read(n int) !int? {
+    return if n < 0 :: null else n
+}
+fun print(n int) !void {
+    switch try read(n) { .some(v) :: fmt.println(v), .null :: fmt.println("empty") }
+}
+pub fun main() {
+    switch print(-1) { .ok :: {}, .err(e) :: fmt.println(e) }
+    switch print(7) { .ok :: {}, .err(e) :: fmt.println(e) }
+}

@@ -1,0 +1,44 @@
+// expect: 5 5123 54
+// expect: 123 456 9
+// expect: 12 13 5 7 123
+// expect: ok 7 true 2.5
+// expect: first ok
+package main
+
+use "fmt"
+
+var counter = 0
+fun next() int {
+    counter = counter + 1
+    return counter
+}
+
+fun digits(prefix int, rest ...int) int {
+    var result = prefix
+    for digit in rest { result = result * 10 + digit }
+    return result
+}
+
+fun forward(values ...int) int { return digits(0, values) }
+fun keep(values ...int) []int { return values }
+type Box struct { value int }
+fun (b Box) add(values ...Box) int {
+    var result = b.value
+    for item in values { result = result + item.value }
+    return result
+}
+
+fun log(items ...any) {
+    fmt.println(items)
+    fmt.println("first", items[0])
+}
+
+pub fun main() {
+    fmt.println(digits(5), digits(5, next(), next(), next()), digits(5, 4))
+    let call = forward
+    fmt.println(call(1, 2, 3), forward([]int{4, 5, 6}), keep(9, 8)[0])
+    let count = fun(items ...string) int { return len(items) }
+    let box = Box{value: 4}
+    fmt.println(10 + count("a", "b"), box.add(.{value: 7}, .{value: 2}), digits(5, []int{}), digits(7, []), forward([1, 2, 3]))
+    log(fmt.sprintf("%s", "ok"), 7, true, 2.5)
+}

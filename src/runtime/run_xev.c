@@ -9,11 +9,34 @@
 
 #if defined(__wasi__)
 #define RUN_XEV_LOCK() ((void)0)
+#define RUN_XEV_CAN_BLOCK() true
+#define RUN_XEV_END_BLOCK() ((void)0)
 #define RUN_XEV_UNLOCK() ((void)0)
 #else
 #include "run_platform.h"
 static run_mutex_t xev_lock = RUN_MUTEX_INITIALIZER;
-#define RUN_XEV_LOCK() run_mutex_lock(&xev_lock)
+/* A blocking tick owns the loop mutex. Wake it before waiting to register
+ * or consume I/O. Publish contention before checking the blocking flag so
+ * a tick entering concurrently cannot miss the handoff. */
+static _Atomic unsigned xev_lock_waiters;
+static _Atomic bool xev_blocking;
+
+static void run_xev_lock(void) {
+    atomic_fetch_add(&xev_lock_waiters, 1);
+    if (atomic_load(&xev_blocking))
+        run_xev_async_notify();
+    run_mutex_lock(&xev_lock);
+    atomic_fetch_sub(&xev_lock_waiters, 1);
+}
+
+static bool run_xev_can_block(void) {
+    atomic_store(&xev_blocking, true);
+    return atomic_load(&xev_lock_waiters) == 0;
+}
+
+#define RUN_XEV_LOCK() run_xev_lock()
+#define RUN_XEV_CAN_BLOCK() run_xev_can_block()
+#define RUN_XEV_END_BLOCK() atomic_store(&xev_blocking, false)
 #define RUN_XEV_UNLOCK() run_mutex_unlock(&xev_lock)
 #endif
 
@@ -35,6 +58,7 @@ static run_mutex_t xev_lock = RUN_MUTEX_INITIALIZER;
 /* ---------- Internal state ---------- */
 
 static volatile int32_t woken_count = 0;
+static _Atomic bool has_registrations;
 
 /* ---------- Readiness callback ---------- */
 
@@ -69,7 +93,11 @@ void run_poller_close(void) {
 }
 
 int run_poll_open(run_poll_desc_t *pd) {
-    return run_xev_open(pd->fd);
+    RUN_XEV_LOCK();
+    int rc = run_xev_open(pd->fd);
+    atomic_store(&has_registrations, run_xev_has_waiters());
+    RUN_XEV_UNLOCK();
+    return rc;
 }
 
 void run_poll_close(run_poll_desc_t *pd) {
@@ -89,6 +117,7 @@ void run_poll_close(run_poll_desc_t *pd) {
     }
 
     run_xev_close_fd(pd->fd);
+    atomic_store(&has_registrations, run_xev_has_waiters());
     RUN_XEV_UNLOCK();
 }
 
@@ -98,6 +127,11 @@ void run_poll_wait(run_poll_desc_t *pd, run_poll_event_t events) {
         return;
 
     RUN_XEV_LOCK();
+
+    if (pd->closing) {
+        RUN_XEV_UNLOCK();
+        return;
+    }
 
     if (events & RUN_POLL_READ) {
         pd->read_g = g;
@@ -124,7 +158,7 @@ void run_poll_wait(run_poll_desc_t *pd, run_poll_event_t events) {
 }
 
 int run_poller_poll(void) {
-    if (!run_xev_has_waiters())
+    if (!run_poller_has_waiters())
         return 0;
 
     RUN_XEV_LOCK();
@@ -136,7 +170,7 @@ int run_poller_poll(void) {
 }
 
 int run_poller_poll_blocking(int64_t timeout_ns) {
-    if (!run_xev_has_waiters())
+    if (!run_poller_has_waiters())
         return 0;
 
     RUN_XEV_LOCK();
@@ -154,7 +188,11 @@ int run_poller_poll_blocking(int64_t timeout_ns) {
             timeout_ms = 1; /* minimum 1ms */
     }
 
-    run_xev_tick_blocking(timeout_ms);
+    if (run_xev_has_waiters() && run_scheduler_can_block_in_poll() && RUN_XEV_CAN_BLOCK())
+        run_xev_tick_blocking(timeout_ms);
+    else
+        run_xev_tick();
+    RUN_XEV_END_BLOCK();
     int woken = __atomic_load_n(&woken_count, __ATOMIC_SEQ_CST);
     RUN_XEV_UNLOCK();
     return woken;
@@ -165,5 +203,5 @@ void run_poller_wakeup(void) {
 }
 
 bool run_poller_has_waiters(void) {
-    return run_xev_has_waiters();
+    return atomic_load(&has_registrations);
 }
