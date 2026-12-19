@@ -20,11 +20,14 @@ CASES = {
 }
 
 
-def run(argv, env, *, timeout=90, expected=None):
+def run(argv, env, *, timeout=90, expected=None, expected_stderr=b"", observe=False):
     result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, timeout=timeout)
-    if result.returncode or (expected is not None and (result.stdout != expected or result.stderr)):
+    if result.returncode or (expected is not None and
+                             (result.stdout != expected or result.stderr != expected_stderr)):
         raise RuntimeError(f"{argv!r}: exit {result.returncode}, "
                            f"stdout {result.stdout[:1024]!r}, stderr {result.stderr[:2048]!r}")
+    if observe:
+        return result.stdout, result.stderr
     return result.stdout
 
 
@@ -57,8 +60,9 @@ def verify(prefix, sources, work, *, corpus=False):
     sample = ROOT / "tests/bootstrap/cases/interface_dynamic.run"
     for args in (["tokens"], ["ast"], ["check", *runtime], ["ir", *runtime],
                  ["ir", *runtime, "--no-dce"]):
-        expected = run([installed, *args, sample], env)
-        run([compiler, *args, sample], env, expected=expected)
+        expected, diagnostics = run([installed, *args, sample], env, observe=True)
+        run([compiler, *args, sample], env,
+            expected=expected, expected_stderr=diagnostics)
     for case, expected in CASES.items():
         src = ROOT / "tests/bootstrap/cases" / (case + ".run")
         for flags in ([], ["--no-dce"]):

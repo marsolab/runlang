@@ -55,10 +55,12 @@ fun loadPackageCatalog(g &PackageGraph) {
             var start = 0
             for i in 0..len(catalog) + 1 {
                 if i == len(catalog) or catalog[i] == '\n' {
-                    if start < i {
+                    var end = i
+                    if end > start and catalog[end - 1] == '\r' { end = end - 1 }
+                    if start < end {
                         if catalog[start] == '+' {
-                            g.catalog[catalog[start + 1..i]] = 1
-                        } else { g.catalog[catalog[start..i]] = -1 }
+                            g.catalog[catalog[start + 1..end]] = 1
+                        } else { g.catalog[catalog[start..end]] = -1 }
                     }
                     start = i + 1
                 }

@@ -32,6 +32,18 @@ class NativePackages(unittest.TestCase):
     def invoke(self, args, **kwargs):
         return subprocess.run(args, cwd=self.root, capture_output=True, timeout=60, **kwargs)
 
+    def test_crlf_package_catalog(self):
+        stdlib = self.root / "sdk/share/run/stdlib"
+        stdlib.mkdir(parents=True)
+        catalog = (ROOT / "stdlib/packages.txt").read_bytes().replace(b"\r\n", b"\n")
+        (stdlib / "packages.txt").write_bytes(catalog.replace(b"\n", b"\r\n"))
+        self.source("main.run", 'package main\nuse "fmt"\npub fun main() { fmt.println(42) }\n')
+        generated = self.root / "main.c"
+        result = self.invoke([STAGE1, "build", "--runtime-prefix", self.root / "sdk",
+                              "--emit-c-only", generated, self.app / "main.run"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"run_main__main", generated.read_bytes())
+
     def compare(self, source, *, expected=None, error=None, location=None):
         for compiler in ([STAGE0] if STAGE0 else []) + [STAGE1]:
             binary = self.root / compiler.name
