@@ -251,8 +251,14 @@ size_t run_stacktrace_capture(run_stack_entry_t *out, size_t max_count, size_t s
              * writes a null-terminated prefix, which is fine for display. */
             (void)unw_get_proc_name(&cursor, e->function, sizeof(e->function), &offset);
 
+            /* Unwound frames hold the return address after a call. Use the
+             * preceding instruction for source lines, except at a signal
+             * frame where the IP is the interrupted instruction itself. */
+            unw_word_t source_ip = ip;
+            if (source_ip > 0 && unw_is_signal_frame(&cursor) <= 0)
+                source_ip--;
             Dl_info dl;
-            if (dladdr(e->ip, &dl)) {
+            if (dladdr((void *)(uintptr_t)source_ip, &dl)) {
                 if (dl.dli_fname) {
                     strncpy(e->file, dl.dli_fname, sizeof(e->file) - 1);
                     e->file[sizeof(e->file) - 1] = '\0';
@@ -262,7 +268,7 @@ size_t run_stacktrace_capture(run_stack_entry_t *out, size_t max_count, size_t s
                     strncpy(e->function, dl.dli_sname, sizeof(e->function) - 1);
                     e->function[sizeof(e->function) - 1] = '\0';
                 }
-                run_stacktrace_symbolize_source(e, &dl, ip);
+                run_stacktrace_symbolize_source(e, &dl, source_ip);
             }
 
             count++;
