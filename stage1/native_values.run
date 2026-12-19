@@ -1,0 +1,178 @@
+package main
+
+// Machine instructions carry values in 64-bit slots. Only the runtime
+// boundary needs to distinguish raw bits from managed descriptors.
+fun nativeKind(b &Backend,ty string) int {
+    if ty == "string" or (b.calls.aliases[ty] != 0 and nativeScalarBase(b,ty) == "string") { return 1 }
+    if isSlice(ty) { return 2 }
+    if isRef(ty) { return 4 }
+    if simdElement(ty) != "" { return 3 }
+    if isChannel(ty) { return 5 }
+    if isMap(ty) or ty == "any" or isFixedArray(ty) or b.records[ty] != 0 or b.interfaces[ty] != 0 or nativeVariantType(b,ty) { return 3 }
+    return 0
+}
+
+fun nativeManagedType(b &Backend,ty string) bool { return nativeKind(b,ty) >= 3 }
+
+fun nativeSupported(b &Backend,ty string) bool {
+    if ty == "" { return false }
+    if isSlice(ty) { return nativeSliceType(b,ty) }
+    if isMap(ty) { return nativeMapType(b,ty) }
+    return nativeScalarType(b,ty) or ty == "string" or nativeManagedType(b,ty) or checkSignature(b,ty) != 0
+}
+
+fun nativeAdopt(b &Backend,m &NativeLower,kind int,slot int) int {
+    if b.diagnostic != "" or slot < 0 { return slot }
+    frame := nativeSliceFrame(b,m)
+    index := nativeConst(b,m,slot)
+    typeId := nativeConst(b,m,kind)
+    depth := nativeConst(b,m,m.sliceDepth)
+    nativeInvoke(b,m,"run_native_value_adopt",true,[]int{frame,index,typeId,slot,depth})
+    return slot
+}
+
+fun nativeResult(b &Backend,m &NativeLower,ty string,slot int) int {
+    if slot < 0 or b.diagnostic != "" { return slot }
+    if nativeKind(b,ty) == 1 { return nativeStringAdopt(b,m,slot) }
+    if isSlice(ty) { return nativeSliceAdopt(b,m,slot) }
+    kind := nativeKind(b,ty)
+    if kind >= 3 { return nativeAdopt(b,m,kind,slot) }
+    return slot
+}
+
+fun nativeSnapshot(b &Backend,m &NativeLower,ty string,slot int,readOnly bool) int {
+    kind := nativeKind(b,ty)
+    if kind == 0 { return slot }
+    tag := nativeConst(b,m,kind)
+    qualifier := nativeConst(b,m,if readOnly :: 1 else 0)
+    copy := nativeInvoke(b,m,"run_native_value_copy",true,[]int{tag,slot,qualifier})
+    return nativeResult(b,m,ty,copy)
+}
+
+fun nativeManagedStore(b &Backend,m &NativeLower,kind int,dst int,src int,depth int) {
+    frame := nativeSliceFrame(b,m)
+    index := nativeConst(b,m,dst)
+    tag := nativeConst(b,m,kind)
+    scope := nativeConst(b,m,depth)
+    stored := nativeInvoke(b,m,"run_native_value_store",true,[]int{frame,index,tag,src,scope})
+    nativeCopy(b,dst,stored)
+}
+
+fun nativeObjectNew(b &Backend,m &NativeLower,count int) int {
+    n := nativeConst(b,m,count)
+    return nativeAdopt(b,m,3,nativeInvoke(b,m,"run_native_object_new",true,[]int{n}))
+}
+
+fun nativeObjectStoreDepth(b &Backend,m &NativeLower,obj int,index int,ty string,value int,depth int) {
+    frame := nativeSliceFrame(b,m)
+    field := nativeConst(b,m,index)
+    kind := nativeConst(b,m,nativeKind(b,ty))
+    scope := nativeConst(b,m,depth)
+    nativeInvoke(b,m,"run_native_object_put",false,[]int{frame,obj,field,kind,value,scope})
+}
+
+fun nativeObjectStore(b &Backend,m &NativeLower,obj int,index int,ty string,value int) {
+    nativeObjectStoreDepth(b,m,obj,index,ty,value,m.sliceDepth)
+}
+
+fun nativeObjectGet(b &Backend,m &NativeLower,obj int,index int) int {
+    field := nativeConst(b,m,index)
+    return nativeInvoke(b,m,"run_native_object_get",true,[]int{obj,field})
+}
+
+fun nativeObjectLoad(b &Backend,m &NativeLower,obj int,index int,ty string) int {
+    return nativeSnapshot(b,m,ty,nativeObjectGet(b,m,obj,index),false)
+}
+
+fun nativeObjectRef(b &Backend,m &NativeLower,obj int,index int,readOnly bool) int {
+    field := nativeConst(b,m,index)
+    qualifier := nativeConst(b,m,if readOnly :: 1 else 0)
+    return nativeAdopt(b,m,4,nativeInvoke(b,m,"run_native_object_ref",true,[]int{obj,field,qualifier}))
+}
+
+fun nativeZero(b &Backend,m &NativeLower,ty string) int {
+    if b.diagnostic != "" { return -1 }
+    if nativeSliceType(b,ty) { return nativeSliceNew(b,m,ty,nativeConst(b,m,0)) }
+    if nativeVariantType(b,ty) { return nativeVariantZero(b,m,ty) }
+    if simdElement(ty) != "" { return nativeObjectNew(b,m,simdLanes(ty)) }
+    if isFixedArray(ty) {
+        count := arrayLength(arrayLengthText(ty))
+        elem := arrayElementType(ty)
+        obj := nativeObjectNew(b,m,count)
+        if nativeKind(b,elem) != 0 {
+            idx := nativeConst(b,m,0)
+            limit := nativeConst(b,m,count)
+            start := nativeHere(b,m)
+            done := nativeJump(b,nativeBinary(b,m,"lt",idx,limit))
+            val := nativeZero(b,m,elem)
+            tag := nativeConst(b,m,nativeKind(b,elem))
+            depth := nativeConst(b,m,m.sliceDepth)
+            nativeInvoke(b,m,"run_native_object_put",false,[]int{nativeSliceFrame(b,m),obj,idx,tag,val,depth})
+            nativeCopy(b,idx,nativeBinary(b,m,"add",idx,nativeConst(b,m,1)))
+            nativeTarget(b,nativeJump(b,-1),start)
+            nativeTarget(b,done,nativeHere(b,m))
+        }
+        return obj
+    }
+    if b.records[ty] != 0 {
+        fields := recordFields(b,ty)
+        obj := nativeObjectNew(b,m,fields.rhs)
+        for i in 0..fields.rhs {
+            item := fieldTypeAt(b,fields,i)
+            if nativeKind(b,item) != 0 { nativeObjectStore(b,m,obj,i,item,nativeZero(b,m,item)) }
+        }
+        return obj
+    }
+    if b.interfaces[ty] != 0 or ty == "any" {
+        obj := nativeObjectNew(b,m,5)
+        // An empty interface still carries a view when erased to any.
+        if b.interfaces[ty] != 0 { nativeObjectStore(b,m,obj,3,"int",nativeConst(b,m,b.interfaces[ty])) }
+        return obj
+    }
+    return nativeConst(b,m,0)
+}
+
+fun nativeFieldIndex(b &Backend,id int,ty string,name string) int {
+    fields := recordFields(b,ty)
+    for i in 0..fields.rhs {
+        if fieldNameAt(b,fields,i) == name { return i }
+    }
+    backendError(b,id,"unknown field " + name + " on " + ty)
+    return -1
+}
+
+fun nativeRecord(b &Backend,m &NativeLower,id int,ty string) int {
+    fields := recordFields(b,ty)
+    if b.records[ty] == 0 or fields.tag != "type_anon_struct" {
+        backendError(b,id,"expected record type, found " + ty)
+        return -1
+    }
+    n := b.nodes[id]
+    obj := nativeObjectNew(b,m,fields.rhs)
+    seen := alloc(map[int]bool)
+    for i in 0..listCount(b,n.rhs) {
+        fid := b.extra[n.rhs+i]
+        f := b.nodes[fid]
+        index := nativeFieldIndex(b,fid,ty,backendText(b,f.mainToken))
+        if index < 0 { return -1 }
+        item := fieldTypeAt(b,fields,index)
+        nativeObjectStore(b,m,obj,index,item,nativeExpectedValue(b,m,f.lhs,item))
+        seen[index] = true
+    }
+    floor := b.localFloor
+    b.localFloor = b.localCount
+    for i in 0..fields.rhs {
+        if seen[i] { continue }
+        f := b.nodes[b.extra[fields.lhs+i]]
+        if f.rhs == 0 or b.expandingDefaults[f.rhs] {
+            backendError(b,id,"missing or recursive field default for " + fieldNameAt(b,fields,i))
+            break
+        }
+        item := fieldTypeAt(b,fields,i)
+        b.expandingDefaults[f.rhs] = true
+        nativeObjectStore(b,m,obj,i,item,nativeExpectedValue(b,m,f.rhs,item))
+        b.expandingDefaults[f.rhs] = false
+    }
+    b.localFloor = floor
+    return obj
+}

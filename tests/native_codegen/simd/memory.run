@@ -1,0 +1,44 @@
+package main
+
+use "fmt"
+
+type Pair struct {
+    first v8i16
+    last v8i16
+}
+
+fun update(x v8i16,i int) v8i16 {
+    x[i] = 12
+    return x
+}
+
+fun copy(dst &v8i16,src @v8i16) {
+    simd.store(dst,simd.load(src))
+}
+
+fun make() []v8i16 {
+    values := alloc([]v8i16,1)
+    for i in 0..8 {
+        values = append(values,update(simd.broadcast(v8i16,i),i))
+    }
+    return values
+}
+
+pub fun main() {
+    var zero v8i16
+    fmt.println(simd.hadd(zero))
+    a := simd.broadcast(v8i16,2)
+    b := update(a,0)
+    fmt.println(a[0],b[0])
+    var pair = Pair{first: a,last: b}
+    copy(&pair.first,@pair.last)
+    var xs = make()
+    var saved = xs[3]
+    saved[3] = 99
+    fmt.println(pair.first[0],saved[3],xs[3][3])
+    let p = &xs[2]
+    simd.store(p,simd.broadcast(v8i16,-5))
+    let loaded = simd.loadUnaligned(p)
+    simd.store(p,simd.broadcast(v8i16,3))
+    fmt.println(loaded[2],simd.hadd(simd.load(p)))
+}

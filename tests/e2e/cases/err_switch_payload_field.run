@@ -1,0 +1,15 @@
+// compile-error: has no field 'label'
+package main
+
+use "fmt"
+
+type Token struct { offset int }
+type Result = .token(Token) | .empty
+
+pub fun main() {
+    var result Result = .token(Token{ offset: 3 })
+    switch result {
+        .token(value) :: fmt.println(value.label),
+        .empty :: fmt.println("empty"),
+    }
+}

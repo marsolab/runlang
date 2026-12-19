@@ -1,0 +1,106 @@
+=== optimized IR ===
+string 0 "deep"
+string 1 "mid"
+string 2 "low"
+string 3 "negative"
+local 0 int64_t x align 0
+call 0 run_fmt_println_args -> void variadic %11
+call 1 run_fmt_println_args -> void variadic %12
+call 2 run_fmt_println_args -> void variadic %13
+call 3 run_fmt_println_args -> void variadic %14
+fn run_main__main -> void
+  block 0
+    %1 = const_int 10 0
+    %0 = local_set 0 1
+    %2 = const_int 10 0
+    %3 = const_int 0 0
+    %4 = const_bool 1 0
+    %0 = br 1 0
+    %0 = br 2 0
+  block 1
+    %5 = local_get 0 0
+    %6 = const_int 5 0
+    %7 = gt 5 6
+    %0 = br_cond 7 4
+    %0 = br 5 0
+  block 2
+    %14 = const_string 3 0
+    %0 = call 3 0
+    %0 = br 3 0
+  block 3
+    %0 = ret_void 0 0
+  block 4
+    %8 = local_get 0 0
+    %9 = const_int 8 0
+    %10 = gt 8 9
+    %0 = br_cond 10 7
+    %0 = br 8 0
+  block 5
+    %13 = const_string 2 0
+    %0 = call 2 0
+    %0 = br 6 0
+  block 6
+    %0 = br 3 0
+  block 7
+    %11 = const_string 0 0
+    %0 = call 0 0
+    %0 = br 9 0
+  block 8
+    %12 = const_string 1 0
+    %0 = call 1 0
+    %0 = br 9 0
+  block 9
+    %0 = br 6 0
+=== unoptimized IR ===
+string 0 "deep"
+string 1 "mid"
+string 2 "low"
+string 3 "negative"
+local 0 int64_t x align 0
+call 0 run_fmt_println_args -> void variadic %11
+call 1 run_fmt_println_args -> void variadic %12
+call 2 run_fmt_println_args -> void variadic %13
+call 3 run_fmt_println_args -> void variadic %14
+fn run_main__main -> void
+  block 0
+    %1 = const_int 10 0
+    %0 = local_set 0 1
+    %2 = const_int 10 0
+    %3 = const_int 0 0
+    %4 = const_bool 1 0
+    %0 = br_cond 4 1
+    %0 = br 2 0
+  block 1
+    %5 = local_get 0 0
+    %6 = const_int 5 0
+    %7 = gt 5 6
+    %0 = br_cond 7 4
+    %0 = br 5 0
+  block 2
+    %14 = const_string 3 0
+    %0 = call 3 0
+    %0 = br 3 0
+  block 3
+    %0 = ret_void 0 0
+  block 4
+    %8 = local_get 0 0
+    %9 = const_int 8 0
+    %10 = gt 8 9
+    %0 = br_cond 10 7
+    %0 = br 8 0
+  block 5
+    %13 = const_string 2 0
+    %0 = call 2 0
+    %0 = br 6 0
+  block 6
+    %0 = br 3 0
+  block 7
+    %11 = const_string 0 0
+    %0 = call 0 0
+    %0 = br 9 0
+  block 8
+    %12 = const_string 1 0
+    %0 = call 1 0
+    %0 = br 9 0
+  block 9
+    %0 = br 6 0

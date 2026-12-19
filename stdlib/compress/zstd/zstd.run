@@ -31,10 +31,10 @@ pub fun compress(data []byte) ![]byte {
 // Level must be between 1 (fastest) and 19 (best compression).
 pub fun compressLevel(data []byte, level int) ![]byte {
     if level < 1 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if level > 19 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     // Native Zstandard compression would happen here.
@@ -57,21 +57,21 @@ pub fun compressLevel(data []byte, level int) ![]byte {
 // decompress decompresses Zstandard-compressed data.
 pub fun decompress(data []byte) ![]byte {
     if len(data) < 4 {
-        return error .unexpectedEof
+        return ZstdError.unexpectedEof
     }
 
     // Verify the magic number.
     if data[0] != zstdMagic0 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if data[1] != zstdMagic1 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if data[2] != zstdMagic2 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if data[3] != zstdMagic3 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     // Native Zstandard decompression would happen here.
@@ -101,27 +101,27 @@ pub fun newReader(r io.Reader) !Reader {
     var n = try r.read(magic)
 
     if n < 4 {
-        return error .unexpectedEof
+        return ZstdError.unexpectedEof
     }
 
     if magic[0] != zstdMagic0 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if magic[1] != zstdMagic1 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if magic[2] != zstdMagic2 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if magic[3] != zstdMagic3 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     // Read the frame header descriptor to determine window size.
     var fhd = alloc([]byte, 1)
     var fhn = try r.read(fhd)
     if fhn < 1 {
-        return error .unexpectedEof
+        return ZstdError.unexpectedEof
     }
 
     // Parse window size from frame header.
@@ -129,7 +129,7 @@ pub fun newReader(r io.Reader) !Reader {
     var windowSize = 65536
 
     if windowSize > maxWindowSize {
-        return error .windowTooLarge
+        return ZstdError.windowTooLarge
     }
 
     return Reader{
@@ -146,27 +146,27 @@ pub fun newReaderDict(r io.Reader, dict []byte) !Reader {
     var n = try r.read(magic)
 
     if n < 4 {
-        return error .unexpectedEof
+        return ZstdError.unexpectedEof
     }
 
     if magic[0] != zstdMagic0 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if magic[1] != zstdMagic1 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if magic[2] != zstdMagic2 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if magic[3] != zstdMagic3 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     // Read frame header and verify dictionary ID matches.
     var fhd = alloc([]byte, 1)
     var fhn = try r.read(fhd)
     if fhn < 1 {
-        return error .unexpectedEof
+        return ZstdError.unexpectedEof
     }
 
     // Native code would verify the dictionary ID from the frame header
@@ -184,7 +184,7 @@ pub fun newReaderDict(r io.Reader, dict []byte) !Reader {
 // Returns the number of decompressed bytes read.
 pub fun (r &Reader) read(buf []byte) !int {
     if r.closed {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     if r.done {
@@ -217,7 +217,7 @@ pub fun (r &Reader) read(buf []byte) !int {
 // close releases resources used by the Reader.
 pub fun (r &Reader) close() !void {
     if r.closed {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     r.closed = true
 }
@@ -253,10 +253,10 @@ pub fun newWriter(w io.Writer) Writer {
 // Level must be between 1 and 19.
 pub fun newWriterLevel(w io.Writer, level int) !Writer {
     if level < 1 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if level > 19 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     return Writer{
@@ -272,10 +272,10 @@ pub fun newWriterLevel(w io.Writer, level int) !Writer {
 // newWriterDict returns a new Writer that uses a preset dictionary.
 pub fun newWriterDict(w io.Writer, level int, dict []byte) !Writer {
     if level < 1 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
     if level > 19 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     return Writer{
@@ -303,7 +303,7 @@ fun (w &Writer) writeFrameHeader() !void {
 
     var n = try w.writer.write(magic)
     if n < 4 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     // Write frame header descriptor.
@@ -311,7 +311,7 @@ fun (w &Writer) writeFrameHeader() !void {
     var fhd = alloc([]byte, 2)
     var fhn = try w.writer.write(fhd)
     if fhn < 2 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     w.wroteHeader = true
@@ -321,7 +321,7 @@ fun (w &Writer) writeFrameHeader() !void {
 // Returns the number of uncompressed bytes consumed.
 pub fun (w &Writer) write(buf []byte) !int {
     if w.closed {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     if len(buf) == 0 {
@@ -342,7 +342,7 @@ pub fun (w &Writer) write(buf []byte) !int {
 // This writes a zero-size block to signal a flush point.
 pub fun (w &Writer) flush() !void {
     if w.closed {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     try w.writeFrameHeader()
@@ -355,7 +355,7 @@ pub fun (w &Writer) flush() !void {
 // Writes the final block (with last-block flag) and optional content checksum.
 pub fun (w &Writer) close() !void {
     if w.closed {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     try w.writeFrameHeader()
@@ -366,7 +366,7 @@ pub fun (w &Writer) close() !void {
     var lastBlock = alloc([]byte, 3)
     var n = try w.writer.write(lastBlock)
     if n < 3 {
-        return error .corruptInput
+        return ZstdError.corruptInput
     }
 
     w.closed = true

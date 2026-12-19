@@ -1,0 +1,58 @@
+package main
+
+use "fmt"
+
+// The C caller intercepts these integer writes and compares their values to
+// the number of live Run backing allocations at each point, inside the call.
+pub fun exercise() {
+    fmt.print(0)
+    outer := []string{"root"}
+    fmt.print(1)
+    if true {
+        local := []string{"local"}
+        defer fmt.print(len(local)+1)
+    }
+    fmt.print(1)
+    for i in 0..4 {
+        fmt.print(1)
+        local := []string{"loop"}
+        defer fmt.print(len(local)+1)
+        for j in 0..3 {
+            fmt.print(2)
+            deeper := []string{"inner"}
+            defer fmt.print(len(deeper)+2)
+            if j == 0 { continue }
+            break
+        }
+        fmt.print(2)
+        if i == 0 { continue }
+        if i == 1 { break }
+    }
+    fmt.print(1)
+    for len(append(alloc([]int,4),1)) == 1 { break }
+    fmt.print(1)
+    for len(append(alloc([]int,4),1)) == 0 { fmt.print(99) }
+    fmt.print(1)
+
+    // An inner conditional may transfer its owner's backing to an outer slot.
+    var saved []string
+    for _ in 0..2 {
+        if true {
+            saved = []string{"promoted"}
+            continue
+        }
+    }
+    fmt.print(len(saved)+1)
+    if true {
+        deepest := []string{"inside"}
+        defer fmt.print(len(deepest)+2)
+        defer fmt.print(len(outer)+2)
+        return
+    }
+}
+
+pub fun scalarOnly(n int) int {
+    total := 0
+    for i in 0..n { total = total + i }
+    return total
+}

@@ -55,12 +55,12 @@ pub fun (v Value) asBool() bool? {
 }
 
 // asSequence returns the sequence if the Value is a sequence, or null.
-pub fun (v Value) asSequence() []Value? {
+pub fun (v Value) asSequence() ([]Value)? {
     return null
 }
 
 // asMapping returns the mapping if the Value is a mapping, or null.
-pub fun (v Value) asMapping() map[string]Value? {
+pub fun (v Value) asMapping() (map[string]Value)? {
     return null
 }
 

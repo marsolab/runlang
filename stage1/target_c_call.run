@@ -1,0 +1,146 @@
+package main
+
+use "fmt"
+
+fun formatCall(b &Backend, id int, name string, start int, count int) CValue {
+    formatted := name == "printf" or name == "sprintf"
+    if name != "print" and name != "println" and name != "eprintln" and name != "sprint" and name != "sprintln" and not formatted {
+        return badValue(b, id, "unsupported fmt." + name)
+    }
+    var first = 0
+    var prefix = ""
+    if formatted {
+        if count == 0 { return badValue(b, id, "missing format string") }
+        prefix = coerceValue(b, id, backendExpr(b, b.extra[start]), "string").code + ", "
+        first = 1
+    }
+    var args = ""
+    for i in first..count {
+        v := backendExpr(b, b.extra[start + i])
+        if count == first + 1 and v.ty == "[]any" {
+            result := if name == "sprint" or name == "sprintln" or name == "sprintf" :: "string" else "void"
+            call := "run_fmt_" + name + "_args(" + prefix + "(" + v.code + ".len ? run_slice_get(&" + v.code + ", 0) : NULL), " + v.code + ".len)"
+            if result == "string" { return tempValue(b, result, "run_string_adopt(" + call + ")") }
+            return tempValue(b, result, call)
+        }
+        if i != first { args = args + ", " }
+        // backendExpr already materializes each argument in source order.
+        // The formatter borrows these values only for the duration of the
+        // call. Build scalar entries directly in the variadic array.
+        kind := anyKind(v.ty)
+        if v.ty == "null" { args = args + "run_any_null()" }
+        else if kind != "" { args = args + "run_any_" + kind + "(" + v.code + ")" }
+        else { args = args + boxedValue(b, id, v).code }
+    }
+    var array = "NULL"
+    if count > first { array = "(run_any_t[]){" + args + "}" }
+    ty := if name == "sprint" or name == "sprintln" or name == "sprintf" :: "string" else "void"
+    var argCount string = fmt.sprint(count - first)
+    call := "run_fmt_" + name + "_args(" + prefix + array + ", " + argCount + ")"
+    if ty == "string" { return tempValue(b, ty, "run_string_adopt(" + call + ")") }
+    return tempValue(b, ty, call)
+}
+
+// The native OS packages share the Run runtime ABI. Copy the native string
+// result by field so ordinary failable Run functions work on older runtimes.
+fun nativeStringResult(b &Backend, call string) CValue {
+    raw := freshName(b)
+    backendLine(b, "__auto_type " + raw + " = " + call + ";")
+    return tempValue(b, "!string", "(result_string){.is_error=" + raw + ".is_error,.error_msg=" + raw + ".error_msg,.value=" + "run_string_adopt(" + raw + ".value)}")
+}
+
+fun backendCall(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    callee := b.nodes[n.lhs]
+    count := listCount(b, n.rhs)
+    if callee.tag == "field_access" {
+        receiver := b.nodes[callee.lhs]
+        pkg := backendText(b, receiver.mainToken)
+        name := backendText(b, callee.mainToken + 1)
+        member := backendMember(b, n.lhs)
+        if member != "" {
+            if b.interfaces[member] != 0 { return interfaceCast(b, id, member) }
+            if b.calls.aliases[member] != 0 { return callConversion(b, id, member, n.rhs, count) }
+            return backendNamedCall(b, id, member)
+        }
+        if receiver.tag == "ident" and lookupLocal(b, pkg) < 0 and backendGlobalId(b, id, pkg) == 0 {
+            if pkg == "simd" { return simdIntrinsic(b, id, name, n.rhs, count) }
+            if pkg == "unsafe" and name == "alignof" and count == 1 {
+                t := backendText(b, b.nodes[b.extra[n.rhs]].mainToken)
+                if simdElement(t) != "" { return tempValue(b, "int", "_Alignof(" + backendCType(t) + ")") }
+            }
+        }
+        if receiver.tag != "ident" or b.imports[importKey(b, id, pkg)] == 0 or lookupLocal(b, pkg) >= 0 {
+            if receiver.tag == "ident" and lookupLocal(b, pkg) < 0 and backendGlobalId(b, id, pkg) == 0 {
+                return badValue(b, id, "unknown receiver or missing import " + pkg)
+            }
+            return backendMethodCall(b, id)
+        }
+        if len(name) > 0 and name[0] >= 'A' and name[0] <= 'Z' {
+            ty := runtimeType(b, id, pkg, name)
+            if b.interfaces[ty] != 0 { return interfaceCast(b, id, ty) }
+        }
+        if pkg == "os" or pkg == "exec" { return backendNativeCli(b, id, pkg + "." + name, n.rhs, count) }
+        if pkg == "fmt" { return formatCall(b, id, name, n.rhs, count) }
+        return badValue(b, id, "unsupported call or arity " + pkg + "." + name)
+    }
+    if callee.tag != "ident" { return callValue(b, id, backendExpr(b, n.lhs)) }
+    name := backendText(b, callee.mainToken)
+    if lookupLocal(b, name) >= 0 { return callValue(b, id, backendExpr(b, n.lhs)) }
+    if hiddenCapture(b, name) { return badValue(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')") }
+    symbol := backendSymbol(b, id, name)
+    if backendGlobalId(b, id, name) != 0 { return callValue(b, id, backendExpr(b, n.lhs)) }
+    if b.functions[symbol] != 0 { return backendNamedCall(b, id, symbol) }
+    if b.interfaces[symbol] != 0 { return interfaceCast(b, id, symbol) }
+    if callScalar(name) { return callConversion(b, id, name, n.rhs, count) }
+    if b.calls.aliases[symbol] != 0 { return callConversion(b, id, symbol, n.rhs, count) }
+    if isArchitectureQuery(name) {
+        if count != 0 { return badValue(b, id, "architecture query expects no arguments") }
+        return tempValue(b, "bool", "run_" + name[10..] + "()")
+    }
+    if name == "__builtin_unwrap" or name == "__builtin_to_string" or name == "__builtin_to_bytes" {
+        if count != 1 { return badValue(b, id, "expected one argument for " + name) }
+        arg := backendExpr(b, b.extra[n.rhs])
+        if name == "__builtin_unwrap" {
+            if not isNullable(arg.ty) { return badValue(b, id, "invalid argument to " + name) }
+            backendLine(b, "run_require_present(" + arg.code + ".has_value);")
+            return copiedValue(b, arg.ty[1..], arg.code + ".value")
+        }
+        expected := if name == "__builtin_to_string" :: "[]byte" else "string"
+        dest := if name == "__builtin_to_string" :: "string" else "[]byte"
+        source := coerceValue(b, id, arg, expected)
+        return coerceValue(b, id, source, dest)
+    }
+    if name == "close" and count == 1 {
+        ch := backendExpr(b, b.extra[n.rhs])
+        if not isChannel(ch.ty) { return badValue(b, id, "close expects a channel") }
+        return tempValue(b, "void", "run_chan_close(" + ch.code + ")")
+    }
+    if name == "hasKey" or name == "delete" { return mapPredicate(b, id, name, n.rhs, count) }
+    if name == "len" and count == 1 {
+        v := stringReadOperand(b, b.extra[n.rhs], 0)
+        if isFixedArray(v.ty) { return tempValue(b, "int", arrayLengthText(v.ty)) }
+        if isMap(v.ty) { return tempValue(b, "int", "run_map_len(" + ownerMap(v.code) + ")") }
+        if v.ty == "string" or isSlice(v.ty) { return tempValue(b, "int", "(" + v.code + ").len") }
+        return badValue(b, id, "len expects a collection")
+    }
+    if name == "append" and count == 2 {
+        arr := backendExpr(b, b.extra[n.rhs])
+        if readOnlyPath(b, b.extra[n.rhs]) { return badValue(b, id, "cannot append through read-only reference") }
+        if not isSlice(arr.ty) { return badValue(b, id, "append expects a slice") }
+        val := coerceValue(b, id, backendExpr(b, b.extra[n.rhs + 1]), arr.ty[2..])
+        ownerAppend(b, arr, val)
+        return arr
+    }
+    return backendNamedCall(b, id, backendSymbol(b, id, name))
+}
+
+fun backendNamedCall(b &Backend, id int, name string) CValue {
+    n := b.nodes[id]
+    count := listCount(b, n.rhs)
+    fid := b.functions[name]
+    if fid == 0 { return badValue(b, id, "undefined reference to function '" + name + "'") }
+    globalDependency(b, fid)
+    args := callArguments(b, id, fid, n.rhs, count)
+    return tempValue(b, functionResult(b, fid), "f_" + name + "(" + args + ")")
+}

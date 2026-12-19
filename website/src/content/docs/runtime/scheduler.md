@@ -364,7 +364,7 @@ void run_stack_free(void *stack) {
 
 ```c
 #define RUN_STACK_INITIAL (8 * 1024)    // 8 KB committed
-#define RUN_STACK_MAX     (1024 * 1024) // 1 MB reserved (configurable via RUN_STACK_MAX)
+#define RUN_STACK_MAX     (8 * 1024 * 1024) // 8 MiB usable (configurable via RUN_STACK_MAX)
 
 void *run_stack_alloc(void) {
     size_t max = run_stack_max_size();  // reads RUN_STACK_MAX env var

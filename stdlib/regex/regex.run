@@ -1,8 +1,8 @@
 package regex
 
-// Package regex implements RE2-compatible regular expression matching.
-// The engine uses a Thompson NFA simulation, guaranteeing linear time
-// matching with no backtracking. This makes it safe for untrusted input.
+// Package regex matches byte-oriented regular expressions. The Thompson
+// simulation visits an instruction at most once per input position during
+// each search. Captures hold byte offsets into the original string.
 //
 // Supported syntax:
 //   .          any character (except newline)
@@ -35,13 +35,14 @@ fun toString(b []byte) string {
 }
 
 // unwrap extracts the value from an optional, panicking if null.
-fun unwrap(val any?) any {
+fun unwrap(val Fragment?) Fragment {
     return __builtin_unwrap(val)
 }
 
 // Regex is a compiled regular expression.
 pub Regex struct {
     pattern   string
+    entry     int
     insts     []Inst
     numGroups int
     groupNames []GroupName
@@ -119,12 +120,14 @@ type Thread struct {
 pub fun compile(pattern string) !Regex {
     var p = Parser{
         src: toBytes(pattern),
+        depth: 0,
         pos: 0,
         groupCount: 0,
         groupNames: alloc([]GroupName, 0),
         insts: alloc([]Inst, 0),
     }
     var start = try p.parseExpr()
+    if p.pos != len(p.src) { return RegexError.unmatchedParenthesis }
     p.emit(Inst{
         op: InstOp.match, c: 0, out: 0, out1: 0,
         group: 0, negate: false, ranges: alloc([]CharRange, 0),
@@ -134,6 +137,7 @@ pub fun compile(pattern string) !Regex {
     p.patchList(start.exits, matchIdx)
     return Regex{
         pattern: pattern,
+        entry: start.entry,
         insts: p.insts,
         numGroups: p.groupCount,
         groupNames: p.groupNames,
@@ -149,6 +153,7 @@ pub fun mustCompile(pattern string) Regex {
         .ok(re) :: { return re },
         .err(e) :: { return Regex{
             pattern: pattern,
+            entry: 0,
             insts: alloc([]Inst, 0),
             numGroups: 0,
             groupNames: alloc([]GroupName, 0),
@@ -165,16 +170,31 @@ pub fun (re @Regex) isMatch(s string) bool {
 // find returns the leftmost match of the pattern in s, or null if no match.
 pub fun (re @Regex) find(s string) Match? {
     var input = toBytes(s)
-    var pos = 0
-    for pos <= len(input) {
-        var m = runNFA(re.insts, input, pos, re.numGroups)
-        if m != null {
-            var match = unwrap(m)
-            return .some(buildMatch(s, input, match, re.numGroups))
+    var saved = runNFA(re, input, 0)
+    if len(saved) == 0 { return null }
+    return .some(buildMatch(s, input, saved, re.numGroups))
+}
+
+// Keep search progress separate from the offset used to copy the unmatched
+// part of a string. A zero-length match advances only the search position.
+type Search struct {
+    pos int
+    lastEnd int
+}
+
+fun (search &Search) next(re @Regex, input []byte) []int {
+    for search.pos <= len(input) {
+        var saved = runNFA(re, input, search.pos)
+        if len(saved) == 0 { return saved }
+        search.pos = saved[1]
+        if saved[0] == saved[1] {
+            search.pos = search.pos + 1
+            if saved[0] == search.lastEnd { continue }
         }
-        pos = pos + 1
+        search.lastEnd = saved[1]
+        return saved
     }
-    return null
+    return alloc([]int, 0)
 }
 
 // findAll returns all non-overlapping matches of the pattern in s.
@@ -186,27 +206,12 @@ pub fun (re @Regex) findAll(s string) []Match {
 pub fun (re @Regex) findN(s string, n int) []Match {
     var result = alloc([]Match, 0)
     var input = toBytes(s)
-    var pos = 0
-    var count = 0
-    for pos <= len(input) {
-        if n >= 0 and count >= n {
-            break
-        }
-        var m = runNFA(re.insts, input, pos, re.numGroups)
-        if m != null {
-            var saved = unwrap(m)
-            var match = buildMatch(s, input, saved, re.numGroups)
-            result = append(result, match)
-            count = count + 1
-            // Advance past the match. If match is empty, advance by one.
-            if match.end > pos {
-                pos = match.end
-            } else {
-                pos = pos + 1
-            }
-        } else {
-            pos = pos + 1
-        }
+    var search = Search{pos: 0, lastEnd: -1}
+    for n < 0 or len(result) < n {
+        var saved = search.next(re, input)
+        if len(saved) == 0 { break }
+        var match = buildMatch(s, input, saved, re.numGroups)
+        result = append(result, match)
     }
     return result
 }
@@ -225,48 +230,19 @@ pub fun (re @Regex) replaceAll(s string, repl string) string {
 pub fun (re @Regex) replaceN(s string, repl string, n int) string {
     var input = toBytes(s)
     var result = alloc([]byte, 0)
-    var pos = 0
+    var replacement = toBytes(repl)
+    var search = Search{pos: 0, lastEnd: -1}
+    var last = 0
     var count = 0
-    for pos <= len(input) {
-        if n >= 0 and count >= n {
-            break
-        }
-        var m = runNFA(re.insts, input, pos, re.numGroups)
-        if m != null {
-            var saved = unwrap(m)
-            var matchStart = saved[0]
-            var matchEnd = saved[1]
-            // Append text before the match.
-            var i = pos
-            for i < matchStart {
-                result = append(result, input[i])
-                i = i + 1
-            }
-            // Append replacement, handling backreferences.
-            result = appendReplacement(result, toBytes(repl), saved)
-            count = count + 1
-            if matchEnd > pos {
-                pos = matchEnd
-            } else {
-                // Empty match — copy one byte and advance.
-                if pos < len(input) {
-                    result = append(result, input[pos])
-                }
-                pos = pos + 1
-            }
-        } else {
-            // No match at this position — copy byte and advance.
-            if pos < len(input) {
-                result = append(result, input[pos])
-            }
-            pos = pos + 1
-        }
+    for n < 0 or count < n {
+        var saved = search.next(re, input)
+        if len(saved) == 0 { break }
+        for i in last..saved[0] { result = append(result, input[i]) }
+        result = appendReplacement(result, input, replacement, saved)
+        count = count + 1
+        last = saved[1]
     }
-    // Append remaining text.
-    for pos < len(input) {
-        result = append(result, input[pos])
-        pos = pos + 1
-    }
+    for i in last..len(input) { result = append(result, input[i]) }
     return toString(result)
 }
 
@@ -278,36 +254,21 @@ pub fun (re @Regex) split(s string) []string {
 // splitN slices s into at most n substrings. If n < 0, returns all.
 pub fun (re @Regex) splitN(s string, n int) []string {
     var result = alloc([]string, 0)
+    if n == 0 { return result }
     var input = toBytes(s)
-    var pos = 0
-    var count = 0
-    for pos <= len(input) {
-        if n >= 0 and count >= n - 1 {
-            break
+    var search = Search{pos: 0, lastEnd: -1}
+    var last = 0
+    for n < 0 or len(result) < n - 1 {
+        var saved = search.next(re, input)
+        if len(saved) == 0 { break }
+        if saved[0] == saved[1] {
+            if len(input) == 0 { return result }
+            if saved[0] == 0 or saved[0] == len(input) { continue }
         }
-        var m = runNFA(re.insts, input, pos, re.numGroups)
-        if m != null {
-            var saved = unwrap(m)
-            var matchStart = saved[0]
-            var matchEnd = saved[1]
-            // Add the substring before the match.
-            var piece = input[pos..matchStart]
-            result = append(result, toString(piece))
-            count = count + 1
-            if matchEnd > pos {
-                pos = matchEnd
-            } else {
-                pos = pos + 1
-            }
-        } else {
-            break
-        }
+        result = append(result, s[last..saved[0]])
+        last = saved[1]
     }
-    // Add the remaining substring.
-    if pos <= len(input) {
-        var rest = input[pos..len(input)]
-        result = append(result, toString(rest))
-    }
+    result = append(result, s[last..])
     return result
 }
 
@@ -365,6 +326,7 @@ type Fragment struct {
 
 // Parser is the regex pattern compiler state.
 type Parser struct {
+    depth      int
     src        []byte
     pos        int
     groupCount int
@@ -375,7 +337,13 @@ type Parser struct {
 // emit appends an instruction and returns its index.
 fun (p &Parser) emit(inst Inst) int {
     var idx = len(p.insts)
-    p.insts = append(p.insts, inst)
+    // A by-value argument borrows its slice. Copy character ranges into
+    // storage owned by the compiled program before the caller returns.
+    var stored = inst
+    var ranges = alloc([]CharRange, len(inst.ranges))
+    for r in inst.ranges { ranges = append(ranges, r) }
+    stored.ranges = ranges
+    p.insts = append(p.insts, stored)
     return idx
 }
 
@@ -503,8 +471,13 @@ fun (p &Parser) parseAtom() !Fragment {
     }
     var c = p.src[p.pos]
 
+    if c == 42 or c == 43 or c == 63 { return RegexError.invalidRepetition }
+
     // '(' — group
     if c == 40 {
+        // Bound recursive pattern parsing even in unoptimized builds.
+        if p.depth >= 64 { return RegexError.invalidSyntax }
+        p.depth = p.depth + 1
         p.pos = p.pos + 1
         // Check for non-capturing group (?:...)
         var capturing = true
@@ -546,6 +519,7 @@ fun (p &Parser) parseAtom() !Fragment {
         }
 
         var inner = try p.parseExpr()
+        p.depth = p.depth - 1
 
         if p.pos >= len(p.src) or p.src[p.pos] != 41 {
             return RegexError.unmatchedParenthesis
@@ -657,6 +631,7 @@ fun (p &Parser) parseCharClass() !Fragment {
             p.pos = p.pos + 1
             var hi = p.src[p.pos]
             p.pos = p.pos + 1
+            if hi < lo { return RegexError.invalidCharClass }
             ranges = append(ranges, CharRange{ lo: lo, hi: hi })
         } else {
             ranges = append(ranges, CharRange{ lo: lo, hi: lo })
@@ -803,133 +778,120 @@ fun (p &Parser) buildCharClassFrag(ranges []CharRange, negated bool, lo byte, hi
 
 // --- NFA simulation (Thompson's algorithm) ---
 
-// runNFA executes the NFA on input starting at startPos.
-// Returns the saved capture positions if a match is found, or null.
-fun runNFA(insts []Inst, input []byte, startPos int, numGroups int) []int? {
-    var numSlots = (numGroups + 1) * 2
-    // Initialize starting thread.
-    var startSaved = alloc([]int, numSlots)
-    var i = 0
-    for i < numSlots {
-        startSaved[i] = -1
-        i = i + 1
-    }
-    startSaved[0] = startPos
+// A frontier holds runnable threads for one byte offset. Earlier entries
+// have priority: a split visits its first branch before its second branch.
+type Frontier struct {
+    threads []Thread
+    seen map[int]bool
+}
 
-    var current = alloc([]Thread, 0)
-    current = addThread(current, Thread{ pc: 0, saved: startSaved }, insts, input, startPos)
+fun newFrontier() Frontier {
+    return Frontier{threads: alloc([]Thread, 0), seen: alloc(map[int]bool)}
+}
 
-    var matched []int? = null
-    var pos = startPos
-
-    for pos <= len(input) {
-        var next = alloc([]Thread, 0)
-        var ti = 0
-        for ti < len(current) {
-            var t = current[ti]
-            var inst = insts[t.pc]
+// Follow epsilon transitions iteratively. The stack stores independent
+// capture snapshots for pending alternatives, never a slice owned by a
+// caller. A visited instruction also stops cycles such as (a?)*.
+fun (front &Frontier) add(insts []Inst, entry int, saved []int, pos int, end int) {
+    var pending = alloc([]Thread, 0)
+    var count = 0
+    var pc = entry
+    var captures = copySaved(saved)
+    for {
+        if not front.seen[pc] {
+            front.seen[pc] = true
+            var inst = insts[pc]
             switch inst.op {
-                InstOp.literal :: {
-                    if pos < len(input) and input[pos] == inst.c {
-                        var nt = Thread{ pc: inst.out, saved: copySaved(t.saved) }
-                        next = addThread(next, nt, insts, input, pos + 1)
-                    }
+                InstOp.split :: {
+                    var alternative = Thread{pc: inst.out1, saved: copySaved(captures)}
+                    if count == len(pending) { pending = append(pending, alternative) }
+                    else { pending[count] = alternative }
+                    count = count + 1
+                    pc = inst.out
+                    continue
                 },
-                InstOp.any :: {
-                    if pos < len(input) and input[pos] != 10 {
-                        var nt = Thread{ pc: inst.out, saved: copySaved(t.saved) }
-                        next = addThread(next, nt, insts, input, pos + 1)
-                    }
+                InstOp.jump :: {
+                    pc = inst.out
+                    continue
                 },
-                InstOp.charClass :: {
-                    if pos < len(input) {
-                        var ch = input[pos]
-                        var inRange = false
-                        for r in inst.ranges {
-                            if ch >= r.lo and ch <= r.hi {
-                                inRange = true
-                                break
-                            }
-                        }
-                        if inst.negate {
-                            inRange = !inRange
-                        }
-                        if inRange {
-                            var nt = Thread{ pc: inst.out, saved: copySaved(t.saved) }
-                            next = addThread(next, nt, insts, input, pos + 1)
-                        }
-                    }
+                InstOp.save :: {
+                    captures[inst.group] = pos
+                    pc = inst.out
+                    continue
                 },
-                InstOp.match :: {
-                    // Record match. First match wins (leftmost).
-                    var saved = copySaved(t.saved)
-                    saved[1] = pos
-                    if matched == null {
-                        matched = .some(saved)
-                    }
+                InstOp.assertStart :: {
+                    if pos == 0 { pc = inst.out
+                        continue }
                 },
-                _ :: {},
+                InstOp.assertEnd :: {
+                    if pos == end { pc = inst.out
+                        continue }
+                },
+                _ :: {
+                    front.threads = append(front.threads, Thread{pc: pc, saved: captures})
+                },
             }
-            ti = ti + 1
         }
-        if len(next) == 0 and matched != null {
-            break
+        if count == 0 { break }
+        count = count - 1
+        pc = pending[count].pc
+        captures = copySaved(pending[count].saved)
+    }
+}
+
+fun accepts(inst Inst, ch byte) bool {
+    switch inst.op {
+        InstOp.literal :: { return ch == inst.c }
+        InstOp.any :: { return ch != 10 }
+        InstOp.charClass :: {
+            for r in inst.ranges {
+                if ch >= r.lo and ch <= r.hi { return not inst.negate }
+            }
+            return inst.negate
         }
+        _ :: { return false }
+    }
+}
+
+// Search at or after startPos. Once a match is found, only threads ahead
+// of it can supersede it. This preserves leftmost, greedy matching.
+fun runNFA(re @Regex, input []byte, startPos int) []int {
+    var matched = alloc([]int, 0)
+    if len(re.insts) == 0 { return matched }
+    var slots = (re.numGroups + 1) * 2
+    var initial = alloc([]int, slots)
+    for len(initial) < slots { initial = append(initial, -1) }
+    var current = newFrontier()
+    var pos = startPos
+    for pos <= len(input) {
+        if len(matched) == 0 {
+            initial[0] = pos
+            current.add(re.insts, re.entry, initial, pos, len(input))
+        }
+        var next = newFrontier()
+        for t in current.threads {
+            var inst = re.insts[t.pc]
+            if inst.op == InstOp.match {
+                matched = copySaved(t.saved)
+                matched[1] = pos
+                break
+            }
+            if pos < len(input) and accepts(inst, input[pos]) {
+                next.add(re.insts, inst.out, t.saved, pos + 1, len(input))
+            }
+        }
+        if len(next.threads) == 0 and len(matched) > 0 { break }
         current = next
         pos = pos + 1
     }
     return matched
 }
 
-// addThread adds a thread to the list, following epsilon transitions
-// (split, jump, save, anchors) without consuming input.
-fun addThread(list []Thread, t Thread, insts []Inst, input []byte, pos int) []Thread {
-    var result = list
-    var inst = insts[t.pc]
-
-    switch inst.op {
-        InstOp.split :: {
-            result = addThread(result, Thread{ pc: inst.out, saved: copySaved(t.saved) }, insts, input, pos)
-            result = addThread(result, Thread{ pc: inst.out1, saved: copySaved(t.saved) }, insts, input, pos)
-            return result
-        },
-        InstOp.jump :: {
-            return addThread(result, Thread{ pc: inst.out, saved: t.saved }, insts, input, pos)
-        },
-        InstOp.save :: {
-            var saved = copySaved(t.saved)
-            if inst.group < len(saved) {
-                saved[inst.group] = pos
-            }
-            return addThread(result, Thread{ pc: inst.out, saved: saved }, insts, input, pos)
-        },
-        InstOp.assertStart :: {
-            if pos == 0 {
-                return addThread(result, Thread{ pc: inst.out, saved: t.saved }, insts, input, pos)
-            }
-            return result
-        },
-        InstOp.assertEnd :: {
-            if pos == len(input) {
-                return addThread(result, Thread{ pc: inst.out, saved: t.saved }, insts, input, pos)
-            }
-            return result
-        },
-        _ :: {
-            // Consuming instruction — add thread to list.
-            result = append(result, t)
-            return result
-        },
-    }
-}
-
 // copySaved creates a copy of the saved positions array.
 fun copySaved(saved []int) []int {
     var copy = alloc([]int, len(saved))
-    var i = 0
-    for i < len(saved) {
-        copy[i] = saved[i]
-        i = i + 1
+    for position in saved {
+        copy = append(copy, position)
     }
     return copy
 }
@@ -968,7 +930,7 @@ fun buildMatch(s string, input []byte, saved []int, numGroups int) Match {
 
 // appendReplacement appends the replacement string to result,
 // expanding backreferences like $1, $2, etc.
-fun appendReplacement(result []byte, repl []byte, saved []int) []byte {
+fun appendReplacement(result []byte, input []byte, repl []byte, saved []int) []byte {
     var out = result
     var i = 0
     for i < len(repl) {
@@ -984,10 +946,7 @@ fun appendReplacement(result []byte, repl []byte, saved []int) []byte {
                     var gs = saved[startSlot]
                     var ge = saved[endSlot]
                     if gs >= 0 and ge >= 0 {
-                        // TODO: Need access to original input to extract group text.
-                        // This is a limitation of the current design — the saved
-                        // positions reference the input, but we don't have the
-                        // input here. For now, skip the backreference.
+                        for j in gs..ge { out = append(out, input[j]) }
                     }
                 }
                 i = i + 2

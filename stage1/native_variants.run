@@ -1,0 +1,137 @@
+package main
+
+// Native tagged values are two-slot objects. Slot 0 is a word discriminator.
+// Slot 1 contains only the active payload, with its own ownership kind.
+fun nativeTaggedSlot(b &Backend,m &NativeLower,tagSlot int,payloadType string,payload int) int {
+    obj := nativeObjectNew(b,m,2)
+    nativeObjectStore(b,m,obj,0,"int",tagSlot)
+    if payloadType != "void" { nativeObjectStore(b,m,obj,1,payloadType,payload) }
+    return obj
+}
+
+fun nativeTagged(b &Backend,m &NativeLower,tag int,payloadType string,payload int) int {
+    return nativeTaggedSlot(b,m,nativeConst(b,m,tag),payloadType,payload)
+}
+
+fun nativeVariantType(b &Backend,ty string) bool {
+    return isResult(ty) or isNullable(ty) or sumCount(b,ty) > 0
+}
+
+fun nativeVariantZero(b &Backend,m &NativeLower,ty string) int {
+    var payload = "void"
+    if isResult(ty) { payload = ty[1..] }
+    else if sumCount(b,ty) > 0 { payload = sumPayloadType(b,ty,0) }
+    if payload == "void" { return nativeTagged(b,m,0,"void",-1) }
+    return nativeTagged(b,m,0,payload,nativeZero(b,m,payload))
+}
+
+fun nativeVariantLiteral(b &Backend,m &NativeLower,id int,ty string) int {
+    n := variantSyntax(b,id)
+    constructor := resultConstructor(b,id,ty)
+    if constructor == "err" { return nativeTagged(b,m,1,"string",nativeErrorMessage(b,m,n.lhs)) }
+    var index = 0
+    var payload = "void"
+    if constructor == "ok" { payload = ty[1..] }
+    else {
+        name := backendText(b,n.mainToken+1)
+        index = variantIndex(b,ty,name)
+        if index < 0 { backendError(b,id,"unknown variant ." + name + " of " + ty)
+            return -1 }
+        payload = variantPayload(b,ty,index).ty
+    }
+    if payload == "void" { return nativeTagged(b,m,index,"void",-1) }
+    return nativeTagged(b,m,index,payload,nativeExpectedValue(b,m,n.lhs,payload))
+}
+
+// Descend through implicit wrappers before evaluating the expression. A
+// conditional gets the whole destination type so each arm wraps independently.
+fun nativeVariantExpected(b &Backend,m &NativeLower,id int,want string) int {
+    got := nativeValueType(b,id)
+    if got == want or b.nodes[id].tag == "if_expr" { return nativeExprContext(b,m,id,want) }
+    inner := want[1..]
+    if isResult(want) {
+        if nativeImplicitError(b,m,id,want,got) {
+            return nativeTagged(b,m,1,"string",nativeErrorMessage(b,m,id))
+        }
+        if inner == "void" {
+            if got != "void" { backendError(b,id,"expected void, found " + got)
+                return -1 }
+            nativeExpr(b,m,id)
+            return nativeTagged(b,m,0,"void",-1)
+        }
+        return nativeTagged(b,m,0,inner,nativeExpectedValue(b,m,id,inner))
+    }
+    if got == "null" { return nativeTagged(b,m,0,"void",-1) }
+    if got == "any" or (b.interfaces[got] != 0 and dynamicConcrete(b,inner)) {
+        return nativeAnyCast(b,m,id,want)
+    }
+    return nativeTagged(b,m,1,inner,nativeExpectedValue(b,m,id,inner))
+}
+
+// Return -1 without emitting either operand for comparisons owned by other types.
+fun nativeVariantCompare(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    op := backendText(b,n.mainToken)
+    lt := nativeValueType(b,n.lhs)
+    rt := nativeValueType(b,n.rhs)
+    if (isNullable(lt) and rt == "null") or (lt == "null" and isNullable(rt)) {
+        source := if lt == "null" :: n.rhs else n.lhs
+        tag := nativeObjectLoad(b,m,nativeExpr(b,m,source),0,"int")
+        return nativeBinary(b,m,irOpcode(op),tag,nativeConst(b,m,0))
+    }
+    if lt == rt and tagOnlySum(b,lt) {
+        left := nativeObjectLoad(b,m,nativeExpr(b,m,n.lhs),0,"int")
+        right := nativeObjectLoad(b,m,nativeExpr(b,m,n.rhs),0,"int")
+        return nativeBinary(b,m,irOpcode(op),left,right)
+    }
+    return -1
+}
+
+fun nativeUnwrap(b &Backend,m &NativeLower,arg int) int {
+    value := nativeExpr(b,m,arg)
+    tag := nativeObjectLoad(b,m,value,0,"int")
+    nativeInvoke(b,m,"run_native_require_some",false,[]int{tag})
+    return nativeObjectLoad(b,m,value,1,nativeValueType(b,arg)[1..])
+}
+
+fun nativeVariantSwitch(b &Backend,m &NativeLower,id int,sourceType string,source int) {
+    n := b.nodes[id]
+    ty := pointee(sourceType)
+    var subject = source
+    if isRef(sourceType) { subject = nativeReferenceLoad(b,m,source,ty) }
+    tag := nativeObjectLoad(b,m,subject,0,"int")
+    coverage := switchCoverage(b,ty)
+    exits := alloc([]int,0)
+    count := listCount(b,n.rhs)
+    for i in 0..count {
+        arm := b.nodes[b.extra[n.rhs+i]]
+        pattern := resolveSwitchPattern(b,arm.lhs,&coverage)
+        if b.diagnostic != "" { return }
+        var miss = -1
+        if not coverage.complete {
+            var index = pattern.index
+            if isResult(ty) and pattern.name == "err" { index = 1 }
+            hit := nativeBinary(b,m,"eq",tag,nativeConst(b,m,index))
+            miss = nativeJump(b,hit)
+        }
+        // Bind only after the tag test. The other arm may use an entirely
+        // different storage kind for the same payload slot.
+        locals := b.localCount
+        scope := b.scopeStart
+        b.scopeStart = locals
+        nativeScopeEnter(b,m)
+        if pattern.binding != "" {
+            payload := nativeObjectLoad(b,m,subject,1,pattern.payload.ty)
+            nativeBind(b,m,arm.lhs,pattern.binding,pattern.payload.ty,payload)
+        }
+        if b.nodes[arm.rhs].tag == "block" { nativeStmt(b,m,arm.rhs) }
+        else { nativeExpr(b,m,arm.rhs) }
+        nativeScopeExit(b,m)
+        b.localCount = locals
+        b.scopeStart = scope
+        if i+1 < count { exits = append(exits,nativeJump(b,-1)) }
+        if miss >= 0 { nativeTarget(b,miss,nativeHere(b,m)) }
+    }
+    for line in exits { nativeTarget(b,line,nativeHere(b,m)) }
+    finishSwitch(b,n.lhs,&coverage)
+}

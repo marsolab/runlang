@@ -1,0 +1,14 @@
+package main
+
+use "fmt"
+use "model"
+
+let event model.Event = .value(.{offset: result})
+let result = model.base + 2
+
+pub fun main() {
+    switch event {
+        .value(point) :: fmt.println(point.offset),
+        .skip :: fmt.println(-1),
+    }
+}

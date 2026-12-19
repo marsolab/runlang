@@ -1,5 +1,7 @@
 package path
 
+use "errors"
+
 // join joins any number of path elements into a single path,
 // separating them with forward slashes. Empty elements are ignored.
 // This is OS-independent; for OS-specific path handling use os.joinPath.
@@ -161,12 +163,12 @@ pub fun isAbs(p string) bool {
 // split splits path immediately following the final slash,
 // separating it into a directory and file name component.
 // If there is no slash in path, split returns ("", path).
-pub fun split(p string) struct { dir string, file string } {
-    var d = dir(p)
-    if d == "." and not isAbs(p) {
-        d = ""
+pub fun split(p string) struct { pub dir string, pub file string } {
+    var i = len(p)
+    for i > 0 and p[i - 1] != 47 {
+        i = i - 1
     }
-    return .{ dir: d, file: base(p) }
+    return .{ dir: p[..i], file: p[i..] }
 }
 
 fun matchSegment(pattern string, name string) bool {
@@ -177,20 +179,15 @@ fun matchSegment(pattern string, name string) bool {
 
     for ni < len(name) {
         if pi < len(pattern) {
-            if pattern[pi] == 63 {
-                pi = pi + 1
-                ni = ni + 1
-                continue
-            }
-            if pattern[pi] == name[ni] {
-                pi = pi + 1
-                ni = ni + 1
-                continue
-            }
             if pattern[pi] == 42 {
                 star = pi
                 match = ni
                 pi = pi + 1
+                continue
+            }
+            if pattern[pi] == 63 or pattern[pi] == name[ni] {
+                pi = pi + 1
+                ni = ni + 1
                 continue
             }
         }
@@ -216,27 +213,25 @@ fun matchSegment(pattern string, name string) bool {
 //   *       matches any sequence of non-/ characters
 //   ?       matches any single non-/ character
 pub fun match(pattern string, name string) !bool {
-    let pp = clean(pattern)
-    let nn = clean(name)
-    let pparts = splitParts(pp)
-    let nparts = splitParts(nn)
-
-    if len(pparts) != len(nparts) {
-        return false
-    }
-
-    var i = 0
-    for i < len(pparts) {
-        if not matchSegment(pparts[i], nparts[i]) {
-            return false
+    var pi = 0
+    var ni = 0
+    for {
+        var pend = pi
+        for pend < len(pattern) and pattern[pend] != 47 { pend = pend + 1 }
+        var nend = ni
+        for nend < len(name) and name[nend] != 47 { nend = nend + 1 }
+        if not matchSegment(pattern[pi..pend], name[ni..nend]) { return false }
+        if pend == len(pattern) or nend == len(name) {
+            return pend == len(pattern) and nend == len(name)
         }
-        i = i + 1
+        pi = pend + 1
+        ni = nend + 1
     }
-    return true
 }
 
 fun splitParts(p string) []string {
     var parts = alloc([]string, 0)
+    if p == "." { return parts }
     var start = 0
     if len(p) > 0 and p[0] == 47 {
         start = 1
@@ -265,6 +260,10 @@ pub fun rel(basePath string, target string) !string {
         return "."
     }
 
+    if isAbs(baseClean) != isAbs(targetClean) {
+        return errors.new("paths must both be absolute or both be relative")
+    }
+
     let baseParts = splitParts(baseClean)
     let targetParts = splitParts(targetClean)
 
@@ -274,6 +273,10 @@ pub fun rel(basePath string, target string) !string {
             break
         }
         common = common + 1
+    }
+
+    if common < len(baseParts) and baseParts[common] == ".." {
+        return errors.new("relative path depends on the current directory")
     }
 
     var up = 0

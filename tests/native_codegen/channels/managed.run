@@ -1,0 +1,66 @@
+// expect: 43 12 13
+// expect: kept true
+// expect: 0 true
+// expect: 0 false
+package main
+use "fmt"
+
+type Item struct { name string
+    amount int }
+type Notice = .missing | .present(Item)
+type Event struct { notice Notice? }
+
+fun make(n int) chan int {
+    reply := alloc(chan[int], 1)
+    reply <- n
+    return reply
+}
+
+fun store() []chan[int] {
+    var slots = alloc([]chan[int], 1)
+    slots = append(slots, make(42))
+    slots = append(slots, make(12))
+    slots[0] = make(43)
+    return slots
+}
+
+fun unclaimed() {
+    backlog := alloc(chan[Item], 2)
+    backlog <- Item{name: "owned" + " value", amount: 7}
+    backlog <- Item{name: "retained", amount: 8}
+    close(backlog)
+}
+
+pub fun main() {
+    slots := store()
+    var mail = alloc(chan[chan[int]], 1)
+    mail <- make(13)
+    returned := <-mail
+    fmt.println(<-slots[0], <-slots[1], <-returned)
+
+    events := alloc(chan[Event], 1)
+    events <- Event{notice: .present(.{name: "kept", amount: 6})}
+    close(events)
+    event := <-events
+    empty := <-events
+    switch event.notice {
+        .some(n) :: {
+            switch n {
+                .present(item) :: fmt.println(item.name, empty.notice == null),
+                .missing :: fmt.println("unexpected"),
+            }
+        },
+        .null :: fmt.println("unexpected"),
+    }
+
+    records := alloc(chan[Item])
+    close(records)
+    item := <-records
+    fmt.println(item.amount, item.name == "")
+    numbers := alloc(chan[int])
+    close(numbers)
+    flags := alloc(chan[bool])
+    close(flags)
+    fmt.println(<-numbers, <-flags)
+    for i in 0..1000 { unclaimed() }
+}

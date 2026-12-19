@@ -3,9 +3,8 @@ package errors
 use "fmt"
 
 // unwrapOpt extracts the value from an optional, panicking if null.
-// TODO: proper null check and panic when @panic builtin is supported
 fun unwrapOpt(val Error?) Error {
-    return val
+    return __builtin_unwrap(val)
 }
 
 // tryCast attempts to cast an Error to the Wrapper interface.
@@ -60,7 +59,7 @@ pub fun (e @WrappedError) message() string {
 
 // unwrap returns the wrapped inner error.
 pub fun (e @WrappedError) unwrap() Error? {
-    return .some(e.cause)
+    return e.cause
 }
 
 // JoinedError combines multiple errors into a single error value.
@@ -113,7 +112,7 @@ pub fun unwrap(err Error) Error? {
     // Check if err implements the Wrapper interface.
     var w = tryCast(err)
     if w != null {
-        return unwrapOpt(w).unwrap()
+        return w.unwrap()
     }
     return null
 }
@@ -121,7 +120,7 @@ pub fun unwrap(err Error) Error? {
 // is reports whether any error in err's chain matches target.
 // An error is considered a match if its message equals the target's message.
 pub fun is(err Error, target Error) bool {
-    var current Error? = .some(err)
+    var current Error? = err
     for current != null {
         var e = unwrapOpt(current)
         if e.message() == target.message() {
@@ -130,7 +129,7 @@ pub fun is(err Error, target Error) bool {
         // Try to unwrap to continue walking the chain.
         var w = tryCast(e)
         if w != null {
-            current = unwrapOpt(w).unwrap()
+            current = w.unwrap()
         } else {
             current = null
         }
@@ -142,7 +141,7 @@ pub fun is(err Error, target Error) bool {
 // the target type and assigns it to target.
 // Note: Full type narrowing requires runtime type information from the compiler.
 pub fun as(err Error, target &any) bool {
-    var current Error? = .some(err)
+    var current Error? = err
     for current != null {
         var e = unwrapOpt(current)
         // TODO: Runtime type checking requires compiler support.
@@ -150,7 +149,7 @@ pub fun as(err Error, target &any) bool {
         // the type pointed to by target, and if so, assign it.
         var w = tryCast(e)
         if w != null {
-            current = unwrapOpt(w).unwrap()
+            current = w.unwrap()
         } else {
             current = null
         }
@@ -159,16 +158,10 @@ pub fun as(err Error, target &any) bool {
 }
 
 // join combines multiple errors into a single error.
-// Returns null if all errors are null or the slice is empty.
+// Elements have the non-nullable Error type. An empty slice yields null.
 pub fun join(errs []Error) Error? {
-    var valid = alloc([]Error, 0)
-    for e in errs {
-        if e != null {
-            valid = append(valid, e)
-        }
-    }
-    if len(valid) == 0 {
-        return null
-    }
-    return .some(JoinedError{ errs: valid })
+    if len(errs) == 0 { return null }
+    var valid = alloc([]Error, len(errs))
+    for e in errs { valid = append(valid, e) }
+    return JoinedError{ errs: valid }
 }

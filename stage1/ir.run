@@ -1,0 +1,332 @@
+package main
+
+use "fmt"
+
+fun irLibrary(b &Backend) bool {
+    root := b.nodes[0]
+    for i in 0..root.rhs {
+        id := b.extra[root.lhs + i]
+        n := b.nodes[id]
+        if n.tag == "package_decl" and backendPackage(b, id) == 0 {
+            return backendText(b, n.mainToken) != "main"
+        }
+    }
+    return false
+}
+
+fun irCommand(args []string) int {
+    var input = ""
+    var prefix = ""
+    var noDce = false
+    var i = 2
+    for i < len(args) {
+        arg := args[i]
+        if arg == "--no-dce" { noDce = true }
+        else if arg == "--no-color" or arg == "-g" {}
+        else if arg == "--runtime-prefix" and i + 1 < len(args) {
+            i = i + 1
+            prefix = args[i]
+        } else if input == "" and len(arg) > 0 and arg[0] != '-' { input = arg }
+        else { fmt.eprintln("unexpected ir argument", arg)
+            return 2 }
+        i = i + 1
+    }
+    if input == "" { fmt.eprintln("usage: run ir [--no-dce] <file or directory>")
+        return 2 }
+    var issue = DriverInputError{diagnostic: ""}
+    prefix = driverRuntimePrefix(prefix, &issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return 1 }
+    graph := loadPackageGraph(input, prefix)
+    if graph.diagnostic != "" { fmt.eprintln(graph.diagnostic)
+        return 1 }
+    for j in 0..graph.fileCount {
+        file := graph.files[j]
+        if file.packageId == 0 {
+            t := nextToken(file.source, 0)
+            for t.tag == "newline" { t = nextToken(file.source, t.end) }
+            if t.tag == "kw_package" {
+                pkg := nextToken(file.source, t.end)
+                graph.names[0] = file.source[pkg.start..pkg.end]
+            }
+            break
+        }
+    }
+    paths := alloc([]string, graph.fileCount)
+    for j in 0..graph.fileCount { paths = append(paths, graph.files[j].path) }
+    result := backendCompileIR(paths, &graph, noDce)
+    if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
+        return 1 }
+    fmt.print(result.code)
+    return 0
+}
+
+type IrInst struct {
+    op string
+    result int
+    a int
+    b int
+    next int
+}
+
+type IrBlock struct {
+    first int
+    last int
+}
+
+type IrSlot struct {
+    ty string
+    name string
+    global bool
+    escaped bool
+    read bool
+    foldedRead bool
+    written bool
+    knownBlock int
+    knownRef int
+}
+
+type IrFunction struct {
+    name string
+    header string
+    first int
+    end int
+    firstSlot int
+    endSlot int
+    imported bool
+}
+
+type IrModule struct {
+    optimized bool
+    strings map[string]int
+    literals []string
+    structs []string
+    types []string
+    fields []string
+    slots []IrSlot
+    calls []string
+    vtables []IrVTable
+    liveTables map[int]bool
+    assembly []string
+    functions []IrFunction
+    blocks map[int]IrBlock
+    blockCount int
+    insts map[int]IrInst
+    instCount int
+    edges map[int]int
+    block int
+    firstBlock int
+    nextRef int
+    constants map[int]int
+    kinds map[int]string
+    localSlots map[int]int
+    localNames map[string]bool
+    globalSlots map[int]int
+    current int
+    fnIndex map[int]int
+    breakBlock int
+    continueBlock int
+    defers map[int]DeferredCall
+    deferCount int
+    loopDefers int
+    depth int
+    roots int
+    loopDepth int
+    loopRoots int
+}
+
+fun irNew(optimized bool) IrModule {
+    return IrModule{optimized: optimized, blockCount: 0, instCount: 0, block: 0, firstBlock: 0,
+        nextRef: 1, current: 0, breakBlock: 0, continueBlock: 0, deferCount: 0, loopDefers: 0, depth: 1, roots: 0, loopDepth: 0, loopRoots: 0, strings: alloc(map[string]int), literals: alloc([]string, 0),
+        structs: alloc([]string, 0), types: alloc([]string, 0), fields: alloc([]string, 0), slots: alloc([]IrSlot, 0), calls: alloc([]string, 0), assembly: alloc([]string, 0),
+        vtables: alloc([]IrVTable, 0), liveTables: alloc(map[int]bool),
+        functions: alloc([]IrFunction, 0), blocks: alloc(map[int]IrBlock), insts: alloc(map[int]IrInst),
+        edges: alloc(map[int]int), constants: alloc(map[int]int), kinds: alloc(map[int]string),
+        localSlots: alloc(map[int]int), localNames: alloc(map[string]bool), globalSlots: alloc(map[int]int),
+        fnIndex: alloc(map[int]int), defers: alloc(map[int]DeferredCall)}
+}
+
+fun irBlock(m &IrModule) int {
+    id := m.blockCount
+    m.blockCount = id + 1
+    return id
+}
+
+fun irEmit(m &IrModule, op string, result int, a int, b int) {
+    i := m.instCount + 1
+    m.instCount = i
+    m.insts[i] = IrInst{op: op, result: result, a: a, b: b, next: 0}
+    block := m.blocks[m.block]
+    if block.first == 0 { block.first = i }
+    if block.last != 0 {
+        previous := m.insts[block.last]
+        previous.next = i
+        m.insts[block.last] = previous
+    }
+    block.last = i
+    m.blocks[m.block] = block
+}
+
+fun irRef(m &IrModule) int {
+    r := m.nextRef
+    m.nextRef = r + 1
+    return r
+}
+
+fun irValue(m &IrModule, op string, a int, b int) int {
+    r := irRef(m)
+    irEmit(m, op, r, a, b)
+    return r
+}
+
+fun irConstant(m &IrModule, kind string, v int) int {
+    var low = v
+    var high = 0
+    if kind == "const_int" {
+        low = irSigned(irUnsigned(v) % irUnsigned(4294967296))
+        high = irSigned(irUnsigned(v) / irUnsigned(4294967296))
+    }
+    r := irValue(m, kind, low, high)
+    m.kinds[r] = kind
+    m.constants[r] = v
+    return r
+}
+
+fun irBranch(m &IrModule, target int) {
+    irEmit(m, "br", 0, target - m.firstBlock, 0)
+}
+
+fun irChoose(m &IrModule, cond int, yes int, no int) {
+    if m.optimized and m.kinds[cond] == "const_bool" {
+        if m.constants[cond] != 0 { irBranch(m, yes) }
+        else { irEmit(m, "nop", 0, 0, 0) }
+    } else { irEmit(m, "br_cond", 0, cond, yes - m.firstBlock) }
+    irBranch(m, no)
+}
+
+fun irTerminated(m &IrModule) bool {
+    op := m.insts[m.blocks[m.block].last].op
+    return op == "br" or op == "ret" or op == "ret_void"
+}
+
+fun irFinishBlock(m &IrModule, target int) {
+    if not irTerminated(m) { irBranch(m, target) }
+}
+
+fun irTypeId(m &IrModule, ty string) int {
+    for i in 0..len(m.types) {
+        if m.types[i] == ty { return i }
+    }
+    m.types = append(m.types, ty)
+    return len(m.types) - 1
+}
+
+fun irType(b &Backend, ty string) string {
+    if isRuntimeInterface(ty) { return "run_interface_" + ty[6..] }
+    if b.interfaces[ty] != 0 { return "run_interface_" + ty }
+    if b.calls.signature[ty] != 0 { return "void*" }
+    if isMap(ty) { return "run_map_t*" }
+    if isChannel(ty) { return "run_chan_t*" }
+    if isResult(ty) { return "run_err_" + irType(b, ty[1..]) }
+    if isNullable(ty) { return "run_opt_" + irType(b, ty[1..]) }
+    alias := b.calls.aliases[ty]
+    if alias != 0 {
+        if b.nodes[alias].rhs != 0 { return irDynamicName(b, ty) }
+        return irType(b, backendType(b, b.nodes[alias].lhs))
+    }
+    if b.records[ty] != 0 {
+        id := b.records[ty]
+        pkg := backendPackage(b, id)
+        var name = ty
+        if pkg != 0 { name = name[len(fmt.sprintf("p%d_", pkg))..] }
+        if sumCount(b, ty) > 0 { return fmt.sprintf("run_sum_%d_%s", pkg, name) }
+        if pkg != 0 { return fmt.sprintf("run_type_%d_%s", pkg, name) }
+        return "run_type_" + name
+    }
+    return backendCType(ty)
+}
+
+fun irSlot(m &IrModule, ty string, name string, global bool) int {
+    i := len(m.slots)
+    var unique = name
+    if not global and m.localNames[name] { unique = fmt.sprintf("%s__%d", name, i) }
+    m.localNames[name] = true
+    m.slots = append(m.slots, IrSlot{ty: ty, name: unique, global: global, escaped: false, read: false, foldedRead: false, written: false, knownRef: 0, knownBlock: -1})
+    return i
+}
+
+fun irSet(m &IrModule, slot int, v int) {
+    s := m.slots[slot]
+    s.written = true
+    s.knownBlock = m.block
+    s.knownRef = v
+    m.slots[slot] = s
+    irEmit(m, "local_set", 0, slot, v)
+}
+
+fun irGet(m &IrModule, slot int) int {
+    s := m.slots[slot]
+    if not s.escaped and not s.global and s.knownBlock == m.block and m.kinds[s.knownRef] != "" {
+        // The source used this binding even though DCE can omit the store.
+        s.foldedRead = true
+        m.slots[slot] = s
+        return irConstant(m, m.kinds[s.knownRef], m.constants[s.knownRef])
+    }
+    s.read = true
+    m.slots[slot] = s
+    return irValue(m, "local_get", slot, 0)
+}
+
+fun irBind(b &Backend, m &IrModule, id int, name string, ty string) int {
+    slot := irSlot(m, irType(b, ty), name, false)
+    m.localSlots[b.localCount] = slot
+    bindLocal(b, id, name, CValue{ty: ty, code: ""}, true)
+    return slot
+}
+
+// Return -1 for names outside local and global storage (e.g. functions).
+fun irLookup(b &Backend, m &IrModule, id int) int {
+    n := b.nodes[id]
+    var gid = 0
+    if n.tag == "ident" {
+        name := backendText(b, n.mainToken)
+        index := lookupLocal(b, name)
+        if index >= 0 { return m.localSlots[index] }
+        gid = backendGlobalId(b, id, name)
+    } else if n.tag == "field_access" { gid = b.globals.byName[backendMember(b, id)] }
+    if gid != 0 { return m.globalSlots[gid] }
+    return -1
+}
+
+fun irTarget(b &Backend, id int) string {
+    if id == 0 { return "run_init_globals" }
+    n := b.nodes[id]
+    if n.tag == "closure" { return fmt.sprintf("run_closure_%d", id) }
+    recv := receiverId(b, id)
+    if recv != 0 {
+        ty := pointee(backendType(b, b.nodes[recv].lhs))
+        pkg := backendPackage(b, id)
+        if pkg == 0 { return "run_main__" + ty + "__" + methodName(b, recv) }
+        name := ty[len(fmt.sprintf("p%d_", pkg))..]
+        return fmt.sprintf("run_method%d_%d_%s_%s", pkg, len(name), name, methodName(b, recv))
+    }
+    name := backendText(b, n.mainToken + 1)
+    pkg := backendPackage(b, id)
+    if pkg != 0 { return fmt.sprintf("run_pkg%d__%s", pkg, name) }
+    return "run_main__" + name
+}
+
+fun irCall(m &IrModule, op string, name string, ty string, args string, variadic bool, target int, indirect int) int {
+    i := len(m.calls)
+    var line = fmt.sprintf("call %d %s -> %s", i, name, ty)
+    if variadic { line = line + " variadic" }
+    m.calls = append(m.calls, line + args)
+    m.edges[i] = target
+    if ty == "void" or op == "spawn" or op == "spawn_on_node" {
+        irEmit(m, op, 0, i, indirect)
+        return 0
+    }
+    return irValue(m, op, i, indirect)
+}
+
+fun irArg(r int) string { return fmt.sprintf(" %%%d", r) }

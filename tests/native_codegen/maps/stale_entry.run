@@ -1,0 +1,15 @@
+// expect-stderr: run: use-after-free detected (memory has been freed)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+pub fun main() {
+    var table = alloc(map[string][]int)
+    table["key"] = []int{42}
+    var items = table["key"]
+    var ref = &items[0]
+    delete(table, "key")
+    fmt.println(ref.*)
+}

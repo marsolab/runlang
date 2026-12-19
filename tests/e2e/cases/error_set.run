@@ -1,0 +1,37 @@
+// expect: Trouble.limit
+// expect: 1
+// expect: Trouble.missing
+package main
+
+use "fmt"
+
+type Trouble = .missing | .limit
+
+fun choose(first bool) Trouble {
+    if first { return Trouble.missing }
+    return Trouble.limit
+}
+
+fun fail(first bool) !int { return choose(first) }
+fun success() !Trouble { return Trouble.limit }
+
+pub fun main() {
+    switch fail(false) {
+        .err(e) :: { fmt.println(e) }
+        .ok(i) :: { fmt.println(i) }
+    }
+    switch success() {
+        .err(e) :: { fmt.println(e) }
+        .ok(v) :: {
+            switch v {
+                .missing :: { fmt.println(0) }
+                .limit :: { fmt.println(1) }
+            }
+        }
+    }
+    var r !int = Trouble.missing
+    switch r {
+        .err(e) :: { fmt.println(e) }
+        .ok(i) :: { fmt.println(i) }
+    }
+}

@@ -1,0 +1,28 @@
+package main
+
+use "fmt"
+
+type Source interface {
+    read() int
+    unused() int
+}
+
+Box struct {
+    implements(Source)
+    n int
+}
+
+let result = get()
+let source Source = Box{n: 2}
+let seed = initialize()
+
+fun initialize() int {
+    fmt.println("seed")
+    return 40
+}
+
+fun get() int { return source.read() }
+fun (b Box) read() int { return seed + b.n }
+fun (b Box) unused() int { return result + 1 }
+
+pub fun main() { fmt.println(result, source.unused()) }

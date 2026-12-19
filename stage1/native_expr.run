@@ -1,0 +1,211 @@
+package main
+
+use "fmt"
+
+fun nativeExpr(b &Backend,m &NativeLower,id int) int {
+    return nativeExprContext(b,m,id,"")
+}
+
+fun nativeExprContext(b &Backend,m &NativeLower,id int,expected string) int {
+    if b.diagnostic != "" { return -1 }
+    n := b.nodes[id]
+    text := backendText(b,n.mainToken)
+    if (n.tag == "field_access" or n.tag == "call") and sumCount(b,b.irTypes[id]) > 0 and qualifiedSum(b,id) != "" {
+        return nativeVariantLiteral(b,m,id,b.irTypes[id])
+    }
+    if n.tag == "simd_literal" and b.records[b.irTypes[id]] != 0 {
+        return nativeRecord(b,m,id,b.irTypes[id])
+    }
+    gid := nativeGlobalId(b,id)
+    if gid != 0 { return nativeGlobalLoad(b,m,gid) }
+    switch n.tag {
+        "closure" :: { return nativeFunctionValue(b,m,id) }
+        "struct_literal","anon_struct_literal" :: {
+            ty := if b.irTypes[id] == "" :: expected else b.irTypes[id]
+            return nativeRecord(b,m,id,ty)
+        }
+        "addr_of","addr_of_const" :: { return nativeAddress(b,m,n.lhs,n.tag == "addr_of_const") }
+        "deref" :: { return nativeReferenceLoad(b,m,nativeExpr(b,m,n.lhs),nativeValueType(b,id)) }
+        "field_access" :: {
+            key := backendMember(b,id)
+            if b.functions[key] != 0 { return nativeFunctionValue(b,m,b.functions[key]) }
+            return nativeFieldRead(b,m,id)
+        }
+        "variant" :: { return nativeVariantLiteral(b,m,id,b.irTypes[id]) }
+        "try_expr" :: { return nativeTry(b,m,id) }
+        "tuple_literal" :: { return nativeTuple(b,m,id,b.irTypes[id]) }
+        "string_literal" :: { return nativeStringLiteral(b,m,id) }
+        "index_access" :: {
+            ty := nativeValueType(b,n.lhs)
+            if simdElement(pointee(ty)) != "" { return nativeSimdRead(b,m,id,ty) }
+            if isMap(pointee(ty)) { return nativeMapIndex(b,m,id,ty) }
+            if isFixedArray(pointee(ty)) {
+                return nativeReferenceLoad(b,m,nativeAddress(b,m,id,true),arrayElementType(pointee(ty)))
+            }
+            if tupleFields(recordFields(b,ty)) { return nativeTupleIndex(b,m,id,ty) }
+            if ty == "string" { return nativeStringIndex(b,m,id) }
+            if nativeSliceType(b,ty) { return nativeSliceIndex(b,m,id,ty) }
+        }
+        "array_literal" :: { return nativeSliceLiteral(b,m,id,expected) }
+        "chan_recv" :: { return nativeChannelRecv(b,m,id) }
+        "alloc_expr" :: {
+            ty := backendType(b,n.lhs)
+            if isChannel(ty) { return nativeChannelNew(b,m,id,ty) }
+            if isMap(ty) { return nativeMapNew(b,m,id,ty) }
+            if isFixedArray(ty) {
+                initial := nativeZero(b,m,ty)
+                kind := nativeConst(b,m,nativeKind(b,ty))
+                return nativeAdopt(b,m,4,nativeInvoke(b,m,"run_native_ref_alloc",true,[]int{nativeSliceFrame(b,m),kind,initial}))
+            }
+            if nativeSliceType(b,ty) and b.extra[n.rhs+1] == 0 {
+                capacity := b.extra[n.rhs]
+                if capacity == 0 { return nativeSliceNew(b,m,ty,nativeConst(b,m,0)) }
+                return nativeSliceNew(b,m,ty,nativeExpr(b,m,capacity))
+            }
+        }
+        "simd_literal" :: { return nativeSimdLiteral(b,m,id) }
+        "float_literal" :: { return nativeFloatLiteral(b,m,id) }
+        "int_literal" :: {
+            return nativeConst(b,m,integerBits(b,id,text,false,wideUnsigned(b.irTypes[id]) or wideUnsigned(expected)))
+        }
+        "char_literal" :: { return nativeConst(b,m,n.lhs) }
+        "null_literal" :: { return nativeConst(b,m,0) }
+        "bool_literal" :: { return nativeConst(b,m,if text == "true" :: 1 else 0) }
+        "ident" :: {
+            index := lookupLocal(b,text)
+            if index >= 0 { return nativeLocalRead(b,m,index) }
+            fid := b.functions[backendSymbol(b,id,text)]
+            if fid != 0 { return nativeFunctionValue(b,m,fid) }
+        }
+        "unary_op" :: {
+            if text == "-" and b.nodes[n.lhs].tag == "int_literal" {
+                return nativeConst(b,m,integerLiteralValue(b,n.lhs,backendText(b,b.nodes[n.lhs].mainToken),true))
+            }
+            v := nativeExpr(b,m,n.lhs)
+            if text == "-" and (isFloat(nativeValueType(b,n.lhs)) or b.nodes[n.lhs].tag == "float_literal") {
+                return nativeFloatNegate(b,m,v,nativeValueType(b,n.lhs))
+            }
+            zero := nativeConst(b,m,0)
+            if text == "-" { return nativeNarrow(b,m,nativeValueType(b,n.lhs),nativeBinary(b,m,"sub",zero,v)) }
+            if text == "not" or text == "!" { return nativeBinary(b,m,"eq",v,zero) }
+        }
+        "binary_op" :: {
+            if simdElement(nativeValueType(b,n.lhs)) != "" { return nativeSimdBinary(b,m,id,text) }
+            if text == "==" or text == "!=" {
+                if nativeValueType(b,n.lhs) == "any" or nativeValueType(b,n.rhs) == "any" {
+                    left := nativeExpectedValue(b,m,n.lhs,"any")
+                    right := nativeExpectedValue(b,m,n.rhs,"any")
+                    same := nativeInvoke(b,m,"run_native_dynamic_equal",true,[]int{left,right})
+                    if text == "!=" { return nativeBinary(b,m,"eq",same,nativeConst(b,m,0)) }
+                    return same
+                }
+                comparison := nativeVariantCompare(b,m,id)
+                if comparison >= 0 { return comparison }
+            }
+            if b.irTypes[n.lhs] == "string" { return nativeStringBinary(b,m,id) }
+            left := nativeExpr(b,m,n.lhs)
+            if text == "and" or text == "or" {
+                dst := nativeSlot(m)
+                nativeCopy(b,dst,left)
+                branch := nativeJump(b,left)
+                var end = branch
+                if text == "or" { end = nativeJump(b,-1)
+                    nativeTarget(b,branch,nativeHere(b,m)) }
+                right := nativeExpr(b,m,n.rhs)
+                nativeCopy(b,dst,right)
+                nativeTarget(b,end,nativeHere(b,m))
+                return dst
+            }
+            right := nativeExpr(b,m,n.rhs)
+            if isFloat(nativeValueType(b,n.lhs)) or isFloat(nativeValueType(b,n.rhs)) {
+                return nativeFloatBinary(b,m,id,left,right)
+            }
+            return nativeIntegerBinary(b,m,id,left,right)
+        }
+        "if_expr" :: {
+            dst := nativeSlot(m)
+            no := nativeJump(b,nativeExpr(b,m,n.lhs))
+            ty := if expected != "" :: expected else nativeValueType(b,id)
+            yesValue := nativeExpectedValue(b,m,b.extra[n.rhs],ty)
+            nativeValueCopy(b,m,ty,dst,yesValue)
+            end := nativeJump(b,-1)
+            nativeTarget(b,no,nativeHere(b,m))
+            noValue := nativeExpectedValue(b,m,b.extra[n.rhs+1],ty)
+            nativeValueCopy(b,m,ty,dst,noValue)
+            nativeTarget(b,end,nativeHere(b,m))
+            return dst
+        }
+        "call" :: { return nativeCall(b,m,id) }
+    }
+    backendError(b,id,"native expression is not supported: " + n.tag + " " + text)
+    return -1
+}
+
+fun nativeCall(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    callee := b.nodes[n.lhs]
+    var key = ""
+    if callee.tag == "ident" {
+        name := backendText(b,callee.mainToken)
+        if lookupLocal(b,name) < 0 { key = backendSymbol(b,id,name)
+            if b.functions[key] == 0 and b.globals.byName[key] == 0 {
+                if name == "close" { return nativeChannelClose(b,m,id) }
+                if name == "len" or name == "hasKey" or name == "delete" {
+                    ty := nativeValueType(b,b.extra[n.rhs])
+                    if isMap(ty) { return nativeMapBuiltin(b,m,id,name,ty) }
+                }
+                if name == "__builtin_to_bytes" { return nativeExpectedValue(b,m,b.extra[n.rhs],"[]byte") }
+                if name == "__builtin_to_string" { return nativeExpectedValue(b,m,b.extra[n.rhs],"string") }
+                simd := nativeSimdBuiltin(name)
+                if simd != "" { return nativeSimdCall(b,m,id,simd) }
+                if name == "__builtin_unwrap" { return nativeUnwrap(b,m,b.extra[n.rhs]) }
+                if b.interfaces[key] != 0 { return nativeExpectedValue(b,m,b.extra[n.rhs],key) }
+                if b.calls.aliases[key] != 0 { return nativeScalarConversion(b,m,id,key) }
+                if callScalar(name) { return nativeScalarConversion(b,m,id,name) }
+                if nativeArchPredicate(name) { return nativeArchValue(b,m,id,name) }
+            }
+            if (name == "len" or name == "append") and b.functions[key] == 0 and listCount(b,n.rhs) > 0 {
+                arg := b.extra[n.rhs]
+                ty := nativeValueType(b,arg)
+                if nativeSliceType(b,ty) {
+                    src := nativeExpr(b,m,arg)
+                    if name == "len" { return nativeInvoke(b,m,"run_native_slice_len",true,[]int{src}) }
+                    item := nativeExpectedValue(b,m,b.extra[n.rhs+1],ty[2..])
+                    return nativeAppend(b,m,src,item,ty)
+                }
+            }
+            if name == "len" and b.functions[key] == 0 and listCount(b,n.rhs) == 1 and b.irTypes[b.extra[n.rhs]] == "string" { return nativeStringLen(b,m,id) }
+        }
+    } else if callee.tag == "field_access" and b.nodes[callee.lhs].tag == "ident" {
+        pkg := backendText(b,b.nodes[callee.lhs].mainToken)
+        name := backendText(b,callee.mainToken+1)
+        imported := b.imports[importKey(b,id,pkg)]
+        if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets[pkg]) {
+            if pkg == "simd" { return nativeSimdCall(b,m,id,name) }
+            if pkg == "unsafe" and name == "alignof" {
+                ty := backendText(b,b.nodes[b.extra[n.rhs]].mainToken)
+                if simdElement(ty) != "" { return nativeConst(b,m,nativeSimdAlignment(ty)) }
+            }
+        }
+        if lookupLocal(b,pkg) < 0 and imported != 0 {
+            if b.interfaces[b.irTypes[id]] != 0 and name[0] >= 'A' and name[0] <= 'Z' {
+                return nativeExpectedValue(b,m,b.extra[n.rhs],b.irTypes[id])
+            }
+            if b.importPaths[importKey(b,id,pkg)] == "fmt" and (name == "println" or name == "print" or name == "eprintln" or name == "printf" or name == "sprintf" or name == "sprint" or name == "sprintln") {
+                return nativeStringPrint(b,m,id,name)
+            }
+            path := b.importPaths[importKey(b,id,pkg)]
+            if (path == "os" or path == "os/exec") and imported == b.targets[path] {
+                return nativeOsCall(b,m,id,path,name)
+            }
+        }
+        key = backendMember(b,n.lhs)
+        if b.calls.aliases[key] != 0 { return nativeScalarConversion(b,m,id,key) }
+    }
+    return nativeResolvedCall(b,m,id,key)
+}
+
+fun nativeWriteByte(b &Backend,m &NativeLower,stream int,value int) {
+    byteSlot := nativeConst(b,m,value)
+    nativeInvoke(b,m,"run_native_write_byte",false,[]int{stream,byteSlot})
+}

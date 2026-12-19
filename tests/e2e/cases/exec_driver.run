@@ -1,0 +1,52 @@
+// expect: expected an executable
+// expect-exit: 64
+package main
+
+use "os"
+use "os/exec"
+use "fmt"
+
+fun invoke(cmd exec.Cmd) !void {
+    return exec.runCmd(cmd)
+}
+
+pub fun main() {
+    argv := os.args()
+    if len(argv) < 2 {
+        fmt.println("expected an executable")
+        os.exit(64)
+    }
+    if argv[1] == "--emit" {
+        if len(argv) != 3 {
+            os.exit(64)
+        }
+        switch os.writeFile(argv[2], "int main(void) { return 37; }\n") {
+            .ok :: os.exit(0),
+            .err(e) :: {
+                fmt.println(e)
+                os.exit(1)
+            },
+        }
+    }
+    cmd := exec.command(argv[1])
+    if len(argv) > 3 {
+        exec.addArgsCmd(cmd, argv[2], argv[3])
+    } else if len(argv) == 3 {
+        exec.addArgsCmd(cmd, argv[2])
+    }
+    var i = 4
+    for i < len(argv) {
+        exec.addArgsCmd(cmd, argv[i])
+        i = i + 1
+    }
+    switch invoke(cmd) {
+        .ok :: fmt.println("ok"),
+        .err(e) :: fmt.println(e),
+    }
+    state := exec.processStateCmd(cmd)
+    exec.freeCmd(cmd)
+    if state.pid == 0 {
+        os.exit(126)
+    }
+    os.exit(state.exitCode)
+}

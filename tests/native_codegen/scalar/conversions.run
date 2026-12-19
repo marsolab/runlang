@@ -1,0 +1,7 @@
+package main
+
+use "fmt"
+
+pub fun main() {
+    fmt.println(i8(1), int(1), i8(255), byte(256), int(-9223372036854775808))
+}

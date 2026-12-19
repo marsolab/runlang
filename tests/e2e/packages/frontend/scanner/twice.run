@@ -1,0 +1,7 @@
+package scanner
+
+use "source"
+
+fun twice(input string) int {
+    return 2 * source.count(input)
+}

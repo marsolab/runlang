@@ -1,0 +1,155 @@
+package main
+
+// Both semantic checking and lowering visit arms in source order. Share the
+// tag, binding and coverage rules so an invalid switch cannot reach C or IR.
+type SwitchCoverage struct {
+    ty string
+    alternatives int
+    seen map[string]bool
+    complete bool
+}
+
+type SwitchPattern struct {
+    wildcard bool
+    name string
+    index int
+    payload CValue
+    binding string
+}
+
+fun switchCoverage(b &Backend, ty string) SwitchCoverage {
+    var count = sumCount(b, ty)
+    if isResult(ty) or isNullable(ty) { count = 2 }
+    return SwitchCoverage{ty: ty, alternatives: count, seen: alloc(map[string]bool), complete: false}
+}
+
+// Resolve a selector before rejecting its shape. This keeps visibility and
+// missing-member diagnostics without emitting code to evaluate a pattern.
+fun invalidSwitchPattern(b &Backend, id int, message string) CValue {
+    n := b.nodes[id]
+    if n.tag == "call" { backendMember(b, n.lhs) }
+    else if n.tag == "field_access" { backendMember(b, id) }
+    return badValue(b, id, message)
+}
+
+fun resolveSwitchPattern(b &Backend, id int, coverage &SwitchCoverage) SwitchPattern {
+    var pattern SwitchPattern
+    pat := b.nodes[id]
+    ty := coverage.ty
+    if coverage.complete { backendError(b, id, "unreachable switch arm")
+        return pattern }
+    if pat.tag == "ident" and backendText(b, pat.mainToken) == "_" {
+        coverage.complete = true
+        pattern.wildcard = true
+        return pattern
+    }
+    if pat.tag == "field_access" or pat.tag == "call" {
+        qualifier := qualifiedSum(b, id)
+        if qualifier != "" {
+            if qualifier != ty { backendError(b, id, "variant does not belong to type '" + ty + "'")
+                return pattern }
+            pat = variantSyntax(b, id)
+        }
+    }
+    if pat.tag != "variant" and pat.tag != "null_literal" {
+        if coverage.alternatives > 0 { invalidSwitchPattern(b, id, "expected variant or wildcard pattern") }
+        return pattern
+    }
+    var name = "null"
+    if pat.tag == "variant" { name = backendText(b, pat.mainToken + 1) }
+    if coverage.seen[name] { backendError(b, id, "duplicate variant '." + name + "'")
+        return pattern }
+    pattern.name = name
+    if isResult(ty) {
+        if name == "ok" { pattern.payload = CValue{ty: ty[1..], code: ".value"} }
+        else if name == "err" { pattern.payload = CValue{ty: "string", code: ".error_msg"} }
+    } else {
+        pattern.index = variantIndex(b, ty, name)
+        if pattern.index >= 0 { pattern.payload = variantPayload(b, ty, pattern.index) }
+    }
+    if pattern.payload.ty == "" {
+        backendError(b, id, name + " is not a variant of type '" + ty + "'")
+        return pattern
+    }
+    if pat.lhs != 0 {
+        binding := b.nodes[pat.lhs]
+        if binding.tag != "ident" or pattern.payload.ty == "void" {
+            backendError(b, id, "invalid payload binding")
+            return pattern
+        }
+        key := backendText(b, binding.mainToken)
+        if key != "_" {
+            backendName(b, pat.lhs, key, false)
+            pattern.binding = key
+        }
+    } else if sumCount(b, ty) > 0 and pattern.payload.ty != "void" {
+        backendError(b, id, "variant carries data but pattern does not bind it")
+        return pattern
+    }
+    coverage.seen[name] = true
+    coverage.complete = len(coverage.seen) == coverage.alternatives
+    return pattern
+}
+
+// A pattern must be a constant. In particular it cannot introduce evaluation
+// between the closing brace of one arm and the condition of the next.
+fun patternLiteral(b &Backend, id int, ty string) CValue {
+    n := b.nodes[id]
+    if n.tag == "unary_op" and backendText(b, n.mainToken) == "-" {
+        operand := b.nodes[n.lhs]
+        s := backendText(b, operand.mainToken)
+        if operand.tag == "int_literal" { return signedIntegerConstant(b, n.lhs, s, true) }
+        if operand.tag == "float_literal" { return CValue{ty: "f64", code: "-" + floatSpelling(b, n.lhs, s)} }
+    }
+    if n.tag == "int_literal" and wideUnsigned(ty) {
+        value := integerBits(b, id, backendText(b, n.mainToken), false, true)
+        if b.irMode { b.irTypes[id] = ty }
+        return CValue{ty: ty, code: "((uint64_t)" + integerSpelling(value) + ")"}
+    }
+    switch n.tag {
+        "int_literal", "float_literal", "string_literal", "char_literal", "bool_literal" :: { return backendLiteral(b, id) }
+    }
+    return invalidSwitchPattern(b, id, "expected literal switch pattern")
+}
+
+fun scalarPattern(b &Backend, id int, coverage &SwitchCoverage, subject string) string {
+    n := b.nodes[id]
+    if n.tag == "tuple_literal" {
+        var cond = ""
+        for i in 0..listCount(b, n.rhs) {
+            if i != 0 { cond = cond + " || " }
+            cond = cond + scalarPattern(b, b.extra[n.rhs + i], coverage, subject)
+        }
+        return cond
+    }
+    ty := coverage.ty
+    pat := patternLiteral(b, id, ty)
+    if b.diagnostic != "" { return "false" }
+    if coverage.seen[pat.code] { backendError(b, id, "duplicate switch pattern")
+        return "false" }
+    coverage.seen[pat.code] = true
+    if ty == "bool" and pat.ty == "bool" { coverage.complete = len(coverage.seen) == 2 }
+    if ty == "string" and pat.ty == "string" { return "run_string_eq(" + subject + ", " + pat.code + ")" }
+    if (isNumber(ty) and isNumber(pat.ty)) or (ty == "bool" and pat.ty == "bool") { return subject + " == " + pat.code }
+    backendError(b, id, "incompatible switch pattern")
+    return "false"
+}
+
+fun finishSwitch(b &Backend, id int, coverage &SwitchCoverage) {
+    if coverage.complete or coverage.alternatives == 0 { return }
+    ty := coverage.ty
+    if isResult(ty) { backendError(b, id, "non-exhaustive switch on error union")
+        return }
+    if isNullable(ty) { backendError(b, id, "non-exhaustive switch on nullable")
+        return }
+    sum := b.nodes[b.records[ty]]
+    var missing = ""
+    for j in 0..sum.rhs {
+        name := backendText(b, b.nodes[b.extra[sum.lhs + j]].mainToken + 1)
+        if not coverage.seen[name] {
+            if missing != "" { missing = missing + ", " }
+            missing = missing + "." + name
+        }
+    }
+    backendError(b, id, "non-exhaustive switch on '" + ty + "': missing " + missing)
+}

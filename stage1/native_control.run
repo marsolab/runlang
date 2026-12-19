@@ -1,0 +1,233 @@
+package main
+
+// Resolve deferred arguments when leaving the scope, with precisely the
+// bindings visible at registration. Later assignments to those slots are live.
+fun nativeEmitDefers(b &Backend,m &NativeLower,mark int) {
+    locals := b.localCount
+    var i = b.calls.deferCount
+    for i > mark {
+        i = i-1
+        entry := b.calls.defers[i]
+        b.localCount = entry.locals
+        nativeExpr(b,m,entry.expr)
+    }
+    b.localCount = locals
+}
+
+fun nativeLoopBody(b &Backend,m &NativeLower,body int,continueTarget int,breakMark int) {
+    outer := m.loopHead
+    outerDepth := m.sliceLoopDepth
+    m.sliceLoopDepth = m.sliceDepth+1
+    m.loopHead = continueTarget
+    b.loopDepth = b.loopDepth+1
+    nativeStmt(b,m,body)
+    b.loopDepth = b.loopDepth-1
+    m.loopHead = outer
+    m.sliceLoopDepth = outerDepth
+    nativeTarget(b,nativeJump(b,-1),continueTarget)
+    for i in breakMark..len(m.breaks) { nativeTarget(b,m.breaks[i],nativeHere(b,m)) }
+    m.breaks = m.breaks[..breakMark]
+}
+
+fun nativeForIn(b &Backend,m &NativeLower,id int) {
+    n := b.nodes[id]
+    first := b.nodes[b.extra[n.lhs]]
+    second := b.extra[n.lhs+1]
+    if first.tag != "ident" or (second != 0 and b.nodes[second].tag != "ident") {
+        backendError(b,id,"native for-in requires identifier bindings")
+        return
+    }
+    iterable := b.extra[n.lhs+2]
+    iter := b.nodes[iterable]
+    if iter.tag == "range" { nativeRange(b,m,id)
+        return }
+    if b.irTypes[iterable] == "string" { nativeStringLoop(b,m,id,iterable,false)
+        return }
+    if iter.tag == "field_access" and backendText(b,iter.mainToken+1) == "bytes" and b.irTypes[iter.lhs] == "string" {
+        nativeStringLoop(b,m,id,iter.lhs,true)
+        return
+    }
+    ty := nativeValueType(b,iterable)
+    if isMap(ty) { nativeMapLoop(b,m,id,iterable,ty)
+        return }
+    if nativeSliceType(b,ty) { nativeSliceLoop(b,m,id,iterable,ty)
+        return }
+    backendError(b,id,"native for-in requires a numeric range, string, string.bytes, map, or supported slice")
+}
+
+fun nativeRange(b &Backend,m &NativeLower,id int) {
+    n := b.nodes[id]
+    binding := b.nodes[b.extra[n.lhs]]
+    bounds := b.nodes[b.extra[n.lhs+2]]
+    if b.extra[n.lhs+1] != 0 or bounds.lhs == 0 or bounds.rhs == 0 {
+        backendError(b,id,"native range requires one binding and two bounds")
+        return
+    }
+    // A source identifier denotes a mutable slot. Freeze both bounds before
+    // the first iteration, independently of subsequent writes in the body.
+    counter := nativeSlot(m)
+    nativeCopy(b,counter,nativeExpectedValue(b,m,bounds.lhs,"int"))
+    limit := nativeSlot(m)
+    nativeCopy(b,limit,nativeExpectedValue(b,m,bounds.rhs,"int"))
+    one := nativeConst(b,m,1)
+    first := nativeJump(b,-1)
+    step := nativeHere(b,m)
+    nativeCopy(b,counter,nativeBinary(b,m,"add",counter,one))
+    nativeTarget(b,first,nativeHere(b,m))
+    mark := len(m.breaks)
+    more := nativeBinary(b,m,"lt",counter,limit)
+    m.breaks = append(m.breaks,nativeJump(b,more))
+    nativePoll(b,m)
+    locals := b.localCount
+    scope := b.scopeStart
+    b.scopeStart = locals
+    nativeBind(b,m,id,backendText(b,binding.mainToken),"int",counter)
+    nativeLoopBody(b,m,n.rhs,step,mark)
+    b.localCount = locals
+    b.scopeStart = scope
+}
+
+// Advance before lowering the body. The optional index binding receives the
+// previous byte offset, including for invalid UTF-8 and on continue edges.
+fun nativeStringLoop(b &Backend,m &NativeLower,id int,source int,rawBytes bool) {
+    n := b.nodes[id]
+    text := nativeSlot(m)
+    nativeValueCopy(b,m,"string",text,nativeExpr(b,m,source))
+    limit := nativeInvoke(b,m,"run_native_str_len",true,[]int{text})
+    offset := nativeConst(b,m,0)
+    start := nativeHere(b,m)
+    mark := len(m.breaks)
+    more := nativeBinary(b,m,"lt",offset,limit)
+    m.breaks = append(m.breaks,nativeJump(b,more))
+    nativePoll(b,m)
+    locals := b.localCount
+    scope := b.scopeStart
+    b.scopeStart = locals
+    var binding = b.extra[n.lhs]
+    second := b.extra[n.lhs+1]
+    if second != 0 {
+        name := backendText(b,b.nodes[binding].mainToken)
+        if name != "_" {
+            index := nativeSlot(m)
+            nativeCopy(b,index,offset)
+            nativeBind(b,m,binding,name,"int",index)
+        }
+        binding = second
+    }
+    var elem = -1
+    var step = -1
+    var ty = "int"
+    if rawBytes {
+        elem = nativeInvoke(b,m,"run_native_str_index",true,[]int{text,offset})
+        ty = "byte"
+        step = nativeConst(b,m,1)
+    } else {
+        packed := nativeInvoke(b,m,"run_native_str_decode",true,[]int{text,offset})
+        step = nativeBinary(b,m,"bit_and",packed,nativeConst(b,m,7))
+        elem = nativeInvoke(b,m,"run_native_div",true,[]int{packed,nativeConst(b,m,8)})
+    }
+    nativeBind(b,m,binding,backendText(b,b.nodes[binding].mainToken),ty,elem)
+    nativeCopy(b,offset,nativeBinary(b,m,"add",offset,step))
+    nativeLoopBody(b,m,n.rhs,start,mark)
+    b.localCount = locals
+    b.scopeStart = scope
+}
+
+// Preserve the source header and its initial length. Load each element
+// through that borrowed header at the start of the iteration: mutations
+// within capacity remain visible, and a stale generation traps on access.
+fun nativeSliceLoop(b &Backend,m &NativeLower,id int,iterable int,ty string) {
+    n := b.nodes[id]
+    value := nativeExpr(b,m,iterable)
+    view := nativeSliceBorrow(b,m,value,m.sliceDepth)
+    limit := nativeInvoke(b,m,"run_native_slice_len",true,[]int{view})
+    index := nativeConst(b,m,0)
+    one := nativeConst(b,m,1)
+    first := nativeJump(b,-1)
+    step := nativeHere(b,m)
+    nativeCopy(b,index,nativeBinary(b,m,"add",index,one))
+    nativeTarget(b,first,nativeHere(b,m))
+    mark := len(m.breaks)
+    more := nativeBinary(b,m,"lt",index,limit)
+    m.breaks = append(m.breaks,nativeJump(b,more))
+    nativePoll(b,m)
+    locals := b.localCount
+    scope := b.scopeStart
+    b.scopeStart = locals
+    var binding = b.extra[n.lhs]
+    second := b.extra[n.lhs+1]
+    if second != 0 {
+        nativeBind(b,m,binding,backendText(b,b.nodes[binding].mainToken),"int",index)
+        binding = second
+    }
+    // Even a discarded value is a checked load, like the C backend.
+    elem := nativeSliceElement(b,m,view,index,ty)
+    nativeBind(b,m,binding,backendText(b,b.nodes[binding].mainToken),ty[2..],elem)
+    nativeLoopBody(b,m,n.rhs,step,mark)
+    b.localCount = locals
+    b.scopeStart = scope
+}
+
+fun nativePattern(b &Backend,m &NativeLower,id int,subject int,ty string) int {
+    pat := b.nodes[id]
+    if pat.tag == "tuple_literal" {
+        count := listCount(b,pat.rhs)
+        matched := alloc([]int,0)
+        result := nativeSlot(m)
+        for i in 0..count {
+            hit := nativePattern(b,m,b.extra[pat.rhs+i],subject,ty)
+            nativeCopy(b,result,hit)
+            if i+1 < count {
+                next := nativeJump(b,result)
+                matched = append(matched,nativeJump(b,-1))
+                nativeTarget(b,next,nativeHere(b,m))
+            }
+        }
+        for line in matched { nativeTarget(b,line,nativeHere(b,m)) }
+        return result
+    }
+    if ty == "string" and pat.tag == "string_literal" {
+        value := nativeExpr(b,m,id)
+        return nativeInvoke(b,m,"run_native_str_equal",true,[]int{subject,value})
+    }
+    if isFloat(ty) {
+        lit := patternLiteral(b,id,ty)
+        if not isNumber(lit.ty) { backendError(b,id,"expected numeric switch pattern")
+            return -1 }
+        left := nativeFloatConvert(b,m,subject,ty,"f64")
+        right := nativeFloatConvert(b,m,nativeExpr(b,m,id),lit.ty,"f64")
+        return nativeBinary(b,m,"feq",left,right)
+    }
+    if (ty == "bool" and pat.tag == "bool_literal") or (nativeNumeric(ty) and (pat.tag == "int_literal" or pat.tag == "char_literal" or pat.tag == "unary_op")) {
+        return nativeBinary(b,m,"eq",subject,nativeExpr(b,m,id))
+    }
+    backendError(b,id,"native scalar switch requires compatible literal patterns")
+    return -1
+}
+
+fun nativeSwitch(b &Backend,m &NativeLower,id int) {
+    n := b.nodes[id]
+    ty := nativeValueType(b,n.lhs)
+    if nativeVariantType(b,pointee(ty)) {
+        nativeVariantSwitch(b,m,id,ty,nativeExpr(b,m,n.lhs))
+        return
+    }
+    if not nativeNumeric(ty) and not isFloat(ty) and ty != "bool" and ty != "string" { backendError(b,id,"native scalar switch does not support " + ty)
+        return }
+    subject := nativeExpr(b,m,n.lhs)
+    exits := alloc([]int,0)
+    count := listCount(b,n.rhs)
+    for i in 0..count {
+        arm := b.nodes[b.extra[n.rhs+i]]
+        pat := b.nodes[arm.lhs]
+        var miss = -1
+        if pat.tag != "ident" or backendText(b,pat.mainToken) != "_" {
+            miss = nativeJump(b,nativePattern(b,m,arm.lhs,subject,ty))
+        }
+        if b.nodes[arm.rhs].tag == "block" { nativeStmt(b,m,arm.rhs) }
+        else { nativeExpr(b,m,arm.rhs) }
+        if i+1 < count { exits = append(exits,nativeJump(b,-1)) }
+        if miss >= 0 { nativeTarget(b,miss,nativeHere(b,m)) }
+    }
+    for line in exits { nativeTarget(b,line,nativeHere(b,m)) }
+}

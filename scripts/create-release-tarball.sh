@@ -68,33 +68,16 @@ fi
 DIRNAME="run-${VERSION}-${OS}-${ARCH}"
 TARBALL="${DIRNAME}.tar.gz"
 
-# Clean up any previous staging directory.
-rm -rf "${DIRNAME}"
-mkdir -p "${DIRNAME}/bin"
-mkdir -p "${DIRNAME}/lib"
-mkdir -p "${DIRNAME}/include/run"
+# Stage only the files used by installed compilers, even when zig-out also
+# contains test binaries or intermediate bootstrap generations.
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+STAGING=$(mktemp -d)
+trap 'rm -rf "$STAGING"' EXIT
+DEST="$STAGING/$DIRNAME"
+"$SCRIPT_DIR/install-prefix.sh" "$DEST" zig-out
+install -m 755 "$SCRIPT_DIR/install-prefix.sh" "$DEST/install.sh"
+cp "$SCRIPT_DIR/../LICENSE" "$SCRIPT_DIR/../README.md" "$DEST/"
 
-# Copy the compiler binary.
-cp "zig-out/bin/run" "${DIRNAME}/bin/run"
-chmod +x "${DIRNAME}/bin/run"
-
-# Copy the runtime static library.
-cp "zig-out/lib/librunrt.a" "${DIRNAME}/lib/librunrt.a"
-
-# Copy public headers (skip the tests/ subdirectory).
-for header in zig-out/include/run/*.h; do
-    cp "$header" "${DIRNAME}/include/run/"
-done
-
-# Copy repo-root files.
-[[ -f LICENSE ]] && cp LICENSE "${DIRNAME}/"
-[[ -f README.md ]] && cp README.md "${DIRNAME}/"
-
-# Create the tarball.
-mkdir -p "${OUTPUT_DIR}"
-tar czf "${OUTPUT_DIR}/${TARBALL}" "${DIRNAME}/"
-
-# Clean up staging directory.
-rm -rf "${DIRNAME}"
-
-echo "${OUTPUT_DIR}/${TARBALL}"
+mkdir -p "$OUTPUT_DIR"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$OUTPUT_DIR/$TARBALL" -C "$STAGING" "$DIRNAME"
+echo "$OUTPUT_DIR/$TARBALL"

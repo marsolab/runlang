@@ -1,0 +1,20 @@
+// expect-stderr: run: use-after-free detected (memory has been freed)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+fun build() []int {
+    var xs = alloc([]int, 1)
+    return append(xs, 7)
+}
+
+pub fun main() {
+    var element &int
+    if true {
+        xs := build()
+        element = &xs[0]
+    }
+    fmt.println(element.*)
+}

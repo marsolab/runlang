@@ -122,13 +122,15 @@ class Run < Formula
   depends_on "zig"
 
   def install
-    bin.install "bin/run"
-    lib.install "lib/librunrt.a"
-    (include/"run").install Dir["include/run/*.h"]
+    bin.install "bin/run", "bin/run-tools"
+    lib.install "lib/librunrt.a", "lib/librunxev.a"
+    lib.install Dir["lib/librunrt-link.{dylib,so}"]
+    include.install "include/run"
+    share.install "share/run"
   end
 
   test do
-    assert_match "run version #{version}", shell_output("#{bin}/run --version")
+    assert_match version.to_s, shell_output("#{bin}/run --version")
   end
 end
 RUBY

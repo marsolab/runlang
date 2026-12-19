@@ -1,0 +1,131 @@
+package main
+
+use "fmt"
+use "os"
+
+fun dumpTokens(source string) {
+    tokens := tokenize(source)
+    for token in tokens {
+        for j in len(token.tag)..20 {
+            fmt.print(" ")
+        }
+        fmt.print(token.tag, " | ", source[token.start..token.end], "\n")
+    }
+}
+
+fun cliUsage() string {
+    var usage = "Usage: run [command] [options] <file.run>\n"
+    usage = usage + "\n"
+    usage = usage + "Commands:\n"
+    usage = usage + "  build    Compile a .run file or package directory to a native binary\n"
+    usage = usage + "  link     Link objects: run link [--target triple] [--shared] [-o app] main.o [other.o | lib.a ...]\n"
+    usage = usage + "  run      Compile and immediately execute (pass program arguments after --)\n"
+    usage = usage + "  ir       Print the lowered intermediate representation\n"
+    usage = usage + "  check    Type-check without generating code\n"
+    usage = usage + "  debug    Start a DAP debug server (for IDEs and AI agents)\n"
+    usage = usage + "  init     Initialize a new Run project\n"
+    usage = usage + "  lsp      Start the LSP server\n"
+    usage = usage + "  fmt      Format .run source files\n"
+    usage = usage + "  test     Discover and validate test functions (compile-only)\n"
+    usage = usage + "  tokens   Dump lexer token stream (debug)\n"
+    usage = usage + "  ast      Dump parsed AST (debug)\n"
+    usage = usage + "\n"
+    usage = usage + "For build, run and check, a directory includes its non-test .run files.\n"
+    usage = usage + "Local import paths are relative to the entry directory.\n"
+    usage = usage + "\n"
+    usage = usage + "Options:\n"
+    usage = usage + "  -o <file>    Output file name\n"
+    usage = usage + "  --shared   Build a mobile application library using --target, --sysroot and --runtime-prefix\n"
+    usage = usage + "  --backend=native Generate machine code directly and use the Run linker\n"
+    usage = usage + "  --linker=run Use the Run linker (select cross builds with --target)\n"
+    usage = usage + "  -c           Compile the package to a native object file (build)\n"
+    usage = usage + "  --emit-c <path>  Also write the generated C source (build)\n"
+    usage = usage + "  --emit-c-only <path>  Write the generated C without invoking the linker\n"
+    usage = usage + "  --runtime-prefix <dir>  Use the installed runtime under this directory\n"
+    usage = usage + "  --no-dce     Disable dead code elimination\n"
+    usage = usage + "  --force      Overwrite existing files (init)\n"
+    usage = usage + "  --no-color   Disable colored output\n"
+    usage = usage + "  -g           Compile with debug symbols\n"
+    usage = usage + "  -V, --version  Show version\n"
+    usage = usage + "  -h, --help     Show this help message\n"
+    return usage
+}
+
+fun cliMain(args []string) int {
+    if len(args) < 2 { fmt.eprintln(cliUsage())
+        return 1 }
+    command := args[1]
+    if len(args) == 2 {
+        switch command {
+            "tokens", "ast", "ir", "check", "build", "run" :: { fmt.eprintln("Error: no input file")
+                return 1 },
+            "fmt", "test" :: { fmt.eprintln("Error: no input file or directory")
+                return 1 },
+        }
+    }
+    if command == "check" or command == "ir" {
+        for i in 2..len(args) {
+            arg := args[i]
+            if arg == "-c" or arg == "--emit-c" or arg == "--emit-c-only" {
+                fmt.eprintln("error: " + arg + " requires run build")
+                return 1
+            }
+        }
+    }
+    switch command {
+        "link" :: { return cliLinkCommand(args) },
+        "-h", "--help" :: { fmt.print(cliUsage())
+            return 0 },
+        "-V", "--version" :: { fmt.println("run 0.1.0-alpha.1")
+            return 0 },
+        "build" :: { return cliBuild(args, 2, false) },
+        "run" :: { return cliBuild(args, 2, true) },
+        "check" :: { return checkCommand(args) },
+        "ir" :: { return irCommand(args) },
+        "fmt", "debug", "dap", "lsp", "tool-snapshot" :: { return toolsCommand(args) },
+        "init" :: { return cliInit(args) },
+        "test" :: { return cliTest(args) },
+        "tokens", "ast" :: {
+            if len(args) != 3 { fmt.eprintln("Error: expected one input file")
+                return 1 }
+            switch os.readFile(args[2]) {
+                .ok(data) :: {
+                    var source string = data
+                    if command == "ast" { dumpAst(source) } else { dumpTokens(source) }
+                    return 0
+                },
+                .err(e) :: { fmt.eprintln(args[2] + ": " + e)
+                    return 1 },
+            }
+        },
+    }
+    if cliEndsWith(command, ".run") { return cliBuild(args, 1, true) }
+    fmt.eprintln("Unknown command: " + command)
+    fmt.eprintln(cliUsage())
+    return 1
+}
+
+pub fun main() {
+    argv := os.args()
+    args := alloc([]string, len(argv))
+    args = append(args, argv[0])
+    var i = 1
+    for i < len(argv) and argv[i] == "--no-color" { i = i + 1 }
+    if i < len(argv) {
+        command := argv[i]
+        args = append(args, command)
+        // Commands which render diagnostics receive the selection themselves.
+        semantic := command == "check" or command == "ir"
+        if i > 1 and semantic { args = append(args, "--no-color") }
+        i = i + 1
+        var forward = false
+        for i < len(argv) {
+            arg := argv[i]
+            i = i + 1
+            if arg == "--" { forward = true }
+            if not forward and not semantic and arg == "--no-color" { continue }
+            args = append(args, arg)
+        }
+    }
+    os.exit(cliMain(args))
+}

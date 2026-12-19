@@ -1,0 +1,45 @@
+// expect: 12
+// expect: 11
+// expect: 42
+// expect: 7
+// expect: 11
+// expect: 4
+package main
+
+use "fmt"
+
+type Token struct { offset int }
+
+fun tokenize(count int) []Token {
+    var tokens = alloc([]Token, 1)
+    for i in 0..count {
+        tokens = append(tokens, Token{offset: i})
+    }
+    alias := tokens
+    return alias
+}
+
+fun selectTokens(input []Token, fresh bool) []Token {
+    local := tokenize(12)
+    if fresh { return local }
+    return input
+}
+
+pub fun main() {
+    tokens := tokenize(12)
+    fmt.println(len(tokens))
+    fmt.println(tokens[11].offset)
+    if len(tokens) == 12 {
+        borrowed := selectTokens(tokens, false)
+        borrowed[0].offset = 42
+    }
+    fmt.println(tokens[0].offset)
+    var fresh []Token
+    fresh = append(fresh, Token{offset: 7})
+    fmt.println(fresh[0].offset)
+    fresh = tokenize(0)
+    fresh = selectTokens(tokens, true)
+    fmt.println(fresh[11].offset)
+    tokenize(1)
+    fmt.println(tokenize(5)[4].offset)
+}

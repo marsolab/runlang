@@ -2,6 +2,7 @@
 #define RUN_EXEC_H
 
 #include "run_error.h"
+#include "run_os.h"
 #include "run_slice.h"
 #include "run_string.h"
 
@@ -63,5 +64,36 @@ run_string_t run_exec_look_path(run_string_t file, run_error_t *err);
 
 /* Free all resources associated with a command handle. */
 void run_exec_free(run_exec_cmd_t *cmd);
+
+/* Run-callable ABI. Cmd copies carry the allocation generation across calls. */
+typedef run_gen_ref_t run_exec_handle_t;
+typedef struct {
+    int64_t pid, exitCode;
+    bool success;
+} run_exec_state_t;
+
+typedef struct {
+    bool is_error;
+    run_string_t error_msg;
+    int64_t value;
+} run_err_int64_t;
+
+run_exec_handle_t run_exec_cmd_command(run_string_t name);
+run_exec_handle_t run_exec_owned_command(run_string_t name);
+void run_exec_cmd_add_arg(run_exec_handle_t cmd, run_string_t arg);
+void run_exec_cmd_set_dir(run_exec_handle_t cmd, run_string_t dir);
+void run_exec_cmd_set_env(run_exec_handle_t cmd, run_slice_t env);
+run_err_void run_exec_cmd_run(run_exec_handle_t cmd);
+run_err_void run_exec_cmd_start(run_exec_handle_t cmd);
+run_err_void run_exec_cmd_wait(run_exec_handle_t cmd);
+run_exec_state_t run_exec_cmd_state(run_exec_handle_t cmd);
+int64_t run_exec_cmd_exit_status(run_exec_handle_t cmd);
+void run_exec_cmd_free(run_exec_handle_t cmd);
+run_err_run_slice_t run_exec_cmd_output(run_exec_handle_t cmd);
+run_err_run_slice_t run_exec_cmd_combined_output(run_exec_handle_t cmd);
+run_err_int64_t run_exec_cmd_stdin_pipe(run_exec_handle_t cmd);
+run_err_int64_t run_exec_cmd_stdout_pipe(run_exec_handle_t cmd);
+run_err_int64_t run_exec_cmd_stderr_pipe(run_exec_handle_t cmd);
+run_err_run_string_t run_exec_find_path(run_string_t name);
 
 #endif

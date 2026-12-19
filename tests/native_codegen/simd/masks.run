@@ -1,0 +1,24 @@
+package main
+
+use "fmt"
+
+fun choose(a v4i32,b v4i32) v4i32 {
+    let same = a == b
+    let different = a != b
+    fmt.println(same[0], same[1], different[2], different[3])
+    fmt.println((a < b)[1], (a <= b)[2], (a > b)[3], (a >= b)[0])
+    return simd.select(same, a+b, a-b)
+}
+
+pub fun main() {
+    let x = v4i32{2, 3, 5, 8}
+    let y = v4i32{2, 9, 5, 4}
+    let z = choose(x,y)
+    fmt.println(z[0], z[1], z[2], z[3])
+    let a = v2f64{1.5, 2.5}
+    let b = v2f64{2.0, 2.5}
+    let reverse = simd.select(a != b,b,a)
+    fmt.println(reverse[0], reverse[1], (a == b)[1])
+    let mask = v4bool{true,false,false,true}
+    fmt.println(simd.hadd(simd.select(mask,x,y)))
+}

@@ -1,0 +1,49 @@
+package main
+
+use "fmt"
+
+type Op interface {
+    show()
+    apply(n int) int
+}
+
+type Apply interface { apply(n int) int }
+
+Plus struct {
+    implements(Op)
+    amount int
+}
+
+fun (p Plus) apply(n int) int { return add(n, p.amount) }
+fun (p @Plus) show() { fmt.println(p.amount) }
+fun (p Plus) unused() int { return p.amount }
+fun add(a int, b int) int { return a + b }
+
+Minus struct {
+    implements(Op)
+    amount int
+}
+
+fun (p Minus) show() { fmt.println(p.amount) }
+fun (p Minus) apply(n int) int { return n - p.amount }
+
+type Job struct { op Op }
+
+fun choose(plus bool) Op {
+    return if plus :: Plus{amount: 2} else Minus{amount: 2}
+}
+
+fun invoke(op Apply, n int) int { return op.apply(n) }
+fun argument() int { return 40 }
+
+pub fun main() {
+    job := Job{op: Plus{amount: 1}}
+    job.op.show()
+    job.op = Minus{amount: 1}
+    fmt.println(job.op.apply(43))
+    fmt.println(choose(true).apply(argument()))
+    fmt.println(invoke(choose(false), 44))
+    var plus = Plus{amount: 2}
+    let op = Op(&plus)
+    fmt.println(invoke(op, 40))
+}

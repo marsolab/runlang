@@ -1,0 +1,14 @@
+// expect: 2
+// expect: 9
+package main
+use "sort"
+use "fmt"
+
+pub fun main() {
+    items := alloc([]int, 2)
+    items = append(items, 9)
+    items = append(items, 2)
+    sort.ints(items)
+    fmt.println(items[0])
+    fmt.println(items[1])
+}

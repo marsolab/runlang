@@ -1,6 +1,7 @@
-#include "test_framework.h"
-#include "../run_scheduler.h"
 #include "../run_chan.h"
+#include "../run_scheduler.h"
+#include "test_framework.h"
+
 #include <string.h>
 
 /* --- Helpers --- */
@@ -52,6 +53,32 @@ static void test_chan_buffered_basic(void) {
     run_chan_free(ch);
 }
 
+static void count_drop(void *slot) {
+    int *count = *(int **)slot;
+    ++*count;
+}
+
+static void test_chan_release_buffered_values(void) {
+    int retired[3] = {0};
+    run_chan_t *ch = run_chan_new_managed(sizeof(int *), 2, count_drop);
+    run_chan_t *other = run_chan_retain(ch);
+    for (size_t i = 0; i < 2; ++i) {
+        int *value = &retired[i];
+        run_chan_send(ch, &value);
+    }
+    int *received;
+    run_chan_recv(ch, &received);
+    RUN_ASSERT(received == &retired[0]);
+    int *wrapped = &retired[2];
+    run_chan_send(other, &wrapped);
+    run_chan_release(ch);
+    RUN_ASSERT_EQ(retired[1], 0);
+    run_chan_release(other);
+    RUN_ASSERT_EQ(retired[0], 0);
+    RUN_ASSERT_EQ(retired[1], 1);
+    RUN_ASSERT_EQ(retired[2], 1);
+}
+
 static void test_chan_buffered_fifo(void) {
     run_chan_t *ch = run_chan_new(sizeof(int64_t), 3);
 
@@ -61,9 +88,12 @@ static void test_chan_buffered_fifo(void) {
     run_chan_send(ch, &v3);
 
     int64_t out = 0;
-    run_chan_recv(ch, &out); RUN_ASSERT_EQ(out, 10);
-    run_chan_recv(ch, &out); RUN_ASSERT_EQ(out, 20);
-    run_chan_recv(ch, &out); RUN_ASSERT_EQ(out, 30);
+    run_chan_recv(ch, &out);
+    RUN_ASSERT_EQ(out, 10);
+    run_chan_recv(ch, &out);
+    RUN_ASSERT_EQ(out, 20);
+    run_chan_recv(ch, &out);
+    RUN_ASSERT_EQ(out, 30);
 
     run_chan_free(ch);
 }
@@ -167,6 +197,7 @@ void run_test_chan(void) {
     TEST_SUITE("run_chan");
     RUN_TEST(test_chan_buffered_basic);
     RUN_TEST(test_chan_buffered_fifo);
+    RUN_TEST(test_chan_release_buffered_values);
     RUN_TEST(test_chan_unbuffered);
     RUN_TEST(test_chan_producer_consumer);
     RUN_TEST(test_chan_close_recv_zero);

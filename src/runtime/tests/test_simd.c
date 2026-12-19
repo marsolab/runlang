@@ -1,6 +1,7 @@
-#include "test_framework.h"
 #include "../run_alloc.h"
 #include "../run_simd.h"
+#include "../run_slice.h"
+#include "test_framework.h"
 
 #include <stdint.h>
 
@@ -16,6 +17,18 @@ static void test_aligned_alloc_32(void) {
     RUN_ASSERT(ptr != NULL);
     RUN_ASSERT_EQ(((uintptr_t)ptr) % 32, 0);
     run_gen_free(ptr);
+}
+
+static void test_wide_vector_slice_alignment(void) {
+    run_slice_t s = run_slice_new_aligned(sizeof(run_simd_v8f32_t), _Alignof(run_simd_v8f32_t), 1);
+    run_simd_v8f32_t v = run_simd_v8f32_broadcast(3.0f);
+    for (size_t i = 0; i < 3; ++i) {
+        run_slice_append(&s, &v);
+        const run_simd_v8f32_t *item = run_slice_get(&s, i);
+        RUN_ASSERT_EQ((uintptr_t)item % _Alignof(run_simd_v8f32_t), 0);
+        RUN_ASSERT(item->lanes[7] == 3.0f);
+    }
+    run_slice_free(&s);
 }
 
 static void test_simd_width_matches_compiled_fast_path(void) {
@@ -93,7 +106,7 @@ static void test_v4f32_fma(void) {
 }
 
 static void test_v4f32_clamp(void) {
-    run_simd_v4f32_t v  = run_simd_v4f32_make(-5.0f, 0.5f, 1.5f, 10.0f);
+    run_simd_v4f32_t v = run_simd_v4f32_make(-5.0f, 0.5f, 1.5f, 10.0f);
     run_simd_v4f32_t lo = run_simd_v4f32_make(0.0f, 0.0f, 0.0f, 0.0f);
     run_simd_v4f32_t hi = run_simd_v4f32_make(1.0f, 1.0f, 1.0f, 1.0f);
     run_simd_v4f32_t r = run_simd_v4f32_clamp(v, lo, hi);
@@ -145,6 +158,7 @@ void run_test_simd(void) {
     TEST_SUITE("run_simd");
     RUN_TEST(test_aligned_alloc_16);
     RUN_TEST(test_aligned_alloc_32);
+    RUN_TEST(test_wide_vector_slice_alignment);
     RUN_TEST(test_simd_width_matches_compiled_fast_path);
     RUN_TEST(test_v4f32_add_and_hadd);
     RUN_TEST(test_v4f32_sqrt);

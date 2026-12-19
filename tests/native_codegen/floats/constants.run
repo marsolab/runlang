@@ -1,0 +1,28 @@
+package constants
+
+let asDouble f64 = 42
+let negative f32 = -0x2a
+let fraction = -1.5 / 2
+let grouped f64 = 9 / 2
+let mixed = (9 / 2) + 0.25
+let wideZero = -0.0
+let narrowZero f32 = -0.0
+let integerZero f32 = -0
+let explicit = f32(-3.25)
+let singleSum = f32(16_777_216.0) + f32(1.0)
+let minimum f64 = -9223372036854775808
+
+// This integer lies just above the midpoint between adjacent f32 values.
+// Rounding to f64 first would put it exactly on the midpoint.
+let rounded f32 = 4_611_686_293_305_294_849
+
+pub fun result() int {
+    if asDouble != 42.0 or negative != -42.0 { return -1 }
+    if fraction != -0.75 or grouped != 4.0 or mixed != 4.25 { return -2 }
+    if 1.0 / wideZero >= 0.0 or 1.0 / narrowZero >= 0.0 { return -3 }
+    if 1.0 / integerZero <= 0.0 { return -4 }
+    if explicit != -3.25 or singleSum != 16777216.0 { return -5 }
+    if minimum != -9223372036854775808.0 { return -6 }
+    if rounded != 4611686568183201792.0 { return -7 }
+    return 42
+}

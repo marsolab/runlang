@@ -1,0 +1,22 @@
+package main
+
+// Keep private functions local to this translation unit. Macro aliases rename
+// every reference, including forward calls and stored function pointers.
+fun librarySymbols(b &Backend) {
+    root := b.nodes[0]
+    for i in 0..root.rhs {
+        wrapper := b.nodes[b.extra[root.lhs + i]]
+        if wrapper.tag != "pub_decl" { continue }
+        id := wrapper.lhs
+        n := b.nodes[id]
+        if n.tag != "fn_decl" or backendPackage(b, id) != 0 { continue }
+        receiver := receiverId(b, id)
+        if receiver == 0 {
+            name := backendText(b, n.mainToken + 1)
+            backendLine(b, "#define f_" + name + " run_main__" + name)
+        } else {
+            owner := pointee(backendType(b, b.nodes[receiver].lhs))
+            backendLine(b, "#define " + methodSymbol(b, receiver) + " run_main__" + owner + "__" + methodName(b, receiver))
+        }
+    }
+}

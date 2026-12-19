@@ -1,0 +1,22 @@
+// expect-stderr: run: cannot mutate a read-only slice range
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+type Item struct { value int }
+type Bag struct { items []Item }
+
+fun (b @Bag) tail() []Item {
+    items := b.items
+    return items[1..]
+}
+
+pub fun main() {
+    xs := alloc([]Item, 2)
+    xs = append(xs, Item{value: 10})
+    xs = append(xs, Item{value: 20})
+    b := Bag{items: xs}
+    v := b.tail()[..]
+    p := &v[0].value
+    p.* = 42
+}

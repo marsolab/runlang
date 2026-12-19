@@ -1,0 +1,18 @@
+package main
+
+use "fmt"
+use "models"
+
+type Count = int
+type Tiny = byte
+
+fun echo(v models.Size) models.Size { return v }
+fun keep(v models.Token) models.Token { return v }
+fun tiny(b byte) Tiny { return Tiny(b) }
+
+pub fun main() {
+    var top u64 = -1
+    n := models.Size(top)
+    keep(models.Token(n))
+    fmt.println(u64(echo(n)), int(Count(42)), byte(tiny(258)))
+}

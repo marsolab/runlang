@@ -18,55 +18,56 @@ pub type Ordered interface {
 // If both values implement Ordered, uses that interface.
 // Otherwise falls back to built-in type comparisons for int, f64, and string.
 pub fun compare(a any, b any) Ordering {
-    // Try the Ordered interface first.
-    var ao = toOrdered(a)
-    if ao != null {
-        return ao.compare(b)
+    switch toOrdered(a) {
+        .some(value) :: { return value.compare(b) },
+        .null :: {},
     }
-
-    // Fallback: compare built-in types.
-    var ai = toInt(a)
-    var bi = toInt(b)
-    if ai != null {
-        if bi != null {
-            if ai < bi {
-                return .less
+    switch toInt(a) {
+        .some(left) :: {
+            switch toInt(b) {
+                .some(right) :: {
+                    if left < right { return .less }
+                    if left > right { return .greater }
+                    return .equal
+                },
+                .null :: {},
             }
-            if ai > bi {
-                return .greater
-            }
-            return .equal
-        }
+        },
+        .null :: {},
     }
-
-    var af = toF64(a)
-    var bf = toF64(b)
-    if af != null {
-        if bf != null {
-            if af < bf {
-                return .less
+    switch toF64(a) {
+        .some(left) :: {
+            switch toF64(b) {
+                .some(right) :: {
+                    if left < right { return .less }
+                    if left > right { return .greater }
+                    return .equal
+                },
+                .null :: {},
             }
-            if af > bf {
-                return .greater
-            }
-            return .equal
-        }
+        },
+        .null :: {},
     }
-
-    var aStr = toStr(a)
-    var bs = toStr(b)
-    if aStr != null {
-        if bs != null {
-            if aStr < bs {
-                return .less
+    switch toStr(a) {
+        .some(left) :: {
+            switch toStr(b) {
+                .some(right) :: { return compareStrings(left, right) },
+                .null :: {},
             }
-            if aStr > bs {
-                return .greater
-            }
-            return .equal
-        }
+        },
+        .null :: {},
     }
+    return .equal
+}
 
+// Compare the bytes of the common prefix, then order a prefix before its extension.
+fun compareStrings(left string, right string) Ordering {
+    for i in 0..minInt(len(left), len(right)) {
+        if left[i] < right[i] { return .less }
+        if left[i] > right[i] { return .greater }
+    }
+    if len(left) < len(right) { return .less }
+    if len(left) > len(right) { return .greater }
     return .equal
 }
 

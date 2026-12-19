@@ -1,0 +1,7 @@
+package main
+use "fmt"
+
+pub fun main() {
+    values := []int{1, 2}
+    fmt.println(len(values[2..1]))
+}

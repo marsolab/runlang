@@ -1,0 +1,14 @@
+package abi
+
+pub type Word = uint
+
+pub fun identity(value Word) Word { return value }
+pub fun bits(value i64) u64 { return value }
+pub fun arch() int {
+    var result = 0
+    if __builtin_is_x86_64() { result = result+1 }
+    if __builtin_is_aarch64() { result = result+2 }
+    if __builtin_is_riscv64() { result = result+4 }
+    if __builtin_is_wasm32() { result = result+8 }
+    return result
+}

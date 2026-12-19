@@ -1,0 +1,34 @@
+package main
+
+use "fmt"
+
+type Unary = fun(x int) int
+type Action = fun(x int)
+type Wide = fun(a int, b int, c int, d int, e int, f int, g int, h int, i int, j int, k int) int
+type Job struct { apply Unary }
+
+fun plus(x int) int { return x + 2 }
+
+fun pick(first bool) Unary {
+    if first { return plus }
+    return fun(x int) int { return x - 2 }
+}
+
+fun apply(callback Unary, n int) int { return callback(n) }
+
+fun notify(action Action, n int) { action(n) }
+
+fun wide(callback Wide) int { return callback(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 4294967297) }
+
+fun weighted(a int, b int, c int, d int, e int, f int, g int, h int, i int, j int, k int) int {
+    return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j + 11*k
+}
+
+pub fun main() {
+    first := pick(true)
+    var job = Job{apply: pick(false)}
+    fmt.println(first(40), job.apply(44), apply(plus, 40))
+    job.apply = first
+    notify(fun(n int) { fmt.println(n) }, job.apply(40))
+    fmt.println(wide(weighted))
+}

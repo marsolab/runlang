@@ -1,6 +1,8 @@
 #include "run_runtime_api.h"
+#include "run_runtime.h"
 
 #include "run_alloc.h"
+#include "run_owner.h"
 #include "run_scheduler.h"
 #include "run_stacktrace.h"
 #include "run_string.h"
@@ -16,7 +18,7 @@
 
 int64_t run_runtime_num_cpu(void) {
     long n = run_cpu_count();
-    return n > 0 ? (int64_t)n : 1;
+    return run_runtime_policy_normalize_cpu_count((int64_t)n);
 }
 
 int64_t run_runtime_num_goroutine(void) {
@@ -108,5 +110,32 @@ run_string_t run_runtime_stack(void) {
     }
 
     // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): ownership transfers to returned run_string_t
-    return run_string_from_parts(buf, pos);
+    return run_string_adopt(run_string_from_parts(buf, pos));
+}
+
+static void run_native_check_divisor(int64_t divisor) {
+    if (divisor == 0) {
+        fputs("run: division by zero\n", stderr);
+        abort();
+    }
+}
+
+int64_t run_native_div(int64_t a, int64_t b) {
+    run_native_check_divisor(b);
+    return run_int_div(a, b);
+}
+
+int64_t run_native_rem(int64_t a, int64_t b) {
+    run_native_check_divisor(b);
+    return run_int_rem(a, b);
+}
+
+int64_t run_native_udiv(int64_t a, int64_t b) {
+    run_native_check_divisor(b);
+    return (int64_t)((uint64_t)a / (uint64_t)b);
+}
+
+int64_t run_native_urem(int64_t a, int64_t b) {
+    run_native_check_divisor(b);
+    return (int64_t)((uint64_t)a % (uint64_t)b);
 }

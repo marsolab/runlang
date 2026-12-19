@@ -1,0 +1,19 @@
+// expect: 0 0 /src/main.run
+// expect: ../../a/c file.txt some .txt true
+// expect: some/ file.txt 0
+// expect: true false ../c/d
+// expect: false true a/c ..
+package main
+
+use "fmt"
+use "path"
+
+fun checkPaths() ! {
+    fmt.println(len(path.join()), len(path.join("", "")), path.join("/src", "", "old", "..", "main.run"))
+    fmt.println(path.clean("../../a/b/../c"), path.base("some/file.txt/"), path.dir("some/file.txt/"), path.ext("some/file.txt"), path.isAbs("/"))
+    let parts = path.split("some/file.txt")
+    fmt.println(parts.dir, parts.file, len(path.split("some/").file))
+    fmt.println(try path.match("a/*/c", "a/bar/c"), try path.match("a/?/c", "a/bar/c"), try path.rel("a/b", "a/c/d"))
+    fmt.println(try path.match("/a", "a"), try path.match("*b", "*ab"), try path.rel(".", "a/c"), try path.rel("a", "."))
+}
+pub fun main() { checkPaths() }

@@ -1,0 +1,71 @@
+// expect: cleanup 0
+// expect: empty
+// expect: cleanup 1
+// expect: 42
+// expect: select fault
+// expect: cleanup 2
+// expect: query: read: Fault.closed
+// expect: cleanup 3
+// expect: query: skipped
+// expect: bare 0
+// expect: done
+// expect: bare 1
+// expect: done
+// expect: bare 2
+// expect: done
+// expect: bare 3
+// expect: failed
+package main
+
+use "fmt"
+
+type Fault = .missing | .closed | .invalid
+
+fun failure() Fault {
+    fmt.println("select fault")
+    return Fault.closed
+}
+
+fun read(n int) !int? {
+    if n == 2 { return failure() }
+    return if n == 0 :: null else .some(42)
+}
+
+fun query(n int) !int? {
+    defer fmt.println("cleanup", n)
+    if n == 3 { return .err("skip" + "ped") }
+    return try read(n) :: "read"
+}
+
+fun runQuery(n int) !int? {
+    return try query(n) :: "query"
+}
+
+fun bare(n int) ! {
+    defer fmt.println("bare", n)
+    if n == 0 { return }
+    if n == 1 { return .ok }
+    if n == 3 { return errors.new("fail" + "ed") }
+}
+
+fun relay(n int) !void { try bare(n) }
+
+pub fun main() {
+    for i in 0..4 {
+        switch runQuery(i) {
+            .ok(result) :: {
+                switch result {
+                    .some(value) :: fmt.println(value)
+                    .null :: fmt.println("empty")
+                }
+            }
+            .err(msg) :: fmt.println(msg)
+        }
+    }
+    for i in 0..4 {
+        switch relay(i) {
+            .err(msg) :: fmt.println(msg)
+            .ok :: fmt.println("done")
+        }
+    }
+}

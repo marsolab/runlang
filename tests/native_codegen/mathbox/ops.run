@@ -1,0 +1,28 @@
+package mathbox
+
+pub fun weighted(a int, b int, c int, d int, e int, f int, g int, h int) int {
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8
+}
+
+pub fun relation(a int, b int) int {
+    var bits = 0
+    if a == b { bits = bits + 1 }
+    if a != b { bits = bits + 2 }
+    if a < b { bits = bits + 4 }
+    if a <= b { bits = bits + 8 }
+    if a > b { bits = bits + 16 }
+    if a >= b { bits = bits + 32 }
+    return bits
+}
+
+pub fun countdown(n int) int {
+    var i = n
+    var result = 0
+    for i > 0 {
+        if i > 2 { result = result + i } else { result = result - 1 }
+        i = i - 1
+    }
+    return result
+}
+
+pub fun ping() {}

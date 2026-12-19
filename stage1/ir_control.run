@@ -1,0 +1,362 @@
+package main
+
+use "fmt"
+
+fun irIf(b &Backend, m &IrModule, id int, expr bool) int {
+    n := b.nodes[id]
+    cond := irExpr(b, m, n.lhs)
+    thenId := b.extra[n.rhs]
+    elseId := b.extra[n.rhs + 1]
+    var slot = 0
+    if expr { slot = irSlot(m, irType(b, irExprType(b, id)), fmt.sprintf("_if_result_%d", m.nextRef), false) }
+    yes := irBlock(m)
+    no := irBlock(m)
+    var end = no
+    if elseId != 0 { end = irBlock(m) }
+    irChoose(m, cond, yes, no)
+    m.block = yes
+    if expr { irSet(m, slot, irCoerced(b, m, thenId, irExprType(b, id))) }
+    else { irStmt(b, m, thenId) }
+    irFinishBlock(m, end)
+    if elseId != 0 {
+        m.block = no
+        if expr { irSet(m, slot, irCoerced(b, m, elseId, irExprType(b, id))) }
+        else { irStmt(b, m, elseId) }
+        irFinishBlock(m, end)
+    }
+    m.block = end
+    if expr { return irGet(m, slot) }
+    return 0
+}
+
+fun irLoop(b &Backend, m &IrModule, id int) {
+    n := b.nodes[id]
+    mark := b.localCount
+    scope := b.scopeStart
+    b.scopeStart = mark
+    var counter = 0
+    var bound = 0
+    var iterator = 0
+    var isRange = false
+    var seqTy = ""
+    var first = ""
+    var second = ""
+    if n.tag == "for_in_stmt" {
+        first = backendText(b, b.nodes[b.extra[n.lhs]].mainToken)
+        secondId := b.extra[n.lhs + 1]
+        if secondId != 0 { second = backendText(b, b.nodes[secondId].mainToken) }
+        iterId := b.extra[n.lhs + 2]
+        iter := b.nodes[iterId]
+        isRange = iter.tag == "range"
+        if isRange {
+            lo := irExpr(b, m, iter.lhs)
+            hi := irExpr(b, m, iter.rhs)
+            bound = irSlot(m, "int64_t", fmt.sprintf("_for_end_%d", m.nextRef), false)
+            irSet(m, bound, hi)
+            counter = irBind(b, m, id, first, "int")
+            irSet(m, counter, lo)
+        } else {
+            var baseId = iterId
+            seqTy = irExprType(b, iterId)
+            if iter.tag == "field_access" and backendText(b, iter.mainToken + 1) == "bytes" and irExprType(b, iter.lhs) == "string" {
+                baseId = iter.lhs
+                seqTy = "[]byte"
+            }
+            iterator = irCall(m, "call", "iter.begin." + seqTy, "iterator", irArg(irExpr(b, m, baseId)), false, 0, 0)
+        }
+    }
+    cond := irBlock(m)
+    body := irBlock(m)
+    var step = cond
+    if isRange { step = irBlock(m) }
+    end := irBlock(m)
+    irBranch(m, cond)
+    m.block = cond
+    if n.tag == "for_stmt" {
+        if n.lhs == 0 { irBranch(m, body) }
+        else {
+            roots := m.roots
+            m.depth = m.depth + 1
+            predicate := irExpr(b, m, n.lhs)
+            irUnwind(m, m.depth, roots)
+            m.roots = roots
+            m.depth = m.depth - 1
+            irChoose(m, predicate, body, end)
+        }
+    } else if isRange {
+        cur := irGet(m, counter)
+        last := irGet(m, bound)
+        irChoose(m, irValue(m, "lt", cur, last), body, end)
+    } else { irChoose(m, irValue(m, "iter_next", iterator, 0), body, end) }
+    m.block = body
+    if n.tag == "for_in_stmt" and not isRange {
+        var keyTy = "int"
+        var elementTy = "int"
+        if isSlice(seqTy) { elementTy = seqTy[2..] }
+        if isMap(seqTy) {
+            split := mapSplit(seqTy)
+            keyTy = seqTy[4..split]
+            elementTy = seqTy[split + 1..]
+        }
+        if second == "" and not isMap(seqTy) { second = first
+            first = "_" }
+        if first != "_" {
+            slot := irBind(b, m, id, first, keyTy)
+            irSet(m, slot, irValue(m, "iter_key", iterator, 0))
+        }
+        if second != "" and second != "_" {
+            slot := irBind(b, m, id, second, elementTy)
+            irSet(m, slot, irValue(m, "iter_value", iterator, 0))
+        }
+    }
+    oldBreak := m.breakBlock
+    oldContinue := m.continueBlock
+    oldRoots := m.loopRoots
+    oldDepth := m.loopDepth
+    m.loopDepth = m.depth + 1
+    m.loopRoots = m.roots
+    oldDefers := m.loopDefers
+    m.breakBlock = end
+    m.continueBlock = step
+    m.loopDefers = m.deferCount
+    irStmt(b, m, n.rhs)
+    irFinishBlock(m, step)
+    if isRange {
+        m.block = step
+        cur := irGet(m, counter)
+        one := irConstant(m, "const_int", 1)
+        irSet(m, counter, irValue(m, "add", cur, one))
+        irBranch(m, cond)
+    }
+    m.block = end
+    m.breakBlock = oldBreak
+    m.continueBlock = oldContinue
+    m.loopDefers = oldDefers
+    m.loopDepth = oldDepth
+    m.loopRoots = oldRoots
+    b.localCount = mark
+    b.scopeStart = scope
+}
+
+fun irTestPattern(b &Backend, m &IrModule, id int, slot int, ty string) int {
+    n := b.nodes[id]
+    if isResult(ty) {
+        flag := irReadField(m, slot, "is_error", "bool")
+        if backendText(b, n.mainToken + 1) == "err" { return flag }
+        return irValue(m, "log_not", flag, 0)
+    }
+    if isNullable(ty) {
+        flag := irReadField(m, slot, "has_value", "bool")
+        if n.tag == "variant" and backendText(b, n.mainToken + 1) == "some" { return flag }
+        return irValue(m, "log_not", flag, 0)
+    }
+    if sumCount(b, ty) > 0 {
+        n = variantSyntax(b, id)
+        tag := irReadField(m, slot, "tag", "int64_t")
+        expected := irConstant(m, "const_int", variantIndex(b, ty, backendText(b, n.mainToken + 1)))
+        return irValue(m, "eq", tag, expected)
+    }
+    subject := irGet(m, slot)
+    rhs := irExpr(b, m, id)
+    if ty == "string" { return irCall(m, "call", "run_string_eq", "bool", irArg(subject) + irArg(rhs), false, 0, 0) }
+    return irBinary(b, m, id, "eq", subject, rhs)
+}
+
+fun irSwitch(b &Backend, m &IrModule, id int) {
+    n := b.nodes[id]
+    subject := irExpr(b, m, n.lhs)
+    ty := irExprType(b, n.lhs)
+    if isRef(ty) {
+        ty = pointee(ty)
+        address := irValue(m, "gen_ref_deref", subject, 0)
+        subject = irValue(m, "ptr_load_value", address, irTypeId(m, irType(b, ty)))
+    }
+    var name = fmt.sprintf("_switch_subj_%d", m.nextRef)
+    if isResult(ty) { name = fmt.sprintf("_switch_eu_%d_%d", len(m.slots), m.nextRef) }
+    if isNullable(ty) { name = fmt.sprintf("_switch_opt_%d_%d", len(m.slots), m.nextRef) }
+    if sumCount(b, ty) > 0 { name = fmt.sprintf("_switch_sum_%d_%d", len(m.slots), m.nextRef) }
+    slot := irSlot(m, irType(b, ty), name, false)
+    irSet(m, slot, subject)
+    end := irBlock(m)
+    count := listCount(b, n.rhs)
+    tests := alloc([]int, count)
+    bodies := alloc([]int, count)
+    for i in 0..count {
+        tests = append(tests, irBlock(m))
+        bodies = append(bodies, irBlock(m))
+    }
+    if count > 0 { irBranch(m, tests[0]) } else { irBranch(m, end) }
+    for i in 0..count {
+        arm := b.nodes[b.extra[n.rhs + i]]
+        pat := b.nodes[arm.lhs]
+        if pat.tag == "field_access" or pat.tag == "call" { pat = variantSyntax(b, arm.lhs) }
+        body := bodies[i]
+        next := if i + 1 == count :: end else tests[i + 1]
+        m.block = tests[i]
+        if pat.tag == "ident" and backendText(b, pat.mainToken) == "_" { irBranch(m, body) }
+        else if pat.tag == "tuple_literal" {
+            for j in 0..listCount(b, pat.rhs) {
+                cond := irTestPattern(b, m, b.extra[pat.rhs + j], slot, ty)
+                irEmit(m, "br_cond", 0, cond, body - m.firstBlock)
+            }
+            irBranch(m, next)
+        } else { irChoose(m, irTestPattern(b, m, arm.lhs, slot, ty), body, next) }
+        m.block = body
+        mark := b.localCount
+        scope := b.scopeStart
+        b.scopeStart = mark
+        if pat.tag == "variant" and pat.lhs != 0 {
+            label := backendText(b, pat.mainToken + 1)
+            binding := backendText(b, b.nodes[pat.lhs].mainToken)
+            var payload = ""
+            var field = "value"
+            if isResult(ty) {
+                payload = ty[1..]
+                if label == "err" { field = "error_msg"
+                    payload = "string" }
+            } else if isNullable(ty) { payload = ty[1..] }
+            else {
+                index := variantIndex(b, ty, label)
+                field = fmt.sprintf("p%d", index)
+                payload = sumPayloadType(b, ty, index)
+            }
+            if binding != "_" {
+                dest := irBind(b, m, arm.lhs, binding, payload)
+                irSet(m, dest, irReadField(m, slot, field, irType(b, payload)))
+            }
+        }
+        if b.nodes[arm.rhs].tag == "block" { irStmt(b, m, arm.rhs) }
+        else { irExpr(b, m, arm.rhs) }
+        irFinishBlock(m, end)
+        b.localCount = mark
+        b.scopeStart = scope
+    }
+    m.block = end
+}
+
+fun irDefers(b &Backend, m &IrModule, from int) {
+    saved := m.deferCount
+    var i = m.deferCount
+    for i > from { i = i - 1
+        locals := b.localCount
+        m.deferCount = i
+        entry := m.defers[i]
+        b.localCount = entry.locals
+        irExpr(b, m, entry.expr)
+        b.localCount = locals
+    }
+    m.deferCount = saved
+}
+
+fun irStmt(b &Backend, m &IrModule, id int) {
+    if b.diagnostic != "" { return }
+    n := b.nodes[id]
+    switch n.tag {
+        "block" :: {
+            mark := b.localCount
+            scope := b.scopeStart
+            depth := m.deferCount
+            roots := m.roots
+            m.depth = m.depth + 1
+            b.scopeStart = mark
+            for i in 0..n.rhs {
+                if irTerminated(m) { break }
+                irStmt(b, m, b.extra[n.lhs + i])
+            }
+            if not irTerminated(m) { irDefers(b, m, depth)
+                irUnwind(m, m.depth, roots) }
+            m.depth = m.depth - 1
+            m.roots = roots
+            m.deferCount = depth
+            b.scopeStart = scope
+            b.localCount = mark
+        }
+        "var_decl", "let_decl", "short_var_decl" :: {
+            var ty = irExprType(b, n.rhs)
+            var name = backendText(b, n.mainToken + 1)
+            if n.tag == "short_var_decl" { name = backendText(b, b.nodes[n.lhs].mainToken) }
+            else if n.lhs != 0 { ty = backendType(b, n.lhs) }
+            var v = irCoerced(b, m, n.rhs, ty)
+            if n.rhs == 0 and isSlice(ty) { v = irNewSlice(b, m, ty[2..], 0) }
+            slot := irBind(b, m, id, name, ty)
+            if v != 0 or simdElement(ty) != "" { irSet(m, slot, irMove(b, m, ty, v, m.depth)) }
+            else { irEmit(m, "local_zero", 0, slot, 0) }
+            if irManaged(b, ty) { irOwnSlot(m, slot) }
+        }
+        "assign" :: {
+            slot := irLookup(b, m, n.lhs)
+            ty := irExprType(b, n.lhs)
+            if slot >= 0 {
+                value := irCoerced(b, m, n.rhs, ty)
+                if irManaged(b, ty) { irEmit(m, "owner_replace", 0, irSlotAddress(m, slot), value) }
+                else { irSet(m, slot, value) }
+            }
+            else {
+                dest := b.nodes[n.lhs]
+                var val = 0
+                var addr = 0
+                if dest.tag == "index_access" {
+                    baseTy := irExprType(b, dest.lhs)
+                    if simdElement(baseTy) != "" {
+                        local := irLookup(b, m, dest.lhs)
+                        vector := irGet(m, local)
+                        lane := irExpr(b, m, dest.rhs)
+                        element := irCoerced(b, m, n.rhs, simdElement(baseTy))
+                        args := irArg(vector) + irArg(lane) + irArg(element)
+                        irSet(m, local, irCall(m, "call", "run_simd_" + baseTy + "_set_lane", irType(b, baseTy), args, false, 0, 0))
+                        return
+                    }
+                    val = irCoerced(b, m, n.rhs, irExprType(b, n.lhs))
+                    if isMap(irExprType(b, dest.lhs)) {
+                        irMapEntry(b, m, n.lhs, val, true)
+                        return
+                    }
+                    addr = irAddress(b, m, n.lhs)
+                } else {
+                    addr = irAddress(b, m, n.lhs)
+                    val = irCoerced(b, m, n.rhs, irExprType(b, n.lhs))
+                }
+                if irManaged(b, ty) { irEmit(m, "owner_replace", 0, addr, val) }
+                else { irEmit(m, "ptr_store_value", val, addr, irTypeId(m, irType(b, ty))) }
+            }
+        }
+        "expr_stmt" :: { irExpr(b, m, n.lhs) }
+        "if_stmt" :: { irIf(b, m, id, false) }
+        "for_stmt", "for_in_stmt" :: { irLoop(b, m, id) }
+        "switch_stmt" :: { irSwitch(b, m, id) }
+        "return_stmt" :: {
+            var v = irCoerced(b, m, n.lhs, b.returnType)
+            if n.lhs == 0 and isResult(b.returnType) { v = irResult(b, m, b.returnType, 0, 0) }
+            v = irMove(b, m, b.returnType, v, 0)
+            irDefers(b, m, 0)
+            irUnwind(m, 1, 0)
+            if v == 0 { irEmit(m, "ret_void", 0, 0, 0) }
+            else { irEmit(m, "ret", 0, v, 0) }
+        }
+        "defer_stmt" :: { m.defers[m.deferCount] = DeferredCall{expr: n.lhs, locals: b.localCount, loopDepth: 0}
+            m.deferCount = m.deferCount + 1 }
+        "break_stmt", "continue_stmt" :: {
+            irDefers(b, m, m.loopDefers)
+            irUnwind(m, m.loopDepth, m.loopRoots)
+            irBranch(m, if n.tag == "break_stmt" :: m.breakBlock else m.continueBlock)
+        }
+        "chan_send" :: {
+            ch := irExpr(b, m, n.lhs)
+            val := irExpr(b, m, n.rhs)
+            ty := irExprType(b, n.lhs)
+            local := irSlot(m, irType(b, ty[5..len(ty) - 1]), fmt.sprintf("_typed_%d_%d", len(m.slots), m.nextRef), false)
+            irSet(m, local, val)
+            slot := m.slots[local]
+            slot.read = true
+            m.slots[local] = slot
+            irEmit(m, "chan_send", 0, ch, irValue(m, "local_addr", local, 0))
+        }
+        "run_stmt" :: {
+            node := irExpr(b, m, n.rhs)
+            op := if n.rhs == 0 :: "spawn" else "spawn_on_node"
+            if b.nodes[n.lhs].tag == "closure" { irCall(m, op, irTarget(b, n.lhs), "void", "", false, n.lhs, node) }
+            else { irCallExpr(b, m, n.lhs, op, node) }
+        }
+        _ :: { irExpr(b, m, id) }
+    }
+}

@@ -108,8 +108,10 @@ pub fun encrypt(key []byte, plaintext []byte) ![]byte {
     var nonce = try rand.bytes(chacha20poly1305.nonceSizeX)
 
     // Seal: nonce || ciphertext || tag
-    var dst = alloc([]byte, 0)
-    dst = append(dst, nonce)
+    var dst = alloc([]byte, len(nonce))
+    for b in nonce {
+        dst = append(dst, b)
+    }
     dst = aead.seal(dst, nonce, plaintext, alloc([]byte, 0))
 
     return dst
@@ -163,7 +165,7 @@ pub fun verify(key PublicKey, message []byte, sig []byte) !bool {
         return CryptoError.invalidSignature
     }
 
-    var pubKey = ed25519.PublicKey{ data: keyBytes }
+    var pubKey = try ed25519.newPublicKey(keyBytes)
     return ed25519.verify(@pubKey, message, sig)
 }
 
@@ -181,6 +183,10 @@ pub fun randBytes(n int) ![]byte {
 // Returns a 32-byte derived key suitable for use as a symmetric key.
 pub fun deriveKey(secret []byte, salt []byte, info []byte) []byte {
     var prk = hkdf.extract(blake3.new, secret, salt)
-    var key = hkdf.expand(blake3.new, prk, info, 32)
+    var key []byte
+    switch hkdf.expand(blake3.new, prk, info, 32) {
+        .ok(bytes) :: { key = bytes },
+        .err(message) :: { panic(message) },
+    }
     return key
 }

@@ -91,7 +91,7 @@ pub fun memoryOnNode(node int) int {
 }
 
 // localAlloc allocates size bytes on the current thread's NUMA node.
-pub fun localAlloc(size int) &byte {
+pub fun localAlloc(size int) (&byte)? {
     if size <= 0 {
         return null
     }
@@ -99,7 +99,7 @@ pub fun localAlloc(size int) &byte {
 }
 
 // nodeAlloc allocates size bytes on the specified NUMA node.
-pub fun nodeAlloc(node int, size int) &byte {
+pub fun nodeAlloc(node int, size int) (&byte)? {
     if size <= 0 {
         return null
     }
@@ -114,7 +114,7 @@ pub fun nodeAlloc(node int, size int) &byte {
 
 // interleaveAlloc allocates size bytes interleaved round-robin
 // across all NUMA nodes.
-pub fun interleaveAlloc(size int) &byte {
+pub fun interleaveAlloc(size int) (&byte)? {
     if size <= 0 {
         return null
     }
@@ -124,9 +124,6 @@ pub fun interleaveAlloc(size int) &byte {
 // free releases memory previously allocated by localAlloc,
 // nodeAlloc, or interleaveAlloc.
 pub fun free(ptr &byte, size int) {
-    if ptr == null {
-        return
-    }
     if size <= 0 {
         return
     }

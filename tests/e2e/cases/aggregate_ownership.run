@@ -1,0 +1,102 @@
+// expect: 4
+// expect: 6
+// expect: 4
+// expect: 5
+// expect: 4
+// expect: 3
+// expect: 11
+// expect: 4
+// expect: failed
+package main
+
+use "fmt"
+
+type Buffer struct { data []int }
+type Ast struct {
+    nodes Buffer
+    extra Buffer
+}
+
+fun (b &Buffer) push(n int) { b.data = append(b.data, n) }
+
+fun makeBuffer() Buffer {
+    var b = Buffer{data: alloc([]int, 1)}
+    b.push(3)
+    b.push(4)
+    return b
+}
+
+fun (ast @Ast) last() int { return ast.nodes.data[1] }
+
+fun grow(ast &Ast) {
+    ast.nodes.push(5)
+    ast.nodes.data = append(ast.nodes.data, 6)
+    ast.extra = makeBuffer()
+}
+
+fun parse() Ast {
+    var ast = Ast{nodes: makeBuffer(), extra: makeBuffer()}
+    grow(&ast)
+    return ast
+}
+
+fun extract() []int {
+    ast := parse()
+    return ast.nodes.data
+}
+
+fun rows() []Buffer {
+    buffers := alloc([]Buffer, 1)
+    for i in 0..3 {
+        buffers = append(buffers, makeBuffer())
+    }
+    buffers[0] = makeBuffer()
+    return buffers
+}
+
+fun heap() []Ast {
+    arena := alloc([]Ast, 1)
+    arena = append(arena, parse())
+    root := &arena[0]
+    root.* = parse()
+    root.extra = makeBuffer()
+    return arena
+}
+
+fun selected() Buffer {
+    scratch := heap()
+    return scratch[0].extra
+}
+
+fun moveNodes(out &Ast, builder &Ast) {
+    out.nodes = builder.extra
+}
+
+fun fail() !Buffer { return errors.new("failed") }
+fun partial() !Ast { return Ast{nodes: makeBuffer(), extra: try fail()} }
+
+pub fun main() {
+    ast := parse()
+    fmt.println(ast.last())
+    fmt.println(extract()[3])
+    buffers := rows()
+    for i in 0..len(buffers) {
+        b := buffers[i]
+        if i == 2 { fmt.println(b.data[1]) }
+    }
+    fmt.println(heap()[0].nodes.data[2])
+    fmt.println(selected().data[1])
+    fmt.println(ast.extra.data[0])
+    var empty Ast
+    empty.nodes.push(11)
+    fmt.println(empty.nodes.data[0])
+    if true {
+        var builder = parse()
+        moveNodes(&empty, &builder)
+    }
+    fmt.println(empty.nodes.data[1])
+    switch partial() {
+        .ok :: fmt.println("unexpected success"),
+        .err(e) :: fmt.println(e),
+    }
+}

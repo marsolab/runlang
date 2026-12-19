@@ -1,0 +1,342 @@
+package main
+
+use "fmt"
+use "os"
+use "os/exec"
+
+type CliBuild struct {
+    input string
+    output string
+    explicitOutput bool
+    generated string
+    sysroot string
+    shared bool
+    target string
+    prefix string
+    programStart int
+    objectOnly bool
+    emitOnly bool
+    debug bool
+    noDce bool
+    nativeCode bool
+    runLinker bool
+}
+
+fun cliEndsWith(text string, suffix string) bool {
+    return len(text) >= len(suffix) and text[len(text) - len(suffix)..] == suffix
+}
+
+fun cliBase(path string) string {
+    var end = len(path)
+    for end > 0 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
+    var start = end
+    for start > 0 and path[start - 1] != '/' and path[start - 1] != '\\' { start = start - 1 }
+    return path[start..end]
+}
+
+fun cliDefaultOutput(input string, objectOnly bool) string {
+    var stem = cliBase(input)
+    if os.isFile(input) {
+        var i = len(stem)
+        for i > 1 {
+            i = i - 1
+            if stem[i] == '.' { stem = stem[..i]
+                break }
+        }
+    } else if not objectOnly { return "main" }
+    if objectOnly { return stem + ".o" }
+    return stem
+}
+
+fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string {
+    var i = start
+    opts.programStart = len(args)
+    for i < len(args) {
+        arg := args[i]
+        i = i + 1
+        if execute and arg == "--" { opts.programStart = i
+            break }
+        if arg == "--no-color" { continue }
+        if arg == "--shared" { opts.shared = true
+            continue }
+        if arg == "--backend=native" {
+            if opts.nativeCode { return "duplicate option " + arg }
+            opts.nativeCode = true
+            opts.runLinker = true
+            continue
+        }
+        if arg == "--linker=run" { opts.runLinker = true
+            continue }
+        if arg == "--no-dce" { opts.noDce = true
+            continue }
+        if arg == "-g" { opts.debug = true
+            continue }
+        if arg == "-c" {
+            if execute { return "-c requires run build" }
+            opts.objectOnly = true
+            continue
+        }
+        if arg == "-o" or arg == "--emit-c" or arg == "--emit-c-only" or arg == "--runtime-prefix" or arg == "--target" or arg == "--sysroot" {
+            if execute and (arg == "--emit-c" or arg == "--emit-c-only") { return arg + " requires run build" }
+            if i == len(args) or args[i] == "" or args[i][0] == '-' { return "missing path for " + arg }
+            value := args[i]
+            i = i + 1
+            if arg == "-o" {
+                if opts.output != "" { return "duplicate option " + arg }
+                opts.explicitOutput = true
+                opts.output = value
+            } else if arg == "--sysroot" {
+                if opts.sysroot != "" { return "duplicate option " + arg }
+                opts.sysroot = value
+            } else if arg == "--target" {
+                if opts.target != "" { return "duplicate option " + arg }
+                if not cliLinkTarget(value) { return "unsupported Run link target: " + value }
+                opts.target = value
+            } else if arg == "--runtime-prefix" {
+                if opts.prefix != "" { return "duplicate option " + arg }
+                opts.prefix = value
+            } else {
+                if opts.generated != "" { return "duplicate generated C output option " + arg }
+                opts.generated = value
+                opts.emitOnly = arg == "--emit-c-only"
+            }
+        } else {
+            if len(arg) == 0 or arg[0] == '-' { return "unknown option " + arg }
+            if opts.input != "" { return "unexpected extra input " + arg }
+            opts.input = arg
+        }
+    }
+    if opts.input == "" { return "no input file" }
+    if opts.nativeCode and (opts.generated != "" or opts.debug) { return "--backend=native is incompatible with C output and -g" }
+    if opts.nativeCode and opts.shared and opts.objectOnly { return "--shared and -c select different outputs" }
+    if opts.target != "" and not opts.runLinker { return "--target requires --linker=run" }
+    if execute and opts.target != "" { return "use run build to select a target explicitly" }
+    if opts.sysroot != "" and opts.target == "" { return "--sysroot requires --target" }
+    if cliAndroid(opts.target) and not opts.shared and not opts.objectOnly { return "Android application libraries require --shared" }
+    if opts.target == "wasm32-freestanding" and not opts.nativeCode { return "use wasm32-wasi for Run source or run link for freestanding objects" }
+    if opts.shared and (not opts.runLinker or (not cliAndroid(opts.target) and not cliIOS(opts.target))) { return "--shared requires --linker=run and an Android or iOS target" }
+    if opts.runLinker and (opts.emitOnly or (opts.objectOnly and not opts.nativeCode) or opts.debug) { return "--linker=run requires an executable build without -g" }
+    if opts.emitOnly and opts.output != "" { return "--emit-c-only cannot be combined with -o" }
+    if not execute and not opts.emitOnly and opts.output == "" { opts.output = cliDefaultOutput(opts.input, opts.objectOnly)
+        if opts.shared and cliAndroid(opts.target) { opts.output = "lib" + opts.output + ".so" }
+        if opts.shared and cliIOS(opts.target) { opts.output = "lib" + opts.output + ".dylib" }
+        if not opts.objectOnly and cliEndsWith(opts.target, "-windows-gnu") { opts.output = opts.output + ".exe" }
+        if not opts.objectOnly and (opts.target == "wasm32-wasi" or opts.target == "wasm32-freestanding") { opts.output = opts.output + ".wasm" }
+    }
+    return ""
+}
+
+fun cliRunChild(cmd exec.Cmd) int {
+    var status = 0
+    switch exec.runCmd(cmd) {
+        .ok :: {},
+        .err(e) :: {
+            childStatus := exec.exitStatusCmd(cmd)
+            if childStatus >= 0 { status = childStatus }
+            else { fmt.eprintln(e)
+                status = 1 }
+        },
+    }
+    return status
+}
+
+fun cliExecute(binary string, args []string, start int) int {
+    var path = binary
+    if binary[0] != '/' and binary[0] != '\\' and (len(binary) < 2 or binary[1] != ':') { path = "./" + binary }
+    cmd := exec.command(path)
+    for i in start..len(args) { exec.addArgsCmd(cmd, args[i]) }
+    status := cliRunChild(cmd)
+    exec.freeCmd(cmd)
+    return status
+}
+
+fun cliAssembly(dir string, target string, issue &DriverInputError) []string {
+    var files = alloc([]string, 0)
+    var suffix = ""
+    if __builtin_is_x86_64() { suffix = "_amd64" }
+    if __builtin_is_aarch64() { suffix = "_arm64" }
+    if target != "" {
+        suffix = ""
+        if len(target) >= 7 and target[..7] == "x86_64-" { suffix = "_amd64" }
+        if len(target) >= 8 and target[..8] == "aarch64-" { suffix = "_arm64" }
+    }
+    switch os.readDirFileNames(dir) {
+        .ok(names) :: {
+            for name in names {
+                if not cliEndsWith(name, ".rasm") { continue }
+                stem := name[..len(name) - 5]
+                if cliEndsWith(stem, "_amd64") or cliEndsWith(stem, "_arm64") {
+                    if suffix == "" or not cliEndsWith(stem, suffix) { continue }
+                } else if suffix != "" and os.isFile(driverJoin(dir, stem + suffix + ".rasm")) { continue }
+                files = append(files, driverJoin(dir, name))
+            }
+        },
+        .err(e) :: { issue.diagnostic = dir + ": " + e },
+    }
+    return files
+}
+
+fun cliAssemble(files []string, prefix string, target string, temps &[]string) int {
+    helper := driverHelper(prefix, target)
+    for path in files {
+        switch os.writeTempFile("") {
+            .ok(temp) :: {
+                temps.* = append(temps.*, temp)
+                cmd := exec.command(helper)
+                argv := os.args()
+                exec.addArgsCmd(cmd, argv[0], "rasm", path, temp)
+                if target != "" { exec.addArgsCmd(cmd, target) }
+                status := cliRunChild(cmd)
+                exec.freeCmd(cmd)
+                if status != 0 { return status }
+            },
+            .err(e) :: { fmt.eprintln(e)
+                return 1 },
+        }
+    }
+    return 0
+}
+
+fun cliCheckDestination(path string) string {
+    if path != "" {
+        switch os.requireOutsideCache(path) { .ok :: {}, .err(e) :: { return path + ": " + e } }
+    }
+    return ""
+}
+
+fun cliLink(opts &CliBuild, code string, prefix string, temps []string) DriverBuildResult {
+    var inputs = alloc([]string, len(temps))
+    for path in temps {
+        switch os.readFile(path) {
+            .ok(bytes) :: {
+                var source string = bytes
+                switch os.cacheNativeInput(source, true) {
+                    .ok(cached) :: { inputs = append(inputs, cached) },
+                    .err(e) :: { return driverFailure(e) },
+                }
+            },
+            .err(e) :: { return driverFailure(path + ": " + e) },
+        }
+    }
+    var nativeSource = ""
+    switch os.cacheNativeInput(code, false) {
+        .ok(cached) :: { nativeSource = cached },
+        .err(e) :: { return driverFailure(e) },
+    }
+    if opts.generated != "" {
+        switch os.writeFile(opts.generated, code) {
+            .ok :: {},
+            .err(e) :: { return driverFailure(opts.generated + ": " + e) },
+        }
+    }
+    if opts.runLinker { return driverNativeLink(nativeSource, opts.output, prefix, opts, len(code), inputs) }
+    return driverNativeCc(nativeSource, opts.output, prefix, opts.objectOnly, opts.debug, opts.noDce, false, "", "", len(code), inputs)
+}
+
+fun cliBuild(args []string, start int, execute bool) int {
+    var opts CliBuild
+    problem := cliBuildArgs(args, start, execute, &opts)
+    if problem != "" { fmt.eprintln("error: " + problem)
+        return 1 }
+    if not execute or opts.explicitOutput { return cliBuildParsed(args, execute, &opts) }
+
+    // Both linkers need a new executable path. Keep the reservation until
+    // cleanup so concurrent runs cannot share a directory or a file name.
+    var marker = ""
+    switch os.writeTempFile("") {
+        .err(e) :: { fmt.eprintln(e)
+            return 1 },
+        .ok(path) :: { marker = path },
+    }
+    defer cliRemoveTemp(marker)
+    dir := marker + ".d"
+    switch os.mkdir(dir) {
+        .err(e) :: { fmt.eprintln(e)
+            return 1 },
+        .ok :: {},
+    }
+    defer cliRemoveTemp(dir)
+    opts.output = driverJoin(dir, "app.exe")
+    status := cliBuildParsed(args, true, &opts)
+    if os.isFile(opts.output) { cliRemoveTemp(opts.output) }
+    return status
+}
+
+fun cliRemoveTemp(path string) {
+    switch os.remove(path) {
+        .ok :: {},
+        .err(e) :: { fmt.eprintln(path + ": " + e) },
+    }
+}
+
+fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
+    var issue DriverInputError
+    prefix := driverRuntimePrefix(opts.prefix, &issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return 1 }
+    if opts.runLinker and not opts.objectOnly and opts.target == "" and not execute and not opts.explicitOutput and os.isFile(driverJoin(prefix, "bin/runrt-link.dll")) {
+        opts.output = opts.output + ".exe"
+    }
+    graph := loadGraphForMode(opts.input, prefix, opts.nativeCode)
+    if graph.diagnostic != "" { fmt.eprintln(graph.diagnostic)
+        return 1 }
+    paths := alloc([]string, graph.fileCount)
+    for i in 0..graph.fileCount { paths = append(paths, graph.files[i].path) }
+    assembly := cliAssembly(graph.root, opts.target, &issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return 1 }
+    collision := driverValidateOutputs(paths, opts.generated, opts.output)
+    asmCollision := driverValidateOutputs(assembly, opts.generated, opts.output)
+    if collision != "" { fmt.eprintln(collision)
+        return 1 }
+    if asmCollision != "" { fmt.eprintln(asmCollision)
+        return 1 }
+    problem := driverValidateSDK(prefix, opts.target, opts.generated, opts.output)
+    if problem == "" { problem = cliCheckDestination(opts.generated) }
+    if problem == "" { problem = cliCheckDestination(opts.output) }
+    if problem != "" { fmt.eprintln(problem)
+        return 1 }
+    if opts.runLinker and not opts.objectOnly {
+        problem = driverValidateLinkRuntime(driverLinkRuntime(prefix, opts.target), opts.target, opts.generated, opts.output)
+        if problem != "" { fmt.eprintln(problem)
+            return 1 }
+    }
+    if opts.nativeCode {
+        if len(assembly) > 0 { fmt.eprintln("native code generation for .rasm inputs is not implemented")
+            return 1 }
+        graph.nativeTarget = if opts.target == "" :: "native" else opts.target
+        library := opts.objectOnly or opts.shared or graph.nativeTarget == "wasm32-freestanding"
+        module := analyzePackageIR(paths, &graph, library, opts.noDce, true, true)
+        if module.diagnostic != "" { fmt.eprintln(module.diagnostic)
+            return 1 }
+        status := nativeBuildObject(opts,module.code,prefix)
+        if status != 0 { return status }
+        if execute { return cliExecute(opts.output,args,opts.programStart) }
+        fmt.println("compiled:",opts.output)
+        return 0
+    }
+    graph.debug = opts.debug
+    result := backendCompilePackageMode(paths, &graph, opts.objectOnly or opts.shared, opts.noDce)
+    if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
+        return 1 }
+    if opts.emitOnly {
+        switch os.writeFile(opts.generated, result.code) {
+            .ok :: { return 0 },
+            .err(e) :: { fmt.eprintln(opts.generated + ": " + e)
+                return 1 },
+        }
+    }
+    temps := alloc([]string, len(assembly))
+    var status = 0
+    if not opts.objectOnly { status = cliAssemble(assembly, prefix, opts.target, &temps) }
+    if status == 0 {
+        built := cliLink(opts, result.code, prefix, temps)
+        if built.diagnostic != "" { fmt.eprintln(built.diagnostic) }
+        status = built.status
+    }
+    for temp in temps { cliRemoveTemp(temp) }
+    if status != 0 { return status }
+    if execute { return cliExecute(opts.output, args, opts.programStart) }
+    fmt.println("compiled:", opts.output)
+    return 0
+}

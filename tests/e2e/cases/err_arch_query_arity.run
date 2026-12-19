@@ -1,0 +1,6 @@
+// compile-error: architecture query expects no arguments
+package main
+
+pub fun main() {
+    __builtin_is_aarch64(1)
+}

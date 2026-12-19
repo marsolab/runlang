@@ -1,0 +1,265 @@
+package main
+
+use "fmt"
+
+fun checkCommand(args []string) int {
+    var input = ""
+    var prefix = ""
+    var color = true
+    var i = 2
+    for i < len(args) {
+        arg := args[i]
+        i = i + 1
+        if arg == "--no-color" { color = false
+            continue }
+        if arg == "--runtime-prefix" and i < len(args) and prefix == "" {
+            prefix = args[i]
+            i = i + 1
+        } else if input == "" and len(arg) > 0 and arg[0] != '-' { input = arg }
+        else { fmt.eprintln("unexpected check argument", arg)
+            return 2 }
+    }
+    if input == "" { fmt.eprintln("usage: run check [--runtime-prefix dir] <file or directory>")
+        return 2 }
+    issue := DriverInputError{diagnostic: ""}
+    prefix = driverRuntimePrefix(prefix, &issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return 1 }
+    graph := loadGraphForMode(input, prefix, true)
+    if graph.diagnostic != "" { fmt.eprintln(graph.diagnostic)
+        return 1 }
+    graph.checkStyle = CheckStyle{rich: true, color: color}
+    paths := alloc([]string, graph.fileCount)
+    for i in 0..graph.fileCount { paths = append(paths, graph.files[i].path) }
+    result := analyzePackage(paths, &graph, false, false, true)
+    if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
+        return 1 }
+    return 0
+}
+
+fun checkVectorElement(ty string) string {
+    switch ty {
+        "v2bool","v4bool","v8bool","v16bool","v32bool" :: { return "bool" }
+        "v4f32","v8f32" :: { return "f32" }
+        "v2f64","v4f64" :: { return "f64" }
+        "v4i32","v8i32" :: { return "i32" }
+        "v8i16","v16i16" :: { return "i16" }
+        "v16i8","v32i8" :: { return "i8" }
+    }
+    return ""
+}
+
+fun checkDecl(b &Backend, id int) int {
+    var cur = id
+    if b.nodes[cur].tag == "inline_decl" { cur = b.nodes[cur].lhs }
+    if b.nodes[cur].tag == "pub_decl" { cur = b.nodes[cur].lhs }
+    return cur
+}
+
+fun checkUnit(b &Backend, graph &PackageGraph) {
+    root := b.nodes[0]
+    for i in 0..root.rhs {
+        id := checkDecl(b, b.extra[root.lhs + i])
+        n := b.nodes[id]
+        name := backendText(b,n.mainToken + 1)
+        if n.tag == "struct_decl" { name = backendText(b,n.mainToken) }
+        key := backendSymbol(b,id,name)
+        switch n.tag {
+            "fn_decl" :: { if receiverId(b,id) == 0 { b.functions[key] = id } }
+            "struct_decl","type_alias" :: { b.records[key] = id }
+            "type_decl" :: {
+                if b.nodes[n.lhs].tag == "type_anon_struct" { b.records[key] = id }
+                else { b.calls.aliases[key] = id }
+            }
+            "interface_decl" :: { b.interfaces[backendSymbol(b,id,interfaceName(b,id))] = id }
+            "var_decl","let_decl" :: { b.globals.byName[key] = id
+                b.globals.order = append(b.globals.order,id) }
+            "package_decl","import_decl" :: {}
+            _ :: { backendError(b,id,"unsupported declaration " + n.tag) }
+        }
+    }
+    for i in 0..root.rhs {
+        outer := b.extra[root.lhs+i]
+        id := checkDecl(b, outer)
+        n := b.nodes[id]
+        if n.tag == "fn_decl" {
+            recv := receiverId(b,id)
+            if recv != 0 {
+                ty := pointee(backendType(b,b.nodes[recv].lhs))
+                if not packageReceiver(b,id,ty) { return }
+                key := ty + "." + methodName(b,recv)
+                if b.methods[key] != 0 { backendError(b,id,"duplicate method " + key) }
+                b.methods[key] = id
+                if b.nodes[outer].tag == "pub_decl" { b.publicMethods[id] = 1 }
+            }
+        }
+        if b.diagnostic != "" { return }
+    }
+    layouts := alloc(map[string]int)
+    for i in 0..root.rhs {
+        id := checkDecl(b,b.extra[root.lhs+i])
+        if graph.contracts[backendPackage(b,id)] { continue }
+        n := b.nodes[id]
+        b.localCount = 0
+        b.scopeStart = 0
+        b.globals.current = id
+        switch n.tag {
+            "fn_decl" :: { checkFunction(b,id) }
+            "let_decl","var_decl" :: { checkGlobal(b,id) }
+            "type_decl","struct_decl","type_alias" :: {
+                if n.tag != "type_alias" { validateImplements(b,id) }
+                name := backendText(b,n.mainToken + 1)
+                if n.tag == "struct_decl" { name = backendText(b,n.mainToken) }
+                key := backendSymbol(b,id,name)
+                checkPackageLayout(b,key,layouts)
+                if n.tag == "type_alias" {
+                    for j in 0..n.rhs { backendType(b,b.nodes[b.extra[n.lhs+j]].lhs) }
+                } else if b.calls.aliases[key] != 0 { backendType(b,n.lhs) }
+                else { checkFieldDefaults(b,key) }
+            }
+            "interface_decl" :: { validateInterface(b, id) }
+        }
+        checkRecordError(b)
+    }
+    if graph.names[0] == "main" and not b.objectOnly {
+        mainId := if b.exports["main"] == 1 :: b.functions["main"] else 0
+        checkMainSignature(b, mainId)
+    }
+    initializeGlobals(b)
+}
+
+fun checkMainSignature(b &Backend, id int) {
+    if id == 0 { backendError(b, 0, "package main must contain `pub fun main`")
+        return }
+    start := b.nodes[id].lhs
+    if listCount(b, start) != 0 or b.extra[start + 2] != 0 {
+        backendError(b, id, "expected pub fun main() without a result type")
+    }
+}
+
+fun checkGlobal(b &Backend, id int) string {
+    if b.globals.types[id] != "" { return b.globals.types[id] }
+    if b.globals.checking[id] { backendError(b,id,"global initialization cycle")
+        return "invalid" }
+    b.globals.checking[id] = true
+    n := b.nodes[id]
+    old := b.globals.current
+    count := b.localCount
+    scope := b.scopeStart
+    floor := b.localFloor
+    b.localFloor = count
+    b.globals.current = id
+    b.scopeStart = count
+    var ty = ""
+    if n.lhs != 0 { ty = backendType(b,n.lhs) }
+    if n.rhs != 0 {
+        got := checkExpr(b,n.rhs,ty)
+        if got == "void" { backendError(b,id,"global requires a value type") }
+        else if ty == "" { ty = got }
+        else if not checkCompatible(b,ty,got) { checkTypeMismatch(b,id,"global type mismatch",ty,got) }
+    }
+    if ty == "" or ty == "void" or ty == "null" { backendError(b,id,"global requires a value type") }
+    b.globals.types[id] = ty
+    b.globals.current = old
+    b.localFloor = floor
+    b.localCount = count
+    b.scopeStart = scope
+    b.globals.checking[id] = false
+    return ty
+}
+
+fun checkBind(b &Backend,id int,name string,ty string,writable bool) {
+    if name != "_" { backendName(b,id,name,false)
+        b.checkMove[b.localCount] = 0
+        bindLocal(b,id,name,CValue{ty:ty,code:""},writable) }
+}
+
+fun checkFunction(b &Backend,id int) {
+    n := b.nodes[id]
+    mark := b.localCount
+    scope := b.scopeStart
+    old := b.returnType
+    outer := b.calls.currentClosure
+    floor := b.localFloor
+    depth := b.loopDepth
+    b.loopDepth = 0
+    if n.tag == "closure" {
+        recordClosureScope(b, id)
+        b.calls.currentClosure = id
+        b.localFloor = mark
+    }
+    b.scopeStart = mark
+    if n.tag == "fn_decl" {
+        recv := receiverId(b,id)
+        if recv != 0 { p := b.nodes[recv]
+            checkBind(b,recv,backendText(b,p.mainToken),backendType(b,p.lhs),false) }
+    }
+    count := listCount(b,n.lhs)
+    for i in 0..count {
+        pid := b.extra[n.lhs+i]
+        checkBind(b,pid,backendText(b,b.nodes[pid].mainToken),parameterType(b,pid,i,count),false)
+    }
+    b.returnType = functionResult(b,id)
+    if n.rhs != 0 {
+        done := checkStmt(b,n.rhs)
+        if not done and b.returnType != "void" and b.returnType != "!void" {
+            backendError(b,id,"function does not return on all code paths")
+        }
+    }
+    b.returnType = old
+    b.calls.currentClosure = outer
+    b.localFloor = floor
+    b.loopDepth = depth
+    b.localCount = mark
+    b.scopeStart = scope
+}
+
+fun checkAddressable(b &Backend,id int) bool {
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        name := backendText(b,n.mainToken)
+        return lookupLocal(b,name) >= 0 or b.globals.byName[backendSymbol(b,id,name)] != 0
+    }
+    if n.tag == "deref" { return true }
+    if n.tag == "field_access" {
+        key := backendMember(b,id)
+        if key != "" { return b.globals.byName[key] != 0 }
+        return isRef(checkExpr(b,n.lhs,"")) or checkAddressable(b,n.lhs)
+    }
+    if n.tag == "index_access" and b.nodes[n.rhs].tag != "range" {
+        // A slice element has storage even when its header came from a call or range.
+        base := pointee(checkExpr(b,n.lhs,""))
+        return isSlice(base) or (isFixedArray(base) and checkAddressable(b,n.lhs))
+    }
+    return false
+}
+
+fun checkLocation(path string,source string,start int,offset int) string {
+    var line = 1
+    var column = 1
+    for i in start..offset {
+        if source[i] == '\n' { line = line+1
+            column = 1 }
+        else { column = column+1 }
+    }
+    return fmt.sprintf("%s:%d:%d",path,line,column)
+}
+
+fun checkFieldDefaults(b &Backend, key string) {
+    fields := recordFields(b, key)
+    for j in 0..fields.rhs {
+        field := b.nodes[b.extra[fields.lhs + j]]
+        ty := backendType(b, field.lhs)
+        if field.rhs != 0 { checkExpected(b, field.rhs, ty) }
+        if b.diagnostic != "" { return }
+    }
+}
+
+fun checkRecordError(b &Backend) {
+    if b.diagnostic != "" {
+        if b.checkErrors != "" { b.checkErrors = b.checkErrors + "\n" }
+        b.checkErrorCount = b.checkErrorCount + 1
+        b.checkErrors = b.checkErrors + b.diagnostic
+        b.diagnostic = ""
+    }
+}

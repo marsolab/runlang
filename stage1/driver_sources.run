@@ -1,0 +1,60 @@
+package main
+
+use "os"
+
+type DriverInputError struct {
+    diagnostic string
+}
+
+fun driverJoin(dir string, name string) string {
+    if len(dir) > 0 and dir[len(dir) - 1] == '/' { return dir + name }
+    return dir + "/" + name
+}
+
+fun driverPackageFile(name string) bool {
+    n := len(name)
+    return n >= 4 and name[n - 4..n] == ".run" and (n < 9 or name[n - 9..n] != "_test.run")
+}
+
+// A single explicit file is an entry in its own right (including a test file).
+// The directory primitive returns bytewise sorted regular basenames.
+fun driverSourcePaths(input string, issue &DriverInputError) []string {
+    var paths = alloc([]string, 0)
+    if os.isFile(input) {
+        paths = append(paths, input)
+    } else {
+        switch os.readDirFileNames(input) {
+            .ok(names) :: {
+                for name in names {
+                    if driverPackageFile(name) {
+                        paths = append(paths, driverJoin(input, name))
+                    }
+                }
+            },
+            .err(e) :: { issue.diagnostic = input + ": " + e },
+        }
+    }
+    if len(paths) == 0 and len(issue.diagnostic) == 0 {
+        issue.diagnostic = input + ": no package source files"
+    }
+    return paths
+}
+
+// Preserve the path index and all source bytes. Each returned string owns a
+// copy independent of the short-lived readFile buffer.
+fun driverReadSources(paths []string, issue &DriverInputError) []string {
+    var sources = alloc([]string, len(paths))
+    for i in 0..len(paths) {
+        switch os.readFile(paths[i]) {
+            .ok(bytes) :: {
+                var source string = bytes
+                sources = append(sources, source)
+            },
+            .err(e) :: {
+                issue.diagnostic = paths[i] + ": " + e
+                return alloc([]string, 0)
+            },
+        }
+    }
+    return sources
+}

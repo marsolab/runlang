@@ -1,0 +1,225 @@
+package main
+
+use "fmt"
+
+fun irTempSlot(m &IrModule, prefix string, ty string) int {
+    return irSlot(m, ty, fmt.sprintf("%s_%d_%d", prefix, len(m.slots), m.nextRef), false)
+}
+
+fun irReadField(m &IrModule, slot int, field string, ty string) int {
+    s := m.slots[slot]
+    s.read = true
+    m.slots[slot] = s
+    return irValue(m, "local_field_get", slot, irFieldId(m, s.ty, field, ty))
+}
+
+fun irWriteField(m &IrModule, slot int, field string, ty string, value int) {
+    irEmit(m, "local_field_set", value, slot, irFieldId(m, m.slots[slot].ty, field, ty))
+}
+
+fun irResult(b &Backend, m &IrModule, ty string, payload int, message int) int {
+    slot := irTempSlot(m, "_err", irType(b, ty))
+    irEmit(m, "local_zero", 0, slot, 0)
+    if message != 0 {
+        irWriteField(m, slot, "is_error", "bool", irConstant(m, "const_bool", 1))
+        irWriteField(m, slot, "error_msg", "run_string_t", message)
+    } else if payload != 0 { irWriteField(m, slot, "value", irType(b, ty[1..]), payload) }
+    return irGet(m, slot)
+}
+
+fun irOpt(b &Backend, m &IrModule, ty string, payload int) int {
+    slot := irTempSlot(m, "_opt", irType(b, ty))
+    irEmit(m, "local_zero", 0, slot, 0)
+    if payload != 0 {
+        irWriteField(m, slot, "has_value", "bool", irConstant(m, "const_bool", 1))
+        irWriteField(m, slot, "value", irType(b, ty[1..]), payload)
+    }
+    return irGet(m, slot)
+}
+
+// A propagated constant must have the same bits as the stored C scalar.
+fun irNarrowInteger(ty string, value int) int {
+    var modulus = 0
+    switch ty {
+        "byte", "i8" :: { modulus = 256 }
+        "i16" :: { modulus = 65536 }
+        "i32", "u32" :: { modulus = 4294967296 }
+        _ :: { return value }
+    }
+    bits := irSigned(irUnsigned(value) % irUnsigned(modulus))
+    if ty != "byte" and ty != "u32" and bits >= modulus / 2 { return bits - modulus }
+    return bits
+}
+
+fun irErrorSetMessage(b &Backend, m &IrModule, source string, value int) int {
+    slot := irTempSlot(m, "_error_set", irType(b, source))
+    irSet(m, slot, value)
+    tag := irReadField(m, slot, "tag", "int64_t")
+    message := irTempSlot(m, "_message", "run_string_t")
+    done := irBlock(m)
+    count := sumCount(b, source)
+    for i in 0..count {
+        var next = done
+        if i + 1 < count {
+            match := irBlock(m)
+            next = irBlock(m)
+            irChoose(m, irValue(m, "eq", tag, irConstant(m, "const_int", i)), match, next)
+            m.block = match
+        }
+        label := errorSetName(b, source, i)
+        irSet(m, message, irValue(m, "const_string", irString(m, label, false), 0))
+        irBranch(m, done)
+        m.block = next
+    }
+    return irGet(m, message)
+}
+
+fun irCoerced(b &Backend, m &IrModule, id int, ty string) int {
+    if id == 0 { return 0 }
+    source := irExprType(b, id)
+    if ty == "" or ty == source { return irExpr(b, m, id) }
+    if isResult(ty) {
+        if implicitErrorSet(b, ty, source) {
+            message := irErrorSetMessage(b, m, source, irExpr(b, m, id))
+            return irResult(b, m, ty, 0, message)
+        }
+        n := b.nodes[id]
+        if errorConstructor(b, id) { return irResult(b, m, ty, 0, irExpr(b, m, b.extra[n.rhs])) }
+        return irResult(b, m, ty, irCoerced(b, m, id, ty[1..]), 0)
+    }
+    if isNullable(ty) {
+        if b.nodes[id].tag == "null_literal" { return irOpt(b, m, ty, 0) }
+        if source == "any" or (b.interfaces[source] != 0 and dynamicConcrete(b, ty[1..])) {
+            result := irDynamicOptional(b, m, source, ty, irExpr(b, m, id))
+            if dynamicConcrete(b, ty[1..]) or b.interfaces[ty[1..]] != 0 { return irOwnedTemp(b, m, ty, result) }
+            return result
+        }
+        return irOpt(b, m, ty, irCoerced(b, m, id, ty[1..]))
+    }
+    value := irExpr(b, m, id)
+    if b.interfaces[ty] != 0 {
+        return irOwnedTemp(b, m, ty, irInterfaceValue(b, m, source, ty, value))
+    }
+    if (source == "any" or b.interfaces[source] != 0) and dynamicConcrete(b, ty) {
+        return irOwnedTemp(b, m, ty, irValue(m, "dynamic_assert", value, irTypeId(m, irDynamicName(b, ty))))
+    }
+    if m.kinds[value] == "const_int" {
+        narrowed := irNarrowInteger(ty, m.constants[value])
+        if narrowed != m.constants[value] { return irConstant(m, "const_int", narrowed) }
+    }
+    if source == "string" and ty == "[]byte" { return irCall(m, "call", "run_string_to_bytes", "run_slice_t", irArg(value), false, 0, 0) }
+    if source == "[]byte" and ty == "string" { return irCall(m, "call", "run_string_from_bytes", "run_string_t", irArg(value), false, 0, 0) }
+    if ty == "any" { return irBox(b, m, source, value) }
+    if source == "any" and anyKind(ty) != "" {
+        return irCall(m, "call", "run_any_as_" + anyKind(ty), irType(b, ty), irArg(value), false, 0, 0)
+    }
+    return value
+}
+
+fun irTry(b &Backend, m &IrModule, id int) int {
+    n := b.nodes[id]
+    ty := irExprType(b, n.lhs)
+    expr := irExpr(b, m, n.lhs)
+    slot := irTempSlot(m, "_try", irType(b, ty))
+    irSet(m, slot, expr)
+    flag := irReadField(m, slot, "is_error", "bool")
+    fail := irBlock(m)
+    ok := irBlock(m)
+    irChoose(m, flag, fail, ok)
+    m.block = fail
+    var message = irReadField(m, slot, "error_msg", "run_string_t")
+    if n.rhs != 0 {
+        context := irExpr(b, m, n.rhs)
+        sep := irValue(m, "const_string", irString(m, ": ", false), 0)
+        prefix := irCall(m, "call", "run_string_concat", "run_string_t", irArg(context) + irArg(sep), false, 0, 0)
+        message = irCall(m, "call", "run_string_concat", "run_string_t", irArg(prefix) + irArg(message), false, 0, 0)
+    }
+    wrapped := irResult(b, m, b.returnType, 0, message)
+    escaping := irMove(b, m, b.returnType, wrapped, 0)
+    irDefers(b, m, 0)
+    irUnwind(m, 1, 0)
+    irEmit(m, "ret", 0, escaping, 0)
+    m.block = ok
+    if ty == "!void" { return 0 }
+    return irReadField(m, slot, "value", irType(b, ty[1..]))
+}
+
+fun irSum(b &Backend, m &IrModule, id int, ty string) int {
+    n := variantSyntax(b, id)
+    constructor := resultConstructor(b, id, ty)
+    if constructor == "ok" { return irResult(b, m, ty, irCoerced(b, m, n.lhs, ty[1..]), 0) }
+    if constructor == "err" {
+        var arg = n.lhs
+        if errorConstructor(b, arg) { arg = b.extra[b.nodes[arg].rhs] }
+        var message = irExpr(b, m, arg)
+        source := irExprType(b, arg)
+        if tagOnlySum(b, source) { message = irErrorSetMessage(b, m, source, message) }
+        return irResult(b, m, ty, 0, message)
+    }
+    label := backendText(b, n.mainToken + 1)
+    if isNullable(ty) { return irOpt(b, m, ty, irCoerced(b, m, n.lhs, ty[1..])) }
+    index := variantIndex(b, ty, label)
+    slot := irTempSlot(m, "_sum", irType(b, ty))
+    irEmit(m, "local_zero", 0, slot, 0)
+    irWriteField(m, slot, "tag", "int64_t", irConstant(m, "const_int", index))
+    if n.lhs != 0 {
+        payload := sumPayloadType(b, ty, index)
+        irWriteField(m, slot, fmt.sprintf("p%d", index), irType(b, payload), irCoerced(b, m, n.lhs, payload))
+    }
+    return irGet(m, slot)
+}
+
+// In both directions the source must be evaluated once and the payload read
+// only on the present edge. A zeroed any or optional denotes absence.
+fun irDynamicOptional(b &Backend, m &IrModule, source string, dest string, value int) int {
+    out := irTempSlot(m, "_converted", irType(b, dest))
+    irEmit(m, "local_zero", 0, out, 0)
+    var input = 0
+    var test = 0
+    dynamic := source == "any" or b.interfaces[source] != 0
+    var target = -1
+    if dynamic and (b.interfaces[dest[1..]] != 0 or dynamicConcrete(b, dest[1..])) {
+        target = irTypeId(m, irDynamicName(b, dest[1..]))
+        test = irValue(m, "dynamic_is", value, target)
+    } else if dynamic {
+        test = irCall(m, "call", anyPresenceTest(dest[1..]), "bool", irArg(value), false, 0, 0)
+    } else {
+        input = irTempSlot(m, "_optional", irType(b, source))
+        irSet(m, input, value)
+        test = irReadField(m, input, "has_value", "bool")
+    }
+    present := irBlock(m)
+    done := irBlock(m)
+    irChoose(m, test, present, done)
+    m.block = present
+    if dynamic {
+        var payload = value
+        ty := dest[1..]
+        if target >= 0 {
+            payload = irValue(m, "dynamic_assert", value, target)
+        } else if ty != "any" {
+            payload = irCall(m, "call", "run_any_as_" + anyKind(ty), irType(b, ty), irArg(value), false, 0, 0)
+        }
+        irSet(m, out, irOpt(b, m, dest, payload))
+    } else {
+        ty := source[1..]
+        payload := irReadField(m, input, "value", irType(b, ty))
+        irSet(m, out, irBox(b, m, ty, payload))
+    }
+    irBranch(m, done)
+    m.block = done
+    return irGet(m, out)
+}
+
+fun irBox(b &Backend, m &IrModule, ty string, value int) int {
+    if ty == "any" { return value }
+    if isNullable(ty) { return irDynamicOptional(b, m, ty, "any", value) }
+    if ty == "null" { return irCall(m, "call", "run_any_null", "run_any_t", "", false, 0, 0) }
+    if b.interfaces[ty] != 0 {
+        return irOwnedTemp(b, m, "any", irValue(m, "interface_to_any", value, irTypeId(m, irType(b, ty))))
+    }
+    if dynamicConcrete(b, pointee(ty)) {
+        return irOwnedTemp(b, m, "any", irValue(m, "any_box", value, irDynamicType(b, m, ty)))
+    }
+    return irCall(m, "call", "run_any_" + anyKind(ty), "run_any_t", irArg(value), false, 0, 0)
+}

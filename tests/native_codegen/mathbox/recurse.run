@@ -1,0 +1,11 @@
+package mathbox
+
+fun triangle(n int) int {
+    if n <= 0 { return 0 }
+    return n + triangle(n - 1)
+}
+
+pub fun compute(n int) int {
+    ping()
+    return weighted(4294967296, -2, 3, 4, 5, 6, 7, n) - triangle(n)
+}

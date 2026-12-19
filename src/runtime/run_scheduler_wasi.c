@@ -16,7 +16,6 @@ static run_m_t m0;
 static run_g_queue_t global_queue;
 static _Atomic uint64_t next_g_id = 1;
 static _Atomic int64_t live_g_count = 0;
-static _Atomic int64_t goroutine_count = 0;
 static bool scheduler_initialized = false;
 static run_metrics_t scheduler_metrics = {0};
 
@@ -155,7 +154,6 @@ static run_g_t *run_g_new(void (*fn)(void *), void *arg, int32_t preferred_node)
     g->entry_fn = fn;
     g->entry_arg = arg;
     g->preferred_node = preferred_node;
-    g->preempt_safe = true;
     return g;
 }
 
@@ -167,16 +165,14 @@ void run_spawn_on_node(void (*fn)(void *), void *arg, int32_t node_id) {
     if (!scheduler_initialized)
         run_scheduler_init();
     run_g_t *g = run_g_new(fn, arg, node_id);
-    atomic_fetch_add_explicit(&live_g_count, 1, memory_order_relaxed);
-    atomic_fetch_add_explicit(&goroutine_count, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&live_g_count, 1, memory_order_release);
     atomic_fetch_add_explicit(&scheduler_metrics.spawn_count, 1, memory_order_relaxed);
     run_g_queue_push(&global_queue, g);
 }
 
 static void run_g_finish(run_g_t *g) {
     g->status = G_DEAD;
-    atomic_fetch_sub_explicit(&live_g_count, 1, memory_order_relaxed);
-    atomic_fetch_sub_explicit(&goroutine_count, 1, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&live_g_count, 1, memory_order_release);
     atomic_fetch_add_explicit(&scheduler_metrics.complete_count, 1, memory_order_relaxed);
     free(g);
 }
@@ -208,6 +204,10 @@ void run_yield(void) {
     atomic_fetch_add_explicit(&scheduler_metrics.context_switches, 1, memory_order_relaxed);
 }
 
+bool run_scheduler_can_block_in_poll(void) {
+    return true;
+}
+
 void run_schedule(void) {
     run_yield();
 }
@@ -227,6 +227,10 @@ void run_g_ready(run_g_t *g) {
 
 void run_numa_pin(uint32_t node_id) {
     (void)node_id;
+}
+
+void run_compute(run_task_fn kernel, void *arg) {
+    kernel(arg);
 }
 
 void run_preemption_start(void) {}
@@ -255,6 +259,22 @@ size_t run_stack_max_size(void) {
 
 void run_stack_growth_init(void) {}
 
+/* All cooperative tasks share the command's linear-memory stack. */
+extern unsigned char __stack_low[], __stack_high[];
+void run_stack_check(void *sp) {
+    uintptr_t p = (uintptr_t)sp;
+    if (p < (uintptr_t)__stack_low || p >= (uintptr_t)__stack_high)
+        __builtin_trap();
+    run_preemption_check();
+}
+
+// A generated Wasm function keeps its slots in Wasm locals. Check the
+// runtime's linear-memory stack and service pending cooperative scheduling.
+void run_wasi_safepoint(void) {
+    char marker;
+    run_stack_check(&marker);
+}
+
 void run_morestack(void) {
     fprintf(stderr, "run: stack growth is unavailable on WASI\n");
     abort();
@@ -268,7 +288,7 @@ void run_debug_dump_goroutines(char *buf, size_t buf_size) {
 }
 
 int64_t run_scheduler_goroutine_count(void) {
-    return atomic_load_explicit(&goroutine_count, memory_order_relaxed);
+    return atomic_load_explicit(&live_g_count, memory_order_acquire);
 }
 
 uint32_t run_scheduler_get_maxprocs(void) {

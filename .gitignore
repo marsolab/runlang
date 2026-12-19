@@ -1,4 +1,5 @@
 .zig-cache/
+/bootstrap/.seed-*/
 zig-out/
 main
 main.o
@@ -19,7 +20,7 @@ main.o
 /bench-results.json
 
 # Compiled Run programs. `run build foo.run` writes the executable to ./foo in
-# the *current* directory — src/driver.zig:409-412 derives the output name from
+# the *current* directory — stage1/command_build.run derives the output name from
 # the input's stem only — so building anything while sitting in the repo root
 # drops an extensionless binary here. The named entries above cover the cases
 # that recur; ad-hoc builds still leave strays behind until the driver learns to

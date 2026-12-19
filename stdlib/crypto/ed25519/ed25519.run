@@ -29,13 +29,18 @@ pub PrivateKey struct {
     data []byte
 }
 
+// newPublicKey takes a copy of an encoded Ed25519 public key.
+pub fun newPublicKey(data []byte) !PublicKey {
+    if len(data) != publicKeySize { return crypto.CryptoError.invalidKeyLength }
+    var copy = alloc([]byte, 0)
+    for value in data { copy = append(copy, value) }
+    return PublicKey{ data: copy }
+}
+
 // --- Internal helpers for Ed25519 field arithmetic (mod 2^255 - 19) ---
 
-// The prime field modulus p = 2^255 - 19.
-let fieldPrime = 57896044618658097711785492504343953926634992332820282019728792003956564819949
-
-// The base point order L = 2^252 + 27742317777372353535851937790883648493.
-let groupOrder = 7237005577332262213973186563042994240857116359379907606001950938285454250989
+// The field modulus is 2^255 - 19 and the base point order is
+// 2^252 + 27742317777372353535851937790883648493. Neither fits in int.
 
 // clampScalar applies Ed25519 clamping to a 32-byte scalar.
 // Sets the lowest 3 bits to zero and the highest bit to zero, second highest to one.
@@ -148,7 +153,7 @@ pub fun generateKey() !(PublicKey, PrivateKey) {
     var seed = try rand.bytes(seedSize)
 
     var priv = try newKeyFromSeed(seed)
-    var pubKey = priv.public()
+    var pubKey = priv.concretePublic()
 
     return (pubKey, priv)
 }
@@ -360,7 +365,12 @@ pub fun (priv @PrivateKey) seed() []byte {
 }
 
 // public returns the public key corresponding to priv.
-pub fun (priv @PrivateKey) public() PublicKey {
+pub fun (priv @PrivateKey) public() crypto.PublicKey {
+    return priv.concretePublic()
+}
+
+// concretePublic returns the package-specific public key.
+pub fun (priv @PrivateKey) concretePublic() PublicKey {
     if len(priv.data) < privateKeySize {
         return PublicKey{ data: alloc([]byte, 0) }
     }
@@ -382,4 +392,13 @@ pub fun (pub @PublicKey) bytes() []byte {
 // bytes returns the raw bytes of the private key.
 pub fun (priv @PrivateKey) bytes() []byte {
     return priv.data
+}
+
+// publicKey exposes the public half through the Signer interface.
+pub fun (priv @PrivateKey) publicKey() crypto.PublicKey {
+    return priv.public()
+}
+
+pub fun (priv @PrivateKey) sign(message []byte) ![]byte {
+    return sign(priv, message)
 }

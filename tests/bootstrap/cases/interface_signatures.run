@@ -1,0 +1,30 @@
+package main
+
+use "fmt"
+
+type Counter interface { count() int }
+type Factory interface { apply(item Counter, suffix ...int) Counter }
+
+Count struct {
+    implements(Counter)
+    value int
+}
+
+fun (c Count) count() int { return c.value }
+
+FactoryImpl struct { implements(Factory) }
+
+fun (f FactoryImpl) apply(item Counter, suffix ...int) Counter {
+    return Count{value: item.count() + len(suffix)}
+}
+
+let start Factory = FactoryImpl{}
+let initial = 45
+type Job struct { c Counter = Count{value: initial} }
+
+fun through(f @Factory) Counter { return f.apply(Count{value: 40}, 1, 2) }
+
+pub fun main() {
+    initial := 4
+    fmt.println(through(@start).count(), Job{}.c.count(), initial)
+}

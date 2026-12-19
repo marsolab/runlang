@@ -1,0 +1,31 @@
+// expect: 1
+// expect: 7
+// expect: 20
+// expect: 42
+package main
+
+use "fmt"
+
+var replies = alloc(chan[int])
+
+pub fun main() {
+    run fun() { replies <- 1 }
+    fmt.println(<-replies)
+
+    run fun() []int {
+        values := alloc([]int, 1)
+        values = append(values, 7)
+        replies <- values[0]
+        return values
+    }
+    fmt.println(<-replies)
+
+    run fun() chan int {
+        replies <- 20
+        return alloc(chan[int], 1)
+    }()
+    fmt.println(<-replies)
+
+    run(node: 0) fun(out chan int, x int) { out <- x + 2 }(replies, 40)
+    fmt.println(<-replies)
+}

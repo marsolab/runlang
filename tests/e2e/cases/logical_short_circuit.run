@@ -1,0 +1,17 @@
+// expect: false
+// expect: true
+// expect: evaluated
+// expect: true
+package main
+use "fmt"
+
+fun probe() bool {
+    fmt.println("evaluated")
+    return true
+}
+
+pub fun main() {
+    fmt.println(false and probe())
+    fmt.println(true or probe())
+    fmt.println(true and (false or probe()))
+}

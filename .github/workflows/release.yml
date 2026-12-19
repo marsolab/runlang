@@ -71,14 +71,17 @@ jobs:
             --certificate-password "$MACOS_CERTIFICATE_PASSWORD" \
             --keychain-password "$MACOS_KEYCHAIN_PASSWORD"
 
-      - name: Sign binary
+      - name: Sign binaries
         if: matrix.os == 'darwin'
         env:
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
-          ./scripts/codesign-macos.sh sign \
-            --identity "$MACOS_SIGNING_IDENTITY" \
-            --file zig-out/bin/run
+          if [[ -f zig-out/lib/librunrt-link.dylib ]]; then
+            ./scripts/codesign-macos.sh sign --identity "$MACOS_SIGNING_IDENTITY" --file zig-out/lib/librunrt-link.dylib
+          fi
+          for exe in run run-tools; do
+            ./scripts/codesign-macos.sh sign --identity "$MACOS_SIGNING_IDENTITY" --file "zig-out/bin/$exe"
+          done
 
       - name: Package tarball
         run: |
@@ -88,6 +91,17 @@ jobs:
             --os "${{ matrix.os }}" \
             --arch "${{ matrix.arch }}" \
             --output-dir dist
+
+      - name: Verify installed release
+        env:
+          TARBALL: dist/run-${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+        run: |
+          mv zig-out "$RUNNER_TEMP/build-prefix"
+          flags=()
+          case "$(uname -m)/${{ matrix.arch }}" in
+            x86_64/amd64|arm64/arm64|aarch64/arm64) flags+=(--native) ;;
+          esac
+          python3 tests/release/installation.py "$TARBALL" "${flags[@]}"
 
       - name: Clean up keychain
         if: matrix.os == 'darwin' && always()
@@ -147,124 +161,21 @@ jobs:
             --certificate-password "$MACOS_CERTIFICATE_PASSWORD" \
             --keychain-password "$MACOS_KEYCHAIN_PASSWORD"
 
-      - name: Create universal binary
+      - name: Package and sign universal DMG
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          mkdir -p dmg-staging/run/bin
-          mkdir -p dmg-staging/run/lib
-          mkdir -p dmg-staging/run/include/run
-
-          # Universal binary via lipo
-          lipo -create \
-            extracted/arm64/bin/run \
-            extracted/amd64/bin/run \
-            -output dmg-staging/run/bin/run
-          chmod +x dmg-staging/run/bin/run
-
-          # Use arm64 static lib (architecture-specific; users pick one or we ship both)
-          cp extracted/arm64/lib/librunrt.a dmg-staging/run/lib/librunrt-arm64.a
-          cp extracted/amd64/lib/librunrt.a dmg-staging/run/lib/librunrt-amd64.a
-
-          # Headers are the same across architectures
-          cp -R extracted/arm64/include/run/ dmg-staging/run/include/run/
-
-          # Copy LICENSE and README
-          [[ -f LICENSE ]] && cp LICENSE dmg-staging/run/
-          [[ -f README.md ]] && cp README.md dmg-staging/run/
-
-      - name: Create README.txt
-        run: |
-          cat > dmg-staging/run/README.txt <<'READMEEOF'
-          Run Language Compiler
-          =====================
-
-          This DMG contains a macOS universal binary of the Run compiler.
-
-          Contents:
-            bin/run                  - the Run compiler (universal binary)
-            lib/librunrt-arm64.a     - runtime library (Apple Silicon)
-            lib/librunrt-amd64.a     - runtime library (Intel)
-            include/run/             - runtime headers
-            install.sh               - installer script
-
-          Quick Install:
-            1. Open Terminal
-            2. cd to this volume
-            3. Run: ./install.sh
-
-          The installer copies files into /usr/local (bin, lib, include).
-
-          NOTE: The Run compiler requires Zig to be installed on your system
-          (it shells out to `zig cc` for compilation).
-          READMEEOF
-          # Strip leading whitespace caused by YAML indentation.
-          sed -i '' 's/^          //' dmg-staging/run/README.txt
-
-      - name: Create install.sh
-        run: |
-          cat > dmg-staging/run/install.sh <<'INSTALLEOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-
-          PREFIX="${1:-/usr/local}"
-
-          echo "Installing Run compiler to ${PREFIX} ..."
-
-          # Detect architecture for the correct runtime library.
-          MACHINE="$(uname -m)"
-          case "$MACHINE" in
-              arm64|aarch64) LIB_SUFFIX="arm64" ;;
-              x86_64)        LIB_SUFFIX="amd64" ;;
-              *)             echo "Unsupported architecture: $MACHINE" >&2; exit 1 ;;
-          esac
-
-          install -d "${PREFIX}/bin"
-          install -d "${PREFIX}/lib"
-          install -d "${PREFIX}/include/run"
-
-          install -m 755 bin/run "${PREFIX}/bin/run"
-          install -m 644 "lib/librunrt-${LIB_SUFFIX}.a" "${PREFIX}/lib/librunrt.a"
-
-          for header in include/run/*.h; do
-              install -m 644 "$header" "${PREFIX}/include/run/"
+          mkdir -p universal/bin universal/lib
+          for file in bin/run bin/run-tools lib/librunrt.a lib/librunxev.a lib/librunrt-link.dylib; do
+            lipo -create "extracted/arm64/$file" "extracted/amd64/$file" -output "universal/$file"
+            lipo -verify_arch arm64 x86_64 "universal/$file"
           done
-
-          echo "Done. Make sure ${PREFIX}/bin is in your PATH."
-          echo ""
-          echo "NOTE: The Run compiler requires Zig to be installed."
-          echo "  brew install zig   # or see https://ziglang.org/download/"
-          INSTALLEOF
-          # Strip leading whitespace caused by YAML indentation.
-          sed -i '' 's/^          //' dmg-staging/run/install.sh
-          chmod +x dmg-staging/run/install.sh
-
-      - name: Sign universal binary
-        env:
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-        run: |
-          ./scripts/codesign-macos.sh sign \
-            --identity "$MACOS_SIGNING_IDENTITY" \
-            --file dmg-staging/run/bin/run
-
-      - name: Build DMG
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          DMG_NAME="run-${VERSION}-darwin-universal.dmg"
-
-          mkdir -p dist
-          hdiutil create \
-            -volname "Run ${VERSION}" \
-            -srcfolder dmg-staging/run \
-            -ov \
-            -format UDZO \
-            "dist/${DMG_NAME}"
-
-      - name: Sign DMG
-        env:
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          codesign --force --sign "$MACOS_SIGNING_IDENTITY" \
-            "dist/run-${VERSION}-darwin-universal.dmg"
+          cp -R extracted/arm64/include extracted/arm64/share universal/
+          ./scripts/create-dmg.sh --version "$VERSION" --binary-path universal/bin/run \
+            --lib-path universal/lib/librunrt.a --include-dir universal/include/run \
+            --output-dir dist --sign-identity "$MACOS_SIGNING_IDENTITY"
+          mv "dist/Run-$VERSION.dmg" "dist/run-$VERSION-darwin-universal.dmg"
 
       - name: Notarize DMG
         env:
@@ -341,6 +252,8 @@ jobs:
     name: Update Homebrew Tap
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Extract version
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -351,74 +264,16 @@ jobs:
           path: artifacts
 
       - name: Compute checksums for Homebrew
-        id: checksums
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-
-          DARWIN_ARM64_SHA=$(sha256sum "artifacts/run-${VERSION}-darwin-arm64/run-${VERSION}-darwin-arm64.tar.gz" | awk '{print $1}')
-          DARWIN_AMD64_SHA=$(sha256sum "artifacts/run-${VERSION}-darwin-amd64/run-${VERSION}-darwin-amd64.tar.gz" | awk '{print $1}')
-          LINUX_ARM64_SHA=$(sha256sum "artifacts/run-${VERSION}-linux-arm64/run-${VERSION}-linux-arm64.tar.gz" | awk '{print $1}')
-          LINUX_AMD64_SHA=$(sha256sum "artifacts/run-${VERSION}-linux-amd64/run-${VERSION}-linux-amd64.tar.gz" | awk '{print $1}')
-
-          echo "darwin_arm64_sha=${DARWIN_ARM64_SHA}" >> "$GITHUB_OUTPUT"
-          echo "darwin_amd64_sha=${DARWIN_AMD64_SHA}" >> "$GITHUB_OUTPUT"
-          echo "linux_arm64_sha=${LINUX_ARM64_SHA}" >> "$GITHUB_OUTPUT"
-          echo "linux_amd64_sha=${LINUX_AMD64_SHA}" >> "$GITHUB_OUTPUT"
+        run: sha256sum artifacts/*/*.tar.gz > checksums.txt
 
       - name: Clone homebrew-tap and update formula
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
-          REPO_URL="https://github.com/marsolab/runlang/releases/download/v${VERSION}"
-
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/marsolab/homebrew-tap.git" homebrew-tap
+          ./scripts/update-homebrew-formula.sh --version "$VERSION" --checksums-file checksums.txt --tap-dir homebrew-tap
           cd homebrew-tap
-
-          mkdir -p Formula
-
-          cat > Formula/run.rb <<FORMULA
-          class Run < Formula
-            desc "The Run programming language compiler"
-            homepage "https://github.com/marsolab/runlang"
-            version "${VERSION}"
-            license "MIT"
-
-            on_macos do
-              if Hardware::CPU.arm?
-                url "${REPO_URL}/run-${VERSION}-darwin-arm64.tar.gz"
-                sha256 "${{ steps.checksums.outputs.darwin_arm64_sha }}"
-              else
-                url "${REPO_URL}/run-${VERSION}-darwin-amd64.tar.gz"
-                sha256 "${{ steps.checksums.outputs.darwin_amd64_sha }}"
-              end
-            end
-
-            on_linux do
-              if Hardware::CPU.arm?
-                url "${REPO_URL}/run-${VERSION}-linux-arm64.tar.gz"
-                sha256 "${{ steps.checksums.outputs.linux_arm64_sha }}"
-              else
-                url "${REPO_URL}/run-${VERSION}-linux-amd64.tar.gz"
-                sha256 "${{ steps.checksums.outputs.linux_amd64_sha }}"
-              end
-            end
-
-            depends_on "zig" => "0.16.0"
-
-            def install
-              bin.install "bin/run"
-              lib.install "lib/librunrt.a"
-              (include/"run").install Dir["include/run/*.h"]
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/run --version 2>&1", 0)
-            end
-          end
-          FORMULA
-          # Strip leading whitespace caused by YAML indentation.
-          sed -i 's/^          //' Formula/run.rb
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

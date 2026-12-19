@@ -1,6 +1,7 @@
 #include "run_debug_api.h"
 
 #include "run_alloc.h"
+#include "run_owner.h"
 #include "run_slice.h"
 #include "run_stacktrace.h"
 #include "run_string.h"
@@ -72,9 +73,8 @@ run_string_t run_debug_format_stack(run_slice_t frames) {
             pos += (size_t)written;
     }
 
-    /* run_string_from_parts takes ownership of buf. */
     // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
-    return run_string_from_parts(buf, pos);
+    return run_string_adopt(run_string_from_parts(buf, pos));
 }
 
 void run_debug_assert(bool condition, run_string_t msg) {
@@ -85,29 +85,22 @@ void run_debug_assert(bool condition, run_string_t msg) {
 }
 
 void run_debug_assert_eq(run_any_t expected, run_any_t actual) {
-    if (expected.tag != actual.tag) {
+    if (expected.tag != actual.tag || expected.bits != actual.bits) {
         fprintf(stderr, "run: assert_eq failed: type mismatch\n");
         abort();
     }
 
-    bool equal = false;
-    switch (expected.tag) {
-    case RUN_ANY_INT:
-        equal = (expected.val.i == actual.val.i);
-        break;
-    case RUN_ANY_FLOAT:
-        equal = (expected.val.f == actual.val.f);
-        break;
-    case RUN_ANY_STRING:
-        equal = run_string_eq(expected.val.s, actual.val.s);
-        break;
-    case RUN_ANY_BOOL:
-        equal = (expected.val.b == actual.val.b);
-        break;
-    }
-
-    if (!equal) {
+    if (!run_any_eq(expected, actual)) {
         switch (expected.tag) {
+        case RUN_ANY_INTERFACE:
+            fputs("run: assert_eq failed: different interface values\n", stderr);
+            break;
+        case RUN_ANY_NULL:
+            break;
+        case RUN_ANY_UINT:
+            fprintf(stderr, "run: assert_eq failed: expected %llu, got %llu\n",
+                    (unsigned long long)expected.val.u, (unsigned long long)actual.val.u);
+            break;
         case RUN_ANY_INT:
             fprintf(stderr, "run: assert_eq failed: expected %lld, got %lld\n",
                     (long long)expected.val.i, (long long)actual.val.i);

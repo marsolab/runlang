@@ -1,0 +1,12 @@
+package main
+use "fmt"
+
+fun grow(view []int) int {
+    pushed := append(view, 99)
+    return len(pushed)
+}
+
+pub fun main() {
+    values := []int{1, 2}
+    fmt.println(grow(values[1..]))
+}

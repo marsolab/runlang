@@ -1,0 +1,19 @@
+// expect: 105 XYZabc 89
+// expect: 11 0 49 50 208 150 63 92 34 10 9
+// expect: true
+package main
+
+use "fmt"
+
+fun replace(text &string) int {
+    text.* = "XYZ" + "abc"
+    return 1
+}
+
+pub fun main() {
+    var s = "first" + "word"
+    fmt.println(s[replace(&s)], s, s[1])
+    var x = "a\012Ж?\\\"\n\t"
+    fmt.println(len(x), x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10])
+    fmt.println(1_2.3_5 == 12.35)
+}

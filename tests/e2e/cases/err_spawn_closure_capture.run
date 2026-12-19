@@ -1,0 +1,9 @@
+// compile-error: closures that capture outer variables
+package main
+
+use "fmt"
+
+pub fun main() {
+    let local = 42
+    run fun() { fmt.println(local) }
+}

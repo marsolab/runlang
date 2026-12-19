@@ -1,0 +1,21 @@
+// expect: 14 12 19
+package main
+
+use "fmt"
+
+type Fold = fun(seed int, items ...int) int
+
+fun fold(seed int, items ...int) int {
+    var result = seed
+    for value in items { result = result + value }
+    return result
+}
+
+fun apply(callback Fold, seed int, items ...int) int {
+    return callback(seed, items)
+}
+
+pub fun main() {
+    let twice = fun(seed int, items ...int) int { return fold(seed, items) * 2 }
+    fmt.println(apply(fold, 8, 1, 2, 3), apply(twice, 6), apply(fold, 10, [4, 5]))
+}

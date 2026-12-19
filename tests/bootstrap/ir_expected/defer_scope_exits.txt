@@ -1,0 +1,76 @@
+=== optimized IR ===
+local 0 int64_t x align 0
+local 1 int64_t _for_end_4 align 0
+local 2 int64_t i align 0
+call 0 run_fmt_println_args -> void variadic %10
+call 1 run_fmt_println_args -> void variadic %11
+call 2 run_fmt_println_args -> void variadic %22
+call 3 run_fmt_println_args -> void variadic %23
+call 4 run_fmt_println_args -> void variadic %24
+call 5 run_fmt_println_args -> void variadic %26
+call 6 run_main__scoped -> int64_t
+call 7 run_fmt_println_args -> void variadic %1
+fn run_main__scoped -> int64_t
+  block 0
+    %1 = const_int 20 0
+    %0 = local_set 0 1
+    %2 = const_int 0 0
+    %3 = const_int 4 0
+    %0 = local_set 1 3
+    %0 = local_set 2 2
+    %0 = br 1 0
+  block 1
+    %4 = local_get 2 0
+    %5 = local_get 1 0
+    %6 = lt 4 5
+    %0 = br_cond 6 2
+    %0 = br 4 0
+  block 2
+    %7 = local_get 2 0
+    %8 = const_int 0 0
+    %9 = eq 7 8
+    %0 = br_cond 9 5
+    %0 = br 6 0
+  block 3
+    %12 = local_get 2 0
+    %13 = const_int 1 0
+    %14 = add 12 13
+    %0 = local_set 2 14
+    %0 = br 1 0
+  block 4
+    %15 = local_get 0 0
+    %16 = const_int 20 0
+    %17 = eq 15 16
+    %0 = br_cond 17 7
+    %0 = br 8 0
+  block 5
+    %10 = local_get 2 0
+    %0 = call 0 0
+    %0 = br 3 0
+  block 6
+    %11 = local_get 2 0
+    %0 = call 1 0
+    %0 = br 4 0
+  block 7
+    %18 = const_int 22 0
+    %0 = local_set 0 18
+    %19 = const_int 22 0
+    %20 = const_int 20 0
+    %21 = const_int 2 0
+    %22 = const_int 3 0
+    %0 = call 2 0
+    %23 = const_int 12 0
+    %0 = call 3 0
+    %24 = const_int 22 0
+    %0 = call 4 0
+    %0 = ret 21 0
+  block 8
+    %25 = const_int 0 0
+    %26 = local_get 0 0
+    %0 = call 5 0
+    %0 = ret 25 0
+fn run_main__main -> void
+  block 0
+    %1 = call 6 0
+    %0 = call 7 0
+    %0 = ret_void 0 0

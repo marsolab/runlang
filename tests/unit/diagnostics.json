@@ -1,0 +1,17 @@
+[
+  {
+    "name": "resolver suggestion, source and label",
+    "source": "package main\nfun helper() {}\npub fun main() {\n    helpr()\n}\n",
+    "stderr": "error: undefined reference to 'helpr'\n --> input.run:4:5\n  |\n4 |     helpr()\n  |     ^^^^^ not found in this scope\n  |\n  = help: did you mean 'helper'?\nerror: aborting due to 1 previous error\n"
+  },
+  {
+    "name": "multiple errors with labels and conversion notes",
+    "source": "package main\nfun helper() {}\npub fun main() {\n    var x int = \"wrong\"\n    var y bool = 5\n}\n",
+    "stderr": "error: type mismatch: expected 'int', got 'string'\n --> input.run:4:5\n  |\n4 |     var x int = \"wrong\"\n  |     ^^^ expected 'int'\n  |\n  = note: string and numeric types are not implicitly convertible\nerror: type mismatch: expected 'bool', got 'int'\n --> input.run:5:5\n  |\n5 |     var y bool = 5\n  |     ^^^ expected 'bool'\n  |\n  = note: use a comparison like '!= 0' to convert a number to bool\nerror: aborting due to 2 previous errors\n"
+  },
+  {
+    "name": "ownership move after assignment in validly typed code",
+    "source": "package main\nfun helper() {}\npub fun main() {\n    var s = alloc([]int, 8)\n    var t = alloc([]int, 2)\n    t = s\n    var u = s\n}\n",
+    "stderr": "error: use of moved value 's'\n --> input.run:7:13\n  |\n7 |     var u = s\n  |             ^ use of moved value 's'\n  |\nerror: aborting due to 1 previous error\n"
+  }
+]

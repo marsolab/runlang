@@ -1,0 +1,12 @@
+// compile-error: sending a value without a safe cross-task copy
+package main
+
+type Callback = fun() int
+type Message struct { action Callback }
+
+fun answer() int { return 42 }
+
+pub fun main() {
+    out := alloc(chan[Message], 1)
+    out <- Message{action: answer}
+}

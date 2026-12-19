@@ -1,0 +1,171 @@
+package main
+
+use "fmt"
+
+fun simdElement(ty string) string {
+    if len(ty) < 5 or ty[0] != 118 { return "" }
+    switch ty {
+        "v2bool", "v4bool", "v8bool", "v16bool", "v32bool" :: { return "bool" }
+        "v4f32", "v8f32" :: { return "f32" }
+        "v2f64", "v4f64" :: { return "f64" }
+        "v4i32", "v8i32" :: { return "i32" }
+        "v8i16", "v16i16" :: { return "i16" }
+        "v16i8", "v32i8" :: { return "i8" }
+    }
+    return ""
+}
+
+fun simdLanes(ty string) int {
+    var lanes = 0
+    for i in 1..len(ty) {
+        if not isDigit(ty[i]) { break }
+        lanes = lanes * 10 + ty[i] - 48
+    }
+    return lanes
+}
+
+fun simdLiteral(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    ty := backendText(b, b.nodes[n.lhs].mainToken)
+    element := simdElement(ty)
+    count := listCount(b, n.rhs)
+    if element == "" { return badValue(b, id, "expected SIMD vector type") }
+    if count != simdLanes(ty) { return badValue(b, id, "SIMD literal lane count mismatch") }
+    var args = ""
+    for i in 0..count {
+        lane := b.extra[n.rhs + i]
+        value := coerceValue(b, lane, backendExpr(b, lane), element)
+        if i > 0 { args = args + ", " }
+        args = args + value.code
+    }
+    return tempValue(b, ty, "run_simd_" + ty + "_make(" + args + ")")
+}
+
+fun simdBinary(b &Backend, id int, op string, left CValue, right CValue) CValue {
+    if left.ty != right.ty or simdElement(left.ty) == "bool" {
+        return badValue(b, id, "SIMD operation requires matching vector operands")
+    }
+    var result = left.ty
+    var suffix = ""
+    switch op {
+        "+" :: { suffix = "add" }
+        "-" :: { suffix = "sub" }
+        "*" :: { suffix = "mul" }
+        "/" :: { suffix = "div" }
+        _ :: {
+            result = fmt.sprintf("v%dbool", simdLanes(left.ty))
+            switch op {
+                "==" :: { suffix = "eq" }
+                "!=" :: { suffix = "ne" }
+                ">" :: { suffix = "gt" }
+                ">=" :: { suffix = "ge" }
+                "<" :: { suffix = "lt" }
+                "<=" :: { suffix = "le" }
+                _ :: { return badValue(b, id, "invalid SIMD operator " + op) }
+            }
+        }
+    }
+    return tempValue(b, result, "run_simd_" + left.ty + "_" + suffix + "(" + left.code + ", " + right.code + ")")
+}
+
+fun simdLane(b &Backend, id int, base CValue, index CValue) CValue {
+    key := integerOperand(b, id, index, "SIMD lane index must be an integer expression")
+    backendLine(b, fmt.sprintf("if ((uint64_t)(%s) >= %d) { fputs(\"run: SIMD lane out of bounds\\n\", stderr); abort(); }", key.code, simdLanes(base.ty)))
+    return CValue{ty: simdElement(base.ty), code: "(" + base.code + ").lanes[" + key.code + "]"}
+}
+
+fun simdIntrinsic(b &Backend, id int, name string, start int, count int) CValue {
+    if name == "width" and count == 0 { return tempValue(b, "int", "run_simd_width()") }
+    if count == 0 { return badValue(b, id, "invalid simd." + name + " argument count") }
+    if name == "broadcast" {
+        arg := b.nodes[b.extra[start]]
+        ty := backendText(b, arg.mainToken)
+        element := simdElement(ty)
+        if count != 2 or arg.tag != "ident" or element == "" or element == "bool" {
+            return badValue(b, id, "simd.broadcast expects a numeric vector type and a scalar")
+        }
+        lane := b.extra[start + 1]
+        v := coerceValue(b, lane, backendExpr(b, lane), element)
+        return tempValue(b, ty, "run_simd_" + ty + "_broadcast(" + v.code + ")")
+    }
+
+    first := backendExpr(b, b.extra[start])
+    if name == "load" or name == "loadUnaligned" or name == "store" {
+        if not isRef(first.ty) { return badValue(b, id, "expected pointer-to-vector argument") }
+        ty := pointee(first.ty)
+        element := simdElement(ty)
+        if element == "" or element == "bool" { return badValue(b, id, "expected pointer to a numeric SIMD vector") }
+        if name == "store" {
+            if count != 2 or constRef(first.ty) { return badValue(b, id, "simd.store expects a mutable pointer-to-vector and a vector") }
+            value := backendExpected(b, b.extra[start + 1], ty)
+            return tempValue(b, "void", "run_simd_" + ty + "_store(" + first.code + ", " + value.code + ")")
+        }
+        if count != 1 { return badValue(b, id, "SIMD load expects one argument") }
+        op := if name == "load" :: "load" else "load_unaligned"
+        return tempValue(b, ty, "run_simd_" + ty + "_" + op + "(" + first.code + ")")
+    }
+
+    var ty = first.ty
+    var result = ty
+    var args = first.code
+    var expected = 1
+    var op = name
+    if name == "select" {
+        if count != 3 { return badValue(b, id, "simd.select expects three arguments") }
+        second := backendExpr(b, b.extra[start + 1])
+        ty = second.ty
+        if first.ty != fmt.sprintf("v%dbool", simdLanes(ty)) { return badValue(b, id, "simd.select mask type mismatch") }
+        third := backendExpected(b, b.extra[start + 2], ty)
+        args = args + ", " + second.code + ", " + third.code
+        result = ty
+        expected = 3
+    }
+
+    element := simdElement(ty)
+    if element == "" or element == "bool" { return badValue(b, id, "expected numeric SIMD vector") }
+    switch name {
+        "select" :: {}
+        "hadd" :: { result = element }
+        "dot" :: { expected = 2
+            result = element }
+        "min", "max" :: { expected = 2 }
+        "clamp" :: { expected = 3 }
+        "fma" :: { expected = 3
+            if not isFloat(element) { return badValue(b, id, "simd.fma expects floating point vectors") } }
+        "abs", "sqrt", "floor", "ceil", "round" :: {
+            if not isFloat(element) { return badValue(b, id, "expected floating point vector") }
+        }
+        "i32ToF32", "f32ToI32" :: {
+            if (name == "i32ToF32" and element != "i32") or (name == "f32ToI32" and element != "f32") {
+                return badValue(b, id, "invalid SIMD conversion")
+            }
+            result = fmt.sprintf("v%d%s", simdLanes(ty), if element == "i32" :: "f32" else "i32")
+            op = "to_" + result
+        }
+        "shuffle" :: { expected = simdLanes(ty) + 1 }
+        _ :: { return badValue(b, id, "unknown SIMD intrinsic " + name) }
+    }
+    if count != expected { return badValue(b, id, "invalid simd." + name + " argument count") }
+    if name != "select" {
+        for i in 1..count {
+            arg := b.extra[start + i]
+            if name == "shuffle" {
+                lane := b.nodes[arg]
+                if lane.tag != "int_literal" { return badValue(b, arg, "simd.shuffle indices must be integer literals") }
+                text := backendText(b, lane.mainToken)
+                // Shuffle selectors are decimal lane numbers, bounded by the vector width.
+                var k = 0
+                for j in 0..len(text) {
+                    if not isDigit(text[j]) { return badValue(b, arg, "invalid SIMD shuffle index") }
+                    k = k * 10 + text[j] - 48
+                    if k >= simdLanes(ty) { return badValue(b, arg, "simd.shuffle index out of range") }
+                }
+                args = args + ", " + fmt.sprint(k)
+            } else {
+                v := backendExpected(b, arg, ty)
+                args = args + ", " + v.code
+            }
+        }
+    }
+    return tempValue(b, result, "run_simd_" + ty + "_" + op + "(" + args + ")")
+}

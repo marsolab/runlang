@@ -1,0 +1,27 @@
+package main
+
+use "fmt"
+
+var calls int
+
+fun input(x int) int {
+    calls = calls + 1
+    return x
+}
+
+fun sum(a int, b int) int {
+    return asm(input(a) -> r0, input(b) -> r1; clobber: cc) int {
+        add r0, r0, r1
+    }
+}
+
+fun nativeDifference(a int, b int) int {
+    return asm(a -> r0, b -> r1; clobber: cc, memory, r1) int {
+        #arm64 { sub r0, r0, r1 }
+        #x86_64 { sub r0, r1 }
+    }
+}
+
+pub fun main() {
+    fmt.println(sum(39, 3), nativeDifference(50, 8), calls)
+}

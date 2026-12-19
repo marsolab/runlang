@@ -1,0 +1,101 @@
+package main
+
+use "fmt"
+
+fun nativeStmt(b &Backend,m &NativeLower,id int) {
+    if id == 0 or b.diagnostic != "" { return }
+    n := b.nodes[id]
+    switch n.tag {
+        "block" :: {
+            nativeScopeEnter(b,m)
+            deferMark := b.calls.deferCount
+            old := b.localCount
+            scope := b.scopeStart
+            b.scopeStart = old
+            for i in 0..n.rhs { nativeStmt(b,m,b.extra[n.lhs+i]) }
+            nativeEmitDefers(b,m,deferMark)
+            nativeScopeExit(b,m)
+            b.calls.deferCount = deferMark
+            b.localCount = old
+            b.scopeStart = scope
+        }
+        "return_stmt" :: {
+            if n.lhs == 0 and b.returnType == "!void" {
+                nativeReturn(b,m,nativeVariantZero(b,m,b.returnType))
+            } else if n.lhs == 0 { nativeReturn(b,m,-1) }
+            else { nativeReturn(b,m,nativeExpectedValue(b,m,n.lhs,b.returnType)) }
+        }
+        "defer_stmt" :: {
+            if b.nodes[n.lhs].tag != "call" { backendError(b,id,"native defer requires a call")
+                return }
+            registerDefer(b,n.lhs)
+        }
+        "expr_stmt" :: { nativeExpr(b,m,n.lhs) }
+        "chan_send" :: { nativeChannelSend(b,m,id) }
+        "run_stmt" :: { nativeSpawn(b,m,id) }
+        "short_var_decl","var_decl","let_decl" :: {
+            var ty = nativeValueType(b,n.rhs)
+            var name = backendText(b,n.mainToken+1)
+            if n.tag == "short_var_decl" { name = backendText(b,b.nodes[n.lhs].mainToken) }
+            else if n.lhs != 0 { ty = backendType(b,n.lhs) }
+            backendName(b,id,name,false)
+            if not nativeSupported(b,ty) { backendError(b,id,"native local type is not supported: " + ty)
+                return }
+            if n.rhs == 0 and isMap(ty) { backendError(b,id,"map local requires an initializer")
+                return }
+            var src = -1
+            if n.rhs != 0 { src = nativeExpectedValue(b,m,n.rhs,ty) }
+            else { src = nativeZero(b,m,ty) }
+            index := b.localCount
+            slot := nativeSlot(m)
+            nativeBindSlot(b,m,id,name,ty,slot)
+            if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,src,m.sliceDepth) }
+            else { nativeValueCopy(b,m,ty,slot,src) }
+        }
+        "assign" :: { nativeAssign(b,m,id) }
+        "if_stmt" :: {
+            cond := nativeExpr(b,m,n.lhs)
+            no := nativeJump(b,cond)
+            nativeStmt(b,m,b.extra[n.rhs])
+            end := nativeJump(b,-1)
+            nativeTarget(b,no,nativeHere(b,m))
+            nativeStmt(b,m,b.extra[n.rhs+1])
+            nativeTarget(b,end,nativeHere(b,m))
+        }
+        "for_stmt" :: {
+            start := nativeHere(b,m)
+            mark := len(m.breaks)
+            nativePoll(b,m)
+            if n.lhs != 0 { cond := nativeLoopCondition(b,m,n.lhs)
+                m.breaks = append(m.breaks,nativeJump(b,cond)) }
+            nativeLoopBody(b,m,n.rhs,start,mark)
+        }
+        "for_in_stmt" :: { nativeForIn(b,m,id) }
+        "switch_stmt" :: { nativeSwitch(b,m,id) }
+        "continue_stmt","break_stmt" :: {
+            if m.loopHead < 0 { backendError(b,id,"loop control used outside a loop")
+                return }
+            var mark = b.calls.deferCount
+            for mark > 0 and b.calls.defers[mark-1].loopDepth == b.loopDepth { mark = mark-1 }
+            nativeEmitDefers(b,m,mark)
+            nativeScopeLeave(b,m,m.sliceLoopDepth)
+            line := nativeJump(b,-1)
+            if n.tag == "continue_stmt" { nativeTarget(b,line,m.loopHead) }
+            else { m.breaks = append(m.breaks,line) }
+        }
+        _ :: { backendError(b,id,"native statement is not supported: " + n.tag) }
+    }
+}
+
+fun nativeReturn(b &Backend,m &NativeLower,value int) {
+    var result = value
+    if b.calls.deferCount > 0 {
+        if value >= 0 {
+            result = nativeSlot(m)
+            nativeValueCopy(b,m,b.returnType,result,value)
+        }
+        nativeEmitDefers(b,m,0)
+    }
+    if result < 0 { backendLine(b,"ret 0") }
+    else { backendLine(b,fmt.sprintf("ret 1 %d",result)) }
+}

@@ -1,0 +1,31 @@
+// expect: 7 true true false
+// expect: true true true true
+// expect: 7 7 6 true
+// expect: 42 true true
+package main
+
+use "fmt"
+use "maps"
+use "slices"
+
+fun number(m map[any]any, key any) int? { return m[key] }
+
+pub fun main() {
+    var m = alloc(map[any]any)
+    var byteZero byte = 0
+    var small i32 = 0
+    m[0] = 42
+    m[false] = 2
+    m[byteZero] = "byte"
+    m[small] = "i32"
+    m[null] = null
+    m[""] = "empty"
+    m["a\0" + "b"] = true
+    fmt.println(len(m), hasKey(m, null), maps.has(m, "a\0b"), hasKey(m, "a"))
+    fmt.println(m[byteZero] == "byte", m[small] == "i32", m[""] == "empty", m[false] == 2)
+    var copy = maps.clone(m)
+    var keys = maps.keys(copy)
+    delete(copy, null)
+    fmt.println(len(m), len(keys), len(copy), slices.contains(keys, null))
+    fmt.println(__builtin_unwrap(number(m, 0)), number(m, "absent") == null, number(m, small) == null)
+}

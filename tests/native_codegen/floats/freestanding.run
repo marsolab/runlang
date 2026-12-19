@@ -1,0 +1,16 @@
+package arithmetic
+
+fun calculate(x f32, y f32) f64 {
+    return (x * y) + 0.5
+}
+
+fun quotient(x f64, y f64) f32 {
+    return (x - 0.5) / y
+}
+
+pub fun result(n int) int {
+    let value = calculate(1.25, 4.5)
+    if value != 6.125 or quotient(value, 1.25) != 4.5 { return -1 }
+    if quotient(0.5, 0.0) == 0.0 { return -2 }
+    return n + 1
+}

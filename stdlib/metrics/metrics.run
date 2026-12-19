@@ -4,24 +4,26 @@ use "fmt"
 use "io"
 use "sync"
 
-// Set is a collection of metrics. Safe for concurrent use.
+// Set keeps each metric in a one-element slice. Its address remains stable
+// when a map grows, and repeated lookups refer to the same metric.
 pub Set struct {
     mu            sync.Mutex
-    counters      map[string]Counter
-    floatCounters map[string]FloatCounter
-    gauges        map[string]Gauge
-    histograms    map[string]Histogram
-    summaries     map[string]Summary
+    counters      map[string][]Counter
+    floatCounters map[string][]FloatCounter
+    gauges        map[string][]Gauge
+    histograms    map[string][]Histogram
+    summaries     map[string][]Summary
 }
 
 // newSet creates a new empty metric Set.
 pub fun newSet() Set {
     return Set{
-        counters: alloc(map[string]Counter),
-        floatCounters: alloc(map[string]FloatCounter),
-        gauges: alloc(map[string]Gauge),
-        histograms: alloc(map[string]Histogram),
-        summaries: alloc(map[string]Summary),
+        mu: sync.Mutex{},
+        counters: alloc(map[string][]Counter),
+        floatCounters: alloc(map[string][]FloatCounter),
+        gauges: alloc(map[string][]Gauge),
+        histograms: alloc(map[string][]Histogram),
+        summaries: alloc(map[string][]Summary),
     }
 }
 
@@ -34,15 +36,11 @@ pub Counter struct {
 // newCounter creates or returns an existing Counter with the given name.
 pub fun (s &Set) newCounter(name string) &Counter {
     s.mu.lock()
-    var existing = s.counters[name]
-    if existing != null {
-        s.mu.unlock()
-        return existing
+    defer s.mu.unlock()
+    if not hasKey(s.counters, name) {
+        s.counters[name] = []Counter{Counter{ name: name, value: 0 }}
     }
-    var c = Counter{ name: name, value: 0 }
-    s.counters[name] = c
-    s.mu.unlock()
-    return s.counters[name]
+    return &s.counters[name][0]
 }
 
 // inc increments the counter by 1.
@@ -74,15 +72,11 @@ pub FloatCounter struct {
 // newFloatCounter creates or returns an existing FloatCounter.
 pub fun (s &Set) newFloatCounter(name string) &FloatCounter {
     s.mu.lock()
-    var existing = s.floatCounters[name]
-    if existing != null {
-        s.mu.unlock()
-        return existing
+    defer s.mu.unlock()
+    if not hasKey(s.floatCounters, name) {
+        s.floatCounters[name] = []FloatCounter{FloatCounter{ name: name, value: 0.0 }}
     }
-    var c = FloatCounter{ name: name, value: 0.0 }
-    s.floatCounters[name] = c
-    s.mu.unlock()
-    return s.floatCounters[name]
+    return &s.floatCounters[name][0]
 }
 
 // inc increments the counter by 1.0.
@@ -114,15 +108,11 @@ pub Gauge struct {
 // newGauge creates or returns an existing Gauge.
 pub fun (s &Set) newGauge(name string, callback fun() f64) &Gauge {
     s.mu.lock()
-    var existing = s.gauges[name]
-    if existing != null {
-        s.mu.unlock()
-        return existing
+    defer s.mu.unlock()
+    if not hasKey(s.gauges, name) {
+        s.gauges[name] = []Gauge{Gauge{ name: name, value: 0.0 }}
     }
-    var g = Gauge{ name: name, value: 0.0 }
-    s.gauges[name] = g
-    s.mu.unlock()
-    return s.gauges[name]
+    return &s.gauges[name][0]
 }
 
 // set sets the gauge to the given value.
@@ -205,22 +195,18 @@ fun initBuckets() []HistogramBucket {
 // newHistogram creates or returns an existing Histogram.
 pub fun (s &Set) newHistogram(name string) &Histogram {
     s.mu.lock()
-    var existing = s.histograms[name]
-    if existing != null {
-        s.mu.unlock()
-        return existing
+    defer s.mu.unlock()
+    if not hasKey(s.histograms, name) {
+        s.histograms[name] = []Histogram{Histogram{
+            name: name,
+            sum: 0.0,
+            count: 0,
+            min: 0.0,
+            max: 0.0,
+            buckets: initBuckets(),
+        }}
     }
-    var h = Histogram{
-        name: name,
-        sum: 0.0,
-        count: 0,
-        min: 0.0,
-        max: 0.0,
-        buckets: initBuckets(),
-    }
-    s.histograms[name] = h
-    s.mu.unlock()
-    return s.histograms[name]
+    return &s.histograms[name][0]
 }
 
 // observe adds a single observation to the histogram.
@@ -283,21 +269,17 @@ pub Summary struct {
 // newSummary creates or returns an existing Summary.
 pub fun (s &Set) newSummary(name string) &Summary {
     s.mu.lock()
-    var existing = s.summaries[name]
-    if existing != null {
-        s.mu.unlock()
-        return existing
+    defer s.mu.unlock()
+    if not hasKey(s.summaries, name) {
+        s.summaries[name] = []Summary{Summary{
+            name: name,
+            sum: 0.0,
+            count: 0,
+            values: alloc([]f64, 0),
+            maxSamples: 1000,
+        }}
     }
-    var sm = Summary{
-        name: name,
-        sum: 0.0,
-        count: 0,
-        values: alloc([]f64, 0),
-        maxSamples: 1000,
-    }
-    s.summaries[name] = sm
-    s.mu.unlock()
-    return s.summaries[name]
+    return &s.summaries[name][0]
 }
 
 // observe adds a single observation to the summary.
@@ -335,10 +317,8 @@ pub fun (sm @Summary) quantile(q f64) f64 {
     // Copy and sort the values (simple insertion sort).
     var n = len(sm.values)
     var sorted = alloc([]f64, n)
-    var i = 0
-    for i < n {
-        sorted[i] = sm.values[i]
-        i = i + 1
+    for value in sm.values {
+        sorted = append(sorted, value)
     }
 
     // Insertion sort.
@@ -365,33 +345,39 @@ pub fun (sm @Summary) quantile(q f64) f64 {
     if rank >= n {
         rank = n - 1
     }
-    return sorted[rank]
+    let index int = rank
+    return sorted[index]
 }
 
 // writePrometheus writes all registered metrics in Prometheus exposition format.
 pub fun (s &Set) writePrometheus(w io.Writer) !void {
     s.mu.lock()
+    defer s.mu.unlock()
 
     // Write counters.
-    for name, c in s.counters {
+    for name, entry in s.counters {
+        let c = entry[0]
         try io.writeString(w, fmt.sprintf("# TYPE %s counter\n", name))
         try io.writeString(w, fmt.sprintf("%s %d\n", name, c.get()))
     }
 
     // Write float counters.
-    for name, c in s.floatCounters {
+    for name, entry in s.floatCounters {
+        let c = entry[0]
         try io.writeString(w, fmt.sprintf("# TYPE %s counter\n", name))
         try io.writeString(w, fmt.sprintf("%s %f\n", name, c.get()))
     }
 
     // Write gauges.
-    for name, g in s.gauges {
+    for name, entry in s.gauges {
+        let g = entry[0]
         try io.writeString(w, fmt.sprintf("# TYPE %s gauge\n", name))
         try io.writeString(w, fmt.sprintf("%s %f\n", name, g.get()))
     }
 
     // Write histograms.
-    for name, h in s.histograms {
+    for name, entry in s.histograms {
+        let h = entry[0]
         try io.writeString(w, fmt.sprintf("# TYPE %s histogram\n", name))
         var i = 0
         for i < len(h.buckets) {
@@ -405,7 +391,8 @@ pub fun (s &Set) writePrometheus(w io.Writer) !void {
     }
 
     // Write summaries.
-    for name, sm in s.summaries {
+    for name, entry in s.summaries {
+        let sm = entry[0]
         try io.writeString(w, fmt.sprintf("# TYPE %s summary\n", name))
         try io.writeString(w, fmt.sprintf("%s{quantile=\"0.5\"} %f\n", name, sm.quantile(0.5)))
         try io.writeString(w, fmt.sprintf("%s{quantile=\"0.9\"} %f\n", name, sm.quantile(0.9)))
@@ -413,8 +400,6 @@ pub fun (s &Set) writePrometheus(w io.Writer) !void {
         try io.writeString(w, fmt.sprintf("%s_sum %f\n", name, sm.sum))
         try io.writeString(w, fmt.sprintf("%s_count %d\n", name, sm.count))
     }
-
-    s.mu.unlock()
 }
 
 // Default set used by package-level functions.
@@ -434,7 +419,7 @@ pub fun newFloatCounter(name string) &FloatCounter {
 
 // newGauge creates or returns a Gauge in the default set with no callback.
 pub fun newGauge(name string) &Gauge {
-    return defaultSet.newGauge(name, null)
+    return defaultSet.newGauge(name, fun() f64 { return 0.0 })
 }
 
 // newHistogram creates or returns a Histogram in the default set.

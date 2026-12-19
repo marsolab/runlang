@@ -339,7 +339,7 @@ pub fun (w &Writer) writeHeader(header @Header) !void {
     formatOctal(buf[124..136], header.size, 12)
 
     // mtime: 136..148
-    formatOctal(buf[136..148], header.modTime.unix(), 12)
+    formatOctal(buf[136..148], header.modTime.unixSeconds(), 12)
 
     // typeflag: 156
     buf[156] = typeFlagByte(header.typeFlag)

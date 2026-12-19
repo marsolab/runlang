@@ -1,0 +1,65 @@
+package main
+
+// Resolve only the installed os and os/exec contracts. The checker has already
+// validated argument types, including the two accepted os.writeFile overloads.
+fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int {
+    name := if path == "os" :: "os." + member else "exec." + member
+    if m.freestanding or (path == "os/exec" and (m.target == "wasm32-wasi" or cliIOS(m.target))) {
+        backendError(b,id,name + " is unavailable on " + m.target)
+        return -1
+    }
+    if path == "os/exec" and cliEndsWith(m.target,"-windows-gnu") {
+        switch member {
+            "lookPath","setEnvCmd","outputCmd","combinedOutputCmd","stdinPipeCmd","stdoutPipeCmd","stderrPipeCmd" :: {
+                backendError(b,id,name + " is unavailable on " + m.target)
+                return -1
+            }
+        }
+    }
+    n := b.nodes[id]
+    // The SDK declares these functions with os.FileInfo and []os.DirEntry.
+    // Keep the checker's package-qualified result type, including the ! tag.
+    if path == "os" and (member == "stat" or member == "lstat" or member == "readDir") {
+        arg := nativeExpectedValue(b,m,b.extra[n.rhs],"string")
+        symbol := if member == "readDir" :: "run_native_os_read_dir" else "run_native_os_" + member
+        return nativeResult(b,m,nativeValueType(b,id),nativeInvoke(b,m,symbol,true,[]int{arg}))
+    }
+    spec := nativeCliSpec(if name == "os.getwd" :: "os.cwd" else name)
+    if spec.result == "" {
+        backendError(b,id,"unsupported native call " + name)
+        return -1
+    }
+    count := listCount(b,n.rhs)
+    reason := nativeCountError(&spec,name,count)
+    if reason != "" { backendError(b,id,reason)
+        return -1 }
+
+    // Most runtime entries use aggregate C values. Their word-ABI adapters
+    // have the same name with a run_native_ prefix instead of run_.
+    var symbol = "run_native_" + spec.callee[4..]
+    if name == "os.args" { symbol = "run_native_slice_args" }
+    if name == "os.exit" or name == "os.monotonicMillis" { symbol = spec.callee }
+    args := alloc([]int,count)
+    for i in 0..count {
+        arg := b.extra[n.rhs+i]
+        var ty = nativeExpectedType(&spec,i)
+        if ty == "exec.Cmd" { ty = packageSymbol(b.targets[path],"Cmd") }
+        if name == "os.writeFile" and i == 1 and nativeValueType(b,arg) == "string" {
+            ty = "string"
+            symbol = "run_native_os_write_string"
+        }
+        args = append(args,nativeExpectedValue(b,m,arg,ty))
+    }
+    if spec.second == "...string" {
+        // Evaluate *all* arguments before appending any of them. An argument
+        // can itself configure the same command or fail via try.
+        for i in 1..count {
+            nativeInvoke(b,m,symbol,false,[]int{args[0],args[i]})
+        }
+        return -1
+    }
+    ty := nativeValueType(b,id)
+    slot := nativeInvoke(b,m,symbol,ty != "void",args)
+    if ty == "void" { return -1 }
+    return nativeResult(b,m,ty,slot)
+}

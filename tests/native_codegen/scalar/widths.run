@@ -1,0 +1,29 @@
+package main
+
+use "fmt"
+
+fun narrowSigned(v i16) i8 { return v }
+fun byteResult() byte { return 258 }
+fun choose(flag bool, narrow byte) int { return if flag :: narrow else 500 }
+fun wide(v u64) uint { return v }
+
+pub fun main() {
+    var small i8 = 128
+    var short i16 = 65535
+    var signed i32 = 4294967295
+    var unsigned u32 = -1
+    var big u64 = -1
+    var word uint = big
+    var exact i64 = 9223372036854775807
+    var octet byte = 255
+    fmt.println(small, short, signed, unsigned, big, word, exact)
+    fmt.println(-small, -octet, octet+1, small-1, unsigned+1)
+    sum := octet+500
+    fmt.println(sum, sum+200, narrowSigned(65535), byteResult(), choose(false,1))
+    fmt.println(signed == unsigned, signed < unsigned, small < unsigned, exact > unsigned)
+    fmt.println(wide(0) < big, big > exact, big >= word, big < -2)
+    fmt.println(big / 3, big % 10, 1 / big, 1 % big)
+    switch unsigned { 4294967295 :: { fmt.println(42) }
+        _ :: { fmt.println(0) } }
+    fmt.println(fmt.sprintf("%d %v %x",big,short,unsigned))
+}

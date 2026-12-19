@@ -1,0 +1,11 @@
+package main
+
+use "right/model"
+
+fun other() model.Token {
+    return model.make()
+}
+
+fun forward() int {
+    return model.follow(11)
+}

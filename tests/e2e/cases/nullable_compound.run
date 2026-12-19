@@ -1,0 +1,54 @@
+// expect: eof
+// expect: 0
+// expect: 42
+// expect: 9
+// expect: root
+package main
+
+use "fmt"
+
+type Context struct {
+    value int
+    parent (&Context)?
+}
+
+fun record(size int) !([]int)? {
+    if size < 0 { return null }
+    var fields = alloc([]int, size)
+    if size > 0 { fields = append(fields, 42) }
+    return fields
+}
+
+fun read(size int) !void {
+    line := try record(size)
+    switch line {
+        .some(fields) :: {
+            if len(fields) == 0 { fmt.println(0) }
+            else { fmt.println(fields[0]) }
+        },
+        .null :: fmt.println("eof"),
+    }
+}
+
+fun show(ctx Context) {
+    switch ctx.parent {
+        .some(p) :: fmt.println(p.value),
+        .null :: fmt.println("root"),
+    }
+}
+
+fun readRecords() !void {
+    try read(-1)
+    try read(0)
+    try read(1)
+}
+
+pub fun main() {
+    switch readRecords() {
+        .ok :: {},
+        .err(e) :: fmt.println(e),
+    }
+    var root = Context{ value: 9, parent: null }
+    show(Context{ value: 1, parent: &root })
+    show(root)
+}

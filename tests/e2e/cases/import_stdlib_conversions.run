@@ -1,0 +1,35 @@
+// expect: RUN
+// expect: true
+// expect: 123
+// expect: invalidSyntax
+// expect: 2
+// expect: 0
+// expect: Run!
+// expect: 0
+package main
+
+use "fmt"
+use "strings"
+use "bytes"
+use "strconv"
+use "unicode/utf8"
+
+pub fun main() {
+    fmt.println(strings.toUpper("Run"))
+    fmt.println(bytes.contains("abcd", "cd"))
+    switch strconv.parseInt("123", 10) {
+        .ok(n) :: fmt.println(n),
+        .err(e) :: fmt.println(e),
+    }
+    switch strconv.parseInt("zz", 10) {
+        .ok(n) :: fmt.println(n),
+        .err(e) :: fmt.println(e),
+    }
+    fmt.println(utf8.runeCountString("日a"))
+    var builder strings.Builder
+    fmt.println(builder.len())
+    builder.writeString("Run")
+    builder.writeByte(33)
+    fmt.println(builder.string())
+    fmt.println(builder.len())
+}

@@ -1,0 +1,11 @@
+// expect-stderr: run: string index out of bounds (1 >= 1)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+pub fun main() {
+    s := "x"
+    fmt.println(s[len(s)])
+}

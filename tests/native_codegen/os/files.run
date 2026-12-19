@@ -1,0 +1,67 @@
+package main
+
+use "fmt"
+use "os"
+
+fun load(path string) ![]byte {
+    return os.readFile(path)
+}
+
+fun files() !int {
+    start := os.monotonicMillis()
+    cwd := try os.cwd()
+    dir := cwd + "/scratch"
+    try os.mkdir(dir)
+    try os.mkdir(dir + "/sub")
+    switch os.mkdir(dir) {
+        .ok :: os.exit(10),
+        .err(e) :: fmt.println(e),
+    }
+    a := dir + "/a file"
+    b := dir + "/z"
+    try os.writeFile(b, "ab\0café")
+    data := try load(b)
+    try os.writeFile(a, data[1..])
+    contents := try load(a)
+    fmt.println(os.isFile(a), os.isFile(dir), len(contents), contents[1])
+    names := try os.readDirFileNames(dir)
+    dirs := try os.readDirDirectoryNames(dir)
+    fmt.println(len(names), names[0], names[1], len(dirs), dirs[0])
+    try os.requireDistinctFiles(a, b)
+    switch os.requireDistinctFiles(a, a) {
+        .ok :: os.exit(11),
+        .err(e) :: fmt.println(e),
+    }
+    tmp := try os.writeTempFile("temp\0file")
+    bytes := try os.readFile(tmp)
+    fmt.println(len(bytes), bytes[4])
+    try os.fillRandom(bytes)
+    try os.remove(tmp)
+    fmt.println(len(bytes), os.isFile(tmp), os.monotonicMillis() >= start)
+
+    path := try os.cacheNativeInput("cache payload", false)
+    same := try os.cacheNativeInput("cache payload", false)
+    other := try os.cacheNativeInput("cache payload", true)
+    cached := try os.readFile(path)
+    fmt.println(path == same, path != other, string(cached))
+    try os.requireOutsideCache(a)
+    switch os.requireOutsideCache(path) {
+        .ok :: os.exit(12),
+        .err(e) :: fmt.println(e),
+    }
+    try os.remove(b)
+    try os.remove(a)
+    try os.remove(dir + "/sub")
+    try os.remove(dir)
+    return len(data)
+}
+
+pub fun main() {
+    switch files() {
+        .ok(size) :: fmt.println(size),
+        .err(e) :: {
+            fmt.eprintln(e)
+            os.exit(1)
+        },
+    }
+}

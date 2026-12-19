@@ -1,0 +1,10 @@
+// compile-error: cannot convert
+package main
+
+type Minutes = int
+type Seconds = int
+
+pub fun main() {
+    let seconds = Seconds(10)
+    let minutes = Minutes(seconds)
+}

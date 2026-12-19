@@ -1,0 +1,54 @@
+package main
+
+use "fmt"
+
+// The private ABI carries IEEE bits, including for callbacks and aggregate
+// fields. Select scalar floating instructions only at the arithmetic boundary.
+fun nativeFloatLiteral(b &Backend,m &NativeLower,id int) int {
+    number := floatSpelling(b,id,backendText(b,b.nodes[id].mainToken))
+    dst := nativeSlot(m)
+    backendLine(b,fmt.sprintf("f64const %d %s",dst,number))
+    return dst
+}
+
+fun nativeFloatConvert(b &Backend,m &NativeLower,value int,from string,to string) int {
+    if from == to { return value }
+    if isFloat(from) and isFloat(to) {
+        op := if from == "f32" :: "stof" else "ftos"
+        dst := nativeSlot(m)
+        backendLine(b,fmt.sprintf("%s %d %d",op,dst,value))
+        return dst
+    }
+    if isFloat(to) {
+        unsigned := nativeConst(b,m,if nativeWideUnsigned(from) :: 1 else 0)
+        single := nativeConst(b,m,if to == "f32" :: 1 else 0)
+        return nativeInvoke(b,m,"run_native_int_to_float",true,[]int{value,unsigned,single})
+    }
+    unsigned := nativeConst(b,m,if nativeWideUnsigned(to) :: 1 else 0)
+    single := nativeConst(b,m,if from == "f32" :: 1 else 0)
+    integer := nativeInvoke(b,m,"run_native_float_to_int",true,[]int{value,unsigned,single})
+    return nativeNarrow(b,m,to,integer)
+}
+
+fun nativeFloatBinary(b &Backend,m &NativeLower,id int,left int,right int) int {
+    n := b.nodes[id]
+    lt := nativeValueType(b,n.lhs)
+    rt := nativeValueType(b,n.rhs)
+    op := irOpcode(backendText(b,n.mainToken))
+    if op == "" or op == "mod" { backendError(b,id,"invalid floating point operator")
+        return -1 }
+    // Arithmetic materializes an f64 result. For two f32 operands the
+    // operation itself must round once to f32 before widening.
+    ty := if lt == "f64" or rt == "f64" :: "f64" else "f32"
+    a := nativeFloatConvert(b,m,left,lt,ty)
+    z := nativeFloatConvert(b,m,right,rt,ty)
+    prefix := if ty == "f32" :: "s" else "f"
+    result := nativeBinary(b,m,prefix+op,a,z)
+    if b.irTypes[id] == "bool" { return result }
+    return nativeFloatConvert(b,m,result,ty,"f64")
+}
+
+fun nativeFloatNegate(b &Backend,m &NativeLower,value int,ty string) int {
+    sign := if ty == "f32" :: 2147483648 else -9223372036854775808
+    return nativeBinary(b,m,"bit_xor",value,nativeConst(b,m,sign))
+}

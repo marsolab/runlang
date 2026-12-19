@@ -152,6 +152,10 @@ static void tight_loop_fn(void *arg) {
     atomic_fetch_add(&preempt_tight_done, 1);
 }
 
+static void tight_loop_task(void *arg) {
+    run_compute(tight_loop_fn, arg);
+}
+
 static void preempt_observer_fn(void *arg) {
     int expected_tight = (int)(intptr_t)arg;
     while (atomic_load(&preempt_tight_done) < expected_tight) {
@@ -175,7 +179,7 @@ static void test_stress_tight_loop_preemption(void) {
 
     run_spawn(preempt_observer_fn, (void *)(intptr_t)tight_count);
     for (int i = 0; i < tight_count; i++) {
-        run_spawn(tight_loop_fn, (void *)(intptr_t)2000000);
+        run_spawn(tight_loop_task, (void *)(intptr_t)2000000);
     }
     run_scheduler_run();
 

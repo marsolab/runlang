@@ -1,0 +1,27 @@
+package main
+
+fun registerDefer(b &Backend, expr int) {
+    b.calls.defers[b.calls.deferCount] = DeferredCall{expr: expr, locals: b.localCount, loopDepth: b.loopDepth}
+    b.calls.deferCount = b.calls.deferCount + 1
+}
+
+// Lower each expression in the lexical environment where it was registered.
+// The active prefix also prevents a failable deferred expression re-entering itself.
+fun emitDefers(b &Backend, boundary int) {
+    saved := b.calls.deferCount
+    locals := b.localCount
+    for b.calls.deferCount > boundary {
+        b.calls.deferCount = b.calls.deferCount - 1
+        entry := b.calls.defers[b.calls.deferCount]
+        b.localCount = entry.locals
+        backendExpr(b, entry.expr)
+    }
+    b.localCount = locals
+    b.calls.deferCount = saved
+}
+
+fun emitLoopDefers(b &Backend) {
+    var mark = b.calls.deferCount
+    for mark > 0 and b.calls.defers[mark - 1].loopDepth == b.loopDepth { mark = mark - 1 }
+    emitDefers(b, mark)
+}

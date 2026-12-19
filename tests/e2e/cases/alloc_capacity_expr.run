@@ -1,0 +1,10 @@
+// expect: 65
+package main
+use "fmt"
+
+pub fun main() {
+    text := "A"
+    bytes := alloc([]byte, len(text))
+    bytes = append(bytes, text[0])
+    fmt.println(bytes[0])
+}

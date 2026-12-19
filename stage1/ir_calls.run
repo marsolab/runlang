@@ -1,0 +1,235 @@
+package main
+
+use "fmt"
+
+fun irParameterTypes(b &Backend, id int) string {
+    n := b.nodes[id]
+    params := listCount(b, n.lhs)
+    var types = ""
+    for i in 0..params {
+        if i > 0 { types = types + ", " }
+        types = types + irType(b, parameterType(b, b.extra[n.lhs + i], i, params))
+    }
+    return types
+}
+
+fun irSignature(b &Backend, id int) string {
+    types := irParameterTypes(b, id)
+    if types == "" { types = "void" }
+    return irType(b, functionResult(b, id)) + " (*)(" + types + ")"
+}
+
+fun irArguments(b &Backend, m &IrModule, fid int, start int, count int) string {
+    f := b.nodes[fid]
+    params := listCount(b, f.lhs)
+    var args = ""
+    for i in 0..params {
+        p := b.extra[f.lhs + i]
+        ty := parameterType(b, p, i, params)
+        if b.nodes[p].tag == "variadic_param" {
+            if count == i + 1 {
+                tail := b.nodes[b.extra[start + i]]
+                if tail.tag == "array_literal" and tail.lhs == 0 and listCount(b, tail.rhs) == 0 {
+                    return args + irArg(irSliceElements(b, m, ty[2..], tail.rhs, 0))
+                }
+            }
+            if count == i + 1 and irExprType(b, b.extra[start + i]) == ty {
+                args = args + irArg(irExpr(b, m, b.extra[start + i]))
+            } else { args = args + irArg(irSliceElements(b, m, ty[2..], start + i, count - i)) }
+        } else { args = args + irArg(irCoerced(b, m, b.extra[start + i], ty)) }
+    }
+    return args
+}
+
+fun irFormat(b &Backend, m &IrModule, id int, name string) int {
+    start := b.nodes[id].rhs
+    count := listCount(b, start)
+    var fixed = 0
+    var args = ""
+    if name == "printf" or name == "sprintf" {
+        fixed = 1
+        args = irArg(irExpr(b, m, b.extra[start]))
+    }
+    var packed = false
+    if count == fixed + 1 and irExprType(b, b.extra[start + fixed]) == "[]any" {
+        arg := b.extra[start + fixed]
+        var slot = irLookup(b, m, arg)
+        if slot < 0 {
+            value := irExpr(b, m, arg)
+            slot = irTempSlot(m, "_tmp", "run_slice_t")
+            irSet(m, slot, value)
+        }
+        addr := irSlotAddress(m, slot)
+        data := irCall(m, "call", "run_slice_data", "void*", irArg(addr), false, 0, 0)
+        length := irCall(m, "call", "run_slice_len", "int64_t", irArg(addr), false, 0, 0)
+        args = args + irArg(data) + irArg(length)
+        packed = true
+    } else {
+        for i in fixed..count {
+            arg := b.extra[start + i]
+            value := irExpr(b, m, arg)
+            ty := irExprType(b, arg)
+            inner := if isNullable(ty) :: ty[1..] else ty
+            if b.interfaces[inner] != 0 or dynamicConcrete(b, pointee(inner)) { value = irBox(b, m, ty, value) }
+            args = args + irArg(value)
+        }
+    }
+    return irCall(m, "call", "run_fmt_" + name + "_args", irType(b, b.irTypes[id]), args, not packed, 0, 0)
+}
+
+fun irNativeName(b &Backend, id int, pkg string, name string) string {
+    if pkg == "os" {
+        switch name {
+            "args", "exit", "remove" :: { return "run_os_" + name }
+            "isFile" :: { return "run_os_is_file" }
+            "readDirFileNames" :: { return "run_os_read_dir_file_names" }
+            "requireDistinctFiles" :: { return "run_os_require_distinct_files" }
+            "readFile" :: { return "run_os_read_file" }
+            "writeTempFile" :: { return "run_os_write_temp_file" }
+            "fillRandom" :: { return "run_os_fill_random" }
+            "writeFile" :: {
+                if irExprType(b, b.extra[b.nodes[id].rhs + 1]) == "string" { return "run_os_write_string" }
+                return "run_os_write_file"
+            }
+        }
+    }
+    if pkg == "exec" {
+        switch name {
+            "lookPath" :: { return "run_exec_find_path" }
+            "command" :: { return "run_exec_cmd_command" }
+            "freeCmd" :: { return "run_exec_cmd_free" }
+            "waitCmd" :: { return "run_exec_cmd_wait" }
+            "startCmd" :: { return "run_exec_cmd_start" }
+            "runCmd" :: { return "run_exec_cmd_run" }
+            "processStateCmd" :: { return "run_exec_cmd_state" }
+        }
+    }
+    return pkg + "." + name
+}
+
+// A receiver such as @Meter must be read through its generation before the
+// representation-preserving conversion int(receiver).
+fun irConversion(b &Backend, m &IrModule, arg int, dest string) int {
+    source := irExprType(b, arg)
+    if isRef(source) and b.calls.aliases[pointee(source)] != 0 {
+        ptr := irValue(m, "gen_ref_deref", irExpr(b, m, arg), 0)
+        return irValue(m, "ptr_load_value", ptr, irTypeId(m, irType(b, pointee(source))))
+    }
+    return irCoerced(b, m, arg, dest)
+}
+
+fun irCallExpr(b &Backend, m &IrModule, id int, op string, node int) int {
+    n := b.nodes[id]
+    callee := b.nodes[n.lhs]
+    var name = backendText(b, callee.mainToken)
+    count := listCount(b, n.rhs)
+    var target = 0
+    var args = ""
+    var indirect = false
+    if callee.tag == "ident" {
+        if irLookup(b, m, n.lhs) >= 0 { indirect = true }
+        else {
+            key := backendSymbol(b, id, name)
+            target = b.functions[key]
+            if target == 0 {
+                if b.interfaces[key] != 0 { return irInterfaceCast(b, m, id, key) }
+                if b.calls.aliases[key] != 0 { return irConversion(b, m, b.extra[n.rhs], key) }
+                if callScalar(name) { return irConversion(b, m, b.extra[n.rhs], name) }
+                if name == "__builtin_unwrap" {
+                    arg := b.extra[n.rhs]
+                    ty := irExprType(b, arg)
+                    slot := irTempSlot(m, "_unwrap", irType(b, ty))
+                    irSet(m, slot, irExpr(b, m, arg))
+                    present := irReadField(m, slot, "has_value", "bool")
+                    irCall(m, "call", "run_require_present", "void", irArg(present), false, 0, 0)
+                    return irReadField(m, slot, "value", irType(b, ty[1..]))
+                }
+                if name == "__builtin_to_string" {
+                    arg := irCoerced(b, m, b.extra[n.rhs], "[]byte")
+                    return irCall(m, "call", "run_string_from_bytes", "run_string_t", irArg(arg), false, 0, 0)
+                }
+                if name == "__builtin_to_bytes" {
+                    arg := irCoerced(b, m, b.extra[n.rhs], "string")
+                    return irCall(m, "call", "run_string_to_bytes", "run_slice_t", irArg(arg), false, 0, 0)
+                }
+                if name == "append" { return irAppend(b, m, n.rhs) }
+                if name == "len" { return irLen(b, m, b.extra[n.rhs]) }
+                if name == "close" { name = "run_chan_close" }
+                if name == "delete" or name == "hasKey" {
+                    mapId := b.extra[n.rhs]
+                    value := irExpr(b, m, mapId)
+                    keyAddr := irMapKey(b, m, irExprType(b, mapId), b.extra[n.rhs + 1])
+                    fnName := if name == "delete" :: "run_map_delete" else "run_map_has"
+                    return irCall(m, "call", fnName, "bool", irArg(value) + irArg(keyAddr), false, 0, 0)
+                }
+            }
+        }
+    } else if callee.tag == "field_access" {
+        key := backendMember(b, n.lhs)
+        name = backendText(b, callee.mainToken + 1)
+        if key != "" {
+            if b.interfaces[key] != 0 { return irInterfaceCast(b, m, id, key) }
+            if b.calls.aliases[key] != 0 { return irConversion(b, m, b.extra[n.rhs], key) }
+            target = b.functions[key]
+            indirect = target == 0
+        } else {
+            pkg := backendText(b, b.nodes[callee.lhs].mainToken)
+            if lookupLocal(b, pkg) < 0 and backendGlobalId(b, id, pkg) == 0 {
+                if pkg == "simd" { return irSimd(b, m, id, name) }
+                if pkg == "unsafe" and name == "alignof" {
+                    operandTy := backendText(b, b.nodes[b.extra[n.rhs]].mainToken)
+                    return irValue(m, "type_alignment", irTypeId(m, irType(b, operandTy)), 0)
+                }
+            }
+            if lookupLocal(b, pkg) < 0 and b.imports[importKey(b, id, pkg)] < 0 {
+                dest := b.irTypes[id]
+                if isRuntimeInterface(dest) and b.interfaces[dest] != 0 { return irInterfaceCast(b, m, id, dest) }
+                if pkg == "fmt" { return irFormat(b, m, id, name) }
+                if pkg == "exec" and name == "addArgsCmd" {
+                    cmd := irExpr(b, m, b.extra[n.rhs])
+                    values := alloc([]int, count)
+                    for i in 1..count { values = append(values, irExpr(b, m, b.extra[n.rhs + i])) }
+                    for val in values { irCall(m, "call", "run_exec_cmd_add_arg", "void", irArg(cmd) + irArg(val), false, 0, 0) }
+                    return 0
+                }
+                name = irNativeName(b, id, pkg, name)
+            } else {
+                ty := irExprType(b, callee.lhs)
+                if b.interfaces[pointee(ty)] != 0 {
+                    return irInterfaceCall(b, m, id, ty, name)
+                }
+                target = b.methods[pointee(ty) + "." + name]
+                if target == 0 { indirect = true }
+                else {
+                    recv := receiverId(b, target)
+                    recvTy := backendType(b, b.nodes[recv].lhs)
+                    var arg = 0
+                    if isRef(recvTy) and not isRef(ty) { arg = irReference(b, m, callee.lhs, recvTy[0] == '&') }
+                    else {
+                        arg = irExpr(b, m, callee.lhs)
+                        if not isRef(recvTy) and isRef(ty) {
+                            address := irValue(m, "gen_ref_deref", arg, 0)
+                            arg = irValue(m, "ptr_load_value", address, irTypeId(m, irType(b, recvTy)))
+                        }
+                    }
+                    args = irArg(arg)
+                }
+            }
+        }
+    } else if callee.tag == "closure" { target = n.lhs }
+    else { indirect = true }
+    if target != 0 {
+        args = args + irArguments(b, m, target, n.rhs, count)
+        return irCall(m, op, irTarget(b, target), irType(b, functionResult(b, target)), args, false, target, node)
+    }
+    if indirect {
+        fid := b.calls.signature[irExprType(b, n.lhs)]
+        if fid == 0 { backendError(b, id, "missing indirect call signature")
+            return 0 }
+        ref := irExpr(b, m, n.lhs)
+        args = irArguments(b, m, fid, n.rhs, count)
+        return irCall(m, "call_ptr", irSignature(b, fid), irType(b, functionResult(b, fid)), args, false, 0, ref)
+    }
+    for i in 0..count { args = args + irArg(irExpr(b, m, b.extra[n.rhs + i])) }
+    return irCall(m, op, name, irType(b, b.irTypes[id]), args, false, 0, node)
+}

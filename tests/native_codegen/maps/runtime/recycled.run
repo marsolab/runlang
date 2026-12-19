@@ -1,0 +1,13 @@
+package main
+
+use "fmt"
+
+pub fun main() {
+    var owner = alloc(map[int]int)
+    owner[1] = 2
+    var old = owner
+    owner = alloc(map[int]int)
+    var replacement = alloc(map[int]int)
+    replacement[1] = 3
+    fmt.println(old[1], owner[1], replacement[1])
+}

@@ -7,15 +7,10 @@ const File = std.Io.File;
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
-    var stdout_file = File.stdout().writer(io, &.{});
+    var stdout_file = File.stdout().writerStreaming(io, &.{});
     const stdout = &stdout_file.interface;
 
-    // Find the compiler binary
-    const compiler_path = findCompiler(io, allocator) catch {
-        try stdout.writeAll("error: could not find 'run' compiler binary. Run 'zig build' first.\n");
-        std.process.exit(1);
-    };
-    defer allocator.free(compiler_path);
+    const compiler_path = init.environ_map.get("RUN_COMPILER") orelse "zig-out/bin/run";
 
     // Discover example directories containing main.run
     var examples: std.ArrayList([]const u8) = .empty;
@@ -62,11 +57,18 @@ pub fn main(init: std.process.Init) !void {
     var passed: usize = 0;
     var failed: usize = 0;
 
+    var nonce: [16]u8 = undefined;
+    io.random(&nonce);
+    const directory = try std.fmt.allocPrint(allocator, ".zig-cache/examples-{x}", .{&nonce});
+    defer allocator.free(directory);
+    try Dir.cwd().createDirPath(io, directory);
+    defer Dir.cwd().deleteTree(io, directory) catch {};
+
     for (examples.items) |name| {
         const main_path = try std.fmt.allocPrint(allocator, "examples/{s}/main.run", .{name});
         defer allocator.free(main_path);
 
-        const out_path = try std.fmt.allocPrint(allocator, "/tmp/example_{s}", .{name});
+        const out_path = try std.fs.path.join(allocator, &.{ directory, name });
         defer allocator.free(out_path);
 
         const result = buildExample(io, allocator, compiler_path, main_path, out_path) catch |err| {
@@ -155,15 +157,6 @@ fn childExitCode(term: std.process.Child.Term) u8 {
         .signal => |sig| if (@intFromEnum(sig) + 128 <= std.math.maxInt(u8)) @as(u8, @intCast(@intFromEnum(sig) + 128)) else std.math.maxInt(u8),
         .stopped, .unknown => 1,
     };
-}
-
-fn findCompiler(io: std.Io, allocator: Allocator) ![]const u8 {
-    const local_path = "zig-out/bin/run";
-    if (Dir.cwd().access(io, local_path, .{})) |_| {
-        return try allocator.dupe(u8, local_path);
-    } else |_| {}
-
-    return error.CompilerNotFound;
 }
 
 fn findExamplesDir(io: std.Io) !Dir {

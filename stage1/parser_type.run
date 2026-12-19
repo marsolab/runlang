@@ -1,0 +1,231 @@
+package main
+
+fun parseClosure(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_fun")
+    paramsStart := parseParamList(parser)
+
+    retSlot := addExtra(parser, 0)
+    if isTypeStart(parser) {
+        retType := parseType(parser)
+        parser.extra[retSlot] = retType
+    }
+
+    skipNewlines(parser)
+    body := parseBlock(parser)
+
+    return addNode(parser, "closure", tok, paramsStart, body)
+}
+
+fun parseType(parser &Parser) int {
+    if not enterSyntax(parser) { return 0 }
+    node := parseTypeInner(parser)
+    parser.syntaxDepth = parser.syntaxDepth - 1
+    return node
+}
+
+fun parseTypeInner(parser &Parser) int {
+    if peekTag(parser) == "bang" {
+        tok := parser.pos
+        advance(parser)
+
+        inner := if isTypeStart(parser) :: parseType(parser) else 0
+        return addNode(parser, "type_error_union", tok, inner, 0)
+    }
+
+    if peekTag(parser) == "l_paren" {
+        return parseNullableSuffix(parser, parseParenType(parser))
+    }
+
+    if peekTag(parser) == "ampersand" {
+        tok := parser.pos
+        advance(parser)
+        inner := parseType(parser)
+        return addNode(parser, "type_ptr", tok, inner, 0)
+    }
+
+    if peekTag(parser) == "at" {
+        tok := parser.pos
+        advance(parser)
+        inner := parseType(parser)
+        return addNode(parser, "type_const_ptr", tok, inner, 0)
+    }
+
+    if peekTag(parser) == "l_bracket" {
+        tok := parser.pos
+        advance(parser)
+        if peekTag(parser) == "int_literal" {
+            lenTok := parser.pos
+            lenText := tokenText(parser, lenTok)
+            arrayLen := arrayLength(lenText)
+            if arrayLen < 0 {
+                if arrayLen == -2 { report(parser, "invalid_separator", "") }
+                else { report(parser, "array_length_overflow", "") }
+                arrayLen = 0
+            }
+            advance(parser)
+            expectToken(parser, "r_bracket")
+            inner := parseType(parser)
+            return addNode(parser, "type_array", tok, inner, arrayLen)
+        }
+        expectToken(parser, "r_bracket")
+        inner := parseType(parser)
+        return addNode(parser, "type_slice", tok, inner, 0)
+    }
+
+    if peekTag(parser) == "kw_fun" {
+        tok := parser.pos
+        advance(parser)
+
+        paramsStart := parseFnTypeParamList(parser)
+        var retType = 0
+        if isTypeStart(parser) {
+            retType = parseType(parser)
+        }
+
+        return addNode(parser, "type_fn", tok, paramsStart, retType)
+    }
+
+    if peekTag(parser) == "kw_chan" {
+        tok := parser.pos
+        advance(parser)
+
+        var inner = 0
+        if peekTag(parser) == "l_bracket" {
+            advance(parser)
+            inner = parseType(parser)
+            expectToken(parser, "r_bracket")
+        } else {
+            inner = parseType(parser)
+        }
+
+        return addNode(parser, "type_chan", tok, inner, 0)
+    }
+
+    if peekTag(parser) == "kw_map" {
+        tok := parser.pos
+        advance(parser)
+        expectToken(parser, "l_bracket")
+        keyType := parseType(parser)
+        expectToken(parser, "r_bracket")
+        valueType := parseType(parser)
+
+        extraStart := parser.extraCount
+        addExtra(parser, keyType)
+        addExtra(parser, valueType)
+
+        return addNode(parser, "type_map", tok, extraStart, 0)
+    }
+
+    if peekTag(parser) == "kw_struct" {
+        tok := parser.pos
+        advance(parser)
+        skipNewlines(parser)
+        expectToken(parser, "l_brace")
+        skipNewlines(parser)
+        return parseStructFields(parser, tok)
+    }
+    if isNameToken(peekTag(parser)) {
+        return parseNullableSuffix(parser, parseTypeNamePath(parser))
+    }
+
+    report(parser, "expected_type", "")
+    return 0
+}
+
+fun parseStructFields(parser &Parser, tok int) int {
+    var fieldNodes = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        startPos := parser.pos
+        field := parseFieldDecl(parser)
+        if field != 0 {
+            fieldNodes = append(fieldNodes, field)
+        }
+        recoverLoopProgress(parser, startPos)
+
+        skipNewlines(parser)
+        if peekTag(parser) == "comma" { advance(parser) }
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, fieldNodes)
+
+    return addNode(parser, "type_anon_struct", tok, start, len(fieldNodes))
+}
+
+fun parseNullableSuffix(parser &Parser, inner int) int {
+    if peekTag(parser) != "question" { return inner }
+    tok := parser.pos
+    advance(parser)
+    return addNode(parser, "type_nullable", tok, inner, 0)
+}
+
+fun parseParenType(parser &Parser) int {
+    tok := parser.pos
+    expectToken(parser, "l_paren")
+    first := parseType(parser)
+    if peekTag(parser) != "comma" {
+        expectToken(parser, "r_paren")
+        return first
+    }
+
+    var items = alloc([]int, 4)
+
+    items = append(items, first)
+
+    for peekTag(parser) == "comma" and not isAtEnd(parser) {
+        advance(parser)
+        skipNewlines(parser)
+        if peekTag(parser) == "r_paren" { break }
+        items = append(items, parseType(parser))
+    }
+
+    expectToken(parser, "r_paren")
+
+    start := parser.extraCount
+    appendExtra(parser, items)
+
+    return addNode(parser, "type_tuple", tok, start, len(items))
+}
+
+fun parseTypeNamePath(parser &Parser) int {
+    tok := parser.pos
+    advance(parser)
+
+    var node = addNode(parser, "type_name", tok, 0, 0)
+
+    for peekTag(parser) == "dot" {
+        dotTok := parser.pos
+        advance(parser)
+
+        if not isNameToken(peekTag(parser)) {
+            report(parser, "expected_identifier", "")
+            break
+        }
+
+        advance(parser)
+        node = addNode(parser, "field_access", dotTok, node, 0)
+    }
+
+    return node
+}
+
+fun isAllocType(parser &Parser, node int) bool {
+    if node == 0 { return false }
+    tag := parser.nodes[node].tag
+    return tag == "type_slice" or tag == "type_map" or tag == "type_chan" or tag == "type_array"
+}
+
+fun isTypeStart(parser &Parser) bool {
+    return isTypeStartTag(peekTag(parser))
+}
+
+fun isTypeStartTag(tag string) bool {
+    return tag == "identifier" or tag == "ampersand" or tag == "at" or tag == "bang" or tag == "l_bracket" or tag == "l_paren" or tag == "kw_chan" or tag == "kw_map" or tag == "kw_struct" or tag == "kw_fun"
+}

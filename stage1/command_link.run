@@ -1,0 +1,89 @@
+package main
+
+use "fmt"
+use "os"
+
+fun cliAndroid(name string) bool {
+    return cliEndsWith(name, "-android") or cliEndsWith(name, "-androideabi")
+}
+
+fun cliIOS(name string) bool {
+    return cliEndsWith(name, "-ios") or cliEndsWith(name, "-ios-simulator")
+}
+
+fun cliLinkTarget(name string) bool {
+    switch name {
+        "aarch64-macos", "x86_64-macos", "aarch64-linux-gnu", "x86_64-linux-gnu", "aarch64-windows-gnu", "x86_64-windows-gnu", "wasm32-wasi", "wasm32-freestanding", "aarch64-ios", "aarch64-ios-simulator", "x86_64-ios-simulator", "aarch64-linux-android", "x86_64-linux-android", "arm-linux-androideabi", "x86-linux-android" :: { return true }
+    }
+    return false
+}
+
+fun cliLinkCommand(args []string) int {
+    var output = ""
+    var target = ""
+    var shared = false
+    var runtimePrefix = ""
+    objects := alloc([]string, len(args))
+    var i = 2
+    var operands = false
+    for i < len(args) {
+        arg := args[i]
+        i = i + 1
+        if not operands and arg == "--" { operands = true
+            continue }
+        if not operands and arg == "--shared" { shared = true
+            continue }
+        if not operands and (arg == "-o" or arg == "--runtime-prefix" or arg == "--target") {
+            if i == len(args) or args[i] == "" { fmt.eprintln("missing path for " + arg)
+                return 1 }
+            if arg == "-o" {
+                if output != "" { fmt.eprintln("duplicate option -o")
+                    return 1 }
+                output = args[i]
+            } else if arg == "--target" {
+                if target != "" { fmt.eprintln("duplicate option --target")
+                    return 1 }
+                target = args[i]
+                if not cliLinkTarget(target) { fmt.eprintln("unsupported Run link target: " + target)
+                    return 1 }
+            } else {
+                if runtimePrefix != "" { fmt.eprintln("duplicate option --runtime-prefix")
+                    return 1 }
+                runtimePrefix = args[i]
+            }
+            i = i + 1
+        } else {
+            if not operands and len(arg) > 0 and arg[0] == '-' { fmt.eprintln("unknown link option " + arg)
+                return 1 }
+            if not os.isFile(arg) { fmt.eprintln("object file not found: " + arg)
+                return 1 }
+            objects = append(objects, arg)
+        }
+    }
+    if len(objects) == 0 { fmt.eprintln("run link requires at least one object file or archive")
+        return 1 }
+    if cliAndroid(target) and not shared { fmt.eprintln("Android application libraries require --shared")
+        return 1 }
+    if shared and not cliAndroid(target) and not cliIOS(target) { fmt.eprintln("--shared requires an Android or iOS target")
+        return 1 }
+    var issue DriverInputError
+    prefix := driverRuntimePrefix(runtimePrefix, &issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return 1 }
+    if output == "" {
+        output = "a.out"
+        if shared and cliAndroid(target) { output = "libapp.so" }
+        if shared and cliIOS(target) { output = "libapp.dylib" }
+        if cliEndsWith(target, "-windows-gnu") or (target == "" and os.isFile(driverJoin(prefix, "bin/runrt-link.dll"))) { output = "a.exe" }
+        if target == "wasm32-wasi" or target == "wasm32-freestanding" { output = "a.wasm" }
+    }
+    var runtime = driverLinkRuntime(prefix, target)
+    if (cliAndroid(target) or cliIOS(target) or target == "wasm32-wasi") and runtimePrefix == "" { runtime = "" }
+    problem := cliCheckDestination(output)
+    if problem == "" { problem = driverValidateOutputs(objects, "", output) }
+    if problem == "" { problem = driverValidateSDK(prefix, target, "", output) }
+    if problem == "" { problem = driverValidateLinkRuntime(runtime, target, "", output) }
+    if problem != "" { fmt.eprintln(problem)
+        return 1 }
+    return driverLinkObjects(prefix, target, shared, output, runtime, objects)
+}

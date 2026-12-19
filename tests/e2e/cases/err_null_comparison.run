@@ -1,0 +1,7 @@
+// compile-error: null comparison requires a nullable operand
+package main
+
+pub fun main() {
+    n := 1
+    mismatch := n == null
+}

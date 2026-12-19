@@ -1,0 +1,28 @@
+package main
+
+fun isFixedArray(ty string) bool {
+    return len(ty) > 3 and ty[0] == '[' and isDigit(ty[1])
+}
+
+fun arrayLengthText(ty string) string {
+    var end = 1
+    for ty[end] != ']' { end = end + 1 }
+    return ty[1..end]
+}
+
+fun arrayElementType(ty string) string {
+    return ty[len(arrayLengthText(ty)) + 2..]
+}
+
+// The wrapped C array preserves Run's by-value argument, return and assignment
+// semantics. A projected address still uses the original allocation's owner.
+fun fixedArrayElement(b &Backend, id int, base Storage, key CValue) Storage {
+    if not isNumber(key.ty) or isFloat(key.ty) {
+        return storageOf(badValue(b, id, "array index must be an integer"), false)
+    }
+    ty := base.value.ty
+    backendLine(b, "if ((uint64_t)(" + key.code + ") >= " + arrayLengthText(ty) + ") { fputs(\"run: array index out of bounds\\n\", stderr); abort(); }")
+    p := base
+    p.value = CValue{ty: arrayElementType(ty), code: "(" + base.value.code + ").elements[" + key.code + "]"}
+    return p
+}

@@ -1,0 +1,22 @@
+package main
+
+use "fmt"
+use "io"
+
+Stream struct {
+    implements(io.Reader)
+    length int
+}
+
+fun (s @Stream) read(buf []byte) !int { return s.length + len(buf) }
+
+type Packet struct { reader io.Reader }
+
+pub fun main() {
+    stream := Stream{length: 40}
+    packet := Packet{reader: io.Reader(@stream)}
+    switch packet.reader.read([]byte{1, 2}) {
+        .ok(n) :: { fmt.println(n) }
+        .err(e) :: { fmt.println(e) }
+    }
+}

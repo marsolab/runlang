@@ -1,0 +1,5 @@
+// compile-error: variadic parameter must be last
+package main
+
+fun invalid(values ...int, tail int) {}
+pub fun main() {}

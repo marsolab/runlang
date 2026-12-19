@@ -67,6 +67,8 @@ let a = compute()   // immutable, type inference
 - `let` — immutable binding, must be initialized, cannot be reassigned (compiler-enforced)
 - `:=` — short declaration (mutable, equivalent to `var` with type inference)
 
+Module-level `let` and `var` bindings are shared by functions in their package. Initialization runs once before `main`, with imported packages initialized first. Within each package, the first declaration in source order whose dependencies are ready is initialized next. References through called functions and methods count as dependencies. An initialization cycle is a compile error.
+
 ## Functions
 
 ```
@@ -82,6 +84,8 @@ fun private_helper(x int) int {
 - Zig-style signature: return type after parameters, no arrow
 - `pub` keyword for public visibility, private by default
 - Full closures supported: `fun(x int) int { return x + 1 }`
+
+A final parameter declared `values ...T` binds a slice of type `[]T` in the function body. A call can supply zero or more elements of type `T`. It can also forward a single matching slice in that position. For example, `path.join("src", "main.run")` and `path.join([]string{"src", "main.run"})` supply the same two elements.
 
 ### Methods (Go-style Receivers)
 
@@ -209,12 +213,38 @@ Plain `try` (without context) still propagates errors unchanged.
 - **Boolean**: `bool`
 - **String**: `string` — UTF-8 byte slice
 
+### Character literals
+
+A single-quoted character literal has type `int` and evaluates to the Unicode
+scalar value it contains. For example, `'a'` is 97 and `'é'` is 233.
+A literal accepts one UTF-8 scalar or one of the escapes `\n`, `\r`, `\t`,
+`\0`, `\\`, `\'`, and `\"`. A physical line break ends an unterminated literal.
+String indexing yields a byte, so `s[i] == 'a'` compares an ASCII byte directly.
+
 ### Strings
 
-- UTF-8 encoded byte slices
-- Default iteration yields characters (unicode codepoints):
-  - `for c in s { }` — iterate over characters
-  - `for b in s.bytes { }` — iterate over raw bytes
+- `for ch in s { }` decodes UTF-8 and yields each Unicode code point as an `int`. An embedded NUL yields 0.
+- `for i, ch in s { }` also binds the starting byte offset of each code point. An invalid UTF-8 sequence yields U+FFFD and advances one byte.
+- `for b in s.bytes { }` yields raw `byte` values. In the indexed form, `for i, b in s.bytes { }`, `b` equals `s[i]`.
+- String length, indexing, and range bounds use bytes.
+
+### Range indexing
+
+`source[start..end]` selects a half-open range. Omitted bounds default to zero
+and the source length. The base and explicit bounds are evaluated once, left to
+right. Both bounds must be integers and satisfy `0 <= start <= end <= len(source)`.
+An invalid range traps, and equal bounds produce an empty view.
+
+String ranges return strings and count bytes, so a lexer can use byte offsets
+directly. String bytes are read-only. A slice range returns a borrowed `[]T`
+over the same elements. Element writes are visible through the owner and other
+views. Growing or destroying the backing allocation invalidates its views and
+element references. A borrowed view cannot append. An owning local rebound to
+a range of its own allocation retains ownership and can grow again.
+
+A slice range taken through a read-only reference retains read-only element
+access across assignment, calls, returns, and nested ranges. The range header is a value.
+Assignment to a range or taking its address is invalid.
 
 ### Structs
 
@@ -231,29 +261,32 @@ pub type Point struct {
 
 ### Interfaces (Explicit)
 
-```
+```go
 pub type Stringer interface {
-    fun to_string() string
+    describe() string
 }
 
 pub type Point struct {
-    implements(
-        Stringer
-    )
+    implements(Stringer)
 
     x f64
     y f64
 }
 
-fun (p @Point) to_string() string {
+fun (p @Point) describe() string {
     return fmt.sprintf("(%f, %f)", p.x, p.y)
+}
+
+fun describePoint(value Stringer) string {
+    return value.describe()
 }
 ```
 
-- `interface` defines a set of method signatures (no receiver in signatures)
-- Structs declare which interfaces they implement via an `implements` block
-- Method implementations remain outside the struct with a receiver (Go-style)
-- No operator overloading
+A struct or named scalar declares its contracts with `implements`. Every required method must have the declared parameter types, variadic marker and result type. Implementations may accept a value, a mutable reference (`&T`) or a read-only reference (`@T`). The receiver is omitted from the interface signature.
+
+A value passed as an interface has its own receiver storage. A reference preserves the original address, generation and access mode. A read-only reference cannot satisfy a contract that needs a mutable receiver. A call evaluates the receiver once, evaluates the arguments, validates the receiver and invokes the matching method on its concrete type. Calling a method on an uninitialized interface or an expired reference traps.
+
+An interface value can be used where a subset of its method signatures is required. Methods are matched by name and signature, independent of declaration order. Converting a value of type `any` to `I?` yields null if the stored value cannot provide the requested contract. The non-optional assertion requires a matching implementation.
 
 ### Sum Types / Tagged Unions
 
@@ -300,11 +333,10 @@ Newtypes can implement interfaces using a block syntax that mirrors structs:
 type Email string {
     implements(
         Stringer,
-        fmt.Formatter,
     )
 }
 
-fun (e @Email) to_string() string {
+fun (e @Email) describe() string {
     return string(e)
 }
 ```
@@ -321,8 +353,10 @@ fun (e @Email) to_string() string {
 for { }                          // infinite loop
 for condition { }                // while loop
 for i in 0..10 { }              // range iteration
-for item in collection { }      // iterator
-for i, item in collection { }   // index + value
+for item in slice { }           // element
+for i, item in slice { }        // zero-based index and element
+for key in table { }            // map key
+for key, value in table { }     // map key and value
 ```
 
 - `break` and `continue` supported

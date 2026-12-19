@@ -1,0 +1,15 @@
+// expect: 47
+package main
+
+use "fmt"
+use "os"
+
+pub fun main() {
+    switch os.readFile("tests/e2e/cases/os_read_switch.run") {
+        .ok(data) :: fmt.println(data[0]),
+        .err(message) :: {
+            fmt.println(message)
+            os.exit(1)
+        },
+    }
+}

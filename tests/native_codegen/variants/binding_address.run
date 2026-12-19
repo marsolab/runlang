@@ -1,0 +1,36 @@
+// expect: 42 41
+// expect: 8 7
+package main
+
+use "fmt"
+
+type State = .num(int) | .nothing
+
+fun increment(n &int) { n.* = n.* + 1 }
+
+fun changeBinding(value &State) int {
+    switch value {
+        .num(n) :: {
+            increment(&n)
+            return n
+        }
+        .nothing :: { return -1 }
+    }
+}
+
+pub fun main() {
+    var state State = .num(41)
+    saved := changeBinding(&state)
+    switch state {
+        .num(n) :: fmt.println(saved, n)
+        .nothing :: {}
+    }
+    var optional int? = 7
+    switch optional {
+        .some(n) :: {
+            increment(&n)
+            fmt.println(n, __builtin_unwrap(optional))
+        }
+        .null :: {}
+    }
+}

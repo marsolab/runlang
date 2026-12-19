@@ -4,47 +4,56 @@ sidebar:
   order: 18
 ---
 
-Interfaces define a set of methods that a type must implement. Interface implementations in Run are explicit — you must declare which interfaces a struct implements inside its definition.
+An interface names the methods its caller can use. A concrete type declares which contracts it implements. Here `apply` calls the same method on two different values.
 
 ```go
 package main
 
 use "fmt"
 
-pub type Stringer interface {
-    string() string
+type Operation interface {
+    eval(n int) int
 }
 
-pub type Writer interface {
-    write(p []byte) !int
+type Add struct {
+    implements(Operation)
+    delta int
 }
 
-pub type Point struct {
-    implements (
-        Stringer,
-        Writer,
-    )
-
-    x: f64
-    y: f64
+type Scale struct {
+    implements(Operation)
+    factor int
 }
 
-fun (p @Point) string() string {
-    return fmt.sprintf("(%f, %f)", p.x, p.y)
-}
+fun (a Add) eval(n int) int { return n + a.delta }
+fun (s @Scale) eval(n int) int { return n * s.factor }
 
-fun print_it(s: Stringer) {
-    fmt.println(s.string())
+fun apply(op Operation, n int) int {
+    return op.eval(n)
 }
 
 pub fun main() {
-    p := Point{ x: 1.0, y: 2.0 }
-    print_it(p)
+    fmt.println(apply(Add{delta: 2}, 40))
+    fmt.println(apply(Scale{factor: 2}, 21))
 }
 ```
 
-## Key points
+Both lines print `42`. At compile time, Run checks each implementation against `Operation`. At runtime, `op.eval(n)` selects the method for the value passed to `apply`. This is dynamic dispatch.
 
-- Interfaces require an explicit `implements` block inside the struct — they are not satisfied implicitly.
-- No operator overloading is allowed through interfaces.
-- A type can implement multiple interfaces.
+## Values and references
+
+Passing a value gives the interface its own receiver. Pass `&value` to let a method update the original. A read-only `@value` can satisfy a contract whose methods only need a value or a read-only reference.
+
+A type can list several interfaces in `implements(...)`. An interface can also be passed to a function that requires a subset of its methods.
+
+## Checking a dynamic value
+
+A nullable result lets the caller handle a failed assertion. Add this function to the example above.
+
+```go
+fun asOperation(value any) Operation? {
+    return value
+}
+```
+
+Calling `asOperation(Add{delta: 2})` returns an operation. Calling `asOperation(42)` returns null.

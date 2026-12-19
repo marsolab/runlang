@@ -1,0 +1,1120 @@
+[
+  {
+    "name": "typecheck: stub passes through",
+    "source": "package main\npub fun main() {\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: character literals infer int",
+    "source": "package main\npub fun main() {\n    let letter = '\u00e9'\n    let s string = letter\n}",
+    "errors": [
+      "expected 'string', got 'int'"
+    ]
+  },
+  {
+    "name": "typecheck: plain string loop binds int codepoints",
+    "source": "package main\npub fun main() {\n    for ch in \"\u00e9\" {\n        let element string = ch\n    }\n}",
+    "errors": [
+      "expected 'string', got 'int'"
+    ]
+  },
+  {
+    "name": "typecheck: string.bytes loop binds integer offsets and byte elements",
+    "source": "package main\npub fun main() {\n    for i, b in \"\u00e9\".bytes {\n        let offset string = i\n        let element string = b\n    }\n}",
+    "errors": [
+      "expected 'string', got 'int'"
+    ]
+  },
+  {
+    "name": "typecheck: string.bytes loop binds integer offsets and byte elements",
+    "source": "package main\npub fun main() {\n    for i, b in \"\u00e9\".bytes {\n        let offset string = i\n        let element string = b\n    }\n}",
+    "errors": [
+      "expected 'string', got 'byte'"
+    ]
+  },
+  {
+    "name": "typecheck: literal int assignment",
+    "source": "package main\npub fun main() {\n    var x int = 42\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: literal string assignment",
+    "source": "package main\npub fun main() {\n    var s string = \"hello\"\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: literal bool assignment",
+    "source": "package main\npub fun main() {\n    var b bool = true\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: literal float assignment",
+    "source": "package main\npub fun main() {\n    var f f64 = 3.14\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: type mismatch int = string",
+    "source": "package main\npub fun main() {\n    var x int = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: type mismatch string = int",
+    "source": "package main\npub fun main() {\n    let s string = 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: type mismatch bool = int",
+    "source": "package main\npub fun main() {\n    var b bool = 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers int",
+    "source": "package main\npub fun main() {\n    x := 42\n    x = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers string",
+    "source": "package main\npub fun main() {\n    x := \"hello\"\n    x = 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: binary op addition valid",
+    "source": "package main\npub fun main() {\n    var x int = 1 + 2\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: binary op addition type mismatch",
+    "source": "package main\npub fun main() {\n    var x int = 1 + \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: comparison returns bool",
+    "source": "package main\npub fun main() {\n    var b bool = 1 == 2\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: comparison result in int var",
+    "source": "package main\npub fun main() {\n    var x int = 1 == 2\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: logical and valid",
+    "source": "package main\npub fun main() {\n    var b bool = true and false\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: logical and type mismatch",
+    "source": "package main\npub fun main() {\n    var b bool = 1 and 2\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: reassignment valid",
+    "source": "package main\npub fun main() {\n    var x int = 1\n    x = 2\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: reassignment type mismatch",
+    "source": "package main\npub fun main() {\n    var x int = 1\n    x = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: unary negate valid",
+    "source": "package main\npub fun main() {\n    var x int = -42\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: unary not valid",
+    "source": "package main\npub fun main() {\n    var b bool = not true\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: unary negate on string",
+    "source": "package main\npub fun main() {\n    var x int = -\"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: unary not on int",
+    "source": "package main\npub fun main() {\n    var b bool = not 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: numeric types are compatible",
+    "source": "package main\npub fun main() {\n    var x int = 1\n    var y f64 = 3.14\n    var z f64 = x + y\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: comparison incompatible types",
+    "source": "package main\npub fun main() {\n    var b bool = 1 == \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: multiple statements",
+    "source": "package main\npub fun main() {\n    var x int = 10\n    var y int = 20\n    var z int = x + y\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: let type mismatch",
+    "source": "package main\npub fun main() {\n    let x int = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function call correct args",
+    "source": "package main\nfun add(a int, b int) int {\n    return a + b\n}\npub fun main() {\n    var x int = add(1, 2)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: function call wrong arg count",
+    "source": "package main\nfun add(a int, b int) int {\n    return a + b\n}\npub fun main() {\n    add(1)\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function call too many args",
+    "source": "package main\nfun add(a int, b int) int {\n    return a + b\n}\npub fun main() {\n    add(1, 2, 3)\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function call arg type mismatch",
+    "source": "package main\nfun greet(name string) int {\n    return 0\n}\npub fun main() {\n    greet(42)\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function return type checked",
+    "source": "package main\nfun getNum() int {\n    return \"hello\"\n}\n\npub fun main() {}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function return type valid",
+    "source": "package main\nfun getNum() int {\n    return 42\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: void function returns value",
+    "source": "package main\nfun doStuff() {\n    return 42\n}\n\npub fun main() {}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: void function bare return ok",
+    "source": "package main\nfun doStuff() {\n    return\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: non-void function bare return",
+    "source": "package main\nfun getNum() int {\n    return\n}\n\npub fun main() {}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function missing return on all paths",
+    "source": "package main\nfun getNum() int {\n    var x int = 42\n}\n\npub fun main() {}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: function with if-else returns on all paths",
+    "source": "package main\nfun abs(x int) int {\n    if x > 0 {\n        return x\n    } else {\n        return -x\n    }\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: function with if but no else missing return",
+    "source": "package main\nfun maybe(x int) int {\n    if x > 0 {\n        return x\n    }\n}\n\npub fun main() {}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: recursive function call",
+    "source": "package main\nfun factorial(n int) int {\n    if n == 0 {\n        return 1\n    } else {\n        return n\n    }\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: forward function call",
+    "source": "package main\npub fun main() {\n    var x int = helper()\n}\nfun helper() int {\n    return 42\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: function call return type used in assignment",
+    "source": "package main\nfun getStr() string {\n    return \"hello\"\n}\npub fun main() {\n    var x int = getStr()\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: no-arg function called with args",
+    "source": "package main\nfun getNum() int {\n    return 42\n}\npub fun main() {\n    getNum(1)\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: void function no return needed",
+    "source": "package main\nfun doNothing() {\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: function with multiple params type check",
+    "source": "package main\nfun combine(a string, b int, c bool) int {\n    return b\n}\npub fun main() {\n    combine(\"hi\", 42, true)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: function call second arg wrong type",
+    "source": "package main\nfun combine(a string, b int) int {\n    return b\n}\npub fun main() {\n    combine(\"hi\", \"world\")\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: error message for arg count mismatch",
+    "source": "package main\nfun add(a int, b int) int {\n    return a + b\n}\npub fun main() {\n    add(1)\n}\n",
+    "errors": [
+      "expects 2"
+    ]
+  },
+  {
+    "name": "typecheck: function with only return statement",
+    "source": "package main\nfun identity(x int) int {\n    return x\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: struct literal with correct field types",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: struct literal with type mismatch",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: \"hello\", y: 2 }\n}\n",
+    "errors": [
+      "field 'x' type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: struct literal missing required field",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1 }\n}\n",
+    "errors": [
+      "missing field 'y'"
+    ]
+  },
+  {
+    "name": "typecheck: struct literal unknown field",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2, z: 3 }\n}\n",
+    "errors": [
+      "unknown field 'z'"
+    ]
+  },
+  {
+    "name": "typecheck: field access returns correct type",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    var a int = p.x\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: field access type mismatch",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    var a string = p.x\n}\n",
+    "errors": [
+      "type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: field access on non-existent field",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    var a int = p.z\n}\n",
+    "errors": [
+      "has no field 'z'"
+    ]
+  },
+  {
+    "name": "typecheck: field access did you mean suggestion",
+    "source": "package main\nConfig struct {\n    name string\n    value int\n}\npub fun main() {\n    c := Config{ name: \"test\", value: 1 }\n    var n string = c.nam\n}\n",
+    "errors": [
+      "did you mean 'name'"
+    ]
+  },
+  {
+    "name": "typecheck: nested struct field access",
+    "source": "package main\nInner struct {\n    value int\n}\nOuter struct {\n    inner Inner\n}\npub fun main() {\n    i := Inner{ value: 42 }\n    o := Outer{ inner: i }\n    var v int = o.inner.value\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: var with struct type annotation",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    var p Point = Point{ x: 1, y: 2 }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: var with struct type mismatch",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    var p Point = 42\n}\n",
+    "errors": [
+      "type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: method call with correct args",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\nfun (self &Point) scale(factor int) int {\n    return self.x\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    var r int = p.scale(3)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: method call wrong arg count",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\nfun (self &Point) scale(factor int) int {\n    return self.x\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    p.scale(1, 2)\n}\n",
+    "errors": [
+      "expects 1 argument(s), got 2"
+    ]
+  },
+  {
+    "name": "typecheck: method call arg type mismatch",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\nfun (self &Point) scale(factor int) int {\n    return self.x\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    p.scale(\"hello\")\n}\n",
+    "errors": [
+      "argument 1 type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: mutating method on const ref",
+    "source": "package main\nCounter struct {\n    count int\n}\nfun (self &Counter) increment() int {\n    return self.count\n}\nfun callIt(c @Counter) int {\n    return c.increment()\n}\n\npub fun main() {}\n",
+    "errors": [
+      "cannot call mutating method 'increment' on read-only reference"
+    ]
+  },
+  {
+    "name": "typecheck: const method on const ref is ok",
+    "source": "package main\nCounter struct {\n    count int\n}\nfun (self @Counter) getCount() int {\n    return self.count\n}\nfun callIt(c @Counter) int {\n    return c.getCount()\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: method with no args",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\nfun (self &Point) getX() int {\n    return self.x\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    var x int = p.getX()\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: struct field with struct type",
+    "source": "package main\nName struct {\n    first string\n    last string\n}\nPerson struct {\n    name Name\n    age int\n}\npub fun main() {\n    n := Name{ first: \"John\", last: \"Doe\" }\n    p := Person{ name: n, age: 30 }\n    var f string = p.name.first\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: struct satisfies interface",
+    "source": "package main\ntype Stringer interface {\n    toString() string\n}\nPoint struct {\n    implements (\n        Stringer,\n    )\n    x int\n    y int\n}\nfun (p &Point) toString() string {\n    return \"point\"\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: struct missing method from interface",
+    "source": "package main\ntype Stringer interface {\n    toString() string\n}\nPoint struct {\n    implements (\n        Stringer,\n    )\n    x int\n}\n\npub fun main() {}\n",
+    "errors": [
+      "missing method"
+    ]
+  },
+  {
+    "name": "typecheck: method wrong parameter type",
+    "source": "package main\ntype Adder interface {\n    add(x int) int\n}\nCalc struct {\n    implements (\n        Adder,\n    )\n    val int\n}\nfun (c &Calc) add(x string) int {\n    return 0\n}\n\npub fun main() {}\n",
+    "errors": [
+      "wrong signature"
+    ]
+  },
+  {
+    "name": "typecheck: method wrong return type",
+    "source": "package main\ntype Stringer interface {\n    toString() string\n}\nPoint struct {\n    implements (\n        Stringer,\n    )\n    x int\n}\nfun (p &Point) toString() int {\n    return 0\n}\n\npub fun main() {}\n",
+    "errors": [
+      "wrong signature"
+    ]
+  },
+  {
+    "name": "typecheck: method wrong parameter count",
+    "source": "package main\ntype Adder interface {\n    add(x int) int\n}\nCalc struct {\n    implements (\n        Adder,\n    )\n    val int\n}\nfun (c &Calc) add(x int, y int) int {\n    return 0\n}\n\npub fun main() {}\n",
+    "errors": [
+      "wrong signature"
+    ]
+  },
+  {
+    "name": "typecheck: struct satisfies multiple interfaces",
+    "source": "package main\ntype Stringer interface {\n    toString() string\n}\ntype Adder interface {\n    add(x int) int\n}\nWidget struct {\n    implements (\n        Stringer,\n        Adder,\n    )\n    val int\n}\nfun (w &Widget) toString() string {\n    return \"widget\"\n}\nfun (w &Widget) add(x int) int {\n    return 0\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: one of multiple interfaces not satisfied",
+    "source": "package main\ntype Stringer interface {\n    toString() string\n}\ntype Adder interface {\n    add(x int) int\n}\nWidget struct {\n    implements (\n        Stringer,\n        Adder,\n    )\n    val int\n}\nfun (w &Widget) toString() string {\n    return \"widget\"\n}\n\npub fun main() {}\n",
+    "errors": [
+      "missing method"
+    ]
+  },
+  {
+    "name": "typecheck: undefined interface in implements",
+    "source": "package main\nPoint struct {\n    implements (\n        NonExistent,\n    )\n    x int\n}\n\npub fun main() {}\n",
+    "errors": [
+      "undefined interface"
+    ]
+  },
+  {
+    "name": "typecheck: interface type as function parameter",
+    "source": "package main\ntype Stringer interface {\n    toString() string\n}\nfun printIt(s Stringer) {\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: error union return type construction",
+    "source": "package main\nfun readFile() !int {\n    return 42\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: nullable type construction in var decl",
+    "source": "package main\npub fun main() {\n    var x int? = null\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: try on error union valid",
+    "source": "package main\nfun readFile() !int {\n    return 42\n}\nfun exercise() !int {\n    var x int = try readFile()\n    return x\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: try on non-error-union operand",
+    "source": "package main\nfun getVal() int {\n    return 42\n}\nfun exercise() !int {\n    var x int = try getVal()\n    return x\n}\n\npub fun main() {}\n",
+    "errors": [
+      "'try' requires an error union operand"
+    ]
+  },
+  {
+    "name": "typecheck: try in non-error-union function",
+    "source": "package main\nfun readFile() !int {\n    return 42\n}\npub fun main() {\n    var x int = try readFile()\n}\n",
+    "errors": [
+      "'try' requires enclosing function to return an error union"
+    ]
+  },
+  {
+    "name": "typecheck: null assigned to nullable type",
+    "source": "package main\npub fun main() {\n    var x int? = null\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: null assigned to non-nullable type rejected",
+    "source": "package main\npub fun main() {\n    var x int = null\n}\n",
+    "errors": [
+      "cannot assign null to non-nullable type"
+    ]
+  },
+  {
+    "name": "typecheck: null assigned to non-nullable in assignment",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    x = null\n}\n",
+    "errors": [
+      "cannot assign null to non-nullable type"
+    ]
+  },
+  {
+    "name": "typecheck: switch exhaustive on error union",
+    "source": "package main\nfun readFile() !int {\n    return 42\n}\npub fun main() {\n    switch readFile() {\n        .ok(val) :: val,\n        .err(e) :: e,\n    }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: switch non-exhaustive on error union missing err",
+    "source": "package main\nfun readFile() !int {\n    return 42\n}\npub fun main() {\n    switch readFile() {\n        .ok(val) :: val,\n    }\n}\n",
+    "errors": [
+      "non-exhaustive switch on error union"
+    ]
+  },
+  {
+    "name": "typecheck: switch exhaustive on nullable",
+    "source": "package main\nfun find() int? {\n    return 42\n}\npub fun main() {\n    switch find() {\n        .some(val) :: val,\n        null :: 0,\n    }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: switch non-exhaustive on nullable missing null",
+    "source": "package main\nfun find() int? {\n    return 42\n}\npub fun main() {\n    switch find() {\n        .some(val) :: val,\n    }\n}\n",
+    "errors": [
+      "non-exhaustive switch on nullable"
+    ]
+  },
+  {
+    "name": "typecheck: switch with wildcard on error union",
+    "source": "package main\nfun readFile() !int {\n    return 42\n}\npub fun main() {\n    switch readFile() {\n        _ :: 0,\n    }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: short var decl infers float",
+    "source": "package main\npub fun main() {\n    x := 3.14\n    x = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers bool",
+    "source": "package main\npub fun main() {\n    x := true\n    x = 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers from function call",
+    "source": "package main\nfun getNum() int {\n    return 42\n}\npub fun main() {\n    x := getNum()\n    x = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers from function call valid",
+    "source": "package main\nfun getNum() int {\n    return 42\n}\npub fun main() {\n    x := getNum()\n    x = 100\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: short var decl infers from binary op",
+    "source": "package main\npub fun main() {\n    x := 1 + 2\n    x = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers from comparison",
+    "source": "package main\npub fun main() {\n    x := 1 < 2\n    x = 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers from field access",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    v := p.x\n    v = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl chained inference",
+    "source": "package main\npub fun main() {\n    x := 42\n    y := x\n    y = \"hello\"\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl infers from struct literal",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n    p := Point{ x: 1, y: 2 }\n    p = 42\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "typecheck: short var decl valid reassignment",
+    "source": "package main\npub fun main() {\n    x := 42\n    x = 100\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: sum type registration",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: switch exhaustive on sum type",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .loading\n    switch s {\n        .loading :: 0,\n        .ready(data) :: 1,\n        .error(msg) :: 2,\n    }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: switch non-exhaustive on sum type missing variant",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .loading\n    switch s {\n        .loading :: 0,\n        .ready(data) :: 1,\n    }\n}\n",
+    "errors": [
+      "non-exhaustive switch on 'State'"
+    ]
+  },
+  {
+    "name": "typecheck: switch non-exhaustive lists missing variants",
+    "source": "package main\ntype Color = .red | .green | .blue\npub fun main() {\n    var c Color = .red\n    switch c {\n        .red :: 0,\n    }\n}\n",
+    "errors": [
+      ".green, .blue"
+    ]
+  },
+  {
+    "name": "typecheck: switch with wildcard on sum type satisfies exhaustiveness",
+    "source": "package main\ntype Color = .red | .green | .blue\npub fun main() {\n    var c Color = .red\n    switch c {\n        .red :: 0,\n        _ :: 1,\n    }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: switch duplicate variant on sum type",
+    "source": "package main\ntype Color = .red | .green | .blue\npub fun main() {\n    var c Color = .red\n    switch c {\n        .red :: 0,\n        .red :: 1,\n        .green :: 2,\n        .blue :: 3,\n    }\n}\n",
+    "errors": [
+      "duplicate variant '.red'"
+    ]
+  },
+  {
+    "name": "typecheck: switch invalid variant name on sum type",
+    "source": "package main\ntype Color = .red | .green | .blue\npub fun main() {\n    var c Color = .red\n    switch c {\n        .red :: 0,\n        .green :: 1,\n        .yellow :: 2,\n    }\n}\n",
+    "errors": [
+      "is not a variant of type 'Color'"
+    ]
+  },
+  {
+    "name": "typecheck: variant construction valid",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .loading\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: variant construction with payload valid",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .ready(\"hello\")\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: variant construction invalid variant name",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .pending\n}\n",
+    "errors": [
+      "is not a variant of type 'State'"
+    ]
+  },
+  {
+    "name": "typecheck: variant construction missing required payload",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .ready\n}\n",
+    "errors": [
+      "requires data"
+    ]
+  },
+  {
+    "name": "typecheck: variant construction payload type mismatch",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .ready(42)\n}\n",
+    "errors": [
+      "payload type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: variant construction unwanted payload",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .loading(\"extra\")\n}\n",
+    "errors": [
+      "does not carry data"
+    ]
+  },
+  {
+    "name": "typecheck: variant assignment valid",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .loading\n    s = .ready(\"done\")\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: variant assignment invalid variant",
+    "source": "package main\ntype State = .loading | .ready(string) | .error(string)\npub fun main() {\n    var s State = .loading\n    s = .unknown\n}\n",
+    "errors": [
+      "is not a variant of type 'State'"
+    ]
+  },
+  {
+    "name": "typecheck: sum type without payloads",
+    "source": "package main\ntype Direction = .north | .south | .east | .west\nfun go(d Direction) int {\n    switch d {\n        .north :: 0,\n        .south :: 1,\n        .east :: 2,\n        .west :: 3,\n    }\n    return 0\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: switch variant payload not bound when required",
+    "source": "package main\ntype Result = .ok(int) | .err(string)\npub fun main() {\n    var r Result = .ok(42)\n    switch r {\n        .ok :: 0,\n        .err(msg) :: 1,\n    }\n}\n",
+    "errors": [
+      "carries data but pattern does not bind it"
+    ]
+  },
+  {
+    "name": "typecheck: use-after-move produces error",
+    "source": "package main\npub fun main() {\n    var s = alloc([]int, 8)\n    var t = 0\n    t = s\n    var u = s\n}\n",
+    "errors": [
+      "use of moved value"
+    ]
+  },
+  {
+    "name": "typecheck: owned variable without move has no error",
+    "source": "package main\npub fun main() {\n    let s = alloc([]int, 8)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: let reassignment rejected",
+    "source": "package main\npub fun main() {\n    let x int = 42\n    x = 100\n}\n",
+    "errors": [
+      "cannot assign to immutable variable 'x'"
+    ]
+  },
+  {
+    "name": "typecheck: var reassignment allowed",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    x = 100\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: let string reassignment rejected",
+    "source": "package main\npub fun main() {\n    let s string = \"hello\"\n    s = \"world\"\n}\n",
+    "errors": [
+      "cannot assign to immutable variable"
+    ]
+  },
+  {
+    "name": "typecheck: const ptr field write rejected",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\nfun update(p @Point) {\n    p.x = 42\n}\n\npub fun main() {}\n",
+    "errors": [
+      "cannot assign to field of read-only reference (@T)"
+    ]
+  },
+  {
+    "name": "typecheck: mutable ptr field write allowed",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\nfun update(p &Point) {\n    p.x = 42\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: deref non-pointer rejected",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    var y = x.*\n}\n",
+    "errors": [
+      "cannot dereference non-pointer type"
+    ]
+  },
+  {
+    "name": "typecheck: deref pointer valid",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    var p &int = &x\n    var y = p.*\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: pointer type variables",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    var p &int = &x\n    var q @int = @x\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: addr_of creates mutable pointer",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    var p &int = &x\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: addr_of_const creates const pointer",
+    "source": "package main\npub fun main() {\n    var x int = 42\n    var p @int = @x\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: use-after-move in expression",
+    "source": "package main\npub fun main() {\n    var s = alloc([]int, 8)\n    var t = 0\n    t = s\n    t = s\n}\n",
+    "errors": [
+      "use of moved value"
+    ]
+  },
+  {
+    "name": "typecheck: alloc without move is valid",
+    "source": "package main\npub fun main() {\n    var s = alloc([]int, 8)\n    var t = alloc([]int, 4)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: SIMD literal and arithmetic valid",
+    "source": "package main\npub fun main() {\n    let a = v4f32{ 1.0, 2.0, 3.0, 4.0 }\n    let b = v4f32{ 10.0, 20.0, 30.0, 40.0 }\n    let c = a + b\n    let m = c < b\n    let d = simd.select(m, c, b)\n    let s = simd.hadd(d)\n    let dot = simd.dot(d, b)\n    let width = simd.width()\n    let align = unsafe.alignof(v4f32)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: SIMD arithmetic mismatch rejected",
+    "source": "package main\npub fun main() {\n    let a = v4f32{ 1.0, 2.0, 3.0, 4.0 }\n    let b = v8f32{ 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0 }\n    let c = a + b\n}\n",
+    "errors": [
+      "requires matching vector operands"
+    ]
+  },
+  {
+    "name": "typecheck: SIMD shuffle indices must be literals",
+    "source": "package main\npub fun main() {\n    let a = v4f32{ 1.0, 2.0, 3.0, 4.0 }\n    let i = 1\n    let b = simd.shuffle(a, i, 2, 3, 0)\n}\n",
+    "errors": [
+      "indices must be integer literals"
+    ]
+  },
+  {
+    "name": "typecheck: SIMD select mask mismatch rejected",
+    "source": "package main\npub fun main() {\n    let a = v4f32{ 1.0, 2.0, 3.0, 4.0 }\n    let b = v4f32{ 10.0, 20.0, 30.0, 40.0 }\n    let m = v8bool{ true, false, true, false, true, false, true, false }\n    let c = simd.select(m, a, b)\n}\n",
+    "errors": [
+      "mask type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: SIMD load store with pointer-to-vector valid",
+    "source": "package main\npub fun main() {\n    var storage v4f32\n    var ptr = &storage\n    let value = v4f32{ 1.0, 2.0, 3.0, 4.0 }\n    simd.store(ptr, value)\n    let roundtrip = simd.load(ptr)\n    let unaligned = simd.loadUnaligned(ptr)\n}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: rejects indexing a scalar before lowering",
+    "source": "package main\npub fun main() {\n    x := 5\n    x[0] = 7\n}",
+    "errors": [
+      "cannot index a value of type 'int'"
+    ]
+  },
+  {
+    "name": "typecheck: range indexing preserves slice and string types",
+    "source": "package main\nfun tail(items []int) []int { return items[1..] }\nfun prefix(s string) string { return s[0..2] }\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: range indexing preserves slice and string types",
+    "source": "package main\nfun invalid(items []int) int { return items[0..1] }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: range indexing preserves slice and string types",
+    "source": "package main\nfun invalid(s string) int { return s[1..] }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: range bounds must be integers and the base must support slicing",
+    "source": "package main\nfun invalid(items []int) []int { return items[false..1] }\npub fun main() {}\n",
+    "errors": [
+      "range bound must be an integer"
+    ]
+  },
+  {
+    "name": "typecheck: range bounds must be integers and the base must support slicing",
+    "source": "package main\nfun invalid(s string) string { return s[1..2.5] }\npub fun main() {}\n",
+    "errors": [
+      "range bound must be an integer"
+    ]
+  },
+  {
+    "name": "typecheck: range bounds must be integers and the base must support slicing",
+    "source": "package main\nfun invalid(n int) int { return n[0..1] }\npub fun main() {}\n",
+    "errors": [
+      "range indexing requires a slice or string"
+    ]
+  },
+  {
+    "name": "typecheck: range bounds must be integers and the base must support slicing",
+    "source": "package main\nfun invalid(xs []int) { xs[0..1] = xs }\npub fun main() {}\n",
+    "errors": [
+      "cannot assign to a range expression"
+    ]
+  },
+  {
+    "name": "typecheck: view mutability and addressability",
+    "source": "package main\nfun invalid(s []int) []bool { return s[..] }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: view mutability and addressability",
+    "source": "package main\nfun invalid(s string) { s[1..][0] = 7 }\npub fun main() {}\n",
+    "errors": [
+      "string bytes are read-only"
+    ]
+  },
+  {
+    "name": "typecheck: view mutability and addressability",
+    "source": "package main\nfun invalid(xs []int) { v := &xs[..] }\npub fun main() {}\n",
+    "errors": [
+      "requires addressable storage"
+    ]
+  },
+  {
+    "name": "typecheck: view mutability and addressability",
+    "source": "package main\ntype Bag struct { xs []int }\nfun invalid(b @Bag) { b.xs[..][0] = 1 }\npub fun main() {}\n",
+    "errors": [
+      "cannot assign through read-only reference"
+    ]
+  },
+  {
+    "name": "typecheck: callback signatures preserve element, pointer and nominal identity",
+    "source": "package main\ntype F = fun(@int)\nfun bad(x &int) {}\nfun wrap() F { return bad }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: callback signatures preserve element, pointer and nominal identity",
+    "source": "package main\ntype F = fun([]byte)\nfun bad(x []byte?) {}\nfun wrap() F { return bad }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: callback signatures preserve element, pointer and nominal identity",
+    "source": "package main\ntype F = fun() struct { count int }\nfun bad() struct { size int } {}\nfun wrap() F { return bad }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: callback signatures preserve element, pointer and nominal identity",
+    "source": "package main\ntype F = fun() int\ntype G = fun() int\nfun wrap(x G) F { return x }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: callback signatures preserve element, pointer and nominal identity",
+    "source": "package main\ntype F = fun() !int\nfun wrap() F { return fun() int { return 1 } }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: callback signatures preserve element, pointer and nominal identity",
+    "source": "package main\ntype Callback = fun(string)\nfun useCallback(f Callback) { f(7) }\npub fun main() {}\n",
+    "errors": [
+      "argument 1 type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: anonymous records and nested function types share signatures",
+    "source": "package main\ntype Source interface { get() struct { callback fun(int) int } }\nSample struct { implements(Source) }\nfun (s Sample) get() struct { callback fun(int) int } {\n    return .{callback: fun(i int) int { return i }}\n}\nfun pass(items []fun(int) int) []fun(int) int { return items }\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "typecheck: method result signatures cannot coerce collection or reference types",
+    "source": "package main\ntype Source interface { items() []string }\nSample struct { implements(Source) }\nfun (s Sample) items() []int {}\npub fun main() {}\n",
+    "errors": [
+      "wrong signature"
+    ]
+  },
+  {
+    "name": "typecheck: method result signatures cannot coerce collection or reference types",
+    "source": "package main\ntype Source interface { get() &int }\nSample struct { implements(Source) }\nfun (s Sample) get() @int {}\npub fun main() {}\n",
+    "errors": [
+      "wrong signature"
+    ]
+  },
+  {
+    "name": "typecheck: nullable collection elements and scalar newtypes retain their types",
+    "source": "package main\nfun bad(bytes []byte?) []byte { return bytes }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: nullable collection elements and scalar newtypes retain their types",
+    "source": "package main\nfun bad(ref &int) &(int?) { return ref }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: nullable collection elements and scalar newtypes retain their types",
+    "source": "package main\ntype Count = int\nfun bad(n int) Count { return n }\npub fun main() {}\n",
+    "errors": [
+      "return type mismatch"
+    ]
+  },
+  {
+    "name": "typecheck: explicit newtype conversion requires the direct underlying type",
+    "source": "package main\ntype Count = int\nfun bad() Count { return Count(true) }\npub fun main() {}\n",
+    "errors": [
+      "cannot convert"
+    ]
+  },
+  {
+    "name": "typecheck: explicit newtype conversion requires the direct underlying type",
+    "source": "package main\ntype Count = int\nfun bad(n Count) string { return string(n) }\npub fun main() {}\n",
+    "errors": [
+      "cannot convert"
+    ]
+  },
+  {
+    "name": "typecheck: explicit newtype conversion requires the direct underlying type",
+    "source": "package main\ntype Count = int\ntype Other = int\nfun bad(n Other) Count { return Count(n) }\npub fun main() {}\n",
+    "errors": [
+      "cannot convert"
+    ]
+  },
+  {
+    "name": "resolve: simple function definition",
+    "source": "package main\npub fun main() {\n}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: repeated nested import binds the package basename",
+    "source": "package main\nuse \"crypto/sha256\"\nuse \"crypto/sha256\"\npub fun main() { sha256.new() }",
+    "errors": []
+  },
+  {
+    "name": "resolve: imports with different paths cannot share a binding",
+    "source": "package main\nuse \"crypto/rand\"\nuse \"math/rand\"\npub fun main() {}",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "resolve: variable declaration and use",
+    "source": "package main\nfun exercise() int {\n    var x int = 42\n    return x\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: undefined variable",
+    "source": "package main\npub fun main() {\n    return y\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "resolve: duplicate top-level definition",
+    "source": "package main\nfun foo() {\n}\nfun foo() {\n}\n\npub fun main() {}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "resolve: break outside loop",
+    "source": "package main\npub fun main() {\n    break\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "resolve: break inside loop",
+    "source": "package main\npub fun main() {\n    for true {\n        break\n    }\n}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: continue outside loop",
+    "source": "package main\npub fun main() {\n    continue\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "resolve: let reassignment",
+    "source": "package main\npub fun main() {\n    let x int = 1\n    x = 2\n}\n",
+    "errors": [
+      ""
+    ]
+  },
+  {
+    "name": "resolve: var reassignment is ok",
+    "source": "package main\npub fun main() {\n    var x int = 1\n    x = 2\n}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: function params are in scope",
+    "source": "package main\nfun add(a int, b int) int {\n    return a\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: short var decl",
+    "source": "package main\nfun exercise() int {\n    x := 42\n    return x\n}\n\npub fun main() {}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: forward reference to function",
+    "source": "package main\npub fun main() {\n    foo()\n}\nfun foo() {\n}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: struct declaration",
+    "source": "package main\nPoint struct {\n    x int\n    y int\n}\npub fun main() {\n}\n",
+    "errors": []
+  },
+  {
+    "name": "resolve: return outside function",
+    "source": "package main\nfun exercise() int {\n    return 42\n}\n\npub fun main() {}\n",
+    "errors": []
+  }
+]

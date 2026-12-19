@@ -1,0 +1,243 @@
+package main
+
+use "fmt"
+use "os"
+
+type PackageFile struct {
+    path string
+    source string
+    packageId int
+}
+
+type PackageGraph struct {
+    checkStyle CheckStyle
+    debug bool
+    checking bool
+    nativeTarget string
+    contracts map[int]bool
+    root string
+    stdlib string
+    catalog map[string]int
+    targets map[string]int
+    active map[string]int
+    names map[int]string
+    files map[int]PackageFile
+    fileCount int
+    nextPackage int
+    diagnostic string
+}
+
+fun packageBase(path string) string {
+    var i = len(path)
+    for i > 0 and path[i - 1] != '/' { i = i - 1 }
+    return path[i..]
+}
+
+fun validPackagePath(path string) bool {
+    var start = 0
+    for i in 0..len(path) + 1 {
+        if i == len(path) or path[i] == '/' {
+            part := path[start..i]
+            if part == "" or part == "." or part == ".." { return false }
+            start = i + 1
+        } else if path[i] == '\\' or path[i] == ':' or path[i] == 0 { return false }
+    }
+    return true
+}
+
+// A plain line denotes a compiler-recognized runtime package. A '+' line
+// selects shipped Run source and overrides the corresponding plain entry.
+fun loadPackageCatalog(g &PackageGraph) {
+    path := driverJoin(g.stdlib, "packages.txt")
+    switch os.readFile(path) {
+        .ok(bytes) :: {
+            var catalog string = bytes
+            var start = 0
+            for i in 0..len(catalog) + 1 {
+                if i == len(catalog) or catalog[i] == '\n' {
+                    if start < i {
+                        if catalog[start] == '+' {
+                            g.catalog[catalog[start + 1..i]] = 1
+                        } else { g.catalog[catalog[start..i]] = -1 }
+                    }
+                    start = i + 1
+                }
+            }
+        },
+        .err(e) :: { g.diagnostic = path + ": " + e },
+    }
+}
+
+fun loadPackageImport(g &PackageGraph, path string, location string) {
+    if not validPackagePath(path) {
+        g.diagnostic = location + "invalid local import path '" + path + "'"
+        return
+    }
+    kind := g.catalog[path]
+    if g.active[path] != 0 and not (g.checking and g.contracts[g.targets[path]]) {
+        g.diagnostic = location + "import cycle through '" + path + "'"
+        return
+    }
+    if g.targets[path] != 0 { return }
+    if kind < 0 and not g.checking {
+        g.targets[path] = -1
+        return
+    }
+    dir := driverJoin(if kind != 0 :: g.stdlib else g.root, path)
+    var issue = DriverInputError{diagnostic: ""}
+    paths := driverSourcePaths(dir, &issue)
+    if issue.diagnostic != "" or os.isFile(dir) {
+        // Some runtime aliases have no source contract. When one is present,
+        // accept any package file name, just as for ordinary source imports.
+        if kind < 0 { g.targets[path] = -1
+            return }
+        g.diagnostic = location + "cannot resolve import '" + path + "' in " + dir
+        return
+    }
+    target := g.nextPackage
+    g.nextPackage = target + 1
+    g.targets[path] = target
+    g.contracts[target] = g.checking and kind < 0
+    g.names[target] = packageBase(path)
+    g.active[path] = 1
+    loadPackageFiles(g, target, paths)
+    g.active[path] = 0
+}
+
+fun loadPackageFiles(g &PackageGraph, packageId int, paths []string) {
+    var issue = DriverInputError{diagnostic: ""}
+    sources := driverReadSources(paths, &issue)
+    if issue.diagnostic != "" { g.diagnostic = issue.diagnostic
+        return }
+    // Discover imports with the same lexer as the parser. Quoted strings and
+    // comments cannot introduce a dependency, and the parser diagnoses syntax.
+    for i in 0..len(paths) {
+        source := sources[i]
+        var offset = 0
+        for offset < len(source) {
+            t := nextToken(source, offset)
+            offset = t.end
+            if t.tag == "kw_import" {
+                operand := nextToken(source, offset)
+                if operand.tag == "string_literal" {
+                    loadPackageImport(g, source[operand.start + 1..operand.end - 1], checkLocation(paths[i], source, 0, operand.start) + ": ")
+                    if g.diagnostic != "" { return }
+                    offset = operand.end
+                }
+            }
+        }
+    }
+    // Keep dependencies before users; paths within each package are sorted.
+    for i in 0..len(paths) {
+        g.files[g.fileCount] = PackageFile{path: paths[i], source: sources[i], packageId: packageId}
+        g.fileCount = g.fileCount + 1
+    }
+}
+
+fun loadPackageGraph(input string, prefix string) PackageGraph {
+    return loadGraphForMode(input, prefix, false)
+}
+
+fun loadGraphForMode(input string, prefix string, checking bool) PackageGraph {
+    dir := if os.isFile(input) :: driverDir(input) else input
+    g := PackageGraph{checkStyle: CheckStyle{rich: false, color: false}, debug: false, nativeTarget: "", checking: checking, contracts: alloc(map[int]bool), root: dir, stdlib: driverJoin(prefix, "share/run/stdlib"), catalog: alloc(map[string]int),
+        targets: alloc(map[string]int), active: alloc(map[string]int), names: alloc(map[int]string),
+        files: alloc(map[int]PackageFile), fileCount: 0, nextPackage: 1, diagnostic: ""}
+    g.names[0] = "main"
+    var issue = DriverInputError{diagnostic: ""}
+    paths := driverSourcePaths(input, &issue)
+    if issue.diagnostic != "" { g.diagnostic = issue.diagnostic
+        return g }
+    loadPackageCatalog(&g)
+    if g.diagnostic == "" { loadPackageFiles(&g, 0, paths) }
+    return g
+}
+
+fun backendPackage(b &Backend, id int) int {
+    file := backendFile(b, b.tokens[b.nodes[id].mainToken].start)
+    return b.packageIds[file]
+}
+
+fun backendSamePackage(b &Backend, first int, second int) bool {
+    return backendPackage(b, first) == backendPackage(b, second)
+}
+
+fun packageSymbol(packageId int, name string) string {
+    if packageId == 0 { return name }
+    return fmt.sprintf("p%d_%s", packageId, name)
+}
+
+fun backendSymbol(b &Backend, id int, name string) string {
+    packageId := backendPackage(b, id)
+    if packageId < 0 { return "iface:" + b.contracts.paths[packageId] + "." + name }
+    return packageSymbol(packageId, name)
+}
+
+// A selector rooted in a local variable is ordinary field/method access.
+// Builtin imports continue to use their runtime dispatch.
+fun backendMember(b &Backend, access int) string {
+    n := b.nodes[access]
+    if n.tag != "field_access" { return "" }
+    base := b.nodes[n.lhs]
+    if base.tag != "ident" and base.tag != "type_name" { return "" }
+    qualifier := backendText(b, base.mainToken)
+    if base.tag == "ident" and lookupLocal(b, qualifier) >= 0 { return "" }
+    target := b.imports[importKey(b, access, qualifier)]
+    if target <= 0 { return "" }
+    name := backendText(b, n.mainToken + 1)
+    key := packageSymbol(target, name)
+    if b.exports[key] < 0 { backendError(b, access, "'" + qualifier + "." + name + "' is private") }
+    if b.exports[key] == 0 { backendError(b, access, "package '" + qualifier + "' has no member '" + name + "'") }
+    return key
+}
+
+// Skip methods and non-declaration nodes in both source and SDK packages.
+fun declarationNameToken(tokens []Token, n AstNode) int {
+    var tok = n.mainToken + 1
+    if n.tag == "struct_decl" { tok = n.mainToken }
+    else if n.tag == "interface_decl" {
+        if tokens[n.mainToken].tag == "identifier" { tok = n.mainToken }
+    } else if n.tag != "fn_decl" and n.tag != "type_decl" and n.tag != "type_alias" and n.tag != "var_decl" and n.tag != "let_decl" { return -1 }
+    if tokens[tok].tag == "l_paren" { return -1 }
+    return tok
+}
+
+fun collectPackageNames(b &Backend) {
+    root := b.nodes[0]
+    firstName := alloc(map[string]int)
+    for i in 0..root.rhs {
+        var id = b.extra[root.lhs + i]
+        var n = b.nodes[id]
+        var visibility = -1
+        if n.tag == "inline_decl" { id = n.lhs
+            n = b.nodes[id] }
+        if n.tag == "pub_decl" { id = n.lhs
+            n = b.nodes[id]
+            visibility = 1 }
+        tok := declarationNameToken(b.tokens, n)
+        if tok < 0 { continue }
+        name := backendText(b, tok)
+        key := backendSymbol(b, id, name)
+        if b.exports[key] != 0 {
+            b.diagnostic = packageTokenLocation(b, tok) + ": duplicate definition of '" + name + "'\n" + packageTokenLocation(b, firstName[key]) + ": first defined here"
+            return
+        }
+        firstName[key] = tok
+        b.exports[key] = visibility
+    }
+    for i in 0..root.rhs {
+        id := b.extra[root.lhs + i]
+        n := b.nodes[id]
+        if n.tag != "import_decl" { continue }
+        quoted := backendText(b, n.mainToken)
+        path := quoted[1..len(quoted) - 1]
+        alias := packageBase(path)
+        key := importKey(b, id, alias)
+        if (b.imports[key] != 0 and b.importPaths[key] != path) or b.exports[backendSymbol(b, id, alias)] != 0 {
+            backendError(b, id, "duplicate definition of '" + alias + "'")
+            return
+        }
+        b.imports[key] = b.targets[path]
+        b.importPaths[key] = path
+    }
+}

@@ -32,6 +32,9 @@ typedef struct {
     /* Atomic so a generation check racing a free on another thread reads a
      * coherent value instead of being a data race. */
     _Atomic uint64_t generation;
+    run_visit_fn visit;
+    bool drop_only;
+    size_t elem_size;
     size_t alloc_size; /* size requested by the user for the current lifetime */
     size_t capacity;   /* usable bytes in the user area (size-class rounded) */
     void *base_ptr;    /* pointer returned by malloc, for bookkeeping */
@@ -174,6 +177,7 @@ void *run_gen_alloc_aligned(size_t size, size_t alignment) {
     if (recycled) {
         run_alloc_header_t *header = run_get_header(recycled);
         atomic_store_explicit(&header->generation, run_next_generation(), memory_order_relaxed);
+        header->visit = NULL;
         header->alloc_size = size;
         memset(recycled, 0, size);
 
@@ -186,6 +190,10 @@ void *run_gen_alloc_aligned(size_t size, size_t alignment) {
     const size_t capacity = class_idx >= 0 ? run_class_block_size(class_idx) : size;
 
     const size_t extra = sizeof(run_alloc_header_t) + alignment - 1;
+    if (capacity > SIZE_MAX - extra) {
+        fputs("run: allocation size overflow\n", stderr);
+        abort();
+    }
     void *raw = malloc(extra + capacity);
     if (!raw) {
         fprintf(stderr, "run: out of memory\n");
@@ -198,6 +206,7 @@ void *run_gen_alloc_aligned(size_t size, size_t alignment) {
     // NOLINTNEXTLINE(performance-no-int-to-ptr): alignment math requires uintptr_t round-trip
     run_alloc_header_t *block = (run_alloc_header_t *)(user_addr - sizeof(run_alloc_header_t));
     atomic_store_explicit(&block->generation, run_next_generation(), memory_order_relaxed);
+    block->visit = NULL;
     block->alloc_size = size;
     block->capacity = capacity;
     block->base_ptr = raw;
@@ -212,6 +221,32 @@ void *run_gen_alloc_aligned(size_t size, size_t alignment) {
     return user_ptr;
 }
 
+void run_gen_set_element_visitor(void *base, size_t elem_size, run_visit_fn visit) {
+    run_alloc_header_t *header = run_get_header(base);
+    header->elem_size = elem_size;
+    header->visit = visit;
+    header->drop_only = false;
+}
+
+void run_gen_mark_drop_only(void *base) {
+    run_get_header(base)->drop_only = true;
+}
+
+bool run_gen_visit_elements(void *base, run_move_target_t *target) {
+    run_alloc_header_t *header = run_get_header(base);
+    if (!header->visit || (target && header->drop_only))
+        return false;
+    // Include slots outside the current view. Unused capacity is zeroed.
+    for (size_t offset = 0; offset < header->alloc_size; offset += header->elem_size)
+        if (header->visit((char *)base + offset, target))
+            return true;
+    return false;
+}
+
+bool run_gen_owns_address(void *base, const void *slot) {
+    return (uintptr_t)slot - (uintptr_t)base < run_get_header(base)->alloc_size;
+}
+
 void run_gen_free(void *ptr) {
     if (!ptr)
         return;
@@ -220,6 +255,7 @@ void run_gen_free(void *ptr) {
         fprintf(stderr, "run: double free detected\n");
         abort();
     }
+    run_gen_visit_elements(ptr, NULL);
     run_free_total_count++;
     run_bytes_total_freed += (int64_t)header->alloc_size;
 
@@ -273,17 +309,25 @@ uint64_t run_gen_get(void *ptr) {
 }
 
 run_gen_ref_t run_gen_ref_create(void *ptr) {
-    run_gen_ref_t ref;
+    run_gen_ref_t ref = {0};
     ref.ptr = ptr;
+    ref.owner = ptr;
     ref.generation = ptr ? run_gen_get(ptr) : 0;
     return ref;
 }
 
 run_gen_ref_t run_gen_ref_stack(void *ptr) {
-    run_gen_ref_t ref;
+    run_gen_ref_t ref = {0};
     ref.ptr = ptr;
+    ref.owner = NULL;
     ref.generation = 0;
     return ref;
+}
+
+run_gen_ref_t run_gen_ref_project(run_gen_ref_t base, void *ptr) {
+    base.ptr = ptr;
+    base.ownership = RUN_REF_BORROWED;
+    return base;
 }
 
 void *run_gen_ref_deref(run_gen_ref_t ref) {
@@ -295,7 +339,7 @@ void *run_gen_ref_deref(run_gen_ref_t ref) {
     if (ref.generation == 0) {
         return ref.ptr;
     }
-    run_gen_check(ref.ptr, ref.generation);
+    run_gen_check(ref.owner, ref.generation);
     return ref.ptr;
 }
 

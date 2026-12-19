@@ -1,0 +1,36 @@
+package managed
+
+use "fmt"
+
+fun relay(s string) string { return s }
+
+fun recurse(s string, n int) string {
+    if n == 0 { return relay(s) }
+    return recurse(s + "z", n - 1)
+}
+
+fun choose(s string, replace bool) string {
+    var local = s
+    if replace { local = "β" }
+    local = local
+    return if replace :: relay(local) else relay(s)
+}
+
+// Calls with different iteration counts have the same peak live allocation.
+pub fun probe(n int) int {
+    var kept = "abc"
+    var i = 0
+    var result = 0
+    for i < n {
+        a := recurse(kept, 3)
+        kept = choose(kept, i == 1)
+        report := fmt.sprintf("%s:%d:%t", kept, 42, true)
+        if report[..len(kept)] != kept or len(report) != len(kept) + 8 { return -1 }
+        if a != "abczzz" and a != "βzzz" { return -1 }
+        if len(a) == 5 and a[0] == 206 { result = result + 1 }
+        i = i + 1
+    }
+    return result
+}
+
+pub fun scalar(n int) int { return n + 1 }

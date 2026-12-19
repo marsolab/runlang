@@ -1,0 +1,16 @@
+package shared
+
+use "fmt"
+
+pub var counter = initial()
+pub let prefix = "import"
+
+fun initial() int {
+    fmt.println("shared")
+    return 10
+}
+
+pub fun next() int {
+    counter = counter + 1
+    return counter
+}

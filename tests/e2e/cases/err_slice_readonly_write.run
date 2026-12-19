@@ -1,0 +1,12 @@
+// compile-error: cannot assign through read-only reference
+package main
+
+type Node struct { value int }
+type Bag struct { nodes []Node }
+fun (n &Node) bump() { n.value = 1 }
+
+fun update(b @Bag) {
+    b.nodes[0] = Node{value: 2}
+}
+
+pub fun main() {}

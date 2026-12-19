@@ -1,0 +1,8 @@
+// compile-error: os.writeFile argument 2 expects []byte
+package main
+
+use "os"
+
+pub fun main() {
+    os.writeFile("destination", os.args())
+}

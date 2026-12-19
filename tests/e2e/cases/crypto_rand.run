@@ -1,0 +1,85 @@
+// expect: ok
+// expect: invalidArgument
+// expect: invalidArgument
+// expect: invalidArgument
+// expect: invalidArgument
+// expect: invalidArgument
+package main
+
+use "crypto/rand"
+use "fmt"
+use "os"
+
+type Buffer struct { data []byte }
+
+fun (b @Buffer) view() []byte { return b.data[..] }
+
+fun swap(i int, j int) {
+    if j < 0 or j > i {
+        os.exit(1)
+    }
+}
+
+fun check() ! {
+    empty := try rand.bytes(0)
+    reserved := alloc([]byte, 64)
+    if len(empty) != 0 or (try rand.read(reserved)) != 0 {
+        return errors.new("empty read")
+    }
+    buf := try rand.bytes(515)
+    if len(buf) != 515 {
+        return errors.new("allocated length")
+    }
+    buf[0] = 7
+    buf[514] = 11
+    count := try rand.read(buf[1..514])
+    if count != 513 or buf[0] != 7 or buf[514] != 11 {
+        return errors.new("read range")
+    }
+    for bound in [1, 2, 3, 255, 256, 257, 4294967297, 9223372036854775807] {
+        sample := try rand.int(bound)
+        alias := try rand.intn(bound)
+        if sample < 0 or sample >= bound or alias < 0 or alias >= bound {
+            return errors.new("sample out of range")
+        }
+    }
+    try rand.shuffle(6, swap)
+    small := try rand.prime(2)
+    aligned := try rand.prime(8)
+    split := try rand.prime(9)
+    if len(small) != 1 or small[0] != 3 or len(aligned) != 1 or aligned[0] < 192 or aligned[0] % 2 != 1 {
+        return errors.new("candidate bits")
+    }
+    if len(split) != 2 or split[0] != 1 or split[1] < 128 or split[1] % 2 != 1 {
+        return errors.new("candidate boundary")
+    }
+}
+
+pub fun main() {
+    switch check() {
+        .ok :: fmt.println("ok"),
+        .err(e) :: fmt.println(e),
+    }
+    switch rand.bytes(-1) {
+        .ok(_) :: os.exit(1),
+        .err(e) :: fmt.println(e),
+    }
+    switch rand.intn(0) {
+        .ok(_) :: os.exit(1),
+        .err(e) :: fmt.println(e),
+    }
+    switch rand.shuffle(-1, swap) {
+        .ok :: os.exit(1),
+        .err(e) :: fmt.println(e),
+    }
+    switch rand.prime(1) {
+        .ok(_) :: os.exit(1),
+        .err(e) :: fmt.println(e),
+    }
+    var b = Buffer{data: alloc([]byte, 1)}
+    b.data = append(b.data, 7)
+    switch rand.read(b.view()) {
+        .ok(_) :: os.exit(1),
+        .err(e) :: fmt.println(e),
+    }
+}

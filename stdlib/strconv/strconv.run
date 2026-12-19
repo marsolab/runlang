@@ -1,5 +1,7 @@
 package strconv
 
+use "errors"
+
 // ParseError represents errors during string-to-value conversion.
 pub type ParseError = .invalidSyntax
     | .outOfRange
@@ -33,7 +35,7 @@ fun digitVal(c byte, base int) int {
 pub fun parseInt(s string, base int) !int {
     var sb = toBytes(s)
     if len(sb) == 0 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var neg = false
@@ -47,7 +49,7 @@ pub fun parseInt(s string, base int) !int {
     }
 
     if start >= len(sb) {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     // Determine base.
@@ -71,11 +73,11 @@ pub fun parseInt(s string, base int) !int {
     }
 
     if start >= len(sb) {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     if b < 2 or b > 36 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var result = 0
@@ -84,7 +86,7 @@ pub fun parseInt(s string, base int) !int {
     for i < len(sb) {
         var d = digitVal(sb[i], b)
         if d < 0 {
-            return ParseError.invalidSyntax
+            return errors.new("invalidSyntax")
         }
         hasDigit = true
         result = result * b + d
@@ -92,7 +94,7 @@ pub fun parseInt(s string, base int) !int {
     }
 
     if !hasDigit {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     if neg {
@@ -105,7 +107,7 @@ pub fun parseInt(s string, base int) !int {
 pub fun parseFloat(s string) !f64 {
     var sb = toBytes(s)
     if len(sb) == 0 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var neg = false
@@ -119,7 +121,7 @@ pub fun parseFloat(s string) !f64 {
     }
 
     if pos >= len(sb) {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     // Parse integer part.
@@ -146,7 +148,7 @@ pub fun parseFloat(s string) !f64 {
     }
 
     if !hasInt and !hasFrac {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var result = intPart + fracPart
@@ -170,7 +172,7 @@ pub fun parseFloat(s string) !f64 {
             pos = pos + 1
         }
         if !hasExp {
-            return ParseError.invalidSyntax
+            return errors.new("invalidSyntax")
         }
         var mult = 1.0
         var ei = 0
@@ -186,7 +188,7 @@ pub fun parseFloat(s string) !f64 {
     }
 
     if pos != len(sb) {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     if neg {
@@ -205,14 +207,14 @@ pub fun parseBool(s string) !bool {
     if s == "0" or s == "f" or s == "F" or s == "FALSE" or s == "false" or s == "False" {
         return false
     }
-    return ParseError.invalidSyntax
+    return errors.new("invalidSyntax")
 }
 
 // parseUint parses a string as an unsigned integer in the given base.
 pub fun parseUint(s string, base int) !u64 {
     var sb = toBytes(s)
     if len(sb) == 0 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var start = 0
@@ -221,12 +223,12 @@ pub fun parseUint(s string, base int) !u64 {
     }
 
     if start >= len(sb) {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     // Reject negative numbers for unsigned parsing.
     if sb[0] == 45 {
-        return ParseError.outOfRange
+        return errors.new("outOfRange")
     }
 
     // Determine base.
@@ -250,11 +252,11 @@ pub fun parseUint(s string, base int) !u64 {
     }
 
     if start >= len(sb) {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     if b < 2 or b > 36 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var result = 0
@@ -263,7 +265,7 @@ pub fun parseUint(s string, base int) !u64 {
     for i < len(sb) {
         var d = digitVal(sb[i], b)
         if d < 0 {
-            return ParseError.invalidSyntax
+            return errors.new("invalidSyntax")
         }
         hasDigit = true
         result = result * b + d
@@ -271,7 +273,7 @@ pub fun parseUint(s string, base int) !u64 {
     }
 
     if !hasDigit {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     return result
@@ -313,7 +315,7 @@ pub fun formatInt(i int, base int) string {
     var result = alloc([]byte, len(buf))
     var j = 0
     for j < len(buf) {
-        result[j] = buf[len(buf) - 1 - j]
+        result = append(result, buf[len(buf) - 1 - j])
         j = j + 1
     }
     return toString(result)
@@ -505,7 +507,7 @@ pub fun formatUint(u u64, base int) string {
     var result = alloc([]byte, len(buf))
     var j = 0
     for j < len(buf) {
-        result[j] = buf[len(buf) - 1 - j]
+        result = append(result, buf[len(buf) - 1 - j])
         j = j + 1
     }
     return toString(result)
@@ -566,10 +568,10 @@ pub fun quote(s string) string {
 pub fun unquote(s string) !string {
     var sb = toBytes(s)
     if len(sb) < 2 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
     if sb[0] != 34 or sb[len(sb) - 1] != 34 {
-        return ParseError.invalidSyntax
+        return errors.new("invalidSyntax")
     }
 
     var buf = alloc([]byte, 0)
@@ -579,7 +581,7 @@ pub fun unquote(s string) !string {
         if sb[i] == 92 {
             i = i + 1
             if i >= end {
-                return ParseError.invalidSyntax
+                return errors.new("invalidSyntax")
             }
             var esc = sb[i]
             if esc == 110 {
@@ -597,7 +599,7 @@ pub fun unquote(s string) !string {
                             if esc == 34 {
                                 buf = append(buf, 34)
                             } else {
-                                return ParseError.invalidSyntax
+                                return errors.new("invalidSyntax")
                             }
                         }
                     }

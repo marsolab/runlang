@@ -1,0 +1,6 @@
+package model
+
+pub type Token struct { pub value int }
+type Secret struct { value int }
+
+pub type Choice = .empty | .token(Token)

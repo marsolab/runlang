@@ -1,0 +1,257 @@
+package main
+
+use "fmt"
+
+// Resolve ordinary and package-qualified variables in the same namespace as
+// the checker. Locals shadow globals and can also shadow package aliases.
+fun nativeGlobalId(b &Backend, id int) int {
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        name := backendText(b, n.mainToken)
+        if lookupLocal(b, name) < 0 { return backendGlobalId(b, id, name) }
+    } else if n.tag == "field_access" {
+        member := backendMember(b, id)
+        if member != "" { return b.globals.byName[member] }
+    }
+    return 0
+}
+
+fun nativeGlobalAvailable(b &Backend, m &NativeLower, gid int) bool {
+    if not m.contracts[backendPackage(b, gid)] { return true }
+    backendError(b, gid, "native access to runtime package globals is not supported")
+    return false
+}
+
+// In freestanding Wasm a closed initializer is emitted at each read. Validate
+// every declaration before lowering functions, including globals never read.
+fun nativeGlobalConstant(b &Backend, m &NativeLower, gid int, emit bool) int {
+    n := b.nodes[gid]
+    ty := b.globals.types[gid]
+    if n.tag == "let_decl" and isFloat(ty) {
+        return nativeGlobalFloat(b, m, n.rhs, ty, emit)
+    }
+    value := nativeGlobalImmediate(b, gid)
+    if not emit { return -1 }
+    return nativeConst(b, m, value)
+}
+
+// Integer subexpressions retain their integer semantics up to the conversion.
+// Parse their exact decimal value at the destination width. Ordinary decimal
+// float literals start at f64, just as they do in a runtime-backed initializer.
+fun nativeGlobalFloat(b &Backend, m &NativeLower, id int, want string, emit bool) int {
+    n := b.nodes[id]
+    var ty = b.irTypes[id]
+    var value = -1
+    if not isFloat(ty) {
+        switch constantInteger(b, id) {
+            .some(v) :: {
+                if not emit { return -1 }
+                dst := nativeSlot(m)
+                backendLine(b, fmt.sprintf("%sconst %d %d", want, dst, v))
+                return dst
+            },
+            .null :: {},
+        }
+    } else if n.tag == "float_literal" {
+        if not emit { return -1 }
+        value = nativeExpr(b, m, id)
+    } else if n.tag == "unary_op" and backendText(b, n.mainToken) == "-" {
+        operand := nativeGlobalFloat(b, m, n.lhs, ty, emit)
+        if not emit { return -1 }
+        sign := if ty == "f32" :: 2147483648 else -9223372036854775808
+        value = nativeBinary(b, m, "bit_xor", operand, nativeConst(b, m, sign))
+    } else if n.tag == "binary_op" {
+        // The checked arithmetic has f64 result type. A pair of f32 inputs
+        // rounds in single precision before a possible widening conversion.
+        ty = if b.irTypes[n.lhs] == "f64" or b.irTypes[n.rhs] == "f64" :: "f64" else "f32"
+        left := nativeGlobalFloat(b, m, n.lhs, ty, emit)
+        right := nativeGlobalFloat(b, m, n.rhs, ty, emit)
+        if not emit { return -1 }
+        prefix := if ty == "f32" :: "s" else "f"
+        value = nativeBinary(b, m, prefix + irOpcode(backendText(b, n.mainToken)), left, right)
+    } else if n.tag == "call" and b.nodes[n.lhs].tag == "ident" and listCount(b, n.rhs) == 1 {
+        name := backendText(b, b.nodes[n.lhs].mainToken)
+        key := backendSymbol(b, id, name)
+        if name == ty and b.functions[key] == 0 and b.globals.byName[key] == 0 {
+            value = nativeGlobalFloat(b, m, b.extra[n.rhs], ty, emit)
+            if not emit { return -1 }
+        }
+    }
+    if value < 0 {
+        backendError(b, id, "native mutable or nonconstant globals require a runtime")
+        return -1
+    }
+    if ty == want { return value }
+    dst := nativeSlot(m)
+    op := if ty == "f32" :: "stof" else "ftos"
+    backendLine(b, fmt.sprintf("%s %d %d", op, dst, value))
+    return dst
+}
+
+fun nativeGlobalImmediate(b &Backend, gid int) int {
+    n := b.nodes[gid]
+    ty := b.globals.types[gid]
+    if n.tag == "let_decl" and nativeScalarType(b, ty) {
+        expr := b.nodes[n.rhs]
+        text := backendText(b, expr.mainToken)
+        if expr.tag == "bool_literal" { return if text == "true" :: 1 else 0 }
+        if expr.tag == "int_literal" { return irNarrowInteger(ty, integerBits(b, n.rhs, text, false, wideUnsigned(ty))) }
+        switch constantInteger(b, n.rhs) {
+            .some(v) :: { return irNarrowInteger(ty, v) },
+            .null :: {},
+        }
+    }
+    backendError(b, gid, "native mutable or nonconstant globals require a runtime")
+    return 0
+}
+
+// One borrowed root per linked module. Its address is independent of the
+// thread executing this function and of local declaration numbers.
+fun nativeGlobalStorage(b &Backend, m &NativeLower) int {
+    key := nativeAddressOfFunction(b, m, "run_local_init_globals")
+    return nativeInvoke(b, m, "run_native_globals_storage", true, []int{key})
+}
+
+fun nativeGlobalLoad(b &Backend, m &NativeLower, gid int) int {
+    if not nativeGlobalAvailable(b, m, gid) { return -1 }
+    if m.freestanding { return nativeGlobalConstant(b, m, gid, true) }
+    obj := nativeGlobalStorage(b, m)
+    return nativeObjectLoad(b, m, obj, m.globals[gid], b.globals.types[gid])
+}
+
+fun nativeGlobalRef(b &Backend, m &NativeLower, gid int, readOnly bool) int {
+    if not nativeGlobalAvailable(b, m, gid) { return -1 }
+    if m.freestanding {
+        backendError(b, gid, "taking a global address requires a runtime")
+        return -1
+    }
+    obj := nativeGlobalStorage(b, m)
+    return nativeObjectRef(b, m, obj, m.globals[gid], readOnly)
+}
+
+fun nativeGlobalStore(b &Backend, m &NativeLower, gid int, value int) {
+    obj := nativeGlobalStorage(b, m)
+    nativeObjectStoreDepth(b, m, obj, m.globals[gid], b.globals.types[gid], value, 0)
+}
+
+fun nativeGlobalAssign(b &Backend, m &NativeLower, left int, right int) bool {
+    gid := nativeGlobalId(b, left)
+    if gid == 0 { return false }
+    if not nativeGlobalAvailable(b, m, gid) { return true }
+    if b.nodes[gid].tag != "var_decl" {
+        backendError(b, left, "immutable global " + globalName(b, gid))
+        return true
+    }
+    value := nativeExpectedValue(b, m, right, b.globals.types[gid])
+    nativeGlobalStore(b, m, gid, value)
+    return true
+}
+
+// checkUnit has already resolved indirect calls and dispatch dependencies.
+// Use its graph rather than rediscovering references from initializer syntax.
+// Imported packages occur first and the first ready declaration wins.
+fun nativeGlobalOrder(b &Backend, m &NativeLower) []int {
+    order := alloc([]int, len(b.globals.order))
+    ready := alloc(map[int]bool)
+    visited := alloc(map[int]int)
+    var mark = 0
+    var count = 0
+    for id in b.globals.order {
+        if m.contracts[backendPackage(b, id)] { ready[id] = true }
+        else { count = count + 1 }
+    }
+    for i in 0..count {
+        var found = false
+        for id in b.globals.order {
+            if ready[id] { continue }
+            mark = mark + 1
+            if not globalsReady(b, id, ready, visited, mark) { continue }
+            m.globals[id] = i
+            order = append(order, id)
+            ready[id] = true
+            found = true
+            break
+        }
+        if not found {
+            backendError(b, b.globals.order[i], "global initialization cycle")
+            break
+        }
+    }
+    return order
+}
+
+// Give each initializer its own frame. Only values stored in the permanent
+// module object survive that frame, including slice backing and nested owners.
+fun nativeGlobalInitializer(b &Backend, m &NativeLower, gid int) {
+    nativeFunctionReset(b, m, "void")
+    header := b.lineCount
+    backendLine(b, "")
+    m.first = b.lineCount
+    nativePoll(b, m)
+    nativeScopeEnter(b, m)
+    ty := b.globals.types[gid]
+    rhs := b.nodes[gid].rhs
+    var value = -1
+    if rhs != 0 { value = nativeExpectedValue(b, m, rhs, ty) }
+    else { value = nativeZero(b, m, ty) }
+    nativeGlobalStore(b, m, gid, value)
+    backendLine(b, "ret 0")
+    b.lines[header] = fmt.sprintf("fn run_local_init_%d 0 0 0 %d", gid, m.slots)
+    nativeFinishFrames(b, m, header)
+    backendLine(b, "end")
+}
+
+fun nativeGlobals(b &Backend, m &NativeLower) {
+    if len(b.globals.order) == 0 or b.diagnostic != "" { return }
+    if m.freestanding {
+        for id in b.globals.order {
+            if not m.contracts[backendPackage(b, id)] { nativeGlobalConstant(b, m, id, false) }
+        }
+        b.globals.order = alloc([]int, 0)
+        return
+    }
+    b.globals.order = nativeGlobalOrder(b, m)
+    if len(b.globals.order) == 0 or b.diagnostic != "" { return }
+    for id in b.globals.order {
+        nativeGlobalInitializer(b, m, id)
+        if b.diagnostic != "" { return }
+    }
+    nativeFunctionReset(b, m, "void")
+    header := b.lineCount
+    backendLine(b, "")
+    m.first = b.lineCount
+    key := nativeAddressOfFunction(b, m, "run_local_init_globals")
+    count := nativeConst(b, m, len(b.globals.order))
+    first := nativeInvoke(b, m, "run_native_globals_begin", true, []int{key, count})
+    skip := nativeJump(b, first)
+    for id in b.globals.order {
+        nativeInvoke(b, m, fmt.sprintf("run_local_init_%d", id), false, []int{})
+    }
+    nativeInvoke(b, m, "run_native_globals_publish", false, []int{key})
+    nativeTarget(b, skip, nativeHere(b, m))
+    backendLine(b, "ret 0")
+    b.lines[header] = fmt.sprintf("fn run_local_init_globals 0 0 0 %d", m.slots)
+    backendLine(b, "end")
+}
+
+// Internal calls, including a call to a public function during initialization,
+// use its private body directly. Only ABI entry points cross the once barrier.
+fun nativeGlobalExport(b &Backend, m &NativeLower, id int, count int, ty string) {
+    if b.diagnostic != "" { return }
+    nativeFunctionReset(b, m, ty)
+    header := b.lineCount
+    backendLine(b, "")
+    m.first = b.lineCount
+    args := alloc([]int, count)
+    for i in 0..count { args = append(args, nativeSlot(m)) }
+    nativeInvoke(b, m, "run_local_init_globals", false, []int{})
+    result := nativeInvoke(b, m, nativeSymbol(b, id), ty != "void", args)
+    key := nativeAddressOfFunction(b, m, "run_local_init_globals")
+    reset := nativeConst(b, m, if b.objectOnly :: 0 else 1)
+    nativeInvoke(b, m, "run_native_globals_leave", false, []int{key, reset})
+    if ty == "void" { backendLine(b, "ret 0") }
+    else { backendLine(b, fmt.sprintf("ret 1 %d", result)) }
+    name := backendText(b, b.nodes[id].mainToken + 1)
+    b.lines[header] = fmt.sprintf("fn run_main__%s 1 %d %d %d", name, count, if ty == "void" :: 0 else 1, m.slots)
+    backendLine(b, "end")
+}

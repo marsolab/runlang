@@ -1,0 +1,32 @@
+=== optimized IR ===
+type 0 int64_t
+local 0 run_chan_t* ch align 0
+local 1 int64_t _typed_1_4 align 0
+local 2 run_chan_t* ch align 0
+local 3 int64_t v align 0
+call 0 run_main__producer -> void %4
+call 1 run_fmt_println_args -> void variadic %7
+fn run_main__producer -> void
+  param %1 run_chan_t* _param_ch
+  block 0
+    %0 = local_set 0 1
+    %2 = local_get 0 0
+    %3 = const_int 42 0
+    %0 = local_set 1 3
+    %4 = local_addr 1 0
+    %0 = chan_send 2 4
+    %0 = ret_void 0 0
+fn run_main__main -> void
+  block 0
+    %1 = type_size 0 0
+    %2 = const_int 1 0
+    %3 = chan_new 1 2
+    %0 = local_set 2 3
+    %4 = local_get 2 0
+    %0 = spawn 0 0
+    %5 = local_get 2 0
+    %6 = chan_recv 5 0
+    %0 = local_set 3 6
+    %7 = local_get 3 0
+    %0 = call 1 0
+    %0 = ret_void 0 0

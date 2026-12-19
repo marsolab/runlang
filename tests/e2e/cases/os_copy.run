@@ -1,0 +1,32 @@
+// expect-exit: 64
+// expect: expected input and output paths
+package main
+
+use "fmt"
+use "os"
+
+fun readSource(path string) ![]byte {
+    return os.readFile(path)
+}
+
+fun copyFile(src string, dest string) !int {
+    data := try readSource(src) :: "read"
+    try os.writeFile(dest, data) :: "write"
+    return len(data)
+}
+
+pub fun main() {
+    argv := os.args()
+    if len(argv) != 3 {
+        fmt.println("expected input and output paths")
+        os.exit(64)
+    }
+    fmt.println(argv[0])
+    switch copyFile(argv[1], argv[2]) {
+        .ok(n) :: fmt.println(n),
+        .err(e) :: {
+            fmt.println(e)
+            os.exit(1)
+        },
+    }
+}

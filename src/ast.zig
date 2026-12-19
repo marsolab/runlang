@@ -14,6 +14,11 @@ pub const Span = struct {
 /// Abstract Syntax Tree for the Run language.
 pub const Ast = struct {
     source: []const u8,
+    /// Borrowed from the loader. Standalone parser users have no file table.
+    files: []const @import("source_file.zig").File = &.{},
+    package_count: usize = 1,
+    package_mode: bool = false,
+    import_targets: std.AutoHashMapUnmanaged(NodeIndex, usize) = .empty,
     nodes: std.ArrayList(Node),
     extra_data: std.ArrayList(NodeIndex),
     errors: std.ArrayList(Error),
@@ -58,9 +63,20 @@ pub const Ast = struct {
     }
 
     pub fn deinit(self: *Ast) void {
+        self.import_targets.deinit(self.allocator);
         self.nodes.deinit(self.allocator);
         self.extra_data.deinit(self.allocator);
         self.errors.deinit(self.allocator);
+    }
+
+    pub fn fileIndex(self: *const Ast, node: NodeIndex) usize {
+        var lo: usize = 0;
+        var hi = self.files.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.files[mid].end_node <= node) lo = mid + 1 else hi = mid;
+        }
+        return lo;
     }
 
     pub fn addNode(self: *Ast, node: Node) !NodeIndex {
@@ -80,6 +96,14 @@ pub const Node = struct {
     tag: Tag,
     main_token: u32,
     data: Data,
+
+    pub const ForIn = struct { first: NodeIndex, second: NodeIndex, iterable: NodeIndex };
+
+    pub fn forIn(self: Node, extra: []const NodeIndex) ForIn {
+        std.debug.assert(self.tag == .for_in_stmt);
+        const start = self.data.lhs;
+        return .{ .first = extra[start], .second = extra[start + 1], .iterable = extra[start + 2] };
+    }
 
     pub const Data = struct {
         lhs: NodeIndex,
@@ -184,14 +208,10 @@ pub const Node = struct {
         /// lhs = condition, rhs = extra_data start
         /// extra_data layout: [then_expr, else_expr]
         if_expr,
-        /// `for cond { body }` or `for item in iter { body }`
-        /// lhs = condition/iterator, rhs = body block
+        /// `for cond { body }` or `for { body }`: lhs = condition, rhs = body
         for_stmt,
-        /// `for i, item in iter { body }` — two iteration variables
-        /// main_token = `for` keyword
-        /// lhs = iterable, rhs = body block
-        /// extra_data: [first_var, second_var]
-        for_range_stmt,
+        /// lhs = extra_data [first binding, optional second binding, iterable], rhs = body
+        for_in_stmt,
         /// `switch expr { arms }`
         /// lhs = expr, rhs = extra_data start for arms
         switch_stmt,
@@ -207,6 +227,8 @@ pub const Node = struct {
         // Expressions
         /// Integer literal
         int_literal,
+        /// Character literal. lhs holds the decoded Unicode scalar value.
+        char_literal,
         /// Float literal
         float_literal,
         /// String literal

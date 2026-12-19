@@ -1,0 +1,15 @@
+package main
+
+use "left/model"
+use "fmt"
+
+pub fun main() {
+    first := model.Token{value: 7}
+    first.add(.{value: 2})
+    second := other()
+    fmt.println(first.score(), second.score(), envelope(first).score(), forward())
+    switch model.choice(.{value: 3}) {
+        .token(token) :: fmt.println(token.score()),
+        .empty :: fmt.println(0),
+    }
+}

@@ -1,9 +1,14 @@
-#include "test_framework.h"
-
 #include "../run_numa.h"
 #include "../run_scheduler.h"
+#include "test_framework.h"
 
 #include <string.h>
+
+#if defined(__linux__)
+#include <errno.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 /* ---------- Topology Tests ---------- */
 
@@ -133,6 +138,16 @@ static void test_numa_cpu_count_invalid(void) {
 }
 
 static void test_numa_set_memory_policy_local(void) {
+#if defined(__linux__)
+    /* The default Docker seccomp profile may deny the NUMA policy syscall.
+     * In that environment the runtime must report the kernel's failure. */
+    if (syscall(__NR_set_mempolicy, 0, NULL, 0UL) == -1 && errno == EPERM) {
+        errno = 0;
+        RUN_ASSERT_EQ(run_numa_set_memory_policy(RUN_NUMA_POLICY_LOCAL, 0), -1);
+        RUN_ASSERT_EQ(errno, EPERM);
+        return;
+    }
+#endif
     int ret = run_numa_set_memory_policy(RUN_NUMA_POLICY_LOCAL, 0);
     RUN_ASSERT_EQ(ret, 0);
 }

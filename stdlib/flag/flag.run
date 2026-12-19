@@ -47,63 +47,63 @@ pub fun newWithDescription(name string, description string) FlagSet {
 }
 
 // stringFlag defines a string flag with the given name, default value, and usage.
-pub fun (f &FlagSet) stringFlag(name string, default string, usage string) &string {
+pub fun (f &FlagSet) stringFlag(name string, default string, usage string) (&string)? {
     return null
 }
 
 // intFlag defines an int flag with the given name, default value, and usage.
-pub fun (f &FlagSet) intFlag(name string, default int, usage string) &int {
+pub fun (f &FlagSet) intFlag(name string, default int, usage string) (&int)? {
     return null
 }
 
 // boolFlag defines a bool flag with the given name, default value, and usage.
-pub fun (f &FlagSet) boolFlag(name string, default bool, usage string) &bool {
+pub fun (f &FlagSet) boolFlag(name string, default bool, usage string) (&bool)? {
     return null
 }
 
 // floatFlag defines a float flag with the given name, default value, and usage.
-pub fun (f &FlagSet) floatFlag(name string, default f64, usage string) &f64 {
+pub fun (f &FlagSet) floatFlag(name string, default f64, usage string) (&f64)? {
     return null
 }
 
 // durationFlag defines a duration flag with the given name, default value, and usage.
-pub fun (f &FlagSet) durationFlag(name string, default time.Duration, usage string) &time.Duration {
+pub fun (f &FlagSet) durationFlag(name string, default time.Duration, usage string) (&time.Duration)? {
     return null
 }
 
 // stringFlagRequired defines a required string flag with the given name and usage.
 // parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) stringFlagRequired(name string, usage string) &string {
+pub fun (f &FlagSet) stringFlagRequired(name string, usage string) (&string)? {
     return null
 }
 
 // intFlagRequired defines a required int flag with the given name and usage.
 // parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) intFlagRequired(name string, usage string) &int {
+pub fun (f &FlagSet) intFlagRequired(name string, usage string) (&int)? {
     return null
 }
 
 // boolFlagRequired defines a required bool flag with the given name and usage.
 // parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) boolFlagRequired(name string, usage string) &bool {
+pub fun (f &FlagSet) boolFlagRequired(name string, usage string) (&bool)? {
     return null
 }
 
 // floatFlagRequired defines a required float flag with the given name and usage.
 // parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) floatFlagRequired(name string, usage string) &f64 {
+pub fun (f &FlagSet) floatFlagRequired(name string, usage string) (&f64)? {
     return null
 }
 
 // durationFlagRequired defines a required duration flag with the given name and usage.
 // parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) durationFlagRequired(name string, usage string) &time.Duration {
+pub fun (f &FlagSet) durationFlagRequired(name string, usage string) (&time.Duration)? {
     return null
 }
 
 // addCommand registers a subcommand with the given name and description.
 // Returns a pointer to the subcommand's FlagSet so flags can be defined on it.
-pub fun (f &FlagSet) addCommand(name string, description string) &FlagSet {
+pub fun (f &FlagSet) addCommand(name string, description string) (&FlagSet)? {
     return null
 }
 
@@ -151,7 +151,7 @@ pub fun (f @FlagSet) isSet(name string) bool {
 
 // command returns the FlagSet of the matched subcommand after parsing,
 // or null if no subcommand was matched.
-pub fun (f @FlagSet) command() &FlagSet? {
+pub fun (f @FlagSet) command() (&FlagSet)? {
     return null
 }
 
@@ -176,57 +176,57 @@ pub fun (f @FlagSet) visitFlags(visitor fun(info FlagInfo)) {
 pub var defaultFlags = new("")
 
 // stringFlag defines a string flag on the default FlagSet.
-pub fun stringFlag(name string, default string, usage string) &string {
+pub fun stringFlag(name string, default string, usage string) (&string)? {
     return null
 }
 
 // intFlag defines an int flag on the default FlagSet.
-pub fun intFlag(name string, default int, usage string) &int {
+pub fun intFlag(name string, default int, usage string) (&int)? {
     return null
 }
 
 // boolFlag defines a bool flag on the default FlagSet.
-pub fun boolFlag(name string, default bool, usage string) &bool {
+pub fun boolFlag(name string, default bool, usage string) (&bool)? {
     return null
 }
 
 // floatFlag defines a float flag on the default FlagSet.
-pub fun floatFlag(name string, default f64, usage string) &f64 {
+pub fun floatFlag(name string, default f64, usage string) (&f64)? {
     return null
 }
 
 // durationFlag defines a duration flag on the default FlagSet.
-pub fun durationFlag(name string, default time.Duration, usage string) &time.Duration {
+pub fun durationFlag(name string, default time.Duration, usage string) (&time.Duration)? {
     return null
 }
 
 // stringFlagRequired defines a required string flag on the default FlagSet.
-pub fun stringFlagRequired(name string, usage string) &string {
+pub fun stringFlagRequired(name string, usage string) (&string)? {
     return null
 }
 
 // intFlagRequired defines a required int flag on the default FlagSet.
-pub fun intFlagRequired(name string, usage string) &int {
+pub fun intFlagRequired(name string, usage string) (&int)? {
     return null
 }
 
 // boolFlagRequired defines a required bool flag on the default FlagSet.
-pub fun boolFlagRequired(name string, usage string) &bool {
+pub fun boolFlagRequired(name string, usage string) (&bool)? {
     return null
 }
 
 // floatFlagRequired defines a required float flag on the default FlagSet.
-pub fun floatFlagRequired(name string, usage string) &f64 {
+pub fun floatFlagRequired(name string, usage string) (&f64)? {
     return null
 }
 
 // durationFlagRequired defines a required duration flag on the default FlagSet.
-pub fun durationFlagRequired(name string, usage string) &time.Duration {
+pub fun durationFlagRequired(name string, usage string) (&time.Duration)? {
     return null
 }
 
 // addCommand registers a subcommand on the default FlagSet.
-pub fun addCommand(name string, description string) &FlagSet {
+pub fun addCommand(name string, description string) (&FlagSet)? {
     return null
 }
 
@@ -244,7 +244,7 @@ pub fun usage() {
 }
 
 // command returns the matched subcommand's FlagSet from the default FlagSet.
-pub fun command() &FlagSet? {
+pub fun command() (&FlagSet)? {
     return null
 }
 

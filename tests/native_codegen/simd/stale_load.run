@@ -1,0 +1,12 @@
+package main
+
+use "fmt"
+
+pub fun main() {
+    var xs = alloc([]v4i32,1)
+    a := v4i32{1,2,3,4}
+    xs = append(xs,a)
+    p := &xs[0]
+    xs = append(xs,a)
+    fmt.println(simd.load(p)[0])
+}

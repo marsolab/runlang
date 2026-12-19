@@ -1,0 +1,34 @@
+package main
+
+use "fmt"
+
+var title = "first"
+var items = strings()
+var values []int
+
+fun strings() []string { return []string{"x", "y"} }
+
+fun replace() string {
+    title = "second"
+    items = append(items, title)
+    return title
+}
+
+fun collect() {
+    var temporary []int
+    for i in 0..16 {
+        temporary = append(temporary, i)
+    }
+    values = temporary
+}
+
+pub fun main() {
+    fmt.println(title, replace())
+    fmt.println(items[0], items[1], items[2])
+    for i in 0..100 {
+        collect()
+        values = values[0..14]
+        values = append(values, i)
+    }
+    fmt.println(len(values), values[0], values[13], values[14])
+}

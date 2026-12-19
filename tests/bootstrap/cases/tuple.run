@@ -1,0 +1,10 @@
+package main
+use "fmt"
+fun pair(n int) (int, string) { return (n + 1, "answer") }
+fun consume(v (int, string)) { fmt.println(v[0], v[1]) }
+pub fun main() {
+    first := pair(41)
+    consume(first)
+    second := (7, "origin")
+    consume(second)
+}

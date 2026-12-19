@@ -82,7 +82,7 @@ fun shr32(a int, n int) int {
 // makeTable returns a Table constructed from the specified polynomial.
 // Uses the standard bit-by-bit CRC table generation algorithm.
 pub fun makeTable(poly int) Table {
-    var tab = Table{ entries: alloc([256]int, 0) }
+    var tab Table
     var i = 0
     for i < 256 {
         var crc = i
@@ -165,5 +165,5 @@ pub fun checksum(data []byte, tab @Table) int {
 
 // checksumIeee returns the CRC-32 checksum of data using the IEEE polynomial.
 pub fun checksumIeee(data []byte) int {
-    return checksum(data, ieeeTable)
+    return checksum(data, @ieeeTable)
 }

@@ -1,6 +1,6 @@
 # Run Runtime Library (librunrt)
 
-The Run runtime is a C library that provides the execution environment for compiled Run programs. It is compiled into a static library (`librunrt.a`) by the Zig build system and linked into every Run binary.
+The Run runtime is a library written in C and Run that provides the execution environment for compiled Run programs. It is compiled into a static library (`librunrt.a`) by the Zig build system and linked into every Run binary.
 
 ## Architecture
 
@@ -23,13 +23,27 @@ Generated C code calls into the runtime for memory allocation, string operations
 | `run_fmt.c/h` | Print/format functions for primitive types |
 | `run_scheduler.c/h` | Green thread scheduler with green-thread context switching |
 | `run_chan.c/h` | Channel implementation with buffered and unbuffered operations |
+| `policy.run`, `run_policy_snapshot.inc`, `run_policy_bridge.c` | CPU count normalization and UTF-8 decoding in Run, with a verified C snapshot and ABI bridge |
 | `run_error.h` | Error union type representation macro |
 | `run_main.c` | Program entry point — calls scheduler init, user main, scheduler run |
 | `run_runtime.h` | Umbrella include header for all runtime components |
 
 ## Building
 
-The runtime is built automatically by `zig build`. The build system:
+The runtime is built automatically by `zig build`.
+
+The Run module normalizes CPU counts and decodes UTF-8. The C bridge passes a borrowed window of one to four bytes and advances the caller’s offset by the returned width. Invalid sequences consume one byte, while an encoded U+FFFD consumes three. Platform discovery, scheduling and memory management remain in the C runtime. `zig build test-runtime-policy test-runtime` checks that the generated C snapshot matches the Run source and that the public runtime API keeps the same results. The snapshot can be regenerated with `zig-out/bin/run build -c --emit-c-only src/runtime/run_policy_snapshot.inc src/runtime/policy.run`.
+
+## Migration gates
+
+| Stage | Module boundary and change size | ABI and behavior risk | Equivalence check and transition |
+|---|---|---|---|
+| 1, implemented | Pure CPU count policy in Run, platform query in C. One small rule. | `run_runtime_num_cpu` keeps its C signature. Low behavioral risk. | Compare negative, zero, positive and integer boundary inputs. Verify the generated snapshot and runtime tests. |
+| 2, in progress | Stateless rules. UTF-8 decoding uses a borrowed byte window and returns two integers. One rule per change. | Preserve each exported signature. Moderate risk from target-specific arithmetic. | Match results and diagnostics on C and native builds before selecting each Run implementation. |
+| 3 | Platform adapters. Changes span target implementations. | Preserve the C ABI. Higher risk across operating systems and failure paths. | Check every supported target and relevant error path before changing an adapter. |
+| 4 | Allocation, scheduler and channels. Large shared components. | Highest behavior and compatibility risk. | Require a separate design and verification plan before migration. |
+
+Ownership of nested interfaces and slices is outside this migration. A simple error chain passes its check. A result containing a nested slice still terminates abnormally in both backends, and its cause has not been established.
 
 1. Compiles all `.c` files into `librunrt.a`
 2. Installs headers to `zig-out/include/run/`

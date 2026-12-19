@@ -1,0 +1,5 @@
+// compile-error: argument 3 type mismatch: expected 'string', got 'bool'
+package main
+
+fun count(label int, values ...string) int { return len(values) }
+pub fun main() { count(1, "ok", false) }

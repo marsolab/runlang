@@ -1,0 +1,77 @@
+package main
+
+// A concrete value can enter a contract only through an explicit
+// implements clause. Once an interface has been formed, projecting it
+// onto a subset of its methods preserves the underlying receiver.
+fun dynamicConcrete(b &Backend, ty string) bool {
+    return b.records[ty] != 0 or (b.calls.aliases[ty] != 0 and b.nodes[b.nodes[b.calls.aliases[ty]].lhs].tag != "type_fn")
+}
+
+fun implementationStart(b &Backend, concrete string) int {
+    id := b.records[concrete]
+    if id == 0 { id = b.calls.aliases[concrete] }
+    if id == 0 { return -1 }
+    n := b.nodes[id]
+    if n.tag == "struct_decl" { return n.lhs }
+    if n.tag == "type_decl" { return n.rhs - 1 }
+    return -1
+}
+
+fun declaresInterface(b &Backend, concrete string, ty string) bool {
+    start := implementationStart(b, concrete)
+    if start < 0 { return false }
+    for i in 0..b.extra[start] {
+        if backendType(b, b.extra[start + i + 1]) == ty { return true }
+    }
+    return false
+}
+
+fun interfaceMethod(b &Backend, ty string, name string) int {
+    iface := b.interfaces[ty]
+    if iface == 0 { return 0 }
+    contract := b.nodes[iface]
+    for i in 0..contract.rhs {
+        sig := b.extra[contract.lhs + i]
+        if backendText(b, b.nodes[sig].mainToken) == name { return sig }
+    }
+    return 0
+}
+
+fun interfaceSubset(b &Backend, from string, to string) bool {
+    if from == to { return true }
+    if b.interfaces[from] == 0 or b.interfaces[to] == 0 { return false }
+    target := b.nodes[b.interfaces[to]]
+    for i in 0..target.rhs {
+        sig := b.extra[target.lhs + i]
+        method := interfaceMethod(b, from, backendText(b, b.nodes[sig].mainToken))
+        if method == 0 or rawSignature(b, method) != rawSignature(b, sig) { return false }
+    }
+    return true
+}
+
+fun mutatingReceiver(b &Backend, fid int) bool {
+    if fid == 0 { return false }
+    ty := backendType(b, b.nodes[receiverId(b, fid)].lhs)
+    return isRef(ty) and not constRef(ty)
+}
+
+fun interfaceAssignable(b &Backend, from string, to string) bool {
+    concrete := pointee(from)
+    if b.interfaces[concrete] != 0 { return interfaceSubset(b, concrete, to) }
+    if not declaresInterface(b, concrete, to) { return false }
+    contract := b.nodes[b.interfaces[to]]
+    for i in 0..contract.rhs {
+        sig := b.extra[contract.lhs + i]
+        fid := b.methods[concrete + "." + backendText(b, b.nodes[sig].mainToken)]
+        if constRef(from) and mutatingReceiver(b, fid) { return false }
+    }
+    globalBox(b, from)
+    return true
+}
+
+fun checkInterfaceCast(b &Backend, id int, ty string) string {
+    call := b.nodes[id]
+    if listCount(b, call.rhs) != 1 { return checkFail(b, id, "type conversion expects one argument") }
+    checkExpected(b, b.extra[call.rhs], ty)
+    return ty
+}

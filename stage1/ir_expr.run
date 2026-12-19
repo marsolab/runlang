@@ -1,0 +1,406 @@
+package main
+
+use "fmt"
+
+// The table keys use the escaped dump spelling, so a quoted string and a
+// decimal float share the same literal table as in the original IR.
+fun irQuote(text string, quoted bool) string {
+    var bytes = alloc([]byte, len(text) + 2)
+    bytes = append(bytes, '"')
+    var i = 0
+    var end = len(text)
+    if quoted { i = 1
+        end = end - 1 }
+    digits := "0123456789abcdef"
+    for i < end {
+        c := text[i]
+        if quoted and c == '\\' {
+            i = i + 1
+            bytes = append(bytes, '\\')
+            if text[i] == '0' {
+                bytes = append(bytes, 'x')
+                bytes = append(bytes, '0')
+                bytes = append(bytes, '0')
+            } else { bytes = append(bytes, text[i]) }
+        } else if c == '\n' or c == '\t' or c == '\r' {
+            bytes = append(bytes, '\\')
+            if c == '\n' { bytes = append(bytes, 'n') }
+            else if c == '\t' { bytes = append(bytes, 't') }
+            else { bytes = append(bytes, 'r') }
+        } else if c < 32 or c >= 127 {
+            bytes = append(bytes, '\\')
+            bytes = append(bytes, 'x')
+            bytes = append(bytes, digits[c / 16])
+            bytes = append(bytes, digits[c % 16])
+        } else {
+            if c == '"' or c == '\\' { bytes = append(bytes, '\\') }
+            bytes = append(bytes, c)
+        }
+        i = i + 1
+    }
+    bytes = append(bytes, '"')
+    return bytes
+}
+
+fun irString(m &IrModule, text string, quoted bool) int {
+    s := irQuote(text, quoted)
+    if m.strings[s] == 0 {
+        m.literals = append(m.literals, s)
+        m.strings[s] = len(m.literals)
+    }
+    return m.strings[s] - 1
+}
+
+fun irOpcode(op string) string {
+    switch op {
+        "+" :: { return "add" }
+        "-" :: { return "sub" }
+        "*" :: { return "mul" }
+        "/" :: { return "div" }
+        "%" :: { return "mod" }
+        "==" :: { return "eq" }
+        "!=" :: { return "ne" }
+        "<" :: { return "lt" }
+        "<=" :: { return "le" }
+        ">" :: { return "gt" }
+        ">=" :: { return "ge" }
+        "and" :: { return "log_and" }
+        "or" :: { return "log_or" }
+    }
+    return ""
+}
+
+// null means the operation must remain in the IR. A propagated zero
+// divisor must still trap only if execution reaches this instruction.
+fun foldInteger(op string, a int, c int, unsigned bool) int? {
+    switch op {
+        "add" :: { return irSigned(irUnsigned(a) + irUnsigned(c)) }
+        "sub" :: { return irSigned(irUnsigned(a) - irUnsigned(c)) }
+        "mul" :: { return irSigned(irUnsigned(a) * irUnsigned(c)) }
+        "div", "mod" :: {
+            if c == 0 { return null }
+            if unsigned {
+                if op == "mod" { return irSigned(irUnsigned(a) % irUnsigned(c)) }
+                return irSigned(irUnsigned(a) / irUnsigned(c))
+            }
+            if c == -1 {
+                if op == "mod" { return 0 }
+                return irSigned(irUnsigned(0) - irUnsigned(a))
+            }
+            if op == "mod" { return a % c }
+            return a / c
+        }
+    }
+    return null
+}
+
+fun irBinary(b &Backend, m &IrModule, id int, op string, l int, r int) int {
+    if m.kinds[l] != "" and m.kinds[l] == m.kinds[r] {
+        var a = m.constants[l]
+        var c = m.constants[r]
+        n := b.nodes[id]
+        var unsigned = false
+        if n.tag == "binary_op" {
+            left := irExprType(b, n.lhs)
+            right := irExprType(b, n.rhs)
+            if isFloat(left) or isFloat(right) { return irValue(m, op, l, r) }
+            unsigned = wideUnsigned(left) or wideUnsigned(right)
+            // Ordered and equality comparisons use C integer promotions.
+            // A u32 paired with a narrower integer converts both to u32.
+            if (left == "u32" or right == "u32") and not unsigned {
+                narrow := left != "int" and left != "i64" and right != "int" and right != "i64"
+                if narrow and (op == "lt" or op == "le" or op == "gt" or op == "ge" or op == "eq" or op == "ne") {
+                    a = irNarrowInteger("u32", a)
+                    c = irNarrowInteger("u32", c)
+                }
+            }
+        }
+        var flag = false
+        switch op {
+            "add", "sub", "mul", "div", "mod" :: {
+                switch foldInteger(op, a, c, unsigned) {
+                    .some(value) :: { return irConstant(m, "const_int", value) },
+                    .null :: { return irValue(m, op, l, r) },
+                }
+            }
+            "eq" :: { flag = a == c }
+            "ne" :: { flag = a != c }
+            "lt" :: { flag = if unsigned :: irUnsigned(a) < irUnsigned(c) else a < c }
+            "le" :: { flag = if unsigned :: irUnsigned(a) <= irUnsigned(c) else a <= c }
+            "ge" :: { flag = if unsigned :: irUnsigned(a) >= irUnsigned(c) else a >= c }
+            "gt" :: { flag = if unsigned :: irUnsigned(a) > irUnsigned(c) else a > c }
+            "log_and" :: { flag = a != 0 and c != 0 }
+            "log_or" :: { flag = a != 0 or c != 0 }
+        }
+        return irConstant(m, "const_bool", if flag :: 1 else 0)
+    }
+    return irValue(m, op, l, r)
+}
+
+fun irExprType(b &Backend, id int) string {
+    ty := b.irTypes[id]
+    if ty != "" { return ty }
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        name := backendText(b, n.mainToken)
+        local := lookupLocal(b, name)
+        if local >= 0 { return b.locals[local].value.ty }
+        return b.globals.types[backendGlobalId(b, id, name)]
+    }
+    if n.tag == "deref" { return pointee(irExprType(b, n.lhs)) }
+    if n.tag == "field_access" {
+        member := backendMember(b, id)
+        if member != "" { return b.globals.types[b.globals.byName[member]] }
+        base := pointee(irExprType(b, n.lhs))
+        field := backendText(b, n.mainToken + 1)
+        if b.records[base] != 0 { return fieldType(b, id, base, field) }
+        if base == "exec.ProcessState" { return if field == "success" :: "bool" else "int" }
+    }
+    if n.tag == "index_access" {
+        base := pointee(irExprType(b, n.lhs))
+        if b.nodes[n.rhs].tag == "range" { return base }
+        if simdElement(base) != "" { return simdElement(base) }
+        if isSlice(base) { return base[2..] }
+        if isFixedArray(base) { return arrayElementType(base) }
+        if isMap(base) { return base[mapSplit(base) + 1..] }
+        if base == "string" { return "byte" }
+    }
+    return ""
+}
+
+fun irField(b &Backend, m &IrModule, id int) int {
+    n := b.nodes[id]
+    name := backendText(b, n.mainToken + 1)
+    ty := pointee(irExprType(b, n.lhs))
+    result := irExprType(b, id)
+    if result == "" { result = fieldType(b, id, ty, name) }
+    return irFieldId(m, irType(b, ty), name, irType(b, result))
+}
+
+fun irFieldId(m &IrModule, ty string, name string, result string) int {
+    line := ty + "." + name + " " + result
+    for i in 0..len(m.fields) {
+        if m.fields[i] == line { return i }
+    }
+    m.fields = append(m.fields, line)
+    return len(m.fields) - 1
+}
+
+fun irAddress(b &Backend, m &IrModule, id int) int {
+    slot := irLookup(b, m, id)
+    if slot >= 0 { return irSlotAddress(m, slot) }
+    n := b.nodes[id]
+    if n.tag == "field_access" {
+        var base = 0
+        if isRef(irExprType(b, n.lhs)) { base = irValue(m, "gen_ref_deref", irExpr(b, m, n.lhs), 0) }
+        else { base = irAddress(b, m, n.lhs) }
+        return irValue(m, "field_ptr", base, irField(b, m, id))
+    }
+    if n.tag == "index_access" {
+        if isSlice(irExprType(b, n.lhs)) { return irSliceLookup(b, m, id, "run_slice_get_mut") }
+        base := irExpr(b, m, n.lhs)
+        index := irExpr(b, m, n.rhs)
+        return irValue(m, "index_ptr", base, index)
+    }
+    if n.tag == "deref" { return irValue(m, "gen_ref_deref", irExpr(b, m, n.lhs), 0) }
+    value := irExpr(b, m, id)
+    return irTempAddress(m, "_tmp", irType(b, irExprType(b, id)), value)
+}
+
+fun irExpr(b &Backend, m &IrModule, id int) int {
+    if id == 0 or b.diagnostic != "" { return 0 }
+    return irOwnedExpr(b, m, id, irExprRaw(b, m, id))
+}
+
+fun irExprRaw(b &Backend, m &IrModule, id int) int {
+    if id == 0 or b.diagnostic != "" { return 0 }
+    n := b.nodes[id]
+    text := backendText(b, n.mainToken)
+    ty := irExprType(b, id)
+    if sumCount(b, ty) > 0 and qualifiedSum(b, id) != "" { return irSum(b, m, id, ty) }
+    // The parser also tags empty T{} as a vector literal. A zero-field
+    // implementor or a record with field defaults still produces a record.
+    if n.tag == "simd_literal" and b.records[ty] != 0 { n.tag = "struct_literal" }
+    switch n.tag {
+        "char_literal" :: { return irConstant(m, "const_int", n.lhs) }
+        "int_literal" :: { return irConstant(m, "const_int", integerBits(b, id, text, false, wideUnsigned(ty))) }
+        "bool_literal" :: { return irConstant(m, "const_bool", if text == "true" :: 1 else 0) }
+        "null_literal" :: { return irValue(m, "const_null", 0, 0) }
+        "string_literal" :: { return irValue(m, "const_string", irString(m, text, true), 0) }
+        "float_literal" :: { return irValue(m, "const_float", irString(m, floatSpelling(b, id, text), false), 0) }
+        "ident", "field_access" :: {
+            slot := irLookup(b, m, id)
+            if slot >= 0 { return irGet(m, slot) }
+            var target = b.functions[backendSymbol(b, id, text)]
+            if n.tag == "field_access" { target = b.functions[backendMember(b, id)] }
+            if target != 0 { return irCall(m, "closure_create", irTarget(b, target), "void*", "", false, target, 0) }
+            if n.tag == "field_access" {
+                fi := irField(b, m, id)
+                if isRef(irExprType(b, n.lhs)) {
+                    address := irValue(m, "gen_ref_deref", irExpr(b, m, n.lhs), 0)
+                    return irValue(m, "ptr_field_get", address, fi)
+                }
+                parent := irLookup(b, m, n.lhs)
+                if parent >= 0 {
+                    s := m.slots[parent]
+                    s.read = true
+                    m.slots[parent] = s
+                    return irValue(m, "local_field_get", parent, fi)
+                }
+                return irValue(m, "ptr_field_get", irAddress(b, m, n.lhs), fi)
+            }
+        }
+        "binary_op" :: {
+            l := irExpr(b, m, n.lhs)
+            if text == "and" or text == "or" {
+                slot := irSlot(m, "bool", fmt.sprintf("_logical_%d_%d", len(m.slots), m.nextRef), false)
+                irSet(m, slot, l)
+                rhs := irBlock(m)
+                done := irBlock(m)
+                if text == "and" { irChoose(m, l, rhs, done) } else { irChoose(m, l, done, rhs) }
+                m.block = rhs
+                irSet(m, slot, irExpr(b, m, n.rhs))
+                irBranch(m, done)
+                m.block = done
+                return irGet(m, slot)
+            }
+            r := irExpr(b, m, n.rhs)
+            lt := irExprType(b, n.lhs)
+            rt := irExprType(b, n.rhs)
+            if simdElement(lt) != "" {
+                return irCall(m, "call", "run_simd_" + lt + "_" + irOpcode(text), irType(b, ty), irArg(l) + irArg(r), false, 0, 0)
+            }
+            if (text == "==" or text == "!=") and lt == rt and tagOnlySum(b, lt) {
+                leftSlot := irTempSlot(m, "_left", irType(b, lt))
+                rightSlot := irTempSlot(m, "_right", irType(b, rt))
+                irSet(m, leftSlot, l)
+                irSet(m, rightSlot, r)
+                return irValue(m, irOpcode(text), irReadField(m, leftSlot, "tag", "int64_t"), irReadField(m, rightSlot, "tag", "int64_t"))
+            }
+            if (lt == "any" or rt == "any") and (text == "==" or text == "!=") {
+                var first = l
+                var second = r
+                if lt != "any" { first = irBox(b, m, lt, l) }
+                if rt != "any" { second = irBox(b, m, rt, r) }
+                eq := irCall(m, "call", "run_any_eq", "bool", irArg(first) + irArg(second), false, 0, 0)
+                if text == "!=" { return irValue(m, "log_not", eq, 0) }
+                return eq
+            }
+            if lt == "null" or rt == "null" {
+                t := if lt == "null" :: rt else lt
+                v := if lt == "null" :: r else l
+                slot := irTempSlot(m, "_opt_cmp", irType(b, t))
+                irSet(m, slot, v)
+                flag := irReadField(m, slot, "has_value", "bool")
+                if text == "==" { return irValue(m, "log_not", flag, 0) }
+                return flag
+            }
+            if irExprType(b, n.lhs) == "string" and irExprType(b, n.rhs) == "string" {
+                args := irArg(l) + irArg(r)
+                if text == "+" { return irCall(m, "call", "run_string_concat", "run_string_t", args, false, 0, 0) }
+                flag := irCall(m, "call", "run_string_eq", "bool", args, false, 0, 0)
+                if text == "!=" { return irValue(m, "log_not", flag, 0) }
+                return flag
+            }
+            return irBinary(b, m, id, irOpcode(text), l, r)
+        }
+        "unary_op" :: {
+            if text == "-" and b.nodes[n.lhs].tag == "int_literal" {
+                value := integerLiteralValue(b, n.lhs, backendText(b, b.nodes[n.lhs].mainToken), true)
+                return irConstant(m, "const_int", value)
+            }
+            r := irExpr(b, m, n.lhs)
+            if text == "-" {
+                if m.kinds[r] == "const_int" {
+                    value := irSigned(irUnsigned(0) - irUnsigned(m.constants[r]))
+                    return irConstant(m, "const_int", irNarrowInteger(ty, value))
+                }
+                return irValue(m, "neg", r, 0)
+            }
+            if m.kinds[r] == "const_bool" { return irConstant(m, "const_bool", 1 - m.constants[r]) }
+            return irValue(m, "log_not", r, 0)
+        }
+        "call" :: { return irCallExpr(b, m, id, "call", 0) }
+        "asm_expr" :: { return irAssembly(b, m, id) }
+        "simd_literal" :: { return irSimd(b, m, id, "make") }
+        "closure" :: { return irCall(m, "closure_create", irTarget(b, id), "void*", "", false, id, 0) }
+        "if_expr" :: { return irIf(b, m, id, true) }
+        "addr_of", "addr_of_const" :: { return irReference(b, m, n.lhs, n.tag == "addr_of") }
+        "deref" :: { return irValue(m, "ptr_load_value", irAddress(b, m, id), irTypeId(m, irType(b, ty))) }
+        "chan_recv" :: { return irValue(m, "chan_recv", irExpr(b, m, n.lhs), irTypeId(m, irType(b, ty))) }
+        "try_expr" :: {
+            return irTry(b, m, id)
+        }
+        "range" :: {
+            low := irExpr(b, m, n.lhs)
+            return irValue(m, "range", low, irExpr(b, m, n.rhs))
+        }
+        "index_access" :: { return irIndex(b, m, id) }
+        "alloc_expr" :: { return irAllocation(b, m, id) }
+        "variant" :: {
+            return irSum(b, m, id, ty)
+        }
+        "struct_literal", "anon_struct_literal", "tuple_literal", "array_literal" :: {
+            if n.tag != "array_literal" {
+                record := recordFields(b, ty)
+                dest := irSlot(m, irType(b, ty), fmt.sprintf("_slit_%d_%d", len(m.slots), m.nextRef), false)
+                irEmit(m, "local_zero", 0, dest, 0)
+                count := listCount(b, n.rhs)
+                for i in 0..count {
+                    var field = b.extra[n.rhs + i]
+                    var key = fieldNameAt(b, record, i)
+                    if b.nodes[field].tag == "struct_field_init" {
+                        key = backendText(b, b.nodes[field].mainToken)
+                        field = b.nodes[field].lhs
+                    }
+                    fieldTy := fieldType(b, id, ty, key)
+                    value := irCoerced(b, m, field, fieldTy)
+                    irWriteField(m, dest, key, irType(b, fieldTy), value)
+                }
+                if count < record.rhs { irRecordDefaults(b, m, record, dest, n.rhs, count) }
+                return irGet(m, dest)
+            }
+            if not isSlice(ty) { backendError(b, id, "missing slice element type")
+                return 0 }
+            return irSliceElements(b, m, ty[2..], n.rhs, listCount(b, n.rhs))
+        }
+    }
+    backendError(b, id, "cannot lower IR value " + n.tag + " '" + text + "'")
+    return 0
+}
+
+// Defaults belong to the defining package. Names in the caller must not
+// shadow globals or imports used to construct an interface-valued field.
+fun irRecordDefaults(b &Backend, m &IrModule, fields AstNode, dest int, start int, count int) {
+    explicit := alloc(map[string]bool)
+    for i in 0..count { explicit[backendText(b, b.nodes[b.extra[start + i]].mainToken)] = true }
+    floor := b.localFloor
+    b.localFloor = b.localCount
+    for i in 0..fields.rhs {
+        key := fieldNameAt(b, fields, i)
+        if explicit[key] { continue }
+        field := b.nodes[b.extra[fields.lhs + i]]
+        ty := fieldTypeAt(b, fields, i)
+        value := irCoerced(b, m, field.rhs, ty)
+        irWriteField(m, dest, key, irType(b, ty), value)
+    }
+    b.localFloor = floor
+}
+
+fun irUnsigned(n int) uint { return n }
+fun irSigned(n uint) int { return n }
+
+fun irReference(b &Backend, m &IrModule, id int, write bool) int {
+    n := b.nodes[id]
+    if n.tag == "index_access" and isSlice(irExprType(b, n.lhs)) {
+        return irSliceLookup(b, m, id, if write :: "run_slice_ref_mut" else "run_slice_ref")
+    }
+    if n.tag == "deref" { return irExpr(b, m, n.lhs) }
+    if n.tag == "field_access" and irLookup(b, m, id) < 0 {
+        var parent = 0
+        if isRef(irExprType(b, n.lhs)) { parent = irExpr(b, m, n.lhs) }
+        else { parent = irReference(b, m, n.lhs, write) }
+        return irValue(m, "gen_ref_project", parent, irField(b, m, id))
+    }
+    return irValue(m, "gen_ref_stack", irAddress(b, m, id), 0)
+}

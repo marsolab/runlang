@@ -1,0 +1,4 @@
+package models
+
+pub type Size = u64
+pub type Token = Size

@@ -1,0 +1,4 @@
+package model
+
+pub Token struct { detail Detail }
+type Link struct { next &Back }

@@ -4,6 +4,7 @@
 #include "run_poller.h"
 #include "run_vmem.h"
 
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,27 +13,24 @@
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <signal.h>
-#include <sys/time.h>
+#include <unistd.h>
 #endif
 
 #if defined(__linux__)
 #include <sched.h>
-#include <ucontext.h>
 #endif
 
 /* ========================================================================
  * Configuration
  * ======================================================================== */
 
-#define RUN_FIXED_STACK_SIZE ((size_t)64 * 1024) /* 64 KB per G (Phase 1) */
-#define RUN_GUARD_PAGE_SIZE ((size_t)4 * 1024)   /* 4 KB guard at bottom */
 #define RUN_SCHEDULER_STACK ((size_t)256 * 1024) /* 256 KB for g0 scheduler stack */
 #define RUN_MAX_M_COUNT 10000
 #define RUN_PREEMPT_INTERVAL_US 10000 /* 10ms preemption timer */
 
 /* Default max for growable stacks */
-#define RUN_DEFAULT_STACK_MAX ((size_t)1024 * 1024) /* 1 MB */
-#define RUN_GROWABLE_INITIAL ((size_t)8 * 1024)     /* 8 KB initial commit */
+#define RUN_DEFAULT_STACK_MAX ((size_t)8 * 1024 * 1024) /* virtual reservation */
+#define RUN_GROWABLE_INITIAL ((size_t)8 * 1024)         /* 8 KB initial commit */
 /* Headroom committed below sp at each prologue check, so calls that never
  * run the check themselves (libc: printf, snprintf, ...) have stack to use. */
 #define RUN_STACK_CHECK_HEADROOM ((size_t)32 * 1024)
@@ -72,6 +70,7 @@ static run_mutex_t idle_p_lock = RUN_MUTEX_INITIALIZER;
 /* All Ms */
 static run_m_t *all_ms = NULL;
 static uint32_t num_ms = 0;
+static uint64_t next_m_id = 0;
 static run_mutex_t all_ms_lock = RUN_MUTEX_INITIALIZER;
 
 /* Idle Ms waiting to be woken */
@@ -83,6 +82,13 @@ static _Atomic uint64_t next_g_id = 1;
 
 /* Total live (non-DEAD) Gs — when this drops to 0, scheduler exits */
 static _Atomic int64_t live_g_count = 0;
+static _Atomic int64_t parked_g_count = 0;
+static atomic_flag polling = ATOMIC_FLAG_INIT;
+
+bool run_scheduler_can_block_in_poll(void) {
+    int64_t live = atomic_load(&live_g_count);
+    return live > 0 && atomic_load(&parked_g_count) == live;
+}
 
 /* Growable stacks enabled flag */
 #if defined(_WIN32)
@@ -91,19 +97,20 @@ static bool growable_stacks_enabled = false;
 static bool growable_stacks_enabled = true;
 #endif
 static size_t stack_max_size_cached = 0;
+static size_t stack_page_size;
 
 /* Multi-P scheduling enabled — lock-free local queues and atomic state. */
 static bool scheduler_initialized = false;
 
-/* Preemption timer active */
-static bool preemption_timer_active = false;
 #if defined(_WIN32)
+static bool preemption_timer_active = false;
 static run_platform_timer_t preemption_timer;
 #endif
 
 /* Signal preemption active */
 #if defined(__linux__) || defined(__APPLE__)
 static bool signal_preemption_active = false;
+static struct sigaction previous_sigurg;
 static pthread_t signal_preemption_thread;
 static _Atomic bool signal_preemption_thread_running = false;
 #endif
@@ -241,6 +248,7 @@ run_g_t *run_local_queue_pop(run_local_queue_t *q) {
 
 run_g_t *run_local_queue_steal(run_local_queue_t *src, run_local_queue_t *dst) {
     uint32_t h = atomic_load_explicit(&src->head, memory_order_acquire);
+    atomic_thread_fence(memory_order_seq_cst);
     uint32_t t = atomic_load_explicit(&src->tail, memory_order_acquire);
     if ((int32_t)(t - h) <= 0)
         return NULL;
@@ -273,7 +281,11 @@ static void run_pin_m_to_node(run_m_t *m, uint32_t node_id) {
     for (uint32_t i = 0; i < cpu_count; i++) {
         CPU_SET((int)cpus[i], &cpuset);
     }
+#ifdef __ANDROID__
+    sched_setaffinity(pthread_gettid_np(m->thread), sizeof(cpuset), &cpuset);
+#else
     pthread_setaffinity_np(m->thread, sizeof(cpuset), &cpuset);
+#endif
 #elif defined(_WIN32)
     (void)m;
     (void)node_id;
@@ -292,56 +304,60 @@ size_t run_stack_max_size(void) {
     if (stack_max_size_cached > 0)
         return stack_max_size_cached;
     const char *env = getenv("RUN_STACK_MAX");
-    if (env) {
-        size_t val = (size_t)strtol(env, NULL, 10);
-        if (val >= RUN_GROWABLE_INITIAL) {
-            stack_max_size_cached = val;
-            return val;
+    size_t size = RUN_DEFAULT_STACK_MAX;
+    if (env && *env) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long n = strtoull(env, &end, 10);
+        if (*env < '0' || *env > '9' || *end || errno || n > SIZE_MAX - run_vmem_page_size() ||
+            n < run_vmem_page_size()) {
+            fprintf(stderr, "run: invalid RUN_STACK_MAX\n");
+            exit(1);
         }
+        /* Respect the configured upper bound even for non-page multiples. */
+        size = (size_t)n - (size_t)n % run_vmem_page_size();
     }
-    stack_max_size_cached = RUN_DEFAULT_STACK_MAX;
-    return RUN_DEFAULT_STACK_MAX;
+    stack_max_size_cached = size;
+    return size;
+}
+
+static void run_stack_overflow(void) {
+    static const char message[] = "run: stack overflow in green thread\n";
+#if defined(_WIN32)
+    DWORD written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, sizeof(message) - 1, &written, NULL);
+    ExitProcess(1);
+#else
+    /* This also runs on the signal stack. Avoid stdio locks and unwinding. */
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+    _Exit(1);
+#endif
 }
 
 static void *run_stack_alloc(size_t *out_size, size_t *out_committed) {
-    if (growable_stacks_enabled) {
-        size_t max_size = run_stack_max_size();
-        /* Reserve entire address range */
-        void *mem = run_vmem_reserve(max_size);
-        if (!mem) {
-            fprintf(stderr, "run: failed to reserve stack (%zu bytes)\n", max_size);
-            abort();
-        }
-        /* Commit initial pages at the TOP of the stack (stack grows down).
-         * At least one page: macOS arm64 uses 16 KB pages, larger than the
-         * default initial commit, and mprotect needs page-aligned ranges. */
-        size_t initial = RUN_GROWABLE_INITIAL;
-        size_t page = run_vmem_page_size();
-        if (initial < page)
-            initial = page;
-        void *commit_start = (char *)mem + max_size - initial;
-        run_vmem_protect(commit_start, initial, RUN_VMEM_READWRITE);
-        /* Guard page at the very bottom */
-        /* (the rest of reserved-but-uncommitted space acts as guard) */
-        *out_size = max_size;
-        *out_committed = initial;
-        return mem;
-    } else {
-        void *mem = run_vmem_alloc(RUN_FIXED_STACK_SIZE);
-        if (!mem) {
-            fprintf(stderr, "run: failed to allocate stack (%zu bytes)\n", RUN_FIXED_STACK_SIZE);
-            abort();
-        }
-        /* Guard page at the bottom */
-        run_vmem_protect(mem, RUN_GUARD_PAGE_SIZE, RUN_VMEM_NONE);
-        *out_size = RUN_FIXED_STACK_SIZE;
-        *out_committed = RUN_FIXED_STACK_SIZE;
-        return mem;
+    const size_t max = run_stack_max_size();
+    const size_t page = stack_page_size;
+    /* Keep one extra, permanently inaccessible page below the usable range. */
+    char *mapping = run_vmem_reserve(page + max);
+    if (!mapping) {
+        fprintf(stderr, "run: failed to reserve green stack\n");
+        abort();
     }
+    char *base = mapping + page;
+    size_t initial = growable_stacks_enabled ? RUN_GROWABLE_INITIAL : max;
+    if (initial < page)
+        initial = page;
+    if (initial > max)
+        initial = max;
+    run_vmem_protect(base + max - initial, initial, RUN_VMEM_READWRITE);
+    *out_size = max;
+    *out_committed = initial;
+    return base;
 }
 
 static void run_stack_free(void *base, size_t size) {
-    run_vmem_free(base, size);
+    size_t page = stack_page_size;
+    run_vmem_free((char *)base - page, size + page);
 }
 
 static char *run_stack_top(run_g_t *g) {
@@ -353,8 +369,10 @@ static size_t run_align_up_size(size_t value, size_t alignment) {
 }
 
 static void *run_context_sp(run_context_t *ctx) {
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(__aarch64__) || defined(__arm64__) || (defined(__linux__) && defined(__arm__) && __ARM_ARCH >= 7)
     return ctx->sp;
+#elif defined(__linux__) && defined(__i386__)
+    return ctx->esp;
 #else
     return ctx->rsp;
 #endif
@@ -378,27 +396,17 @@ static void run_stack_grow_to_sp(run_g_t *g, void *sp) {
         return;
 
     char *top = run_stack_top(g);
-    char *cur = (char *)sp;
-    if (cur < (char *)g->stack_base || cur > top) {
-        fprintf(stderr, "run: stack overflow in green thread %llu (sp outside stack)\n",
-                (unsigned long long)g->id);
-        abort();
-    }
+    uintptr_t cur = (uintptr_t)sp;
+    if (cur < (uintptr_t)g->stack_base || cur >= (uintptr_t)top)
+        run_stack_overflow();
 
-    size_t page_size = run_vmem_page_size();
-    size_t used = (size_t)(top - cur);
-    size_t needed = run_align_up_size(used + page_size, page_size);
+    size_t needed = run_align_up_size((uintptr_t)top - cur, stack_page_size);
     if (needed <= g->stack_committed)
         return;
 
     size_t new_committed = g->stack_committed;
-    while (new_committed < needed && new_committed < g->stack_size) {
-        new_committed *= 2;
-    }
-    if (new_committed < needed || new_committed > g->stack_size) {
-        fprintf(stderr, "run: stack overflow in green thread %llu (max %zu bytes)\n",
-                (unsigned long long)g->id, g->stack_size);
-        abort();
+    while (new_committed < needed) {
+        new_committed = new_committed > g->stack_size / 2 ? g->stack_size : 2 * new_committed;
     }
 
     char *old_lo = top - g->stack_committed;
@@ -425,7 +433,7 @@ static void run_stack_maybe_shrink(run_g_t *g, void *sp) {
         return;
 
     size_t current_used = run_stack_used_by_sp(g, sp);
-    size_t page_size = run_vmem_page_size();
+    size_t page_size = stack_page_size;
     size_t watermark = run_align_up_size(g->stack_watermark, page_size);
     if (watermark < RUN_GROWABLE_INITIAL) {
         watermark = RUN_GROWABLE_INITIAL;
@@ -443,6 +451,7 @@ static void run_stack_maybe_shrink(run_g_t *g, void *sp) {
     if (target < RUN_GROWABLE_INITIAL) {
         target = RUN_GROWABLE_INITIAL;
     }
+    target = run_align_up_size(target, page_size);
     if (target >= g->stack_committed)
         return;
 
@@ -490,11 +499,7 @@ static run_g_t *run_g_alloc(void (*fn)(void *), void *arg) {
 
     /* Stack top = base + size (stack grows downward) */
     void *stack_top = (char *)g->stack_base + g->stack_size;
-    if (growable_stacks_enabled) {
-        g->stack_lo = (char *)stack_top - g->stack_committed;
-    } else {
-        g->stack_lo = (char *)g->stack_base + RUN_GUARD_PAGE_SIZE;
-    }
+    g->stack_lo = (char *)stack_top - g->stack_committed;
     g->stack_watermark = 0;
 
     /* Initialize context to start at entry function */
@@ -523,7 +528,8 @@ static run_m_t *run_m_alloc(void) {
     }
 
     run_mutex_lock(&all_ms_lock);
-    m->id = num_ms++;
+    m->id = next_m_id++;
+    num_ms++;
     m->all_next = all_ms;
     all_ms = m;
     run_mutex_unlock(&all_ms_lock);
@@ -546,6 +552,24 @@ static run_m_t *run_m_alloc(void) {
     m->g0->id = 0; /* special scheduler G */
 
     return m;
+}
+
+static void run_m_free(run_m_t *m) {
+    /* Detached workers may finish between scheduler runs. Remove their
+     * handles before reclaiming their scheduler stacks and park objects. */
+    run_mutex_lock(&all_ms_lock);
+    run_m_t **link = &all_ms;
+    while (*link != m)
+        link = &(*link)->all_next;
+    *link = m->all_next;
+    num_ms--;
+    run_mutex_unlock(&all_ms_lock);
+
+    run_vmem_free(m->g0->stack_base, m->g0->stack_size);
+    free(m->g0);
+    run_cond_destroy(&m->park_cond);
+    run_mutex_destroy(&m->park_mutex);
+    free(m);
 }
 
 /* ========================================================================
@@ -696,6 +720,15 @@ static void run_park_m(run_m_t *m) {
 
     /* Add to idle M list */
     run_mutex_lock(&idle_m_lock);
+    /* Pair registration with final completion and queue publication. A wake
+     * can arrive after we released P but before we joined the idle list. */
+    if (atomic_load_explicit(&live_g_count, memory_order_acquire) == 0 ||
+        (run_has_idle_p() && (run_global_queue_len() || run_metrics_local_queue_len()))) {
+        m->parked = false;
+        run_mutex_unlock(&idle_m_lock);
+        run_mutex_unlock(&m->park_mutex);
+        return;
+    }
     m->idle_next = idle_m_head;
     idle_m_head = m;
     run_mutex_unlock(&idle_m_lock);
@@ -737,6 +770,10 @@ static void run_unpark_all_idle_ms(void) {
 }
 
 void run_wake_m(void) {
+    run_p_t *p = run_acquire_idle_p();
+    if (!p)
+        return;
+
     /* Try to wake an idle M */
     run_mutex_lock(&idle_m_lock);
     run_m_t *m = idle_m_head;
@@ -747,19 +784,9 @@ void run_wake_m(void) {
     run_mutex_unlock(&idle_m_lock);
 
     if (m) {
-        /* Get an idle P for this M */
-        run_p_t *p = run_acquire_idle_p();
-        if (p) {
-            m->current_p = p;
-            p->bound_m = m;
-            run_unpark_m(m);
-        } else {
-            /* No idle P — put M back */
-            run_mutex_lock(&idle_m_lock);
-            m->idle_next = idle_m_head;
-            idle_m_head = m;
-            run_mutex_unlock(&idle_m_lock);
-        }
+        m->current_p = p;
+        p->bound_m = m;
+        run_unpark_m(m);
         return;
     }
 
@@ -768,12 +795,10 @@ void run_wake_m(void) {
     uint32_t current_ms = num_ms;
     run_mutex_unlock(&all_ms_lock);
 
-    if (current_ms >= RUN_MAX_M_COUNT)
+    if (current_ms >= RUN_MAX_M_COUNT) {
+        run_release_p(p);
         return;
-
-    run_p_t *p = run_acquire_idle_p();
-    if (!p)
-        return;
+    }
 
     /* Forward declaration of the M thread entry */
     extern void *run_m_thread_entry(void *arg);
@@ -782,12 +807,14 @@ void run_wake_m(void) {
     new_m->current_p = p;
     p->bound_m = new_m;
 
-    if (run_thread_create(&new_m->thread, run_m_thread_entry, new_m) != 0) {
+    run_thread_t thread;
+    if (run_thread_create(&thread, run_m_thread_entry, new_m) != 0) {
         p->bound_m = NULL;
         run_release_p(p);
+        run_m_free(new_m);
         return;
     }
-    run_thread_detach(new_m->thread);
+    run_thread_detach(thread);
 }
 
 /* ========================================================================
@@ -834,8 +861,13 @@ static run_g_t *run_find_runnable(run_p_t *p) {
     return NULL;
 }
 
+#if defined(__APPLE__) || defined(__linux__)
+static void run_mask_preemption(int how);
+#endif
+
 /* The core scheduling loop, runs on g0's stack. */
 static void run_schedule_loop(run_m_t *m) {
+    bool prefer_interrupted = false;
     while (1) {
         run_p_t *p = m->current_p;
         if (!p) {
@@ -855,7 +887,12 @@ static void run_schedule_loop(run_m_t *m) {
             p->bound_m = m;
         }
 
-        run_g_t *g = run_find_runnable(p);
+        run_g_t *g = prefer_interrupted ? run_g_queue_pop(&m->interrupted) : NULL;
+        if (!g)
+            g = run_find_runnable(p);
+        if (!g)
+            g = run_g_queue_pop(&m->interrupted);
+        atomic_store(&m->has_interrupted, m->interrupted.head != NULL);
         if (!g) {
             /* No work found — check if all Gs are done */
             int64_t count = atomic_load_explicit(&live_g_count, memory_order_acquire);
@@ -867,10 +904,11 @@ static void run_schedule_loop(run_m_t *m) {
 
             /* Before parking or aborting, check if Gs are waiting on I/O.
              * If so, do a blocking poll to wait for completions. */
-            if (run_poller_has_waiters()) {
-                if (run_poller_poll_blocking(-1) > 0) {
-                    continue; /* Gs were woken — re-enter run_find_runnable */
-                }
+            if (run_poller_has_waiters() && run_scheduler_can_block_in_poll() &&
+                !atomic_flag_test_and_set(&polling)) {
+                run_poller_poll_blocking(-1);
+                atomic_flag_clear(&polling);
+                continue; /* Also recheck work on an asynchronous wakeup. */
             }
 
             /* For multi-threaded: release P and park.
@@ -889,6 +927,11 @@ static void run_schedule_loop(run_m_t *m) {
         }
 
         /* Execute g */
+        bool resuming_handler = g->status == G_PREEMPTED;
+#if defined(__APPLE__) || defined(__linux__)
+        if (resuming_handler)
+            run_mask_preemption(SIG_BLOCK);
+#endif
         g->status = G_RUNNING;
         g->last_p = p;
         m->current_g = g;
@@ -902,6 +945,7 @@ static void run_schedule_loop(run_m_t *m) {
                     (unsigned long long)g->id, p->id, (long long)run_metrics_global_queue_len(),
                     (long long)run_metrics_local_queue_len());
         }
+        atomic_store_explicit(&m->preempt_requested, false, memory_order_relaxed);
         run_context_switch(&m->g0->context, &g->context);
 
         /* Returned here: g yielded or completed */
@@ -909,7 +953,9 @@ static void run_schedule_loop(run_m_t *m) {
         void *saved_sp = run_context_sp(&g->context);
         run_stack_record_sp(g, saved_sp);
 
-        if (g->status == G_DEAD) {
+        run_g_status_t status = atomic_load(&g->status);
+        prefer_interrupted = !resuming_handler && m->interrupted.head != NULL;
+        if (status == G_DEAD) {
             atomic_fetch_add_explicit(&scheduler_metrics.complete_count, 1, memory_order_relaxed);
             if (trace_enabled) {
                 fprintf(stderr, "{\"event\":\"complete\",\"g_id\":%llu,\"live_g\":%lld}\n",
@@ -925,23 +971,91 @@ static void run_schedule_loop(run_m_t *m) {
             run_g_free(g);
         } else {
             run_stack_maybe_shrink(g, saved_sp);
+            if (status == G_PREEMPTED) {
+#if defined(__APPLE__) || defined(__linux__)
+                /* The kernel masked SIGURG upon handler entry. Other tasks
+                 * on this M must be able to receive their own time slices. */
+                run_mask_preemption(SIG_UNBLOCK);
+#endif
+                run_g_queue_push(&m->interrupted, g);
+                atomic_store(&m->has_interrupted, true);
+            } else if (status == G_YIELDING) {
+                g->status = G_RUNNABLE;
+                if (g->preempt || !m->current_p) {
+                    g->preempt = false;
+                    run_global_queue_push(g);
+                } else {
+                    run_local_push_or_global(&m->current_p->local_queue, g);
+                }
+            } else {
+                /* A channel or poller may wake G before its context is saved.
+                 * The later side of this handshake publishes the runnable G. */
+                atomic_fetch_add(&parked_g_count, 1);
+                run_g_status_t waiting = G_WAITING;
+                if (!atomic_compare_exchange_strong(&g->status, &waiting, G_PARKED)) {
+                    atomic_fetch_sub(&parked_g_count, 1);
+                    run_local_push_or_global(&p->local_queue, g);
+                }
+            }
         }
-        /* If g->status is G_RUNNABLE (yield), it's already re-enqueued.
-         * If g->status is G_WAITING (channel), the channel code handles it. */
     }
 }
+
+static void run_registered_loop(run_m_t *m) {
+    run_mutex_lock(&all_ms_lock);
+    m->preempt_registered = true;
+    run_mutex_unlock(&all_ms_lock);
+    run_schedule_loop(m);
+    run_mutex_lock(&all_ms_lock);
+    m->preempt_registered = false;
+    run_mutex_unlock(&all_ms_lock);
+}
+
+#if defined(__linux__) || defined(__APPLE__)
+/* sigaction is process-wide, but sigaltstack belongs to the calling thread.
+ * A large generated frame can fault before its first run_stack_check. */
+static void *run_install_signal_stack(void) {
+    stack_t previous;
+    if (sigaltstack(NULL, &previous) != 0)
+        abort();
+    if (!(previous.ss_flags & SS_DISABLE))
+        return NULL;
+
+    stack_t stack = {.ss_size = SIGSTKSZ};
+    stack.ss_sp = malloc(stack.ss_size);
+    if (!stack.ss_sp || sigaltstack(&stack, NULL) != 0) {
+        fprintf(stderr, "run: failed to install signal stack\n");
+        abort();
+    }
+    return stack.ss_sp;
+}
+#endif
 
 /* M thread entry point (for dynamically created Ms in multi-threaded mode) */
 void *run_m_thread_entry(void *arg) {
     run_m_t *m = (run_m_t *)arg;
     tls_current_m = m;
+    m->thread = run_thread_self();
+#if defined(__APPLE__) || defined(__linux__)
+    void *signal_stack = run_install_signal_stack();
+#endif
 
     /* Pin this M to CPUs on its P's NUMA node */
     if (m->current_p) {
         run_pin_m_to_node(m, m->current_p->numa_node);
     }
 
-    run_schedule_loop(m);
+    run_registered_loop(m);
+#if defined(__APPLE__) || defined(__linux__)
+    if (signal_stack) {
+        stack_t disabled = {.ss_flags = SS_DISABLE};
+        if (sigaltstack(&disabled, NULL) != 0)
+            abort();
+        free(signal_stack);
+    }
+#endif
+    tls_current_m = NULL;
+    run_m_free(m);
     return NULL;
 }
 
@@ -1003,6 +1117,9 @@ void run_scheduler_init(void) {
     /* Initialize the network poller (io_uring on Linux, kqueue on macOS) */
     run_poller_init();
 
+    stack_page_size = run_vmem_page_size();
+    (void)run_stack_max_size();
+
     /* Install growable stack fault handling. RUN_STACK_MAX can override the
      * default reservation size, but stacks are growable by default. */
     run_stack_growth_init();
@@ -1022,22 +1139,14 @@ void run_scheduler_run(void) {
     if (!m)
         return;
 
-    /* Start cooperative preemption timer if RUN_PREEMPT is set.
-     * Cooperative preemption is only useful when codegen emits
-     * run_preemption_check() at function prologues. */
+#if defined(_WIN32)
     const char *preempt_env = getenv("RUN_PREEMPT");
-    bool use_preemption = (preempt_env != NULL && preempt_env[0] == '1');
-
-    if (use_preemption) {
+    bool use_preemption = preempt_env && preempt_env[0] == '1';
+    if (use_preemption)
         run_preemption_start();
-    }
-
-    /* Signal-based async preemption is always active for multi-P
-     * configurations. It rewrites the PC to a trampoline that yields,
-     * so it works even in tight loops without function calls. */
-    if (num_ps > 1) {
-        run_signal_preemption_start();
-    }
+#else
+    run_signal_preemption_start();
+#endif
 
     /* Ensure main M has a P before entering the schedule loop.
      * After a previous run, the P was released — re-acquire it. */
@@ -1050,17 +1159,19 @@ void run_scheduler_run(void) {
     }
 
     /* Run the scheduling loop */
-    run_schedule_loop(m);
+    run_registered_loop(m);
 
     /* Cleanup: stop preemption timers, but keep the poller alive.
      * The poller is initialized once in run_scheduler_init() and lives
      * for the process lifetime — closing it here would break subsequent
      * run_scheduler_run() calls (e.g. across tests) that still need to
      * register fds. The OS reclaims poller resources on process exit. */
-    if (use_preemption) {
+#if defined(_WIN32)
+    if (use_preemption)
         run_preemption_stop();
-    }
+#else
     run_signal_preemption_stop();
+#endif
 }
 
 void run_spawn(void (*fn)(void *), void *arg) {
@@ -1098,11 +1209,21 @@ void run_spawn(void (*fn)(void *), void *arg) {
                 (long long)run_metrics_local_queue_len());
     }
 
-    /* If there are idle Ps, wake an M to handle the new work.
-     * Only safe from the main thread or scheduler context. */
-    if (m && m->current_g == NULL && run_has_idle_p()) {
+    /* A lone task already has an M. Wake an idle P for concurrent work. */
+    if (atomic_load_explicit(&live_g_count, memory_order_relaxed) > 1 && run_has_idle_p()) {
         run_wake_m();
     }
+}
+
+void run_compute(run_task_fn kernel, void *arg) {
+    run_m_t *m = tls_current_m;
+    if (!m || !m->current_g) {
+        kernel(arg);
+        return;
+    }
+    atomic_store(&m->in_compute, true);
+    kernel(arg);
+    atomic_store(&m->in_compute, false);
 }
 
 void run_yield(void) {
@@ -1111,17 +1232,7 @@ void run_yield(void) {
         return;
 
     run_g_t *g = m->current_g;
-    g->status = G_RUNNABLE;
-    bool was_preempted = g->preempt;
-    g->preempt = false;
-
-    /* Voluntary yields preserve local LIFO behavior. Preemptive yields go
-     * through the global FIFO queue so another runnable G on this P can run. */
-    if (!was_preempted && m->current_p) {
-        run_local_push_or_global(&m->current_p->local_queue, g);
-    } else {
-        run_global_queue_push(g);
-    }
+    g->status = G_YIELDING;
 
     /* Switch back to scheduler */
     run_context_switch(&g->context, &m->g0->context);
@@ -1163,29 +1274,16 @@ void run_g_exit(void) {
 }
 
 void run_g_ready(run_g_t *g) {
-    g->status = G_RUNNABLE;
+    run_g_status_t waiting = G_WAITING;
+    if (atomic_compare_exchange_strong(&g->status, &waiting, G_RUNNABLE))
+        return;
+    if (waiting != G_PARKED || !atomic_compare_exchange_strong(&g->status, &waiting, G_RUNNABLE))
+        return;
 
+    atomic_fetch_sub(&parked_g_count, 1);
+
+    /* Only the P owner may push onto its Chase-Lev deque. */
     run_m_t *m = tls_current_m;
-
-    /* Prefer last_p if it's on the right NUMA node */
-    if (g->last_p && g->last_p->status == P_RUNNING) {
-        if (g->preferred_node < 0 || g->last_p->numa_node == (uint32_t)g->preferred_node) {
-            run_local_push_or_global(&g->last_p->local_queue, g);
-            goto wake;
-        }
-    }
-
-    /* If NUMA preference set, find a P on that node */
-    if (g->preferred_node >= 0) {
-        for (uint32_t i = 0; i < num_ps; i++) {
-            if (all_ps[i].numa_node == (uint32_t)g->preferred_node &&
-                all_ps[i].status == P_RUNNING) {
-                run_local_push_or_global(&all_ps[i].local_queue, g);
-                goto wake;
-            }
-        }
-    }
-
     /* Fallback: current P or global */
     if (m && m->current_p) {
         run_local_push_or_global(&m->current_p->local_queue, g);
@@ -1193,7 +1291,6 @@ void run_g_ready(run_g_t *g) {
         run_global_queue_push(g);
     }
 
-wake:
     /* Wake an M if there are idle Ps. */
     if (run_has_idle_p()) {
         run_poller_wakeup(); /* Unblock M in poll_blocking */
@@ -1213,17 +1310,11 @@ void run_spawn_on_node(void (*fn)(void *), void *arg, int32_t node_id) {
 
     run_m_t *m = tls_current_m;
 
-    /* Place in a P on the preferred node if possible */
-    if (node_id >= 0) {
-        for (uint32_t i = 0; i < num_ps; i++) {
-            if (all_ps[i].numa_node == (uint32_t)node_id && all_ps[i].status == P_RUNNING) {
-                run_local_push_or_global(&all_ps[i].local_queue, g);
-                goto wake;
-            }
-        }
+    /* A remote P's local queue is single-producer. */
+    if (node_id >= 0 && (!m || !m->current_p || m->current_p->numa_node != (uint32_t)node_id)) {
+        run_global_queue_push(g);
+        goto wake;
     }
-
-    /* Fallback: same logic as run_spawn */
     if (m && m->current_p) {
         run_local_push_or_global(&m->current_p->local_queue, g);
     } else if (m && m->current_g == NULL) {
@@ -1279,10 +1370,7 @@ static void run_preempt_timer_callback(void *arg) {
 
     run_mutex_lock(&all_ms_lock);
     for (run_m_t *m = all_ms; m != NULL; m = m->all_next) {
-        run_g_t *g = m->current_g;
-        if (g && g->status == G_RUNNING) {
-            g->preempt = true;
-        }
+        atomic_store_explicit(&m->preempt_requested, true, memory_order_relaxed);
     }
     run_mutex_unlock(&all_ms_lock);
 }
@@ -1305,50 +1393,14 @@ void run_preemption_stop(void) {
     preemption_timer_active = false;
 }
 
-#elif defined(__linux__) || defined(__APPLE__)
-
-static void run_preempt_timer_handler(int sig) {
-    (void)sig;
-    run_g_t *g = run_current_g();
-    if (g && g->status == G_RUNNING) {
-        g->preempt = true;
-    }
-}
-
-void run_preemption_start(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = run_preempt_timer_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    sigaction(SIGALRM, &sa, NULL);
-
-    struct itimerval timer;
-    timer.it_value.tv_sec = 0;
-    timer.it_value.tv_usec = RUN_PREEMPT_INTERVAL_US;
-    timer.it_interval.tv_sec = 0;
-    timer.it_interval.tv_usec = RUN_PREEMPT_INTERVAL_US;
-    setitimer(ITIMER_REAL, &timer, NULL);
-
-    preemption_timer_active = true;
-}
-
-void run_preemption_stop(void) {
-    if (!preemption_timer_active)
-        return;
-
-    struct itimerval timer;
-    memset(&timer, 0, sizeof(timer));
-    setitimer(ITIMER_REAL, &timer, NULL);
-
-    signal(SIGALRM, SIG_DFL);
-    preemption_timer_active = false;
-}
-
 #else
 
-void run_preemption_start(void) {}
-void run_preemption_stop(void) {}
+void run_preemption_start(void) {
+    run_signal_preemption_start();
+}
+void run_preemption_stop(void) {
+    run_signal_preemption_stop();
+}
 
 #endif
 
@@ -1399,13 +1451,8 @@ void run_exitsyscall(void) {
         return;
     }
 
-    /* No P available — put G in global queue and park M */
-    g->status = G_RUNNABLE;
-    run_global_queue_push(g);
-    m->current_g = NULL;
-
-    /* Park this M until there's a P available */
-    run_park_m(m);
+    /* Switch to g0 before publishing the saved context. */
+    run_yield();
 }
 
 /* ========================================================================
@@ -1414,86 +1461,31 @@ void run_exitsyscall(void) {
 
 #if defined(__linux__) || defined(__APPLE__)
 
-extern void run_async_preempt(void);
-
-static bool run_install_async_preempt_frame(ucontext_t *uc) {
-#if defined(__APPLE__)
-#if defined(__aarch64__)
-    uint64_t pc = uc->uc_mcontext->__ss.__pc;
-    uint64_t sp = uc->uc_mcontext->__ss.__sp - 16;
-    *(uint64_t *)sp = uc->uc_mcontext->__ss.__lr;
-    uc->uc_mcontext->__ss.__sp = sp;
-    uc->uc_mcontext->__ss.__lr = pc;
-    uc->uc_mcontext->__ss.__pc = (uint64_t)run_async_preempt;
-    return true;
-#elif defined(__x86_64__)
-    /* Place the return PC below the System V red zone: the 128 bytes under
-     * rsp belong to the interrupted (possibly leaf) frame and must survive.
-     * The trampoline returns with `ret $128` to skip back over the gap. */
-    uint64_t pc = uc->uc_mcontext->__ss.__rip;
-    uint64_t sp = uc->uc_mcontext->__ss.__rsp - 128 - sizeof(uint64_t);
-    *(uint64_t *)sp = pc;
-    uc->uc_mcontext->__ss.__rsp = sp;
-    uc->uc_mcontext->__ss.__rip = (uint64_t)run_async_preempt;
-    return true;
-#else
-    return false;
-#endif
-#elif defined(__linux__)
-#if defined(__aarch64__)
-    uint64_t pc = uc->uc_mcontext.pc;
-    uint64_t sp = uc->uc_mcontext.sp - 16;
-    *(uint64_t *)sp = uc->uc_mcontext.regs[30];
-    uc->uc_mcontext.sp = sp;
-    uc->uc_mcontext.regs[30] = pc;
-    uc->uc_mcontext.pc = (uint64_t)run_async_preempt;
-    return true;
-#elif defined(__x86_64__)
-    /* Place the return PC below the System V red zone (see macOS branch). */
-    greg_t pc = uc->uc_mcontext.gregs[REG_RIP];
-    greg_t sp = uc->uc_mcontext.gregs[REG_RSP] - 128 - (greg_t)sizeof(greg_t);
-    *(greg_t *)sp = pc;
-    uc->uc_mcontext.gregs[REG_RSP] = sp;
-    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)run_async_preempt;
-    return true;
-#else
-    return false;
-#endif
-#else
-    (void)uc;
-    return false;
-#endif
-}
-
+/* Run's generated loops and function prologues poll at C call boundaries.
+ * Only an explicitly isolated, call-free native kernel needs a signal frame. */
 static void run_sigurg_handler(int sig, siginfo_t *info, void *uctx) {
     (void)sig;
     (void)info;
-
+    (void)uctx;
     run_m_t *m = tls_current_m;
-    if (!m || !m->current_g)
+    if (!m || !atomic_exchange_explicit(&m->in_compute, false, memory_order_relaxed))
         return;
 
+    /* Keep the kernel's signal frame (red zone, SIMD state, signal mask).
+     * This M exclusively owns it until the handler returns on this pthread. */
+    int saved_errno = errno;
     run_g_t *g = m->current_g;
-    if (g->status != G_RUNNING)
-        return;
-    if (g->in_syscall || g->preempt_safe)
-        return;
-
-    /* Set preempt flag for cooperative check */
-    g->preempt = true;
-
-    /* Rewrite PC to async preemption trampoline. */
-    ucontext_t *uc = (ucontext_t *)uctx;
-    if (!run_install_async_preempt_frame(uc))
-        return;
-    g->preempt_safe = true;
+    g->status = G_PREEMPTED;
+    run_context_switch(&g->context, &m->g0->context);
+    errno = saved_errno;
+    atomic_store_explicit(&m->in_compute, true, memory_order_relaxed);
 }
 
-void run_async_preempt_done(void) {
-    run_g_t *g = run_current_g();
-    if (g != NULL) {
-        g->preempt_safe = false;
-    }
+static void run_mask_preemption(int how) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGURG);
+    pthread_sigmask(how, &set, NULL);
 }
 
 static void *run_signal_preemption_thread_entry(void *arg) {
@@ -1506,14 +1498,16 @@ static void *run_signal_preemption_thread_entry(void *arg) {
     while (atomic_load_explicit(&signal_preemption_thread_running, memory_order_acquire)) {
         nanosleep(&interval, NULL);
 
+        if (atomic_load_explicit(&live_g_count, memory_order_relaxed) < 2)
+            continue;
+        bool runnable = run_global_queue_len() || run_metrics_local_queue_len();
         run_mutex_lock(&all_ms_lock);
         for (run_m_t *m = all_ms; m != NULL; m = m->all_next) {
-            run_g_t *g = m->current_g;
-            if (g == NULL || g->status != G_RUNNING)
+            if (!m->preempt_registered || (!runnable && !atomic_load(&m->has_interrupted)))
                 continue;
-            if (g->in_syscall || g->preempt_safe)
-                continue;
-            pthread_kill(m->thread, SIGURG);
+            atomic_store_explicit(&m->preempt_requested, true, memory_order_relaxed);
+            if (atomic_load_explicit(&m->in_compute, memory_order_relaxed))
+                pthread_kill(m->thread, SIGURG);
         }
         run_mutex_unlock(&all_ms_lock);
     }
@@ -1530,13 +1524,14 @@ void run_signal_preemption_start(void) {
     sa.sa_sigaction = run_sigurg_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
-    sigaction(SIGURG, &sa, NULL);
+    if (sigaction(SIGURG, &sa, &previous_sigurg) != 0)
+        return;
 
     atomic_store_explicit(&signal_preemption_thread_running, true, memory_order_release);
     if (pthread_create(&signal_preemption_thread, NULL, run_signal_preemption_thread_entry, NULL) !=
         0) {
         atomic_store_explicit(&signal_preemption_thread_running, false, memory_order_release);
-        signal(SIGURG, SIG_DFL);
+        sigaction(SIGURG, &previous_sigurg, NULL);
         return;
     }
 
@@ -1548,7 +1543,7 @@ void run_signal_preemption_stop(void) {
         return;
     atomic_store_explicit(&signal_preemption_thread_running, false, memory_order_release);
     pthread_join(signal_preemption_thread, NULL);
-    signal(SIGURG, SIG_DFL);
+    sigaction(SIGURG, &previous_sigurg, NULL);
     signal_preemption_active = false;
 }
 
@@ -1565,31 +1560,16 @@ void run_signal_preemption_stop(void) {}
 
 #if defined(__linux__) || defined(__APPLE__)
 
-/* Find the G whose stack contains the faulting address. */
-static run_g_t *run_find_g_by_fault_addr(void *addr) {
-    /* Walk through all Ps' local queues and the global queue.
-     * Also check the current G on each M.
-     * This is O(n) but only runs on stack overflow (rare). */
-    for (uint32_t i = 0; i < num_ps; i++) {
-        run_m_t *m = all_ps[i].bound_m;
-        if (m && m->current_g) {
-            run_g_t *g = m->current_g;
-            if (g->stack_base && (char *)addr >= (char *)g->stack_base &&
-                (char *)addr < (char *)g->stack_base + g->stack_size) {
-                return g;
-            }
-        }
-    }
-    return NULL;
-}
-
 static void run_stack_growth_handler(int sig, siginfo_t *info, void *uctx) {
     (void)uctx;
 
     void *fault_addr = info->si_addr;
-    run_g_t *g = run_find_g_by_fault_addr(fault_addr);
-
-    if (g && growable_stacks_enabled) {
+    run_g_t *g = run_current_g();
+    if (g && (uintptr_t)fault_addr < (uintptr_t)g->stack_base &&
+        (uintptr_t)g->stack_base - (uintptr_t)fault_addr <= stack_page_size)
+        run_stack_overflow();
+    if (g && growable_stacks_enabled && (uintptr_t)fault_addr >= (uintptr_t)g->stack_base &&
+        (uintptr_t)fault_addr < (uintptr_t)g->stack_lo) {
         run_stack_grow_to_sp(g, fault_addr);
         return; /* Resume execution */
     }
@@ -1604,17 +1584,7 @@ static void run_stack_growth_handler(int sig, siginfo_t *info, void *uctx) {
 }
 
 void run_stack_growth_init(void) {
-    /* Provide an alternate signal stack so we can handle stack overflow */
-    stack_t ss;
-    ss.ss_sp = malloc(SIGSTKSZ);
-    if (!ss.ss_sp) {
-        fprintf(stderr, "run: failed to allocate signal stack\n");
-        abort();
-    }
-    ss.ss_size = SIGSTKSZ;
-    ss.ss_flags = 0;
-    sigaltstack(&ss, NULL);
-
+    run_install_signal_stack();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = run_stack_growth_handler;
@@ -1624,10 +1594,23 @@ void run_stack_growth_init(void) {
     sigaction(SIGBUS, &sa, NULL);
 }
 
-#else /* Windows stub */
+#else /* Windows uses committed stacks with the same permanent guard. */
+
+static LONG CALLBACK run_stack_exception(EXCEPTION_POINTERS *exception) {
+    EXCEPTION_RECORD *record = exception->ExceptionRecord;
+    run_g_t *g = run_current_g();
+    if (g && record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
+        uintptr_t addr = record->ExceptionInformation[1];
+        uintptr_t base = (uintptr_t)g->stack_base;
+        if (addr < base && base - addr <= stack_page_size)
+            run_stack_overflow();
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 void run_stack_growth_init(void) {
-    /* TODO: Windows SEH for stack growth */
+    if (!AddVectoredExceptionHandler(1, run_stack_exception))
+        abort();
 }
 
 #endif
@@ -1641,10 +1624,13 @@ static const char *run_g_status_str(run_g_status_t s) {
     switch (s) {
     case G_IDLE:
         return "idle";
+    case G_YIELDING:
+    case G_PREEMPTED:
     case G_RUNNABLE:
         return "runnable";
     case G_RUNNING:
         return "running";
+    case G_PARKED:
     case G_WAITING:
         return "waiting";
     case G_DEAD:
@@ -1719,15 +1705,15 @@ void run_stack_check(void *sp) {
     run_g_t *g = run_current_g();
     if (g == NULL || g->id == 0)
         return;
+    uintptr_t address = (uintptr_t)sp, base = (uintptr_t)g->stack_base;
+    if (address < base || address - base >= g->stack_size)
+        run_stack_overflow();
     run_stack_record_sp(g, sp);
-    /* Commit headroom below the current frame: code between prologue checks
-     * (including libc calls like printf, which never call run_stack_check)
-     * must have real pages to run on. Clamp to the reserved range. */
-    char *target = (char *)sp - RUN_STACK_CHECK_HEADROOM;
-    char *lo_limit = (char *)g->stack_base + run_vmem_page_size();
-    if (target < lo_limit)
-        target = lo_limit;
-    run_stack_grow_to_sp(g, target);
+    /* Commit headroom for calls into C after validating the actual frame. */
+    uintptr_t target =
+        address - base > RUN_STACK_CHECK_HEADROOM ? address - RUN_STACK_CHECK_HEADROOM : base;
+    run_stack_grow_to_sp(g, (void *)target);
+    run_preemption_check();
 }
 
 /* ========================================================================
@@ -1735,7 +1721,7 @@ void run_stack_check(void *sp) {
  * ======================================================================== */
 
 int64_t run_scheduler_goroutine_count(void) {
-    return atomic_load_explicit(&live_g_count, memory_order_relaxed);
+    return atomic_load_explicit(&live_g_count, memory_order_acquire);
 }
 
 uint32_t run_scheduler_get_maxprocs(void) {

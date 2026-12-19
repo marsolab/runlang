@@ -1,0 +1,72 @@
+package main
+
+fun checkLaneCount(ty string) int {
+    var n = 0
+    var i = 1
+    for i < len(ty) and isDigit(ty[i]) {
+        n = n * 10 + ty[i] - 48
+        i = i + 1
+    }
+    return n
+}
+
+fun checkMask(ty string) string { return ty[0..len(ty)-len(checkVectorElement(ty))] + "bool" }
+
+fun checkSimd(b &Backend,id int,name string) string {
+    n := b.nodes[id]
+    count := listCount(b,n.rhs)
+    var arity = 1
+    switch name {
+        "width" :: { arity = 0 }
+        "broadcast","store","dot","min","max" :: { arity = 2 }
+        "clamp","select","fma" :: { arity = 3 }
+        "shuffle" :: { arity = count }
+        "load","loadUnaligned","hadd","sqrt","abs","floor","ceil","round","f32ToI32","i32ToF32" :: {}
+        _ :: { return checkFail(b,id,"unknown SIMD operation " + name) }
+    }
+    if arity != count { return checkFail(b,id,"wrong argument count for simd." + name) }
+    if name == "width" { return "int" }
+    if count == 0 { return checkFail(b,id,"simd.shuffle requires a vector") }
+    arg := b.extra[n.rhs]
+    if name == "broadcast" {
+        ty := backendText(b,b.nodes[arg].mainToken)
+        if b.nodes[arg].tag != "ident" or checkVectorElement(ty) == "" { return checkFail(b,arg,"broadcast expects a vector type") }
+        checkExpected(b,b.extra[n.rhs+1],checkVectorElement(ty))
+        return ty
+    }
+    a := checkExpr(b,arg,"")
+    if name == "load" or name == "loadUnaligned" or name == "store" {
+        if not isRef(a) or checkVectorElement(pointee(a)) == "" { return checkFail(b,id,"expected a pointer to a vector") }
+        if name == "store" {
+            if constRef(a) { return checkFail(b,id,"store requires a mutable pointer") }
+            checkExpected(b,b.extra[n.rhs+1],pointee(a))
+            return "void"
+        }
+        return pointee(a)
+    }
+    elem := checkVectorElement(a)
+    if elem == "" { return checkFail(b,id,"simd." + name + " expects vector arguments") }
+    if name == "shuffle" {
+        lanes := checkLaneCount(a)
+        if count != lanes+1 { return checkFail(b,id,"wrong shuffle lane count") }
+        for i in 1..count {
+            x := b.nodes[b.extra[n.rhs+i]]
+            if x.tag != "int_literal" { return checkFail(b,id,"shuffle indices must be integer literals") }
+            if arrayLength(backendText(b,x.mainToken)) >= lanes { return checkFail(b,id,"shuffle index outside lane range") }
+        }
+        return a
+    }
+    if name == "select" {
+        v := checkExpr(b,b.extra[n.rhs+1],"")
+        if checkVectorElement(v) == "" or a != checkMask(v) { return checkFail(b,id,"simd.select mask type mismatch") }
+        checkExpected(b,b.extra[n.rhs+2],v)
+        return v
+    }
+    if elem == "bool" { return checkFail(b,id,"expected a numeric SIMD vector") }
+    for i in 1..count { checkExpected(b,b.extra[n.rhs+i],a) }
+    if name == "hadd" or name == "dot" { return elem }
+    if name == "i32ToF32" and elem == "i32" { return a[0..len(a)-3]+"f32" }
+    if name == "f32ToI32" and elem == "f32" { return a[0..len(a)-3]+"i32" }
+    if name == "i32ToF32" or name == "f32ToI32" { return checkFail(b,id,"invalid SIMD conversion") }
+    return a
+}

@@ -32,7 +32,7 @@ let maskCont = 63
 let prefix2 = 192
 let prefix3 = 224
 let prefix4 = 240
-let prefixCont = 128
+let prefixCont = runeSelf
 
 // encode writes into buf the UTF-8 encoding of the rune and returns
 // the number of bytes written. Returns 0 if the rune is invalid or
@@ -43,7 +43,7 @@ pub fun encode(buf []byte, r int) int {
     if r >= surrogateMin and r <= surrogateMax { return 0 }
 
     // 1-byte (ASCII)
-    if r < 128 {
+    if r < runeSelf {
         if len(buf) < 1 { return 0 }
         buf[0] = r
         return 1
@@ -67,7 +67,7 @@ pub fun encode(buf []byte, r int) int {
     }
 
     // 4-byte
-    if len(buf) < 4 { return 0 }
+    if len(buf) < utfMax { return 0 }
     buf[0] = prefix4 + (r / 262144)
     buf[1] = prefixCont + ((r / 4096) % 64)
     buf[2] = prefixCont + ((r / 64) % 64)
@@ -78,16 +78,16 @@ pub fun encode(buf []byte, r int) int {
 // decode decodes the first UTF-8 encoding in buf and returns the rune
 // and the number of bytes consumed. Returns (runeError, 0) for empty input,
 // and (runeError, 1) for invalid sequences.
-pub fun decode(buf []byte) struct { rune int, size int } {
+pub fun decode(buf []byte) struct { pub rune int, pub size int } {
     var n = len(buf)
     if n == 0 {
         return .{ rune: runeError, size: 0 }
     }
 
-    var b0 = buf[0]
+    let b0 int = buf[0]
 
     // 1-byte (ASCII): 0xxxxxxx
-    if b0 < 128 {
+    if b0 < runeSelf {
         return .{ rune: b0, size: 1 }
     }
 
@@ -105,7 +105,7 @@ pub fun decode(buf []byte) struct { rune int, size int } {
         }
         var r = ((b0 - prefix2) * 64) + (b1 - prefixCont)
         // Reject overlong encoding
-        if r < 128 { return .{ rune: runeError, size: 1 } }
+        if r < runeSelf { return .{ rune: runeError, size: 1 } }
         return .{ rune: r, size: 2 }
     }
 
@@ -159,9 +159,10 @@ pub fun decode(buf []byte) struct { rune int, size int } {
 
 // decodeString decodes the first UTF-8 encoding in s and returns the rune
 // and the number of bytes consumed.
-pub fun decodeString(s string) struct { rune int, size int } {
+pub fun decodeString(s string) struct { pub rune int, pub size int } {
     var buf = toBytes(s)
-    return decode(buf)
+    let decoded = decode(buf)
+    return .{ rune: decoded.rune, size: decoded.size }
 }
 
 // valid reports whether buf consists entirely of valid UTF-8 encoded runes.
@@ -169,10 +170,10 @@ pub fun valid(buf []byte) bool {
     var i = 0
     var n = len(buf)
     for i < n {
-        var b0 = buf[i]
+        let b0 int = buf[i]
 
         // 1-byte (ASCII)
-        if b0 < 128 {
+        if b0 < runeSelf {
             i = i + 1
         } else if b0 < prefix2 {
             // Unexpected continuation byte
@@ -183,7 +184,7 @@ pub fun valid(buf []byte) bool {
             var b1 = buf[i + 1]
             if b1 < prefixCont or b1 >= prefix2 { return false }
             var r = ((b0 - prefix2) * 64) + (b1 - prefixCont)
-            if r < 128 { return false }
+            if r < runeSelf { return false }
             i = i + 2
         } else if b0 < prefix4 {
             // 3-byte
@@ -239,32 +240,11 @@ pub fun runeCount(buf []byte) int {
     var i = 0
     var n = len(buf)
     for i < n {
-        var b0 = buf[i]
-        if b0 < 128 {
+        if buf[i] < runeSelf {
             i = i + 1
-        } else if b0 < prefix2 {
-            // Invalid continuation byte — count as 1 rune
-            i = i + 1
-        } else if b0 < prefix3 {
-            if i + 1 < n and buf[i + 1] >= prefixCont and buf[i + 1] < prefix2 {
-                i = i + 2
-            } else {
-                i = i + 1
-            }
-        } else if b0 < prefix4 {
-            if i + 2 < n and buf[i + 1] >= prefixCont and buf[i + 1] < prefix2 and buf[i + 2] >= prefixCont and buf[i + 2] < prefix2 {
-                i = i + 3
-            } else {
-                i = i + 1
-            }
-        } else if b0 < 248 {
-            if i + 3 < n and buf[i + 1] >= prefixCont and buf[i + 1] < prefix2 and buf[i + 2] >= prefixCont and buf[i + 2] < prefix2 and buf[i + 3] >= prefixCont and buf[i + 3] < prefix2 {
-                i = i + 4
-            } else {
-                i = i + 1
-            }
         } else {
-            i = i + 1
+            let decoded = decode(buf[i..])
+            i = i + decoded.size
         }
         count = count + 1
     }
@@ -281,7 +261,7 @@ pub fun runeCountString(s string) int {
 // Returns -1 if the rune is not a valid value to encode in UTF-8.
 pub fun runeLen(r int) int {
     if r < 0 { return -1 }
-    if r < 128 { return 1 }
+    if r < runeSelf { return 1 }
     if r < 2048 { return 2 }
     if r >= surrogateMin and r <= surrogateMax { return -1 }
     if r < 65536 { return 3 }
@@ -297,7 +277,7 @@ pub fun fullRune(buf []byte) bool {
     if n == 0 { return false }
 
     var b0 = buf[0]
-    if b0 < 128 { return true }
+    if b0 < runeSelf { return true }
     if b0 < prefix2 { return true }
     if b0 < prefix3 { return n >= 2 }
     if b0 < prefix4 { return n >= 3 }
@@ -311,9 +291,7 @@ pub fun fullRune(buf []byte) bool {
 pub fun runeStart(b byte) bool {
     // A byte is a rune start if it's NOT a continuation byte (10xxxxxx).
     // Continuation bytes are in range 0x80..0xBF (128..191).
-    if b < 128 { return true }
-    if b >= prefixCont and b < prefix2 { return false }
-    return true
+    return b < prefixCont or b >= prefix2
 }
 
 // Helper to convert string to byte slice.

@@ -1,0 +1,12 @@
+// compile-error: argument 1 type mismatch
+package main
+
+type Node struct { value int }
+
+fun set(n &Node) { n.value = 1 }
+
+fun update(nodes []Node) {
+    set(@nodes[0])
+}
+
+pub fun main() {}

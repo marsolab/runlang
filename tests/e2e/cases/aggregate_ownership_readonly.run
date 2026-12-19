@@ -1,0 +1,15 @@
+// expect-stderr: run: cannot mutate a read-only slice range
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+type Buffer struct { data []int }
+type Ast struct { nodes Buffer }
+
+fun (ast @Ast) snapshot() Buffer { return ast.nodes }
+
+pub fun main() {
+    ast := Ast{nodes: Buffer{data: append(alloc([]int, 1), 7)}}
+    view := ast.snapshot()
+    view.data[0] = 8
+}

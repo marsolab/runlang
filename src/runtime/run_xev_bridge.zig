@@ -5,7 +5,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const xev = @import("xev");
+const libxev = @import("xev");
+const xev = libxev.Dynamic;
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -54,6 +55,7 @@ const FdSlot = struct {
     write_ctx: CompletionContext = .{},
     read_armed: bool = false,
     write_armed: bool = false,
+    epoll_write_fd: c_int = -1,
     active: bool = false,
 };
 
@@ -73,6 +75,10 @@ var async_initialized: bool = false;
 // by run_xev_tick_blocking so spurious wake-ups (e.g., our Windows poll timer)
 // don't get confused with the scheduler's wakeup signal.
 var async_fired: bool = false;
+// A timed tick may return on fd readiness before its deadline. Keep the
+// pending completion in loop-owned storage for the next tick to reset.
+var timeout_completion: Completion = .{};
+var timeout_cancel: Completion = .{};
 
 // Fixed-size fd table. Keeps things simple and allocation-free.
 var fd_slots: [MaxFds]FdSlot = [_]FdSlot{.{}} ** MaxFds;
@@ -102,7 +108,13 @@ fn fileHandleFromFd(fd: c_int) ?std.Io.File.Handle {
 /// Initialize the libxev event loop. Called once from run_poller_init().
 export fn run_xev_init(cb: ReadyCb) c_int {
     ready_callback = cb;
-    loop = Loop.init(.{}) catch return -1;
+    // Try the real loop in libxev's preference order. On Linux a container
+    // may deny io_uring_setup even though the kernel supports io_uring.
+    for (libxev.Backend.candidates()) |candidate| {
+        if (xev.dynamic) xev.backend = @enumFromInt(@intFromEnum(candidate));
+        loop = Loop.init(.{}) catch continue;
+        break;
+    } else return -1;
     loop_initialized = true;
     return 0;
 }
@@ -122,21 +134,38 @@ export fn run_xev_close() void {
         loop.deinit();
         loop_initialized = false;
     }
+    if (builtin.os.tag == .linux and xev.backend == .epoll) {
+        for (&fd_slots) |slot| {
+            if (slot.epoll_write_fd >= 0) _ = std.c.close(slot.epoll_write_fd);
+        }
+    }
+    async_completion = .{};
+    timeout_completion = .{};
+    timeout_cancel = .{};
     registered_count = 0;
     fd_slots = [_]FdSlot{.{}} ** MaxFds;
 }
 
-/// Register an fd. Currently a no-op bookkeeping call.
+/// Register an fd for independent read and write waits.
 export fn run_xev_open(fd: c_int) c_int {
     if (fd < 0 or fd >= MaxFds) return -1;
     const idx: u32 = @intCast(@as(u32, @bitCast(fd)));
     const slot = &fd_slots[idx];
 
-    if (!slot.active) registered_count += 1;
+    if (slot.active) return 0;
+    // epoll keys each interest by fd. Give write its own registration so
+    // arming both directions on a socket doesn't collide with the read wait.
+    const write_fd = if (builtin.os.tag == .linux and xev.backend == .epoll) blk: {
+        const copy = std.c.fcntl(fd, std.os.linux.F.DUPFD_CLOEXEC, @as(c_int, 0));
+        if (copy < 0) return -1;
+        break :blk copy;
+    } else -1;
+    registered_count += 1;
     const next_generation = slot.generation + 1;
     slot.* = .{
         .generation = next_generation,
         .active = true,
+        .epoll_write_fd = write_fd,
     };
     return 0;
 }
@@ -159,14 +188,8 @@ export fn run_xev_close_fd(fd: c_int) void {
     slot.read_g = null;
     slot.write_g = null;
 
-    if (slot.read_completion.state() == .active) {
-        slot.read_cancel = .{ .op = .{ .cancel = .{ .c = &slot.read_completion } } };
-        loop.add(&slot.read_cancel);
-    }
-    if (slot.write_completion.state() == .active) {
-        slot.write_cancel = .{ .op = .{ .cancel = .{ .c = &slot.write_completion } } };
-        loop.add(&slot.write_cancel);
-    }
+    cancelCompletion(&slot.read_completion, &slot.read_cancel);
+    cancelCompletion(&slot.write_completion, &slot.write_cancel);
 
     // Drain the loop so cancel operations retire before the fd number can be
     // reused by a later test. kqueue may need more than one no-wait pass when
@@ -209,7 +232,35 @@ export fn run_xev_close_fd(fd: c_int) void {
     slot.read_armed = false;
     slot.write_armed = false;
     slot.generation = next_generation;
+    if (builtin.os.tag == .linux and slot.epoll_write_fd >= 0) {
+        _ = std.c.close(slot.epoll_write_fd);
+        slot.epoll_write_fd = -1;
+    }
     registered_count -= 1;
+}
+
+// libxev exposes raw operations (cancel and write readiness) on the concrete
+// backend. Watchers such as File, Timer and Async dispatch through Dynamic.
+fn rawLoop(comptime be: libxev.Backend) *be.Api().Loop {
+    return if (xev.dynamic) &@field(loop.backend, @tagName(be)) else &loop;
+}
+
+fn rawCompletion(comptime be: libxev.Backend, c: *Completion) *be.Api().Completion {
+    if (!xev.dynamic) return c;
+    c.ensureTag(xev.subset(be));
+    return &@field(c.value, @tagName(be));
+}
+
+fn cancelCompletion(c: *Completion, cancel: *Completion) void {
+    if (c.state() != .active) return;
+    switch (xev.backend) {
+        inline else => |tag| {
+            const be: libxev.Backend = @enumFromInt(@intFromEnum(tag));
+            const op = rawCompletion(be, cancel);
+            op.* = .{ .op = .{ .cancel = .{ .c = rawCompletion(be, c) } } };
+            rawLoop(be).add(op);
+        },
+    }
 }
 
 /// Submit read interest for an fd. The associated G will be woken via the callback.
@@ -305,11 +356,8 @@ fn winPollTick(
 
 /// Submit write interest for an fd. The associated G will be woken via the
 /// callback once the fd is writable. libxev's high-level File.poll only
-/// exposes read events, so we construct a completion with a `.write` op and
-/// empty buffer manually — on kqueue this registers an EVFILT_WRITE kevent,
-/// and on epoll a corresponding EPOLLOUT interest. The completion's perform()
-/// will attempt a zero-byte write on fire, which is a no-op on all fd types
-/// we care about, and we ignore the returned byte count.
+/// exposes read events. Use EPOLLOUT on epoll and a zero-byte write on
+/// other backends (e.g. EVFILT_WRITE on kqueue).
 export fn run_xev_poll_write(fd: c_int, g: GPtr) void {
     if (fd < 0 or fd >= MaxFds) return;
     const handle = fileHandleFromFd(fd) orelse return;
@@ -324,18 +372,27 @@ export fn run_xev_poll_write(fd: c_int, g: GPtr) void {
         .slot = slot,
         .generation = slot.generation,
     };
-    slot.write_completion = .{
-        .op = .{
-            .write = .{
-                .fd = handle,
-                .buffer = .{ .slice = &.{} },
-            },
-        },
-        .userdata = &slot.write_ctx,
-        .callback = writePollCallback,
-    };
     slot.write_armed = true;
-    loop.add(&slot.write_completion);
+    switch (xev.backend) {
+        inline else => |tag| {
+            const be: libxev.Backend = @enumFromInt(@intFromEnum(tag));
+            const api = be.Api();
+            const c = rawCompletion(be, &slot.write_completion);
+            c.* = .{
+                .op = if (be == .epoll)
+                    .{ .poll = .{ .fd = slot.epoll_write_fd, .events = std.os.linux.EPOLL.OUT } }
+                else
+                    .{ .write = .{ .fd = handle, .buffer = .{ .slice = &.{} } } },
+                .userdata = &slot.write_ctx,
+                .callback = struct {
+                    fn callback(ud: ?*anyopaque, _: *api.Loop, _: *api.Completion, result: api.Result) CallbackAction {
+                        return writePollCallback(ud, if (be == .epoll) result.poll else result.write);
+                    }
+                }.callback,
+            };
+            rawLoop(be).add(c);
+        },
+    }
 }
 
 fn readPollCallback(
@@ -368,12 +425,7 @@ fn readPollCallback(
     return .disarm;
 }
 
-fn writePollCallback(
-    userdata: ?*anyopaque,
-    _: *Loop,
-    _: *Completion,
-    result: xev.Result,
-) CallbackAction {
+fn writePollCallback(userdata: ?*anyopaque, result: anytype) CallbackAction {
     const ctx: *CompletionContext = @ptrCast(@alignCast(userdata orelse return .disarm));
     const s = ctx.slot orelse return .disarm;
     if (!s.active or ctx.generation != s.generation) return .disarm;
@@ -381,21 +433,21 @@ fn writePollCallback(
     if (ready_callback) |cb| {
         const idx = (@intFromPtr(s) - @intFromPtr(&fd_slots[0])) / @sizeOf(FdSlot);
         const fd: c_int = @intCast(idx);
-        _ = result.write catch {
+        _ = result catch {
             const rg = s.read_g;
             const wg = s.write_g;
             s.read_g = null;
             s.write_g = null;
             if (rg != null or wg != null) callbacks_fired += 1;
             cb(fd, 3, rg, wg);
-            return .rearm;
+            return fdPollAction();
         };
         const wg = s.write_g;
         s.write_g = null;
         if (wg != null) callbacks_fired += 1;
         cb(fd, 2, null, wg);
     }
-    return .rearm;
+    return fdPollAction();
 }
 
 fn pollCallback(
@@ -419,14 +471,20 @@ fn pollCallback(
             s.write_g = null;
             if (rg != null or wg != null) callbacks_fired += 1;
             cb(fd, 3, rg, wg);
-            return .rearm;
+            return fdPollAction();
         };
         const rg = s.read_g;
         s.read_g = null;
         if (rg != null) callbacks_fired += 1;
         cb(fd, 1, rg, null);
     }
-    return .rearm;
+    return fdPollAction();
+}
+
+// epoll is level-triggered. Remove a delivered interest until the next
+// waiter arms it, so an idle writable socket cannot keep the loop spinning.
+fn fdPollAction() CallbackAction {
+    return if (xev.backend == .epoll) .disarm else .rearm;
 }
 
 /// Run the event loop without blocking (tick once).
@@ -472,9 +530,8 @@ export fn run_xev_tick_blocking(timeout_ms: i64) c_int {
     if (timeout_ms > 0) {
         var timer = Timer.init() catch return -1;
         defer timer.deinit();
-        var timer_c: Completion = .{};
-        timer.run(&loop, &timer_c, @intCast(@as(u64, @bitCast(timeout_ms))), void, null, &timerNoop);
-        while (timer_c.state() == .active and callbacks_fired == start_callbacks and !async_fired) {
+        timer.reset(&loop, &timeout_completion, &timeout_cancel, @intCast(timeout_ms), void, null, &timerNoop);
+        while (timeout_completion.state() == .active and callbacks_fired == start_callbacks and !async_fired) {
             loop.run(.once) catch return -1;
         }
     } else {

@@ -1,0 +1,176 @@
+package main
+
+use "fmt"
+
+// Materialize an addressable temporary. Address-taking keeps its store alive
+// through DCE and makes subsequent constant propagation conservative.
+fun irSlotAddress(m &IrModule, slot int) int {
+    s := m.slots[slot]
+    s.read = true
+    s.escaped = true
+    s.knownBlock = -1
+    m.slots[slot] = s
+    return irValue(m, "local_addr", slot, 0)
+}
+
+fun irTempAddress(m &IrModule, prefix string, ty string, value int) int {
+    slot := irTempSlot(m, prefix, ty)
+    irSet(m, slot, value)
+    return irSlotAddress(m, slot)
+}
+
+fun irNewSlice(b &Backend, m &IrModule, elem string, capId int) int {
+    index := irTypeId(m, irType(b, elem))
+    size := irValue(m, "type_size", index, 0)
+    alignment := irValue(m, "type_alignment", index, 0)
+    var capacity = 0
+    if capId != 0 { capacity = irExpr(b, m, capId) } else { capacity = irConstant(m, "const_int", 0) }
+    return irCall(m, "call", "run_slice_new_aligned", "run_slice_t", irArg(size) + irArg(alignment) + irArg(capacity), false, 0, 0)
+}
+
+fun irSlicePut(b &Backend, m &IrModule, elem string, addr int, value int, size int, alignment int, visit int) {
+    args := irArg(addr) + irArg(size) + irArg(alignment) + irArg(visit)
+    out := irCall(m, "call", "run_slice_append_slot", "void*", args, false, 0, 0)
+    if irManaged(b, elem) { irEmit(m, "owner_replace", 0, out, value) }
+    else { irEmit(m, "ptr_store_value", value, out, irTypeId(m, irType(b, elem))) }
+}
+
+fun irVisitor(b &Backend, m &IrModule, ty string, index int) int {
+    if ownerKind(b, ty) != "" { return irValue(m, "type_visit_fn", index, 0) }
+    return irValue(m, "const_null", 0, 0)
+}
+
+fun irSliceElements(b &Backend, m &IrModule, elem string, start int, count int) int {
+    capacity := irConstant(m, "const_int", count)
+    index := irTypeId(m, irType(b, elem))
+    size := irValue(m, "type_size", index, 0)
+    alignment := irValue(m, "type_alignment", index, 0)
+    s := irCall(m, "call", "run_slice_new_aligned", "run_slice_t", irArg(size) + irArg(alignment) + irArg(capacity), false, 0, 0)
+    local := irTempSlot(m, "_elements", "run_slice_t")
+    irSet(m, local, s)
+    addr := irSlotAddress(m, local)
+    if count > 0 {
+        visit := irVisitor(b, m, elem, index)
+        for i in 0..count {
+            value := irCoerced(b, m, b.extra[start + i], elem)
+            irSlicePut(b, m, elem, addr, value, size, alignment, visit)
+        }
+    }
+    return irGet(m, local)
+}
+
+fun irLen(b &Backend, m &IrModule, id int) int {
+    ty := irExprType(b, id)
+    if isMap(ty) { return irCall(m, "call", "run_map_len", "int64_t", irArg(irExpr(b, m, id)), false, 0, 0) }
+    if isFixedArray(ty) { irExpr(b, m, id)
+        return irConstant(m, "const_int", integerLiteralValue(b, id, arrayLengthText(ty), false)) }
+    slot := irLookup(b, m, id)
+    if slot >= 0 { return irReadField(m, slot, "len", "int64_t") }
+    value := irExpr(b, m, id)
+    tmp := irTempSlot(m, "_tmp", irType(b, ty))
+    irSet(m, tmp, value)
+    return irReadField(m, tmp, "len", "int64_t")
+}
+
+fun irAppend(b &Backend, m &IrModule, start int) int {
+    base := b.extra[start]
+    ty := irExprType(b, base)
+    elem := ty[2..]
+    value := irExpr(b, m, base)
+    slot := irTempSlot(m, "_app_s", "run_slice_t")
+    next := irCoerced(b, m, b.extra[start + 1], elem)
+    irSet(m, slot, value)
+    addr := irSlotAddress(m, slot)
+    index := irTypeId(m, irType(b, elem))
+    size := irValue(m, "type_size", index, 0)
+    alignment := irValue(m, "type_alignment", index, 0)
+    irSlicePut(b, m, elem, addr, next, size, alignment, irVisitor(b, m, elem, index))
+    return irGet(m, slot)
+}
+
+fun irSliceLookup(b &Backend, m &IrModule, id int, target string) int {
+    n := b.nodes[id]
+    base := irExpr(b, m, n.lhs)
+    slot := irTempSlot(m, "_slice", "run_slice_t")
+    irSet(m, slot, base)
+    key := irExpr(b, m, n.rhs)
+    addr := irSlotAddress(m, slot)
+    result := if target == "run_slice_ref" or target == "run_slice_ref_mut" :: "run_gen_ref_t" else "void*"
+    return irCall(m, "call", target, result, irArg(addr) + irArg(key), false, 0, 0)
+}
+
+fun irMapKey(b &Backend, m &IrModule, ty string, id int) int {
+    keyTy := ty[4..mapSplit(ty)]
+    key := irCoerced(b, m, id, keyTy)
+    return irTempAddress(m, "_typed", irType(b, keyTy), key)
+}
+
+fun irMapEntry(b &Backend, m &IrModule, id int, value int, write bool) int {
+    n := b.nodes[id]
+    ty := irExprType(b, n.lhs)
+    base := irExpr(b, m, n.lhs)
+    addr := irMapKey(b, m, ty, n.rhs)
+    elem := irType(b, ty[mapSplit(ty) + 1..])
+    local := irTempSlot(m, "_mv", elem)
+    if write { irSet(m, local, value) } else { irEmit(m, "local_zero", 0, local, 0) }
+    args := irArg(base) + irArg(addr) + irArg(irSlotAddress(m, local))
+    if write { return irCall(m, "call", "run_map_set", "void", args, false, 0, 0) }
+    irCall(m, "call", "run_map_get", "bool", args, false, 0, 0)
+    return irGet(m, local)
+}
+
+fun irIndex(b &Backend, m &IrModule, id int) int {
+    n := b.nodes[id]
+    baseTy := irExprType(b, n.lhs)
+    idx := b.nodes[n.rhs]
+    if idx.tag == "range" {
+        base := irExpr(b, m, n.lhs)
+        lo := if idx.lhs == 0 :: irConstant(m, "const_int", 0) else irExpr(b, m, idx.lhs)
+        var hi = 0
+        if idx.rhs == 0 {
+            local := irTempSlot(m, "_range", irType(b, baseTy))
+            irSet(m, local, base)
+            hi = irReadField(m, local, "len", "size_t")
+        } else { hi = irExpr(b, m, idx.rhs) }
+        name := if baseTy == "string" :: "run_string_range" else "run_slice_range"
+        return irCall(m, "call", name, irType(b, baseTy), irArg(base) + irArg(lo) + irArg(hi), false, 0, 0)
+    }
+    if isMap(baseTy) { return irMapEntry(b, m, id, 0, false) }
+    if isSlice(baseTy) {
+        addr := irSliceLookup(b, m, id, "run_slice_get")
+        return irValue(m, "ptr_load_value", addr, irTypeId(m, irType(b, baseTy[2..])))
+    }
+    base := irExpr(b, m, n.lhs)
+    index := irExpr(b, m, n.rhs)
+    if simdElement(baseTy) != "" {
+        return irCall(m, "call", "run_simd_" + baseTy + "_get_lane", irType(b, simdElement(baseTy)), irArg(base) + irArg(index), false, 0, 0)
+    }
+    if baseTy == "string" { return irCall(m, "call", "run_string_byte_at", "uint8_t", irArg(base) + irArg(index), false, 0, 0) }
+    return irValue(m, "index_get", base, index)
+}
+
+fun irAllocation(b &Backend, m &IrModule, id int) int {
+    n := b.nodes[id]
+    ty := backendType(b, n.lhs)
+    cap := b.extra[n.rhs]
+    if isSlice(ty) { return irNewSlice(b, m, ty[2..], cap) }
+    if isChannel(ty) {
+        size := irValue(m, "type_size", irTypeId(m, irType(b, ty[5..len(ty) - 1])), 0)
+        capacity := if cap == 0 :: irConstant(m, "const_int", 0) else irExpr(b, m, cap)
+        return irValue(m, "chan_new", size, capacity)
+    }
+    if isMap(ty) {
+        split := mapSplit(ty)
+        key := ty[4..split]
+        elem := ty[split + 1..]
+        ks := irValue(m, "type_size", irTypeId(m, irType(b, key)), 0)
+        vs := irValue(m, "type_size", irTypeId(m, irType(b, elem)), 0)
+        var kind = 0
+        if key == "any" { kind = 2 } else if key == "string" { kind = 1 }
+        tag := irConstant(m, "const_int", kind)
+        if cap != 0 { irExpr(b, m, cap) }
+        return irCall(m, "call", "run_map_new_typed", "run_map_t*", irArg(ks) + irArg(vs) + irArg(tag), false, 0, 0)
+    }
+    size := irValue(m, "type_size", irTypeId(m, irType(b, ty)), 0)
+    return irValue(m, "gen_ref_create", irValue(m, "gen_alloc", size, 0), 0)
+}

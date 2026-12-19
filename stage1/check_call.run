@@ -1,0 +1,219 @@
+package main
+
+use "fmt"
+
+fun checkCall(b &Backend,id int) string {
+    n := b.nodes[id]
+    c := b.nodes[n.lhs]
+    count := listCount(b,n.rhs)
+    var key = ""
+    if c.tag == "ident" {
+        name := backendText(b,c.mainToken)
+        if lookupLocal(b, name) < 0 and hiddenCapture(b, name) { return checkFail(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')") }
+        key = backendSymbol(b,id,name)
+        if lookupLocal(b,name) < 0 and b.functions[key] == 0 and b.globals.byName[key] == 0 {
+            if b.interfaces[key] != 0 { return checkInterfaceCast(b, id, key) }
+            if b.calls.aliases[key] != 0 or isNumber(name) or name == "string" or name == "bool" {
+                if count != 1 { return checkFail(b,id,"type conversion expects one argument") }
+                from := checkExpr(b,b.extra[n.rhs],name)
+                alias := b.calls.aliases[key]
+                if alias != 0 {
+                    if backendType(b,b.nodes[alias].lhs) != from { return checkFail(b,id, "cannot convert to " + key) }
+                    return key
+                }
+                if isRef(from) and b.calls.aliases[pointee(from)] != 0 { from = pointee(from) }
+                if b.calls.aliases[from] != 0 { from = backendType(b,b.nodes[b.calls.aliases[from]].lhs) }
+                if not checkCompatible(b,name,from) { return checkFail(b,id,"cannot convert " + from + " to " + name) }
+                return name
+            }
+            v := checkBuiltin(b,id,name)
+            if v != "" { return v }
+        }
+    } else if c.tag == "field_access" and b.nodes[c.lhs].tag == "ident" {
+        pkg := backendText(b,b.nodes[c.lhs].mainToken)
+        member := backendText(b,c.mainToken+1)
+        imported := b.imports[importKey(b,id,pkg)]
+        if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets["simd"]) and pkg == "simd" { return checkSimd(b,id,member) }
+        if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets["unsafe"]) and pkg == "unsafe" and member == "alignof" {
+            if count != 1 { return checkFail(b,id,"alignof expects one argument") }
+            arg := b.nodes[b.extra[n.rhs]]
+            ty := backendText(b,arg.mainToken)
+            if arg.tag != "ident" or (checkVectorElement(ty) == "" and not isNumber(ty) and ty != "bool" and ty != "string") {
+                checkExpr(b,b.extra[n.rhs],"")
+            }
+            return "int"
+        }
+        if lookupLocal(b,pkg) < 0 and (imported != 0 or pkg == "syscall" or pkg == "errors") {
+            if pkg == "errors" and member == "new" and imported == 0 { return checkIntrinsicCall(b,id,"string #error") }
+            native := checkNativeCli(b,id,pkg,member,imported)
+            if native != "" { return native }
+            sig := checkIntrinsic(pkg+"."+member)
+            if sig != "" and (imported == b.targets[pkg] or (pkg == "syscall" and imported == 0)) { return checkIntrinsicCall(b,id,sig) }
+            if imported > 0 {
+                key = backendMember(b,n.lhs)
+                if b.interfaces[key] != 0 { return checkInterfaceCast(b, id, key) }
+                if b.calls.aliases[key] != 0 {
+                    if count != 1 { return checkFail(b,id,"type conversion expects one argument") }
+                    from := checkExpr(b,b.extra[n.rhs],"")
+                    if from != backendType(b,b.nodes[b.calls.aliases[key]].lhs) { return checkFail(b,id,"cannot convert " + from + " to " + key) }
+                    return key
+                }
+            }
+        }
+    }
+    var callee = ""
+    if c.tag == "field_access" and key == "" {
+        base := checkExpr(b,c.lhs,"")
+        member := backendText(b,c.mainToken+1)
+        if len(base)>6 and base[0..6] == "#type:" {
+            ty := base[6..]
+            ix := variantIndex(b,ty,member)
+            if ix < 0 { return checkFail(b,id,"unknown variant " + member) }
+            payload := variantPayload(b,ty,ix).ty
+            if count != 1 or payload == "void" { return checkFail(b,id,"wrong variant arity") }
+            checkExpected(b,b.extra[n.rhs],payload)
+            return ty
+        }
+        ty := pointee(base)
+        if isNullable(ty) { ty = ty[1..] }
+        fid := checkMethod(b,id,ty,member)
+        if fid != 0 {
+            if b.nodes[fid].tag == "fn_decl" {
+                recv := receiverId(b,fid)
+                wants := backendType(b,b.nodes[recv].lhs)
+                if isRef(wants) and not constRef(wants) {
+                    if readOnlyPath(b,c.lhs) { return checkFail(b,id,"cannot call mutating method '" + member + "' on read-only reference") }
+                    if not isRef(base) and not checkAddressable(b,c.lhs) { return checkFail(b,id,"calling a mutable receiver method requires addressable storage") }
+                }
+            }
+            if b.nodes[fid].tag == "method_sig" { globalDispatch(b, ty, fid) }
+            else { globalDependency(b,fid) }
+            callee = rawSignature(b,fid) }
+    }
+    if callee == "" { callee = checkExpr(b,n.lhs,"") }
+    fid := checkSignature(b,callee)
+    if fid == 0 and b.globals.byName[key] != 0 and (c.tag != "ident" or lookupLocal(b, backendText(b,c.mainToken)) < 0) { return checkFail(b,id,"module variable is not callable") }
+    if fid == 0 and len(callee) > 6 and callee[0..6] == "#type:" and count != 1 { return checkFail(b,id,"type conversion expects exactly one argument") }
+    if fid == 0 { return checkFail(b,id,"value of type " + callee + " is not callable") }
+    f := b.nodes[fid]
+    params := listCount(b,f.lhs)
+    variadic := params > 0 and b.nodes[b.extra[f.lhs+params-1]].tag == "variadic_param"
+    if (not variadic and count != params) or (variadic and count < params-1) { return checkFail(b,id,fmt.sprintf("function expects %d argument(s), got %d",params,count)) }
+    for i in 0..count {
+        p := if i < params :: i else params-1
+        ty := parameterType(b,b.extra[f.lhs+p],p,params)
+        if variadic and p+1 == params {
+            argId := b.extra[n.rhs+i]
+            var ctx = ty[2..]
+            if b.nodes[argId].tag == "array_literal" and count == params { ctx = ty }
+            got := checkExpr(b,argId,ctx)
+            if not ((count == params and got == ty) or checkCompatible(b,ty[2..],got)) {
+                checkTypeMismatch(b,argId,fmt.sprintf("argument %d type mismatch",i+1),ty[2..],got)
+                return "invalid"
+            }
+        } else {
+            got := checkExpr(b,b.extra[n.rhs+i],ty)
+            if not checkCompatible(b,ty,got) { checkTypeMismatch(b,b.extra[n.rhs+i],fmt.sprintf("argument %d type mismatch",i+1),ty,got)
+                return "invalid" }
+        }
+    }
+    return functionResult(b,fid)
+}
+
+fun checkBuiltin(b &Backend,id int,name string) string {
+    n := b.nodes[id]
+    count := listCount(b,n.rhs)
+    if isArchitectureQuery(name) and count != 0 { return checkFail(b,id,"architecture query expects no arguments") }
+    if name == "len" or name == "close" or name == "__builtin_unwrap" {
+        if count != 1 { return checkFail(b,id,"expected one argument for " + name) }
+        ty := checkExpr(b,b.extra[n.rhs],"")
+        if name == "len" and checkElement(ty) != "" { return "int" }
+        if name == "close" and isChannel(ty) { return "void" }
+        if name == "__builtin_unwrap" and isNullable(ty) { return ty[1..] }
+        return checkFail(b,id,"invalid argument to " + name)
+    }
+    if name == "append" or name == "hasKey" or name == "delete" or name == "copy" {
+        if count != 2 { return checkFail(b,id,"expected two arguments for " + name) }
+        t := checkExpr(b,b.extra[n.rhs],"")
+        if isSlice(t) and name == "append" {
+            if readOnlyPath(b,b.extra[n.rhs]) { return checkFail(b,id,"cannot append through read-only reference") }
+            checkExpected(b,b.extra[n.rhs+1],t[2..])
+            return t }
+        if isSlice(t) and name == "copy" { checkExpected(b,b.extra[n.rhs+1],t)
+            return "int" }
+        if isMap(t) and (name == "delete" or name == "hasKey") {
+            checkExpected(b,b.extra[n.rhs+1],t[4..mapSplit(t)])
+            if name == "delete" and readOnlyPath(b,b.extra[n.rhs]) {
+                return checkFail(b,id,"cannot delete through read-only reference (@T)")
+            }
+            return "bool"
+        }
+        return checkFail(b,id,"invalid collection for " + name)
+    }
+    sig := checkIntrinsic(name)
+    if sig != "" { return checkIntrinsicCall(b,id,sig) }
+    return ""
+}
+
+// Signatures here belong to compiler/runtime intrinsics which have no source
+// declaration or which add a native overload to a library package.
+fun checkIntrinsicCall(b &Backend,id int,sig string) string {
+    n := b.nodes[id]
+    count := listCount(b,n.rhs)
+    var start = 0
+    var index = 0
+    for i in 0..len(sig) {
+        if sig[i] == ' ' {
+            if index >= count { return checkFail(b,id,"too few arguments") }
+            checkExpected(b,b.extra[n.rhs+index],sig[start..i])
+            index = index + 1
+            start = i+1
+        }
+    }
+    if index != count { return checkFail(b,id,"too many arguments") }
+    return sig[start..]
+}
+
+fun checkIntrinsic(name string) string {
+    switch name {
+        "__builtin_is_x86_64", "__builtin_is_aarch64", "__builtin_is_wasm32", "__builtin_is_riscv64", "__builtin_has_neon", "__builtin_has_avx", "__builtin_has_sse2" :: { return "bool" }
+        "__builtin_cpu_has_feature" :: { return "string bool" }
+        "__builtin_cache_line_flush", "__builtin_prefetch" :: { return "&byte void" }
+        "__builtin_memory_fence", "__builtin_load_fence", "__builtin_store_fence" :: { return "void" }
+        "__builtin_numa_current_node", "__builtin_numa_preferred_node", "__builtin_numa_node_count" :: { return "int" }
+        "__builtin_numa_distance", "__builtin_numa_set_memory_policy" :: { return "int int int" }
+        "__builtin_numa_cpu_count", "__builtin_numa_memory_on_node", "__builtin_numa_bind_thread" :: { return "int int" }
+        "__builtin_numa_bind_green_thread" :: { return "int void" }
+        "__builtin_numa_node_alloc" :: { return "int int &byte" }
+        "__builtin_numa_free" :: { return "&byte int void" }
+        "__builtin_numa_local_alloc", "__builtin_numa_interleave_alloc" :: { return "int &byte" }
+        "__builtin_to_bytes" :: { return "string []byte" }
+        "__builtin_to_string" :: { return "[]byte string" }
+        "__builtin_simd_load_aligned", "__builtin_simd_load_unaligned" :: { return "@v4f32 v4f32" }
+        "__builtin_simd_store_aligned" :: { return "&v4f32 v4f32 void" }
+        "__builtin_simd_ceil", "__builtin_simd_round", "__builtin_simd_sqrt", "__builtin_simd_floor" :: { return "v4f32 v4f32" }
+        "__builtin_simd_f32_to_i32" :: { return "v4f32 v4i32" }
+        "__builtin_simd_i32_to_f32" :: { return "v4i32 v4f32" }
+        "syscall.open" :: { return "string int int !int" }
+        "syscall.close" :: { return "int !void" }
+        "syscall.read", "syscall.write" :: { return "int []byte int !int" }
+        "syscall.lseek" :: { return "int int int !int" }
+        "syscall.args", "syscall.environ" :: { return "[]string" }
+        "syscall.getenv" :: { return "string ?string" }
+        "syscall.setenv", "syscall.rename", "syscall.symlink" :: { return "string string !void" }
+        "syscall.unsetenv", "syscall.rmdir", "syscall.unlink", "syscall.chdir" :: { return "string !void" }
+        "syscall.exit" :: { return "int void" }
+        "syscall.getpid" :: { return "int" }
+        "syscall.gethostname" :: { return "[]byte int !int" }
+        "syscall.mkdir", "syscall.chmod" :: { return "string int !void" }
+        "syscall.chown" :: { return "string int int !void" }
+        "syscall.readlink" :: { return "string []byte int !int" }
+        "syscall.stat", "syscall.lstat" :: { return "string !#stat" }
+        "syscall.readdir" :: { return "string ![]#entry" }
+        "syscall.mkstemp" :: { return "string !int" }
+        "syscall.getcwd" :: { return "!string" }
+        "assert" :: { return "bool void" }
+        "panic" :: { return "string void" }
+    }
+    return ""
+}

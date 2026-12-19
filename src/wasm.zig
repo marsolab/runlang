@@ -1,284 +1,191 @@
 const std = @import("std");
-const Lexer = @import("lexer.zig").Lexer;
-const Parser = @import("parser.zig").Parser;
-const Token = @import("token.zig").Token;
 const Ast = @import("ast.zig");
-const formatter = @import("formatter.zig");
+const Token = @import("token.zig").Token;
+const c = @cImport({
+    @cInclude("run_fmt.h");
+    @cInclude("stdlib.h");
+});
+const Formatter = @import("formatter.zig").Formatter;
+const snapshot = @import("tool_snapshot.zig");
 
-const allocator = std.heap.wasm_allocator;
+// The Run frontend owns its returned bytes until playground_release.
+extern fn playground_frontend([*]const u8, usize, c_int, *usize) ?[*]const u8;
+extern fn playground_release() void;
 
-/// Result buffer managed by WASM — JS reads from this after each call.
-var result_ptr: [*]const u8 = undefined;
-var result_len: usize = 0;
+const heap = std.heap.c_allocator;
+var result: []const u8 = "";
+var owned_result: ?[]u8 = null;
 
 export fn getResultPtr() [*]const u8 {
-    return result_ptr;
+    return result.ptr;
 }
-
 export fn getResultLen() usize {
-    return result_len;
+    return result.len;
 }
-
-/// Allocate memory for JS to write source code into.
 export fn alloc(len: usize) ?[*]u8 {
-    const buf = allocator.alloc(u8, len) catch return null;
-    return buf.ptr;
+    const bytes = heap.alloc(u8, @max(len, 1)) catch return null;
+    return bytes.ptr;
 }
-
-/// Free memory previously allocated by `alloc`.
 export fn dealloc(ptr: [*]u8, len: usize) void {
-    allocator.free(ptr[0..len]);
+    heap.free(ptr[0..@max(len, 1)]);
 }
 
-/// Free the current result buffer.
-fn freeResult() void {
-    if (result_len > 0) {
-        allocator.free(result_ptr[0..result_len]);
-        result_len = 0;
+fn writeJson(value: anytype) !void {
+    const bytes = try std.json.Stringify.valueAlloc(heap, value, .{});
+    owned_result = bytes;
+    result = bytes;
+}
+
+const Location = struct { line: u32 = 1, col: u32 = 1 };
+fn advance(loc: *Location, bytes: []const u8) void {
+    for (bytes) |byte| {
+        if (byte == '\n') {
+            loc.line += 1;
+            loc.col = 1;
+        } else loc.col += 1;
     }
 }
 
-fn setResult(data: []const u8) void {
-    freeResult();
-    result_ptr = data.ptr;
-    result_len = data.len;
+const Diagnostic = struct { line: u32, col: u32, message: []const u8 };
+fn diagnostic(source: []const u8, offset: usize, message: []const u8) Diagnostic {
+    var loc = Location{};
+    advance(&loc, source[0..@min(offset, source.len)]);
+    return .{ .line = loc.line, .col = loc.col, .message = message };
 }
 
-fn setResultOwned(data: []u8) void {
-    freeResult();
-    result_ptr = data.ptr;
-    result_len = data.len;
-}
-
-// ── JSON helpers ──────────────────────────────────────────────────────
-
-fn appendJsonString(buf: *std.ArrayList(u8), s: []const u8) void {
-    buf.append(allocator, '"') catch return;
-    for (s) |c| {
-        switch (c) {
-            '"' => buf.appendSlice(allocator, "\\\"") catch return,
-            '\\' => buf.appendSlice(allocator, "\\\\") catch return,
-            '\n' => buf.appendSlice(allocator, "\\n") catch return,
-            '\r' => buf.appendSlice(allocator, "\\r") catch return,
-            '\t' => buf.appendSlice(allocator, "\\t") catch return,
-            else => {
-                if (c < 0x20) {
-                    buf.appendSlice(allocator, "\\u00") catch return;
-                    const hex = "0123456789abcdef";
-                    buf.append(allocator, hex[c >> 4]) catch return;
-                    buf.append(allocator, hex[c & 0xf]) catch return;
-                } else {
-                    buf.append(allocator, c) catch return;
-                }
-            },
-        }
+fn checkSemantic(memory: std.mem.Allocator, source: []const u8) !?Diagnostic {
+    var len: usize = 0;
+    const ptr = playground_frontend(source.ptr, source.len, 2, &len);
+    defer playground_release();
+    if (len == 0) return null;
+    const message = try memory.dupe(u8, ptr.?[0..len]);
+    if (std.mem.startsWith(u8, message, "source.run:")) {
+        var fields = std.mem.splitScalar(u8, message["source.run:".len..], ':');
+        const line = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch 0;
+        const col = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch 0;
+        if (line != 0 and col != 0) return .{ .line = line, .col = col, .message = message };
     }
-    buf.append(allocator, '"') catch return;
-}
-
-fn appendNumber(buf: *std.ArrayList(u8), n: anytype) void {
-    var tmp: [20]u8 = undefined;
-    const s = std.fmt.bufPrint(&tmp, "{d}", .{n}) catch return;
-    buf.appendSlice(allocator, s) catch return;
-}
-
-// ── Source location helper ────────────────────────────────────────────
-
-const Location = struct {
-    line: u32,
-    col: u32,
-};
-
-fn getLocation(source: []const u8, offset: u32) Location {
-    const off: usize = @min(offset, source.len);
-    var line: u32 = 1;
-    var line_start: usize = 0;
-    for (source[0..off], 0..) |c, i| {
-        if (c == '\n') {
-            line += 1;
-            line_start = i + 1;
-        }
+    const marker = " at byte ";
+    if (std.mem.indexOf(u8, message, marker)) |at| {
+        const tail = message[at + marker.len ..];
+        var digits: usize = 0;
+        while (digits < tail.len and std.ascii.isDigit(tail[digits])) digits += 1;
+        const offset = std.fmt.parseInt(usize, tail[0..digits], 10) catch 0;
+        return diagnostic(source, offset, message);
     }
-    return .{
-        .line = line,
-        .col = @intCast(off - line_start + 1),
-    };
+    return diagnostic(source, 0, message);
 }
 
-// ── Exported operations ───────────────────────────────────────────────
+const Action = enum { check, tokenize, parse, format, run };
+const TokenEntry = struct { tag: []const u8, text: []const u8, line: u32, col: u32 };
+const NodeEntry = struct { index: usize, tag: []const u8, token: []const u8, lhs: u32, rhs: u32 };
 
-/// Check source: parse and return diagnostics as JSON.
-/// Returns: { "ok": true/false, "errors": [...], "nodeCount": N }
-export fn check(src_ptr: [*]const u8, src_len: usize) void {
-    const source = src_ptr[0..src_len];
-
-    var lexer = Lexer.init(source);
-    var tokens = lexer.tokenize(allocator) catch {
-        setResult("{\"ok\":false,\"errors\":[{\"line\":1,\"col\":1,\"message\":\"out of memory\"}],\"nodeCount\":0}");
-        return;
+fn operate(memory: std.mem.Allocator, action: Action, source: []const u8) !void {
+    var size: usize = 0;
+    const ptr = playground_frontend(source.ptr, source.len, @intFromBool(action == .tokenize), &size) orelse return error.EmptySnapshot;
+    var parsed = snapshot.decode(memory, source, ptr[0..size]) catch |err| {
+        playground_release();
+        return err;
     };
-    defer tokens.deinit(allocator);
-
-    var parser = Parser.init(allocator, tokens.items, source);
-    defer parser.deinit();
-
-    _ = parser.parseFile() catch {
-        setResult("{\"ok\":false,\"errors\":[{\"line\":1,\"col\":1,\"message\":\"out of memory\"}],\"nodeCount\":0}");
-        return;
-    };
-
-    var buf: std.ArrayList(u8) = .empty;
-
-    if (parser.tree.errors.items.len > 0) {
-        buf.appendSlice(allocator, "{\"ok\":false,\"errors\":[") catch return;
-
-        for (parser.tree.errors.items, 0..) |err, i| {
-            if (i > 0) buf.append(allocator, ',') catch return;
-            const loc = getLocation(source, err.loc.start);
-            buf.appendSlice(allocator, "{\"line\":") catch return;
-            appendNumber(&buf, loc.line);
-            buf.appendSlice(allocator, ",\"col\":") catch return;
-            appendNumber(&buf, loc.col);
-            buf.appendSlice(allocator, ",\"message\":") catch return;
-            const message = switch (err.tag) {
-                .expected_token => "expected token",
-                .expected_expression => "expected expression",
-                .expected_type => "expected type",
-                .expected_identifier => "expected identifier",
-                .expected_package_decl => "expected package declaration",
-                .expected_main_entrypoint => "expected main entrypoint",
-                .expected_block => "expected block",
-                .expected_string_literal => "expected string literal",
-                .invalid_token => "invalid token",
-                .invalid_alloc_type => "invalid alloc type",
-                .expected_asm_register => "expected register name in assembly input binding",
-                .expected_arrow_right => "expected '->' in assembly input binding",
-                .unexpected_eof => "unexpected end of file",
-            };
-            appendJsonString(&buf, message);
-            buf.append(allocator, '}') catch return;
-        }
-        buf.appendSlice(allocator, "],\"nodeCount\":") catch return;
-        appendNumber(&buf, parser.tree.nodes.items.len);
-        buf.append(allocator, '}') catch return;
-    } else {
-        buf.appendSlice(allocator, "{\"ok\":true,\"errors\":[],\"nodeCount\":") catch return;
-        appendNumber(&buf, parser.tree.nodes.items.len);
-        buf.append(allocator, '}') catch return;
+    playground_release();
+    defer parsed.deinit();
+    const tokens = parsed.tokens.items;
+    const tree = &parsed.tree;
+    switch (action) {
+        .tokenize => {
+            const entries = try memory.alloc(TokenEntry, tokens.len);
+            var previous: usize = 0;
+            var loc = Location{};
+            for (tokens, entries) |token, *entry| {
+                advance(&loc, source[previous..token.loc.start]);
+                previous = token.loc.start;
+                entry.* = .{ .tag = @tagName(token.tag), .text = token.slice(source), .line = loc.line, .col = loc.col };
+            }
+            try writeJson(entries);
+        },
+        .parse => {
+            const entries = try memory.alloc(NodeEntry, tree.nodes.items.len);
+            for (tree.nodes.items, entries, 0..) |node, *entry, i| {
+                entry.* = .{ .index = i, .tag = @tagName(node.tag), .token = tokens[node.main_token].slice(source), .lhs = node.data.lhs, .rhs = node.data.rhs };
+            }
+            try writeJson(entries);
+        },
+        .check => {
+            var errors: std.ArrayList(Diagnostic) = .empty;
+            for (tree.errors.items) |issue| {
+                const name = try memory.dupe(u8, @tagName(issue.tag));
+                std.mem.replaceScalar(u8, name, '_', ' ');
+                const message = switch (issue.tag) {
+                    .expected_package_decl => "expected package declaration",
+                    .expected_asm_register => "expected register name in assembly input binding",
+                    .expected_arrow_right => "expected '->' in assembly input binding",
+                    .unexpected_eof => "unexpected end of file",
+                    .keyword_suggestion => "unexpected keyword spelling",
+                    else => name,
+                };
+                try errors.append(memory, diagnostic(source, issue.loc.start, message));
+            }
+            if (errors.items.len == 0) {
+                if (try checkSemantic(memory, source)) |issue| try errors.append(memory, issue);
+            }
+            try writeJson(.{ .ok = errors.items.len == 0, .errors = errors.items, .nodeCount = tree.nodes.items.len });
+        },
+        .format => {
+            if (tree.errors.items.len > 0) return writeJson(.{ .ok = false, .result = "parse error" });
+            var fmt = Formatter.init(memory, tree, tokens, source);
+            defer fmt.deinit();
+            try writeJson(.{ .ok = true, .result = try fmt.format() });
+        },
+        .run => {
+            if (tree.errors.items.len > 0) {
+                const issue = diagnostic(source, tree.errors.items[0].loc.start, "");
+                return runError("", try std.fmt.allocPrint(memory, "parse error at line {d}, col {d}", .{ issue.line, issue.col }));
+            }
+            if (try checkSemantic(memory, source)) |issue| return runError("", issue.message);
+            var output: std.ArrayList(u8) = .empty;
+            var interp = Interpreter.init(tree.nodes.items, tree.extra_data.items, tokens, source, &output, memory);
+            defer interp.deinit();
+            const main = interp.findFunction("main") orelse return runError("", "no main function found");
+            interp.execBlock(interp.nodes[main].data.rhs);
+            if (interp.has_error) return runError(output.items, interp.err_msg);
+            try writeJson(.{ .ok = true, .output = output.items });
+        },
     }
-
-    setResultOwned(buf.items);
 }
 
-/// Tokenize source and return tokens as JSON array.
-/// Returns: [{ "tag": "...", "text": "...", "line": N, "col": N }, ...]
-export fn tokenize(src_ptr: [*]const u8, src_len: usize) void {
-    const source = src_ptr[0..src_len];
-    var buf: std.ArrayList(u8) = .empty;
-
-    buf.append(allocator, '[') catch return;
-
-    var lexer = Lexer.init(source);
-    var count: usize = 0;
-
-    while (true) {
-        const tok = lexer.next();
-        if (count > 0) buf.append(allocator, ',') catch return;
-
-        const loc = getLocation(source, tok.loc.start);
-        const text = if (tok.loc.start < tok.loc.end) tok.slice(source) else "";
-
-        buf.appendSlice(allocator, "{\"tag\":") catch return;
-        appendJsonString(&buf, @tagName(tok.tag));
-        buf.appendSlice(allocator, ",\"text\":") catch return;
-        appendJsonString(&buf, text);
-        buf.appendSlice(allocator, ",\"line\":") catch return;
-        appendNumber(&buf, loc.line);
-        buf.appendSlice(allocator, ",\"col\":") catch return;
-        appendNumber(&buf, loc.col);
-        buf.append(allocator, '}') catch return;
-
-        count += 1;
-        if (tok.tag == .eof) break;
-    }
-
-    buf.append(allocator, ']') catch return;
-    setResultOwned(buf.items);
+fn runError(output: []const u8, message: []const u8) !void {
+    try writeJson(.{ .ok = false, .output = output, .@"error" = message });
 }
 
-/// Parse source and return AST nodes as JSON array.
-/// Returns: [{ "index": N, "tag": "...", "token": "...", "lhs": N, "rhs": N }, ...]
-export fn parse(src_ptr: [*]const u8, src_len: usize) void {
-    const source = src_ptr[0..src_len];
-
-    var lexer = Lexer.init(source);
-    var tokens = lexer.tokenize(allocator) catch {
-        setResult("[]");
-        return;
+fn dispatch(action: Action, ptr: [*]const u8, len: usize) void {
+    if (owned_result) |previous| heap.free(previous);
+    owned_result = null;
+    var arena = std.heap.ArenaAllocator.init(heap);
+    defer arena.deinit();
+    operate(arena.allocator(), action, ptr[0..len]) catch {
+        result = switch (action) {
+            .check => "{\"ok\":false,\"errors\":[{\"line\":1,\"col\":1,\"message\":\"frontend failed\"}],\"nodeCount\":0}",
+            .parse, .tokenize => "[]",
+            .format => "{\"ok\":false,\"result\":\"frontend failed\"}",
+            .run => "{\"ok\":false,\"output\":\"\",\"error\":\"frontend failed\"}",
+        };
     };
-    defer tokens.deinit(allocator);
-
-    var parser = Parser.init(allocator, tokens.items, source);
-    defer parser.deinit();
-
-    _ = parser.parseFile() catch {
-        setResult("[]");
-        return;
-    };
-
-    var buf: std.ArrayList(u8) = .empty;
-    buf.append(allocator, '[') catch return;
-
-    for (parser.tree.nodes.items, 0..) |node, i| {
-        if (i > 0) buf.append(allocator, ',') catch return;
-
-        const text = if (node.main_token < tokens.items.len and
-            tokens.items[node.main_token].loc.start < tokens.items[node.main_token].loc.end)
-            tokens.items[node.main_token].slice(source)
-        else
-            "";
-
-        buf.appendSlice(allocator, "{\"index\":") catch return;
-        appendNumber(&buf, i);
-        buf.appendSlice(allocator, ",\"tag\":") catch return;
-        appendJsonString(&buf, @tagName(node.tag));
-        buf.appendSlice(allocator, ",\"token\":") catch return;
-        appendJsonString(&buf, text);
-        buf.appendSlice(allocator, ",\"lhs\":") catch return;
-        appendNumber(&buf, node.data.lhs);
-        buf.appendSlice(allocator, ",\"rhs\":") catch return;
-        appendNumber(&buf, node.data.rhs);
-        buf.append(allocator, '}') catch return;
-    }
-
-    buf.append(allocator, ']') catch return;
-    setResultOwned(buf.items);
 }
-
-/// Format source code. Returns: { "ok": true/false, "result": "..." }
-export fn format(src_ptr: [*]const u8, src_len: usize) void {
-    const source = src_ptr[0..src_len];
-
-    const formatted = formatter.formatSource(allocator, source) catch {
-        setResult("{\"ok\":false,\"result\":\"parse error\"}");
-        return;
-    };
-
-    var buf: std.ArrayList(u8) = .empty;
-    buf.appendSlice(allocator, "{\"ok\":true,\"result\":") catch {
-        allocator.free(formatted);
-        return;
-    };
-    appendJsonString(&buf, formatted);
-    buf.append(allocator, '}') catch {
-        allocator.free(formatted);
-        return;
-    };
-    allocator.free(formatted);
-    setResultOwned(buf.items);
+export fn check(ptr: [*]const u8, len: usize) void {
+    dispatch(.check, ptr, len);
 }
-
-// ── Tree-walking interpreter ──────────────────────────────────────────
+export fn tokenize(ptr: [*]const u8, len: usize) void {
+    dispatch(.tokenize, ptr, len);
+}
+export fn parse(ptr: [*]const u8, len: usize) void {
+    dispatch(.parse, ptr, len);
+}
+export fn format(ptr: [*]const u8, len: usize) void {
+    dispatch(.format, ptr, len);
+}
+export fn run(ptr: [*]const u8, len: usize) void {
+    dispatch(.run, ptr, len);
+}
 
 const Value = union(enum) {
     int: i64,
@@ -294,8 +201,11 @@ const Interpreter = struct {
     tokens: []const Token,
     source: []const u8,
     output: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
     /// Variable scope — simple flat list, push/pop for blocks.
     vars: std.ArrayList(Binding),
+    returning: ?Value = null,
+    call_depth: usize = 0,
     step_count: u32 = 0,
     has_error: bool = false,
     err_msg: []const u8 = "",
@@ -313,6 +223,7 @@ const Interpreter = struct {
         tokens: []const Token,
         source: []const u8,
         output: *std.ArrayList(u8),
+        memory: std.mem.Allocator,
     ) Interpreter {
         return .{
             .nodes = nodes,
@@ -320,12 +231,13 @@ const Interpreter = struct {
             .tokens = tokens,
             .source = source,
             .output = output,
+            .allocator = memory,
             .vars = .empty,
         };
     }
 
     fn deinit(self: *Interpreter) void {
-        self.vars.deinit(allocator);
+        self.vars.deinit(self.allocator);
     }
 
     fn setError(self: *Interpreter, msg: []const u8) void {
@@ -361,41 +273,9 @@ const Interpreter = struct {
         return self.source[tok.loc.start..tok.loc.end];
     }
 
-    fn findMainFn(self: *Interpreter) ?Ast.NodeIndex {
+    fn findFunction(self: *Interpreter, name: []const u8) ?Ast.NodeIndex {
         for (self.nodes, 0..) |node, i| {
-            const idx: Ast.NodeIndex = @intCast(i);
-            switch (node.tag) {
-                .fn_decl => {
-                    // main_token is kw_fun; function name is next non-newline token
-                    const name = self.getFnName(node.main_token);
-                    if (std.mem.eql(u8, name, "main")) return idx;
-                },
-                .pub_decl => {
-                    // lhs = inner declaration
-                    if (node.data.lhs != Ast.null_node) {
-                        const inner = self.nodes[node.data.lhs];
-                        if (inner.tag == .fn_decl) {
-                            const name = self.getFnName(inner.main_token);
-                            if (std.mem.eql(u8, name, "main")) return node.data.lhs;
-                        }
-                    }
-                },
-                .inline_decl => {
-                    if (node.data.lhs != Ast.null_node) {
-                        var inner = self.nodes[node.data.lhs];
-                        var fn_node_idx = node.data.lhs;
-                        if (inner.tag == .pub_decl and inner.data.lhs != Ast.null_node) {
-                            fn_node_idx = inner.data.lhs;
-                            inner = self.nodes[fn_node_idx];
-                        }
-                        if (inner.tag == .fn_decl) {
-                            const name = self.getFnName(inner.main_token);
-                            if (std.mem.eql(u8, name, "main")) return fn_node_idx;
-                        }
-                    }
-                },
-                else => {},
-            }
+            if (node.tag == .fn_decl and std.mem.eql(u8, self.getFnName(node.main_token), name)) return @intCast(i);
         }
         return null;
     }
@@ -442,7 +322,7 @@ const Interpreter = struct {
 
         var j: u32 = 0;
         while (j < count) : (j += 1) {
-            if (self.has_error) break;
+            if (self.has_error or self.returning != null) break;
             const stmt_idx = self.extra_data[start + j];
             self.execStmt(stmt_idx);
         }
@@ -463,7 +343,7 @@ const Interpreter = struct {
                 while (pos < self.tokens.len and self.tokens[pos].tag == .newline) pos += 1;
                 const name = self.tokenText(pos);
                 const val = if (node.data.rhs != Ast.null_node) self.evalExpr(node.data.rhs) else Value{ .none = {} };
-                self.vars.append(allocator, .{ .name = name, .value = val }) catch {
+                self.vars.append(self.allocator, .{ .name = name, .value = val }) catch {
                     self.setError("out of memory");
                 };
             },
@@ -471,7 +351,7 @@ const Interpreter = struct {
                 // main_token = identifier, := follows
                 const name = self.tokenText(node.main_token);
                 const val = if (node.data.rhs != Ast.null_node) self.evalExpr(node.data.rhs) else Value{ .none = {} };
-                self.vars.append(allocator, .{ .name = name, .value = val }) catch {
+                self.vars.append(self.allocator, .{ .name = name, .value = val }) catch {
                     self.setError("out of memory");
                 };
             },
@@ -518,34 +398,31 @@ const Interpreter = struct {
                     }
                 }
             },
-            .for_stmt => {
+            .for_stmt, .for_in_stmt => {
                 self.execFor(node_idx);
             },
             .return_stmt => {
-                // Simple return — just stop executing current block
-                // (we don't support return values in the interpreter yet)
-                return;
+                self.returning = self.evalExpr(node.data.lhs);
             },
             .block => {
                 self.execBlock(node_idx);
             },
             else => {
-                // Skip unsupported statements
+                self.setError("unsupported statement in playground");
             },
         }
     }
 
     fn execFor(self: *Interpreter, node_idx: Ast.NodeIndex) void {
         const node = self.nodes[node_idx];
-        const lhs_node = self.nodes[node.data.lhs];
-
-        // Check if this is a for-in-range loop
-        if (node.data.lhs != Ast.null_node and lhs_node.tag == .range) {
-            // for <var> in <start>..<end> { body }
-            // Get iteration variable name from tokens after kw_for
-            var pos = node.main_token + 1;
-            while (pos < self.tokens.len and self.tokens[pos].tag == .newline) pos += 1;
-            const iter_name = self.tokenText(pos);
+        if (node.tag == .for_in_stmt) {
+            const header = node.forIn(self.extra_data);
+            const lhs_node = self.nodes[header.iterable];
+            if (header.second != Ast.null_node or lhs_node.tag != .range) {
+                self.setError("unsupported iterable in playground");
+                return;
+            }
+            const iter_name = self.tokenText(self.nodes[header.first].main_token);
 
             const start_val = self.evalExpr(lhs_node.data.lhs);
             const end_val = self.evalExpr(lhs_node.data.rhs);
@@ -566,7 +443,7 @@ const Interpreter = struct {
             };
 
             const saved_vars_len = self.vars.items.len;
-            self.vars.append(allocator, .{ .name = iter_name, .value = .{ .int = start_int } }) catch {
+            self.vars.append(self.allocator, .{ .name = iter_name, .value = .{ .int = start_int } }) catch {
                 self.setError("out of memory");
                 return;
             };
@@ -574,7 +451,7 @@ const Interpreter = struct {
 
             var i = start_int;
             while (i < end_int) : (i += 1) {
-                if (self.has_error) break;
+                if (self.has_error or self.returning != null) break;
                 if (!self.stepCheck()) break;
                 self.vars.items[var_idx].value = .{ .int = i };
                 self.execBlock(node.data.rhs);
@@ -583,13 +460,13 @@ const Interpreter = struct {
             self.vars.shrinkRetainingCapacity(saved_vars_len);
         } else if (node.data.lhs == Ast.null_node) {
             // Infinite loop: for { body } — run with step limit
-            while (!self.has_error) {
+            while (!self.has_error and self.returning == null) {
                 if (!self.stepCheck()) break;
                 self.execBlock(node.data.rhs);
             }
         } else {
             // Conditional loop: for cond { body }
-            while (!self.has_error) {
+            while (!self.has_error and self.returning == null) {
                 if (!self.stepCheck()) break;
                 const cond = self.evalExpr(node.data.lhs);
                 const is_true = switch (cond) {
@@ -604,6 +481,33 @@ const Interpreter = struct {
         }
     }
 
+    // Match the Run literal grammar, including \0 followed by a digit.
+    fn stringValue(self: *Interpreter, token: []const u8) Value {
+        if (token.len < 2) return self.fail("invalid string literal");
+        const text = token[1 .. token.len - 1];
+        const out = self.allocator.alloc(u8, text.len) catch return self.fail("out of memory");
+        var i: usize = 0;
+        var used: usize = 0;
+        while (i < text.len) : (i += 1) {
+            if (text[i] == '\\') {
+                i += 1;
+                if (i == text.len) return self.fail("invalid string literal");
+                out[used] = switch (text[i]) {
+                    '0' => 0,
+                    't' => '\t',
+                    'r' => '\r',
+                    'n' => '\n',
+                    '\\', '"' => text[i],
+                    else => return self.fail("unsupported string escape"),
+                };
+            } else {
+                out[used] = text[i];
+            }
+            used += 1;
+        }
+        return .{ .string = out[0..used] };
+    }
+
     fn evalExpr(self: *Interpreter, node_idx: Ast.NodeIndex) Value {
         if (self.has_error) return .{ .none = {} };
         if (node_idx == Ast.null_node) return .{ .none = {} };
@@ -611,24 +515,18 @@ const Interpreter = struct {
 
         const node = self.nodes[node_idx];
         switch (node.tag) {
+            .char_literal => return .{ .int = node.data.lhs },
             .int_literal => {
                 const text = self.tokenText(node.main_token);
-                const val = std.fmt.parseInt(i64, text, 10) catch 0;
+                const val = std.fmt.parseInt(i64, text, 0) catch return self.fail("invalid integer literal");
                 return .{ .int = val };
             },
             .float_literal => {
                 const text = self.tokenText(node.main_token);
-                const val = std.fmt.parseFloat(f64, text) catch 0.0;
+                const val = std.fmt.parseFloat(f64, text) catch return self.fail("invalid float literal");
                 return .{ .float = val };
             },
-            .string_literal => {
-                const text = self.tokenText(node.main_token);
-                // Strip surrounding quotes
-                if (text.len >= 2) {
-                    return .{ .string = text[1 .. text.len - 1] };
-                }
-                return .{ .string = "" };
-            },
+            .string_literal => return self.stringValue(self.tokenText(node.main_token)),
             .bool_literal => {
                 const text = self.tokenText(node.main_token);
                 return .{ .boolean = std.mem.eql(u8, text, "true") };
@@ -646,11 +544,16 @@ const Interpreter = struct {
                 return self.evalBinaryOp(node_idx);
             },
             .unary_op => {
-                const operand = self.evalExpr(node.data.lhs);
                 const op_text = self.tokenText(node.main_token);
+                const child = self.nodes[node.data.lhs];
+                if (child.tag == .int_literal and std.mem.eql(u8, op_text, "-")) {
+                    const magnitude = std.fmt.parseInt(u64, self.tokenText(child.main_token), 0) catch return self.fail("invalid integer literal");
+                    if (magnitude == 1 << 63) return .{ .int = std.math.minInt(i64) };
+                }
+                const operand = self.evalExpr(node.data.lhs);
                 if (std.mem.eql(u8, op_text, "-")) {
                     switch (operand) {
-                        .int => |n| return .{ .int = -n },
+                        .int => |n| return .{ .int = -%n },
                         .float => |n| return .{ .float = -n },
                         else => return .{ .none = {} },
                     }
@@ -678,232 +581,140 @@ const Interpreter = struct {
                 const else_expr = self.extra_data[node.data.rhs + 1];
                 return if (is_true) self.evalExpr(then_expr) else self.evalExpr(else_expr);
             },
-            else => {
-                return .{ .none = {} };
-            },
+            else => return self.fail("unsupported expression in playground"),
         }
     }
 
     fn evalBinaryOp(self: *Interpreter, node_idx: Ast.NodeIndex) Value {
         const node = self.nodes[node_idx];
         const lhs = self.evalExpr(node.data.lhs);
+        const op = self.tokens[node.main_token].tag;
+        if (lhs == .boolean) {
+            if (op == .kw_and and !lhs.boolean) return lhs;
+            if (op == .kw_or and lhs.boolean) return lhs;
+        }
         const rhs = self.evalExpr(node.data.rhs);
-        const op_text = self.tokenText(node.main_token);
-
-        // String concatenation with +
-        if (std.mem.eql(u8, op_text, "+")) {
-            switch (lhs) {
-                .string => |ls| {
-                    switch (rhs) {
-                        .string => |rs| {
-                            var buf = allocator.alloc(u8, ls.len + rs.len) catch return .{ .none = {} };
-                            @memcpy(buf[0..ls.len], ls);
-                            @memcpy(buf[ls.len..], rs);
-                            return .{ .string = buf };
-                        },
-                        else => {},
-                    }
-                },
-                else => {},
-            }
+        if (lhs == .string and rhs == .string) {
+            return switch (op) {
+                .plus => .{ .string = std.mem.concat(self.allocator, u8, &.{ lhs.string, rhs.string }) catch return self.fail("out of memory") },
+                .equal_equal => .{ .boolean = std.mem.eql(u8, lhs.string, rhs.string) },
+                .bang_equal => .{ .boolean = !std.mem.eql(u8, lhs.string, rhs.string) },
+                else => self.fail("unsupported string operator in playground"),
+            };
         }
-
-        // Integer arithmetic
-        const l = switch (lhs) {
-            .int => |n| n,
-            else => return .{ .none = {} },
+        if (lhs == .boolean and rhs == .boolean) {
+            return switch (op) {
+                .kw_and, .kw_or => rhs,
+                .equal_equal => .{ .boolean = lhs.boolean == rhs.boolean },
+                .bang_equal => .{ .boolean = lhs.boolean != rhs.boolean },
+                else => self.fail("unsupported boolean operator in playground"),
+            };
+        }
+        if (lhs == .float or rhs == .float) {
+            const l: f64 = switch (lhs) {
+                .float => |x| x,
+                .int => |x| @floatFromInt(x),
+                else => return self.fail("expected number"),
+            };
+            const r: f64 = switch (rhs) {
+                .float => |x| x,
+                .int => |x| @floatFromInt(x),
+                else => return self.fail("expected number"),
+            };
+            return switch (op) {
+                .plus => .{ .float = l + r },
+                .minus => .{ .float = l - r },
+                .star => .{ .float = l * r },
+                .slash => .{ .float = l / r },
+                .equal_equal => .{ .boolean = l == r },
+                .bang_equal => .{ .boolean = l != r },
+                .less => .{ .boolean = l < r },
+                .greater => .{ .boolean = l > r },
+                .less_equal => .{ .boolean = l <= r },
+                .greater_equal => .{ .boolean = l >= r },
+                else => self.fail("unsupported float operator in playground"),
+            };
+        }
+        if (lhs != .int or rhs != .int) return self.fail("unsupported operands in playground");
+        const l = lhs.int;
+        const r = rhs.int;
+        return switch (op) {
+            .plus => .{ .int = l +% r },
+            .minus => .{ .int = l -% r },
+            .star => .{ .int = l *% r },
+            .slash => if (r == 0) self.fail("division by zero") else .{ .int = if (r == -1) -%l else @divTrunc(l, r) },
+            .percent => if (r == 0) self.fail("division by zero") else .{ .int = if (r == -1) 0 else @rem(l, r) },
+            .equal_equal => .{ .boolean = l == r },
+            .bang_equal => .{ .boolean = l != r },
+            .less => .{ .boolean = l < r },
+            .greater => .{ .boolean = l > r },
+            .less_equal => .{ .boolean = l <= r },
+            .greater_equal => .{ .boolean = l >= r },
+            else => self.fail("unsupported integer operator in playground"),
         };
-        const r = switch (rhs) {
-            .int => |n| n,
-            else => return .{ .none = {} },
+    }
+
+    fn fail(self: *Interpreter, message: []const u8) Value {
+        self.setError(message);
+        return .none;
+    }
+
+    fn listSize(self: *Interpreter, start: u32) usize {
+        var count: usize = 0;
+        while (start + count < self.extra_data.len and self.extra_data[start + count] != count) : (count += 1) {}
+        return count;
+    }
+
+    fn evalCall(self: *Interpreter, id: Ast.NodeIndex) Value {
+        const node = self.nodes[id];
+        const callee = self.nodes[node.data.lhs];
+        const qualified = callee.tag == .field_access;
+        const name = self.tokenText(callee.main_token + @intFromBool(qualified));
+        const args = self.allocator.alloc(Value, self.listSize(node.data.rhs)) catch return self.fail("out of memory");
+        for (args, 0..) |*v, i| v.* = self.evalExpr(self.extra_data[node.data.rhs + i]);
+        if (self.has_error) return .none;
+        if (qualified) {
+            if (!std.mem.eql(u8, self.tokenText(self.nodes[callee.data.lhs].main_token), "fmt")) return self.fail("unsupported method in playground");
+        } else if (self.findFunction(name)) |fn_id| {
+            const decl = self.nodes[fn_id];
+            if (self.listSize(decl.data.lhs) != args.len) return self.fail("argument count mismatch");
+            if (self.call_depth >= 128) return self.fail("playground call depth exceeded");
+            self.call_depth += 1;
+            defer self.call_depth -= 1;
+            const previous = self.vars;
+            self.vars = .empty;
+            defer {
+                self.vars.deinit(self.allocator);
+                self.vars = previous;
+                self.returning = null;
+            }
+            for (args, 0..) |v, i| {
+                const param = self.nodes[self.extra_data[decl.data.lhs + i]];
+                self.vars.append(self.allocator, .{ .name = self.tokenText(param.main_token), .value = v }) catch return self.fail("out of memory");
+            }
+            self.execBlock(decl.data.rhs);
+            return self.returning orelse .none;
+        }
+        const formatted = std.mem.eql(u8, name, "printf") or std.mem.eql(u8, name, "sprintf");
+        const newline = std.mem.eql(u8, name, "println") or std.mem.eql(u8, name, "sprintln") or std.mem.eql(u8, name, "eprintln");
+        if (!formatted and !newline and !std.mem.eql(u8, name, "print") and !std.mem.eql(u8, name, "sprint")) return self.fail("unsupported function in playground");
+        const boxed = self.allocator.alloc(c.run_any_t, args.len) catch return self.fail("out of memory");
+        for (args, boxed) |v, *out| out.* = switch (v) {
+            .int => |i| c.run_any_int(i),
+            .float => |n| c.run_any_float(n),
+            .string => |str| c.run_any_string(c.run_string_from_parts(str.ptr, str.len)),
+            .boolean => |b| c.run_any_bool(b),
+            .none => c.run_any_null(),
         };
-
-        if (std.mem.eql(u8, op_text, "+")) return .{ .int = l + r };
-        if (std.mem.eql(u8, op_text, "-")) return .{ .int = l - r };
-        if (std.mem.eql(u8, op_text, "*")) return .{ .int = l * r };
-        if (std.mem.eql(u8, op_text, "/")) {
-            if (r == 0) {
-                self.setError("division by zero");
-                return .{ .none = {} };
-            }
-            return .{ .int = @divTrunc(l, r) };
-        }
-        if (std.mem.eql(u8, op_text, "%")) {
-            if (r == 0) {
-                self.setError("modulo by zero");
-                return .{ .none = {} };
-            }
-            return .{ .int = @mod(l, r) };
-        }
-        if (std.mem.eql(u8, op_text, "==")) return .{ .boolean = l == r };
-        if (std.mem.eql(u8, op_text, "!=")) return .{ .boolean = l != r };
-        if (std.mem.eql(u8, op_text, "<")) return .{ .boolean = l < r };
-        if (std.mem.eql(u8, op_text, ">")) return .{ .boolean = l > r };
-        if (std.mem.eql(u8, op_text, "<=")) return .{ .boolean = l <= r };
-        if (std.mem.eql(u8, op_text, ">=")) return .{ .boolean = l >= r };
-
-        return .{ .none = {} };
-    }
-
-    fn evalCall(self: *Interpreter, node_idx: Ast.NodeIndex) Value {
-        const node = self.nodes[node_idx];
-        const callee_node = self.nodes[node.data.lhs];
-
-        // Get function name
-        var fn_name: []const u8 = "";
-        if (callee_node.tag == .ident) {
-            fn_name = self.tokenText(callee_node.main_token);
-        }
-
-        // Get args from extra_data: [arg1, ..., argN, count]
-        const extra_start = node.data.rhs;
-        // Read count from end
-        const count_pos = self.findCallArgCount(extra_start);
-        const arg_count = self.extra_data[count_pos];
-
-        // Evaluate args
-        var args: [16]Value = undefined;
-        const n = @min(arg_count, 16);
-        for (0..n) |i| {
-            args[i] = self.evalExpr(self.extra_data[extra_start + i]);
-        }
-
-        // Built-in functions
-        if (std.mem.eql(u8, fn_name, "println")) {
-            for (0..n) |i| {
-                if (i > 0) self.output.append(allocator, ' ') catch {};
-                self.writeValue(args[i]);
-            }
-            self.output.append(allocator, '\n') catch {};
-            return .{ .none = {} };
-        }
-        if (std.mem.eql(u8, fn_name, "print")) {
-            for (0..n) |i| {
-                if (i > 0) self.output.append(allocator, ' ') catch {};
-                self.writeValue(args[i]);
-            }
-            return .{ .none = {} };
-        }
-
-        // Not a built-in — skip silently
-        return .{ .none = {} };
-    }
-
-    fn findCallArgCount(self: *Interpreter, extra_start: u32) u32 {
-        // The call extra_data layout is: [arg1, arg2, ..., argN, count]
-        // We need to find count. Read the value at extra_start, which is arg1 or count if 0 args.
-        // Actually we need to scan: the count is stored after all args.
-        // But we don't know how many args there are without the count...
-        // The count is at extra_start + arg_count. We can iterate:
-        // Try reading potential count values and check if they match position.
-        // Simpler: count is always the last entry. We know that arg values are
-        // node indices (typically > 0), and count is typically small.
-        // Actually, the layout is fixed: after all args, the count is stored.
-        // We need to scan: for a call at extra_start, try count = extra_data[extra_start + i]
-        // where i == extra_data[extra_start + i].
-        var i: u32 = 0;
-        while (extra_start + i < self.extra_data.len) : (i += 1) {
-            if (self.extra_data[extra_start + i] == i) {
-                return extra_start + i;
-            }
-            if (i > 16) break; // safety limit
-        }
-        return extra_start; // fallback: 0 args
-    }
-
-    fn writeValue(self: *Interpreter, val: Value) void {
-        switch (val) {
-            .int => |n| {
-                var tmp: [20]u8 = undefined;
-                const s = std.fmt.bufPrint(&tmp, "{d}", .{n}) catch return;
-                self.output.appendSlice(allocator, s) catch {};
-            },
-            .float => |n| {
-                var tmp: [32]u8 = undefined;
-                const s = std.fmt.bufPrint(&tmp, "{d}", .{n}) catch return;
-                self.output.appendSlice(allocator, s) catch {};
-            },
-            .string => |s| {
-                self.output.appendSlice(allocator, s) catch {};
-            },
-            .boolean => |b| {
-                self.output.appendSlice(allocator, if (b) "true" else "false") catch {};
-            },
-            .none => {
-                self.output.appendSlice(allocator, "null") catch {};
-            },
-        }
+        const rendered = if (formatted) blk: {
+            if (args.len == 0 or args[0] != .string) return self.fail("format string expected");
+            break :blk c.run_fmt_sprintf_args(boxed[0].val.s, boxed[1..].ptr, args.len - 1);
+        } else if (newline or !qualified) c.run_fmt_sprintln_args(boxed.ptr, args.len) else c.run_fmt_sprint_args(boxed.ptr, args.len);
+        defer c.free(@constCast(rendered.ptr));
+        const bytes = if (rendered.len == 0) "" else rendered.ptr[0..rendered.len];
+        if (name[0] == 's') return .{ .string = self.allocator.dupe(u8, bytes) catch return self.fail("out of memory") };
+        const output = if (!qualified and !newline and bytes.len > 0) bytes[0 .. bytes.len - 1] else bytes;
+        self.output.appendSlice(self.allocator, output) catch return self.fail("out of memory");
+        return .none;
     }
 };
-
-/// Run source: interpret and return program output as JSON.
-/// Returns: { "ok": true/false, "output": "...", "error": "..." }
-export fn run(src_ptr: [*]const u8, src_len: usize) void {
-    const source = src_ptr[0..src_len];
-
-    var lexer = Lexer.init(source);
-    var tokens = lexer.tokenize(allocator) catch {
-        setResult("{\"ok\":false,\"output\":\"\",\"error\":\"out of memory\"}");
-        return;
-    };
-    defer tokens.deinit(allocator);
-
-    var parser = Parser.init(allocator, tokens.items, source);
-    defer parser.deinit();
-
-    _ = parser.parseFile() catch {
-        setResult("{\"ok\":false,\"output\":\"\",\"error\":\"out of memory\"}");
-        return;
-    };
-
-    if (parser.tree.errors.items.len > 0) {
-        const err = parser.tree.errors.items[0];
-        const loc = getLocation(source, err.loc.start);
-        var buf: std.ArrayList(u8) = .empty;
-        buf.appendSlice(allocator, "{\"ok\":false,\"output\":\"\",\"error\":\"parse error at line ") catch return;
-        appendNumber(&buf, loc.line);
-        buf.appendSlice(allocator, ", col ") catch return;
-        appendNumber(&buf, loc.col);
-        buf.appendSlice(allocator, "\"}") catch return;
-        setResultOwned(buf.items);
-        return;
-    }
-
-    var output_buf: std.ArrayList(u8) = .empty;
-    var interp = Interpreter.init(
-        parser.tree.nodes.items,
-        parser.tree.extra_data.items,
-        tokens.items,
-        source,
-        &output_buf,
-    );
-    defer interp.deinit();
-
-    const main_fn = interp.findMainFn();
-    if (main_fn == null) {
-        setResult("{\"ok\":false,\"output\":\"\",\"error\":\"no main function found\"}");
-        output_buf.deinit(allocator);
-        return;
-    }
-
-    const fn_node = interp.nodes[main_fn.?];
-    if (fn_node.data.rhs != Ast.null_node) {
-        interp.execBlock(fn_node.data.rhs);
-    }
-
-    var buf: std.ArrayList(u8) = .empty;
-    if (interp.has_error) {
-        buf.appendSlice(allocator, "{\"ok\":false,\"output\":") catch return;
-        appendJsonString(&buf, output_buf.items);
-        buf.appendSlice(allocator, ",\"error\":") catch return;
-        appendJsonString(&buf, interp.err_msg);
-        buf.append(allocator, '}') catch return;
-    } else {
-        buf.appendSlice(allocator, "{\"ok\":true,\"output\":") catch return;
-        appendJsonString(&buf, output_buf.items);
-        buf.appendSlice(allocator, "}") catch return;
-    }
-
-    output_buf.deinit(allocator);
-    setResultOwned(buf.items);
-}

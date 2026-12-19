@@ -1,0 +1,7 @@
+// compile-error: cannot index a value of type 'int'
+package main
+
+pub fun main() {
+    x := 5
+    x[0] = 7
+}

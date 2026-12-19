@@ -42,6 +42,28 @@ typedef struct {
     uint64_t d14;
     uint64_t d15;
 } run_context_t;
+#elif defined(__linux__) && defined(__arm__) && __ARM_ARCH >= 7
+/* AAPCS32 nonvolatile GPRs and VFP state; see run_context_armv7.S. */
+typedef struct {
+    void *sp;
+    void *lr;
+    uint32_t r4_r11[8];
+    uint64_t d8_d15[8];
+    uint32_t fpscr;
+} run_context_t;
+_Static_assert(offsetof(run_context_t, r4_r11) == 8 && offsetof(run_context_t, d8_d15) == 40 &&
+                   offsetof(run_context_t, fpscr) == 104,
+               "ARMv7 context assembly offsets");
+#elif defined(__linux__) && defined(__i386__)
+typedef struct {
+    void *esp;
+    void *eip;
+    uint32_t ebx, ebp, esi, edi;
+    uint32_t mxcsr;
+    uint16_t x87_control;
+} run_context_t;
+_Static_assert(offsetof(run_context_t, mxcsr) == 24 && offsetof(run_context_t, x87_control) == 28,
+               "i386 context assembly offsets");
 #elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 typedef struct {
     void *rsp;
@@ -84,11 +106,20 @@ extern void run_context_init(run_context_t *ctx, void *stack_top, void (*entry)(
 #endif
 
 /* ---------- G — Green Thread ---------- */
-typedef enum { G_IDLE, G_RUNNABLE, G_RUNNING, G_WAITING, G_DEAD } run_g_status_t;
+typedef enum {
+    G_IDLE,
+    G_RUNNABLE,
+    G_RUNNING,
+    G_WAITING,
+    G_DEAD,
+    G_PARKED,
+    G_YIELDING,
+    G_PREEMPTED
+} run_g_status_t;
 
 struct run_g {
     uint64_t id;
-    run_g_status_t status;
+    _Atomic run_g_status_t status;
     void *stack_base;
     void *stack_lo;
     size_t stack_size;
@@ -100,8 +131,7 @@ struct run_g {
     struct run_g *sched_next;
     struct run_p *last_p;
     int32_t preferred_node;
-    volatile bool preempt;
-    volatile bool preempt_safe;
+    bool preempt;
     void *chan_data_ptr;
     bool chan_panic;
     bool in_syscall;
@@ -123,7 +153,7 @@ bool run_g_queue_remove(run_g_queue_t *q, run_g_t *g);
 typedef struct {
     _Atomic uint32_t head;
     _Atomic uint32_t tail;
-    run_g_t *buf[RUN_LOCAL_QUEUE_SIZE];
+    _Atomic(run_g_t *) buf[RUN_LOCAL_QUEUE_SIZE];
 } run_local_queue_t;
 
 void run_local_queue_init(run_local_queue_t *q);
@@ -139,6 +169,12 @@ struct run_m {
     run_g_t *current_g;
     run_p_t *current_p;
     run_g_t *g0;
+    /* Suspended signal frames must return through the delivering pthread. */
+    run_g_queue_t interrupted;
+    _Atomic bool has_interrupted;
+    _Atomic bool preempt_requested;
+    _Atomic bool in_compute;
+    bool preempt_registered; /* guarded by all_ms_lock */
     run_mutex_t park_mutex;
     run_cond_t park_cond;
     volatile bool parked;
@@ -179,6 +215,9 @@ typedef void (*run_task_fn)(void *);
 void run_scheduler_init(void);
 void run_scheduler_run(void);
 void run_spawn(void (*fn)(void *), void *arg);
+/* A native kernel that neither calls runtime/libc nor holds pthread locks
+ * may run without compiler polls. SIGURG may suspend it on its own M. */
+void run_compute(run_task_fn kernel, void *arg);
 void run_spawn_on_node(void (*fn)(void *), void *arg, int32_t node_id);
 void run_numa_pin(uint32_t node_id);
 void run_yield(void);
@@ -188,13 +227,16 @@ void run_g_exit(void);
 run_g_t *run_current_g(void);
 run_m_t *run_current_m(void);
 void run_schedule(void);
+bool run_scheduler_can_block_in_poll(void);
 void run_g_ready(run_g_t *g);
 
 /* ---------- Preemption ---------- */
 static inline void run_preemption_check(void) {
-    run_g_t *g = run_current_g();
-    if (g != NULL && __builtin_expect(g->preempt, 0)) {
-        g->preempt = false;
+    run_m_t *m = run_current_m();
+    if (m &&
+        __builtin_expect(atomic_load_explicit(&m->preempt_requested, memory_order_relaxed), 0) &&
+        m->current_g && !m->current_g->in_syscall) {
+        m->current_g->preempt = true;
         run_yield();
     }
 }
@@ -220,11 +262,15 @@ size_t run_stack_max_size(void);
 void run_stack_growth_init(void);
 void run_stack_check(void *sp);
 void run_morestack(void);
+#if defined(__wasi__)
+void run_wasi_safepoint(void);
+#endif
 
 /* ---------- Debug helpers ---------- */
 void run_debug_dump_goroutines(char *buf, size_t buf_size);
 
 /* ---------- Runtime introspection ---------- */
+/* Includes queued and parked Gs. Acquires the release from completed Gs. */
 int64_t run_scheduler_goroutine_count(void);
 uint32_t run_scheduler_get_maxprocs(void);
 uint32_t run_scheduler_set_maxprocs(uint32_t n);

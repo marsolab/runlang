@@ -1,0 +1,48 @@
+package main
+
+use "fmt"
+
+let answer = compute()
+let first = advance()
+var counter = initial()
+let second = advance()
+var zero int
+var label string
+var enabled bool
+var tiny byte = 255
+var values []int
+
+fun initial() int {
+    fmt.println("main")
+    return 39
+}
+
+fun advance() int {
+    counter = counter + 1
+    return counter
+}
+
+fun compute() int { return forward() + 1 }
+fun forward() int { return second }
+
+fun shadow(counter int) int {
+    let zero = 9
+    return counter + zero
+}
+
+fun update() {
+    zero = 21
+    label = "new" + " value"
+    enabled = true
+    tiny = tiny + 2
+    values = append(values, zero)
+    values = append(values, 22)
+}
+
+pub fun main() {
+    fmt.println(answer, first, second, counter, shadow(1))
+    fmt.println(zero, len(label), enabled, tiny, len(values))
+    update()
+    fmt.println(zero, label, enabled, tiny, len(values), values[0], values[1])
+    fmt.println(imported, change(), counter)
+}

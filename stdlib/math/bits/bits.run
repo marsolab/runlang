@@ -1,23 +1,18 @@
 package bits
 
 let wordBits = 64
-let wordBase = 18446744073709551616
 
-fun normalize64(x int) int {
-    var v = x
-    for v < 0 {
-        v = v + wordBase
-    }
-    for v >= wordBase {
-        v = v - wordBase
-    }
-    return v
+// Use uint for logical division. Signed addition, subtraction and
+// multiplication already wrap at the word boundary.
+fun low32(x int) int {
+    var word uint = x
+    return word % 4294967296
 }
 
 // leadingZeros returns the number of leading zero bits in x.
 // Returns 64 for x == 0.
 pub fun leadingZeros(x int) int {
-    var v = normalize64(x)
+    var v uint = x
     if v == 0 {
         return wordBits
     }
@@ -32,7 +27,7 @@ pub fun leadingZeros(x int) int {
 // trailingZeros returns the number of trailing zero bits in x.
 // Returns 64 for x == 0.
 pub fun trailingZeros(x int) int {
-    var v = normalize64(x)
+    var v uint = x
     if v == 0 {
         return wordBits
     }
@@ -46,7 +41,7 @@ pub fun trailingZeros(x int) int {
 
 // onesCount returns the number of one bits (population count) in x.
 pub fun onesCount(x int) int {
-    var v = normalize64(x)
+    var v uint = x
     var n = 0
     for v > 0 {
         n = n + (v % 2)
@@ -56,16 +51,16 @@ pub fun onesCount(x int) int {
 }
 
 fun rotateLeftNorm(x int, k int) int {
-    var v = normalize64(x)
+    var v = x
     var r = k % wordBits
     if r < 0 {
         r = r + wordBits
     }
     var i = 0
     for i < r {
-        var msb = v / (wordBase / 2)
-        v = (v * 2) % wordBase
-        if msb != 0 {
+        negative := v < 0
+        v = v * 2
+        if negative {
             v = v + 1
         }
         i = i + 1
@@ -87,7 +82,7 @@ pub fun rotateRight(x int, k int) int {
 
 // reverse returns the value of x with its bits in reversed order.
 pub fun reverse(x int) int {
-    var src = normalize64(x)
+    var src uint = x
     var dst = 0
     var i = 0
     for i < wordBits {
@@ -101,7 +96,7 @@ pub fun reverse(x int) int {
 
 // reverseBytes returns the value of x with its bytes in reversed order.
 pub fun reverseBytes(x int) int {
-    var src = normalize64(x)
+    var src uint = x
     var dst = 0
     var i = 0
     for i < 8 {
@@ -115,7 +110,7 @@ pub fun reverseBytes(x int) int {
 // len returns the minimum number of bits required to represent x.
 // Returns 0 for x == 0.
 pub fun len(x int) int {
-    var v = normalize64(x)
+    var v uint = x
     var n = 0
     for v > 0 {
         n = n + 1
@@ -126,34 +121,22 @@ pub fun len(x int) int {
 
 // add returns the low 64-bit sum of x, y, and carryIn.
 pub fun add(x int, y int, carryIn int) int {
-    var sum = normalize64(x) + normalize64(y) + carryIn
-    return normalize64(sum)
+    return x + y + carryIn
 }
 
 // sub returns the low 64-bit difference of x, y, and borrowIn.
 pub fun sub(x int, y int, borrowIn int) int {
-    var diff = normalize64(x) - normalize64(y) - borrowIn
-    return normalize64(diff)
+    return x - y - borrowIn
 }
 
 // mul returns the low 64 bits of x*y.
 pub fun mul(x int, y int) int {
-    var a = normalize64(x)
-    var b = normalize64(y)
-    var result = 0
-    for b > 0 {
-        if (b % 2) != 0 {
-            result = normalize64(result + a)
-        }
-        a = normalize64(a * 2)
-        b = b / 2
-    }
-    return result
+    return x * y
 }
 
 // leadingZeros32 returns the number of leading zero bits in a 32-bit value.
 pub fun leadingZeros32(x int) int {
-    var v = normalize64(x) % 4294967296
+    var v = low32(x)
     if v == 0 {
         return 32
     }
@@ -167,7 +150,7 @@ pub fun leadingZeros32(x int) int {
 
 // trailingZeros32 returns the number of trailing zero bits in a 32-bit value.
 pub fun trailingZeros32(x int) int {
-    var v = normalize64(x) % 4294967296
+    var v = low32(x)
     if v == 0 {
         return 32
     }
@@ -181,7 +164,7 @@ pub fun trailingZeros32(x int) int {
 
 // onesCount32 returns the number of one bits in a 32-bit value.
 pub fun onesCount32(x int) int {
-    var v = normalize64(x) % 4294967296
+    var v = low32(x)
     var n = 0
     for v > 0 {
         n = n + (v % 2)

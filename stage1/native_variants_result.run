@@ -1,0 +1,75 @@
+package main
+
+// The checker loads the SDK as declarations, so an imported errors.new
+// resolves to a real symbol. Only recognize the SDK contract and the builtin.
+// A local named errors or a different package with that basename is ordinary.
+fun nativeErrorConstructor(b &Backend,m &NativeLower,id int) bool {
+    n := b.nodes[id]
+    if n.tag != "call" { return false }
+    callee := b.nodes[n.lhs]
+    if callee.tag != "field_access" or b.nodes[callee.lhs].tag != "ident" { return false }
+    name := backendText(b,b.nodes[callee.lhs].mainToken)
+    if name != "errors" or backendText(b,callee.mainToken+1) != "new" or lookupLocal(b,name) >= 0 { return false }
+    key := importKey(b,id,name)
+    target := b.imports[key]
+    if target == 0 { return true }
+    return b.importPaths[key] == "errors" and target == b.targets["errors"] and m.contracts[target]
+}
+
+fun nativeErrorInterface(b &Backend,ty string) bool {
+    pkg := b.targets["errors"]
+    return pkg > 0 and ty == packageSymbol(pkg,"Error") and b.interfaces[ty] != 0
+}
+
+fun nativeImplicitError(b &Backend,m &NativeLower,id int,want string,got string) bool {
+    if nativeErrorConstructor(b,m,id) or implicitErrorSet(b,want,got) { return true }
+    if not nativeErrorInterface(b,got) { return false }
+    var success = want[1..]
+    for isNullable(success) { success = success[1..] }
+    return got != success
+}
+
+// Error-set names are resolved from the declaring package, even if the tag
+// comes from a call. Evaluate that call once and select the message at runtime.
+fun nativeErrorMessage(b &Backend,m &NativeLower,id int) int {
+    if nativeErrorConstructor(b,m,id) { return nativeExpectedValue(b,m,b.extra[b.nodes[id].rhs],"string") }
+    ty := nativeValueType(b,id)
+    if ty == "string" { return nativeExpr(b,m,id) }
+    if nativeErrorInterface(b,ty) { return nativeInterfaceCall(b,m,0,id,ty,"message") }
+    if not tagOnlySum(b,ty) { backendError(b,id,"invalid error payload " + ty)
+        return -1 }
+    tag := nativeObjectLoad(b,m,nativeExpr(b,m,id),0,"int")
+    dst := nativeSlot(m)
+    exits := alloc([]int,0)
+    count := sumCount(b,ty)
+    for i in 0..count {
+        var miss = -1
+        if i+1 < count { miss = nativeJump(b,nativeBinary(b,m,"eq",tag,nativeConst(b,m,i))) }
+        label := nativeStringBytes(b,m,errorSetName(b,ty,i))
+        nativeValueCopy(b,m,"string",dst,label)
+        if miss >= 0 {
+            exits = append(exits,nativeJump(b,-1))
+            nativeTarget(b,miss,nativeHere(b,m))
+        }
+    }
+    for line in exits { nativeTarget(b,line,nativeHere(b,m)) }
+    return dst
+}
+
+fun nativeTry(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    ty := nativeValueType(b,n.lhs)
+    result := nativeExpr(b,m,n.lhs)
+    success := nativeJump(b,nativeObjectLoad(b,m,result,0,"int"))
+    var message = nativeObjectLoad(b,m,result,1,"string")
+    if n.rhs != 0 {
+        context := nativeExpectedValue(b,m,n.rhs,"string")
+        separator := nativeStringBytes(b,m,": ")
+        prefix := nativeStringAdopt(b,m,nativeInvoke(b,m,"run_native_str_concat",true,[]int{context,separator}))
+        message = nativeStringAdopt(b,m,nativeInvoke(b,m,"run_native_str_concat",true,[]int{prefix,message}))
+    }
+    nativeReturn(b,m,nativeTagged(b,m,1,"string",message))
+    nativeTarget(b,success,nativeHere(b,m))
+    if ty == "!void" { return -1 }
+    return nativeObjectLoad(b,m,result,1,ty[1..])
+}

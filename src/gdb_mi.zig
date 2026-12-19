@@ -19,7 +19,6 @@ pub const MiBackend = enum {
 ///   - Log output:      &"text"
 pub const GdbMi = struct {
     process: std.process.Child,
-    io_threaded: std.Io.Threaded,
     stdout_reader: File.Reader,
     stdin_writer: File.Writer,
     allocator: std.mem.Allocator,
@@ -28,37 +27,30 @@ pub const GdbMi = struct {
     stdin_buffer: [1024]u8,
     backend: MiBackend,
 
-    pub fn init(allocator: std.mem.Allocator, binary_path: []const u8) !GdbMi {
+    pub fn init(allocator: std.mem.Allocator, binary_path: []const u8) !*GdbMi {
         return initWithBackend(allocator, binary_path, .gdb);
     }
 
-    pub fn initWithBackend(allocator: std.mem.Allocator, binary_path: []const u8, backend: MiBackend) !GdbMi {
+    pub fn initWithBackend(allocator: std.mem.Allocator, binary_path: []const u8, backend: MiBackend) !*GdbMi {
         const argv: []const []const u8 = switch (backend) {
             .gdb => &.{ "gdb", "--interpreter=mi3", "--quiet", binary_path },
             .lldb => &.{ "lldb-mi", "--interpreter=mi2", binary_path },
         };
-        var io_threaded: std.Io.Threaded = .init(allocator, .{});
-        errdefer io_threaded.deinit();
-        const io = io_threaded.io();
+        const result = try allocator.create(GdbMi);
+        errdefer allocator.destroy(result);
+        const io = @import("tool_client.zig").hostIo();
         var child = try std.process.spawn(io, .{
             .argv = argv,
             .expand_arg0 = .expand,
             .stdin = .pipe,
             .stdout = .pipe,
-            .stderr = .pipe,
+            .stderr = .inherit,
         });
 
-        var result = GdbMi{
-            .process = child,
-            .io_threaded = io_threaded,
-            .stdout_reader = undefined,
-            .stdin_writer = undefined,
-            .allocator = allocator,
-            .next_token = 1,
-            .stdout_buffer = undefined,
-            .stdin_buffer = undefined,
-            .backend = backend,
-        };
+        result.process = child;
+        result.allocator = allocator;
+        result.next_token = 1;
+        result.backend = backend;
         result.stdout_reader = child.stdout.?.readerStreaming(io, &result.stdout_buffer);
         result.stdin_writer = child.stdin.?.writerStreaming(io, &result.stdin_buffer);
         return result;
@@ -75,9 +67,8 @@ pub const GdbMi = struct {
     }
 
     fn canRunCommand(allocator: std.mem.Allocator, argv: []const []const u8) bool {
-        var io_threaded: std.Io.Threaded = .init(allocator, .{});
-        defer io_threaded.deinit();
-        const io = io_threaded.io();
+        _ = allocator;
+        const io = @import("tool_client.zig").hostIo();
         var child = std.process.spawn(io, .{
             .argv = argv,
             .expand_arg0 = .expand,
@@ -94,11 +85,11 @@ pub const GdbMi = struct {
 
     pub fn deinit(self: *GdbMi) void {
         // Send quit command, ignore errors
-        const io = self.io_threaded.io();
+        const io = @import("tool_client.zig").hostIo();
         self.stdin_writer.interface.writeAll("-gdb-exit\n") catch {};
         self.stdin_writer.interface.flush() catch {};
         _ = self.process.wait(io) catch {};
-        self.io_threaded.deinit();
+        self.allocator.destroy(self);
     }
 
     /// Send a GDB/MI command and wait for the result record.
@@ -120,7 +111,7 @@ pub const GdbMi = struct {
             switch (response.record_type) {
                 .result => {
                     // Check if this result matches our token
-                    if (response.token == token or response.token == 0) {
+                    if (response.token == token) {
                         return response;
                     }
                 },
@@ -144,10 +135,7 @@ pub const GdbMi = struct {
     /// Read lines until we get a complete GDB/MI response.
     pub fn readResponse(self: *GdbMi) !MiResponse {
         while (true) {
-            const line = self.stdout_reader.interface.takeDelimiterExclusive('\n') catch |err| switch (err) {
-                error.EndOfStream => return error.GdbExited,
-                else => return error.ReadFailed,
-            };
+            const line = (self.stdout_reader.interface.takeDelimiter('\n') catch return error.ReadFailed) orelse return error.GdbExited;
 
             // Strip trailing \r
             const trimmed = if (line.len > 0 and line[line.len - 1] == '\r') line[0 .. line.len - 1] else line;
@@ -162,7 +150,7 @@ pub const GdbMi = struct {
     pub fn waitForStop(self: *GdbMi) !MiResponse {
         while (true) {
             const response = try self.readResponse();
-            if (response.record_type == .exec_async) {
+            if (response.record_type == .exec_async and std.mem.startsWith(u8, response.content, "stopped")) {
                 return response;
             }
         }

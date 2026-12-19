@@ -19,26 +19,37 @@ pub fun main() {
 
 ## Iteration
 
-Iterating over a string yields characters (Unicode code points) by default.
-
-### Character iteration (default)
-
-Ranging over a string directly gives you one character per iteration. This handles multi-byte UTF-8 sequences correctly.
+A plain string loop yields one Unicode code point per iteration as an `int`. Add a second binding to get each code point together with its starting byte offset.
 
 ```go
-for ch in greeting {
+text := "é水"
+for ch in text {
     fmt.println(ch)
 }
+// 233
+// 27700
+
+for offset, ch in text {
+    fmt.println(offset, ch)
+}
+// 0 233
+// 2 27700
 ```
 
-### Byte iteration
-
-Use `.bytes` to iterate over the raw bytes of a string instead.
+Use `.bytes` to iterate over raw bytes. String indexing and range bounds also count bytes.
 
 ```go
-for b in greeting.bytes {
+for b in text.bytes {
     fmt.println(b)
 }
+// 195
+// 169
+// 230
+// 176
+// 180
+
+fmt.println(text[1])    // 169
+fmt.println(text[2..])  // 水
 ```
 
-Byte iteration is faster but does not respect character boundaries — a multi-byte character will appear as multiple separate bytes.
+A byte range can split a multibyte character. When a string loop encounters invalid UTF-8, it yields U+FFFD (65533) and advances one byte.

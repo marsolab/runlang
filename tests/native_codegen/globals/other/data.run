@@ -1,0 +1,8 @@
+package other
+
+var count = 100
+
+pub fun otherChange(n int) int {
+    count = count + n
+    return count
+}

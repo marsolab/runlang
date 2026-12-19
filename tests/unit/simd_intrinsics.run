@@ -1,0 +1,28 @@
+package main
+use "fmt"
+
+fun updated(vector v4i32) i32 {
+    vector[2] = 12
+    return vector[2]
+}
+
+pub fun main() {
+    let a = v4i32{1, 2, 3, 4}
+    let b = simd.broadcast(v4i32, 2)
+    let shuffle = simd.shuffle(a, 3, 2, 1, 0)
+    let clamp = simd.clamp(a, b, shuffle)
+    fmt.println(simd.dot(a, b), shuffle[0], simd.min(a, b)[2], simd.max(a, b)[3], clamp[0])
+    let v = simd.i32ToF32(a)
+    let f = simd.fma(v, v, v)
+    fmt.println(simd.f32ToI32(f)[2], simd.sqrt(v)[3], simd.abs(v)[0], updated(a), a[2])
+    let lanes = simd.broadcast(v8f32, 2.25)
+    fmt.println(simd.hadd(simd.floor(lanes)), simd.ceil(lanes)[7], simd.round(lanes)[0])
+    var heap = alloc([]v8f32, 1)
+    heap = append(heap, lanes)
+    let pointer = &heap[0]
+    simd.store(pointer, simd.broadcast(v8f32, 2.5))
+    fmt.println(simd.hadd(simd.load(pointer)))
+    var data v8f32
+    simd.store(&data, lanes)
+    fmt.println(simd.loadUnaligned(&data)[6], simd.width() > 0, unsafe.alignof(v4i32) > 0)
+}

@@ -1,0 +1,10 @@
+// compile-error: duplicate switch pattern
+package main
+
+pub fun main() {
+    switch 1 {
+        -1, 0x1 :: {}
+        1 :: {}
+        _ :: {}
+    }
+}

@@ -10,6 +10,10 @@
 void run_fmt_println(run_string_t s);
 void run_fmt_print(run_string_t s);
 void run_fmt_newline(void);
+void run_native_write_byte(int64_t err, int64_t value);
+void run_native_write_bool(int64_t err, int64_t value);
+void run_native_write_uint(int64_t err, int64_t value);
+void run_native_write_int(int64_t err, int64_t value);
 void run_fmt_print_int(int64_t v);
 void run_fmt_print_float(double v);
 void run_fmt_print_bool(bool v);
@@ -41,6 +45,7 @@ run_string_t run_fmt_sprintf_args(run_string_t format, const run_any_t *args, si
 
 // Print args with space separator and trailing newline (Go's fmt.Println).
 void run_fmt_println_args(const run_any_t *args, size_t nargs);
+void run_fmt_eprintln_args(const run_any_t *args, size_t nargs);
 
 // Print args with no separator or trailing newline (Go's fmt.Print).
 void run_fmt_print_args(const run_any_t *args, size_t nargs);

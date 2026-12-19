@@ -1,0 +1,15 @@
+package main
+
+use "left/model"
+
+type Envelope struct {
+    token model.Token
+}
+
+fun envelope(value model.Token) Envelope {
+    return Envelope{token: value}
+}
+
+fun (e Envelope) score() int {
+    return e.token.score()
+}

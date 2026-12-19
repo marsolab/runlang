@@ -1,0 +1,222 @@
+package main
+
+use "fmt"
+
+fun asmQuote(text string) string {
+    var s = "\""
+    for i in 0..len(text) {
+        c := text[i]
+        if c == '\n' { s = s + "\\n" }
+        else if c == '\t' { s = s + "\\t" }
+        else if c == '\r' { s = s + "\\r" }
+        else if c == '"' or c == '\\' { s = s + "\\" + text[i..i + 1] }
+        else if c < 32 or c >= 127 { s = s + fmt.sprintf("\\%03o", c) }
+        else { s = s + text[i..i + 1] }
+    }
+    return s + "\""
+}
+
+fun asmRegister(reg string, arm bool) string {
+    if reg == "fp" { return if arm :: "x29" else "rbp" }
+    if reg == "sp" { return if arm :: "sp" else "rsp" }
+    if len(reg) < 2 or (reg[0] != 'r' and reg[0] != 'f') { return reg }
+    var index = 0
+    for i in 1..len(reg) {
+        if not isDigit(reg[i]) or index > 15 { return reg }
+        index = index * 10 + reg[i] - 48
+    }
+    if index > 15 { return reg }
+    if reg[0] == 'f' { return (if arm :: "v" else "xmm") + reg[1..] }
+    if arm { return "x" + reg[1..] }
+    switch index {
+        0 :: { return "rax" }
+        1 :: { return "rbx" }
+        2 :: { return "rcx" }
+        3 :: { return "rdx" }
+        4 :: { return "rsi" }
+        5 :: { return "rdi" }
+        14 :: { return "rbp" }
+        15 :: { return "rsp" }
+    }
+    return fmt.sprintf("r%d", index + 2)
+}
+
+fun asmTrim(text string) string {
+    var start = 0
+    var end = len(text)
+    for start < end and (text[start] == ' ' or text[start] == '\t' or text[start] == '\r') { start = start + 1 }
+    for end > start and (text[end - 1] == ' ' or text[end - 1] == '\t' or text[end - 1] == '\r') { end = end - 1 }
+    return text[start..end]
+}
+
+// The portable arithmetic spelling has three operands. Intel integer ALU
+// instructions update their first operand. Preserve overlapping registers.
+fun asmIntelArithmetic(line string) string {
+    var split = 0
+    for split < len(line) and isLetter(line[split]) { split = split + 1 }
+    op := line[..split]
+    if op != "add" and op != "sub" and op != "mul" and op != "and" and op != "xor" and op != "or" { return line }
+    var first = split
+    for first < len(line) and line[first] != ',' { first = first + 1 }
+    if first == len(line) { return line }
+    var second = first + 1
+    for second < len(line) and line[second] != ',' { second = second + 1 }
+    if second == len(line) { return line }
+    dst := asmTrim(line[split..first])
+    a := asmTrim(line[first + 1..second])
+    c := asmTrim(line[second + 1..])
+    inst := if op == "mul" :: "imul" else op
+    if dst == a { return inst + " " + dst + ", " + c }
+    if dst == c {
+        if op == "sub" { return "neg " + dst + "\nadd " + dst + ", " + a }
+        return inst + " " + dst + ", " + a
+    }
+    return "mov " + dst + ", " + a + "\n" + inst + " " + dst + ", " + c
+}
+
+fun asmTemplate(raw string, arm bool, portable bool) string {
+    var result = ""
+    var att = false
+    for i in 0..len(raw) {
+        if raw[i] == '%' { att = true }
+    }
+    var pos = 0
+    for pos < len(raw) {
+        var end = pos
+        for end < len(raw) and raw[end] != '\n' { end = end + 1 }
+        var line = asmTrim(raw[pos..end])
+        if not arm and portable and not att { line = asmIntelArithmetic(line) }
+        var i = 0
+        for i < len(line) {
+            if isLetter(line[i]) or line[i] == '_' {
+                start := i
+                i = i + 1
+                for i < len(line) and (isLetter(line[i]) or isDigit(line[i]) or line[i] == '_') { i = i + 1 }
+                word := line[start..i]
+                result = result + asmRegister(word, arm)
+            } else { result = result + line[i..i + 1]
+                i = i + 1 }
+        }
+        if len(line) > 0 { result = result + "\n" }
+        pos = end + 1
+    }
+    if not arm and not att { result = ".intel_syntax noprefix\n" + result + ".att_syntax prefix\n" }
+    return asmQuote(result)
+}
+
+fun asmScalar(ty string) bool { return isNumber(ty) or ty == "bool" }
+
+fun asmConstraint(ty string, arm bool) string {
+    if isFloat(ty) { return if arm :: "w" else "x" }
+    return "r"
+}
+
+fun asmNativeBlock(b &Backend, id int, values []CValue, ret string, dest string, arm bool) {
+    n := b.nodes[id]
+    count := b.extra[n.lhs]
+    clob := n.lhs + count + 1
+    body := b.nodes[n.rhs]
+    var general = ""
+    var selected = ""
+    var hasSection = false
+    var matched = false
+    for i in 0..body.rhs {
+        item := b.nodes[b.extra[body.lhs + i]]
+        text := b.source[item.lhs..item.rhs]
+        if item.tag == "asm_simple_body" { general = general + text }
+        else {
+            hasSection = true
+            label := backendText(b, item.mainToken + 1)
+            if (arm and (label == "arm64" or label == "aarch64")) or (not arm and (label == "x86_64" or label == "amd64")) {
+                selected = selected + text
+                matched = true
+            }
+        }
+    }
+    if hasSection and not matched and general == "" {
+        backendLine(b, "#error inline assembly has no section for this target")
+        return
+    }
+    if not matched { selected = general }
+    outReg := asmRegister(if isFloat(ret) :: "f0" else "r0", arm)
+    var outVar = ""
+    var outputs = ""
+    var inputs = ""
+    var clobbers = ""
+    used := alloc(map[string]bool)
+    modified := alloc(map[string]bool)
+    for i in 0..b.extra[clob] {
+        tag := b.nodes[b.extra[clob + i + 1]]
+        modified[asmRegister(backendText(b, tag.mainToken), arm)] = true
+    }
+    backendLine(b, "{")
+    if ret != "void" {
+        outVar = freshName(b)
+        backendLine(b, "register " + backendCType(ret) + " " + outVar + " __asm__(" + asmQuote(outReg) + ");")
+        outputs = "\"=" + asmConstraint(ret, arm) + "\"(" + outVar + ")"
+        used[outReg] = true
+    }
+    for i in 0..count {
+        input := b.nodes[b.extra[n.lhs + 1 + i]]
+        reg := asmRegister(backendText(b, input.mainToken), arm)
+        v := values[i]
+        var operand = ""
+        if ret != "void" and reg == outReg {
+            operand = "\"0\"(" + v.code + ")"
+        } else {
+            used[reg] = true
+            local := freshName(b)
+            backendLine(b, "register " + backendCType(v.ty) + " " + local + " __asm__(" + asmQuote(reg) + ") = " + v.code + ";")
+            if modified[reg] {
+                if outputs != "" { outputs = outputs + ", " }
+                outputs = outputs + asmQuote("+" + asmConstraint(v.ty, arm)) + "(" + local + ")"
+                continue
+            }
+            operand = asmQuote(asmConstraint(v.ty, arm)) + "(" + local + ")"
+        }
+        if inputs != "" { inputs = inputs + ", " }
+        inputs = inputs + operand
+    }
+    for i in 0..b.extra[clob] {
+        tag := b.nodes[b.extra[clob + i + 1]]
+        reg := asmRegister(backendText(b, tag.mainToken), arm)
+        if used[reg] { continue }
+        if clobbers != "" { clobbers = clobbers + ", " }
+        clobbers = clobbers + asmQuote(reg)
+    }
+    backendLine(b, "__asm__ __volatile__(" + asmTemplate(selected, arm, not matched) + " : " + outputs + " : " + inputs + " : " + clobbers + ");")
+    if ret != "void" { backendLine(b, dest + " = " + outVar + ";") }
+    backendLine(b, "}")
+}
+
+fun backendAsm(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    count := b.extra[n.lhs]
+    clob := n.lhs + count + 1
+    ret := backendType(b, b.extra[clob + 1 + b.extra[clob]])
+    if ret != "void" and not asmScalar(ret) { return badValue(b, id, "assembly result must be a scalar") }
+    values := alloc([]CValue, count)
+    regs := alloc(map[string]bool)
+    // Materialize every expression before acquiring fixed registers. A later
+    // input expression may itself call a function that clobbers an ABI register.
+    for i in 0..count {
+        input := b.nodes[b.extra[n.lhs + i + 1]]
+        name := backendText(b, input.mainToken)
+        if regs[name] { return badValue(b, id, "duplicate assembly input register " + name) }
+        regs[name] = true
+        v := backendExpr(b, input.lhs)
+        if not asmScalar(v.ty) { return badValue(b, id, "assembly inputs must be scalars") }
+        values = append(values, tempValue(b, v.ty, v.code))
+    }
+    var dest = ""
+    if ret != "void" {
+        dest = freshName(b)
+        backendLine(b, backendCType(ret) + " " + dest + ";")
+    }
+    backendLine(b, "#if defined(__aarch64__) || defined(_M_ARM64)")
+    asmNativeBlock(b, id, values, ret, dest, true)
+    backendLine(b, "#elif defined(__x86_64__) || defined(_M_X64)")
+    asmNativeBlock(b, id, values, ret, dest, false)
+    backendLine(b, "#else\n#error unsupported target for Run inline assembly\n#endif")
+    return CValue{ty: ret, code: dest}
+}

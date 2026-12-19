@@ -1,0 +1,14 @@
+package utf8test
+
+use "testing"
+use "unicode/utf8"
+
+// decodeString returns the first rune and its byte width.
+fun test_decode_string(t &testing.T) {
+    let decoded = utf8.decodeString("éx")
+    t.assertEqual(decoded.rune, 233)
+    t.assertEqual(decoded.size, 2)
+    let empty = utf8.decodeString("")
+    t.assertEqual(empty.rune, 65533)
+    t.assertEqual(empty.size, 0)
+}

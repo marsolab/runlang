@@ -1,0 +1,27 @@
+package main
+
+use "fmt"
+use "os"
+
+let payload = []int{40}
+let gate = alloc(chan[int], 1)
+
+fun releasePeer() { gate <- 2 }
+
+fun reader(done chan int) {
+    delta := <-gate
+    fmt.println(payload[0] + delta)
+    done <- 1
+}
+
+pub fun main() {
+    mode := os.args()[1]
+    if mode == "host" { return }
+    done := alloc(chan[int], 1)
+    run reader(done)
+    if mode == "joined" {
+        releasePeer()
+        let ack = <-done
+        if ack != 1 { os.exit(1) }
+    }
+}

@@ -1,0 +1,35 @@
+// expect: 3
+// expect: 99
+// expect: 77
+// expect: 0
+// expect: 88
+// expect: 44
+package main
+
+use "fmt"
+
+type Entry struct { value int }
+
+fun tail(items []Entry, start int) []Entry {
+    return items[start..]
+}
+
+pub fun main() {
+    items := alloc([]Entry, 5)
+    items = append(items, Entry{value: 11})
+    items = append(items, Entry{value: 22})
+    items = append(items, Entry{value: 33})
+    items = append(items, Entry{value: 44})
+    view := tail(items, 1)
+    fmt.println(len(view))
+    view[1..2][0].value = 99
+    fmt.println(items[2].value)
+    ref := &view[..2][1].value
+    ref.* = 77
+    fmt.println(items[2].value)
+    fmt.println(len(view[3..3]))
+    items = tail(items, 2)
+    items = append(items, Entry{value: 88})
+    fmt.println(items[2].value)
+    fmt.println(items[1].value)
+}

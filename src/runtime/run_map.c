@@ -1,6 +1,6 @@
 #include "run_map.h"
 
-#include "run_string.h"
+#include "run_any.h"
 
 #include <stdalign.h>
 #include <stddef.h>
@@ -34,7 +34,8 @@ struct run_map {
     size_t count;              /* number of live entries */
     size_t key_size;
     size_t val_size;
-    size_t entry_size; /* key_size + val_size */
+    size_t val_offset; /* aligned offset from the start of the entry */
+    size_t entry_size;
     run_hash_fn hash_fn;
     run_eq_fn eq_fn;
 };
@@ -78,6 +79,44 @@ bool run_eq_string(const void *a, const void *b, size_t key_size) {
     return memcmp(sa->ptr, sb->ptr, sa->len) == 0;
 }
 
+/* Hash only the active payload. Floating-point equality equates both zeros. */
+static uint64_t run_hash_any(const void *key, size_t key_size) {
+    (void)key_size;
+    const run_any_t *a = key;
+    uint64_t hash = 0;
+    switch (a->tag) {
+    case RUN_ANY_NULL:
+        break;
+    case RUN_ANY_INT:
+        hash = run_fnv1a(&a->val.i, sizeof(a->val.i));
+        break;
+    case RUN_ANY_UINT:
+        hash = run_fnv1a(&a->val.u, sizeof(a->val.u));
+        break;
+    case RUN_ANY_BOOL:
+        hash = a->val.b ? 1 : 0;
+        break;
+    case RUN_ANY_FLOAT: {
+        double value = a->val.f == 0.0 ? 0.0 : a->val.f;
+        hash = run_fnv1a(&value, sizeof(value));
+        break;
+    }
+    case RUN_ANY_STRING:
+        hash = run_hash_string(&a->val.s, sizeof(a->val.s));
+        break;
+    case RUN_ANY_INTERFACE:
+        hash = run_fnv1a(&a->val.object.data.ptr, sizeof(a->val.object.data.ptr));
+        hash ^= a->val.object.data.generation;
+        break;
+    }
+    return hash ^ a->bits ^ ((uint64_t)a->tag * 0x9e3779b97f4a7c15ULL);
+}
+
+static bool run_eq_any_key(const void *a, const void *b, size_t key_size) {
+    (void)key_size;
+    return run_any_eq(*(const run_any_t *)a, *(const run_any_t *)b);
+}
+
 /* ========================================================================
  * Internal Helpers
  * ======================================================================== */
@@ -87,7 +126,7 @@ static inline void *run_map_entry_key(run_map_t *map, size_t idx) {
 }
 
 static inline void *run_map_entry_val(run_map_t *map, size_t idx) {
-    return map->entries + idx * map->entry_size + map->key_size;
+    return map->entries + idx * map->entry_size + map->val_offset;
 }
 
 static uint64_t run_map_hash(run_map_t *map, const void *key) {
@@ -117,10 +156,13 @@ run_map_t *run_map_new(size_t key_size, size_t val_size, run_hash_fn hash_fn, ru
 
     map->key_size = key_size;
     map->val_size = val_size;
-    /* Keep every entry's key slot aligned for direct casts in hash/eq
-     * functions (e.g. run_eq_string casts the key to run_string_t*). */
-    map->entry_size =
-        (key_size + val_size + _Alignof(max_align_t) - 1) & ~(_Alignof(max_align_t) - 1);
+    /* Key callbacks and value iteration both use typed loads. */
+    const size_t alignment = _Alignof(max_align_t);
+    size_t val_alignment = alignment;
+    while (val_size % val_alignment != 0)
+        val_alignment /= 2;
+    map->val_offset = (key_size + val_alignment - 1) & ~(val_alignment - 1);
+    map->entry_size = (map->val_offset + val_size + alignment - 1) & ~(alignment - 1);
     map->hash_fn = hash_fn;
     map->eq_fn = eq_fn;
     map->capacity = RUN_MAP_INITIAL_CAP;
@@ -167,7 +209,7 @@ static void run_map_resize(run_map_t *map, size_t new_cap) {
     for (size_t i = 0; i < old_cap; i++) {
         if (old_buckets[i].occupied) {
             void *key = old_entries + i * map->entry_size;
-            void *val = old_entries + i * map->entry_size + map->key_size;
+            void *val = old_entries + i * map->entry_size + map->val_offset;
             run_map_set(map, key, val);
         }
     }
@@ -209,7 +251,7 @@ void run_map_set(run_map_t *map, const void *key, const void *val) {
         insert_data = temp_entry;
     }
     memcpy(insert_data, key, map->key_size);
-    memcpy(insert_data + map->key_size, val, map->val_size);
+    memcpy(insert_data + map->val_offset, val, map->val_size);
 
     while (1) {
         if (!map->buckets[idx].occupied) {
@@ -227,7 +269,7 @@ void run_map_set(run_map_t *map, const void *key, const void *val) {
         if (map->buckets[idx].hash == insert_hash &&
             run_map_eq(map, run_map_entry_key(map, idx), insert_data)) {
             /* Update value in place */
-            memcpy(run_map_entry_val(map, idx), insert_data + map->key_size, map->val_size);
+            memcpy(run_map_entry_val(map, idx), insert_data + map->val_offset, map->val_size);
             free(temp_entry);
             return;
         }
@@ -267,9 +309,9 @@ void run_map_set(run_map_t *map, const void *key, const void *val) {
  * Get (Lookup)
  * ======================================================================== */
 
-bool run_map_get(run_map_t *map, const void *key, void *val_out) {
+void *run_map_value_slot(run_map_t *map, const void *key) {
     if (map->count == 0)
-        return false;
+        return NULL;
 
     uint64_t hash = run_map_hash(map, key);
     size_t idx = hash & (map->capacity - 1);
@@ -277,15 +319,12 @@ bool run_map_get(run_map_t *map, const void *key, void *val_out) {
 
     while (1) {
         if (!map->buckets[idx].occupied)
-            return false;
+            return NULL;
         if (map->buckets[idx].psl < psl)
-            return false; /* Robin Hood early termination */
+            return NULL; /* Robin Hood early termination */
 
         if (map->buckets[idx].hash == hash && run_map_eq(map, run_map_entry_key(map, idx), key)) {
-            if (val_out) {
-                memcpy(val_out, run_map_entry_val(map, idx), map->val_size);
-            }
-            return true;
+            return run_map_entry_val(map, idx);
         }
 
         idx = (idx + 1) & (map->capacity - 1);
@@ -293,11 +332,23 @@ bool run_map_get(run_map_t *map, const void *key, void *val_out) {
     }
 }
 
+bool run_map_get(run_map_t *map, const void *key, void *val_out) {
+    void *value = run_map_value_slot(map, key);
+    if (value && val_out)
+        memcpy(val_out, value, map->val_size);
+    return value != NULL;
+}
+
 /* ========================================================================
  * Delete
  * ======================================================================== */
 
 bool run_map_delete(run_map_t *map, const void *key) {
+    return run_map_delete_owned(map, key, NULL, NULL);
+}
+
+bool run_map_delete_owned(run_map_t *map, const void *key, run_visit_fn key_visit,
+                          run_visit_fn value_visit) {
     if (map->count == 0)
         return false;
 
@@ -312,6 +363,10 @@ bool run_map_delete(run_map_t *map, const void *key) {
             return false;
 
         if (map->buckets[idx].hash == hash && run_map_eq(map, run_map_entry_key(map, idx), key)) {
+            if (key_visit)
+                key_visit(run_map_entry_key(map, idx), NULL);
+            if (value_visit)
+                value_visit(run_map_entry_val(map, idx), NULL);
             /* Found — remove and backward-shift */
             map->buckets[idx].occupied = false;
             map->count--;
@@ -339,6 +394,10 @@ bool run_map_delete(run_map_t *map, const void *key) {
 /* ========================================================================
  * Length
  * ======================================================================== */
+
+bool run_map_contains_slot(run_map_t *map, const void *slot) {
+    return (uintptr_t)slot - (uintptr_t)map->entries < map->entry_size * map->capacity;
+}
 
 size_t run_map_len(run_map_t *map) {
     return map->count;
@@ -371,6 +430,9 @@ bool run_map_iter_next(run_map_iter_t *iter, const void **key_out, const void **
 run_map_t *run_map_new_typed(size_t key_size, size_t val_size, int64_t key_kind) {
     if (key_kind == RUN_MAP_KEY_STRING) {
         return run_map_new(key_size, val_size, run_hash_string, run_eq_string);
+    }
+    if (key_kind == RUN_MAP_KEY_ANY) {
+        return run_map_new(key_size, val_size, run_hash_any, run_eq_any_key);
     }
     return run_map_new(key_size, val_size, NULL, NULL);
 }

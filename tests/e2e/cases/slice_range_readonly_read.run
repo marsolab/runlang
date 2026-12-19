@@ -1,0 +1,19 @@
+// expect: 20
+package main
+
+use "fmt"
+
+type Item struct { value int }
+type Bag struct { items []Item }
+
+fun (b @Bag) tail() []Item { return b.items[1..] }
+
+pub fun main() {
+    xs := alloc([]Item, 2)
+    xs = append(xs, Item{value: 10})
+    xs = append(xs, Item{value: 20})
+    b := Bag{items: xs}
+    v := b.tail()[..]
+    p := @v[0].value
+    fmt.println(p.*)
+}

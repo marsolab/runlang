@@ -1,5 +1,6 @@
 package net
 
+use "errors"
 use "io"
 use "time"
 
@@ -619,15 +620,15 @@ pub Dialer struct {
 
 // dial connects to the address on the named network.
 pub fun (d @Dialer) dial(network string, address string) !Conn {
-    return null
+    return errors.new("net: dial is not implemented")
 }
 
 // defaultDialer is the default Dialer used by the top-level dial functions.
 pub var defaultDialer = Dialer{
-    timeout: 0,
-    deadline: time.Time{ seconds: 0, nanoseconds: 0 },
+    timeout: time.Duration(0),
+    deadline: time.unix(0, 0),
     localAddr: null,
-    keepAlive: 0,
+    keepAlive: time.Duration(0),
 }
 
 // ---- Resolver ----
@@ -691,7 +692,7 @@ pub var defaultResolver = Resolver{ preferGo: false }
 // listen announces on the local network address.
 // The network must be "tcp", "tcp4", "tcp6", "unix", or "unixpacket".
 pub fun listen(network string, address string) !Listener {
-    return null
+    return errors.new("net: listen is not implemented")
 }
 
 // listenTcp announces on the local TCP address.
@@ -721,12 +722,12 @@ pub fun listenUnix(network string, addr @UnixAddr) !UnixListener {
 
 // dial connects to the address on the named network.
 pub fun dial(network string, address string) !Conn {
-    return null
+    return errors.new("net: dial is not implemented")
 }
 
 // dialTimeout acts like dial but takes a timeout.
 pub fun dialTimeout(network string, address string, timeout time.Duration) !Conn {
-    return null
+    return errors.new("net: dialTimeout is not implemented")
 }
 
 // dialTcp connects to the remote TCP address.

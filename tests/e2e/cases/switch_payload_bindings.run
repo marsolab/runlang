@@ -1,0 +1,40 @@
+// expect: token
+// expect: 7
+// expect: token
+// expect: outside
+package main
+
+use "fmt"
+
+type Entry struct {
+    label string
+}
+
+type Offset struct {
+    index int
+}
+
+type Event = .entry(Entry) | .offset(Offset)
+
+fun show(event Event) {
+    switch event {
+        .entry(item) :: fmt.println(item.label),
+        .offset(item) :: fmt.println(item.index),
+    }
+}
+
+pub fun main() {
+    item := "outside"
+    var maybe Entry? = Entry{ label: "token" }
+    switch maybe {
+        .some(item) :: {
+            var a Event = .entry(item)
+            var b Event = .offset(Offset{ index: 7 })
+            show(a)
+            show(b)
+            fmt.println(item.label)
+        }
+        .null :: fmt.println("unexpected")
+    }
+    fmt.println(item)
+}

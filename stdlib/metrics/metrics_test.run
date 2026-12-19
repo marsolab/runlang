@@ -1,0 +1,17 @@
+package metricstest
+
+use "testing"
+use "metrics"
+
+fun test_quantile_rank(t &testing.T) {
+    var set = metrics.newSet()
+    var summary = set.newSummary("latency")
+    t.assert(summary.quantile(0.5) == 0.0)
+    summary.observe(40.0)
+    summary.observe(20.0)
+    summary.observe(10.0)
+    summary.observe(30.0)
+    t.assert(summary.quantile(-1.0) == 10.0)
+    t.assert(summary.quantile(0.5) == 20.0)
+    t.assert(summary.quantile(1.5) == 40.0)
+}

@@ -592,16 +592,13 @@ fun isSpace(c byte) bool {
 // toLower converts an ASCII string to lowercase.
 fun toLower(s string) string {
     var data = toBytes(s)
-    var buf = alloc([]byte, len(data))
     var i = 0
     for i < len(data) {
         var c = data[i]
         if c >= 65 and c <= 90 {
-            buf[i] = c + 32
-        } else {
-            buf[i] = c
+            data[i] = c + 32
         }
         i = i + 1
     }
-    return toString(buf)
+    return toString(data)
 }

@@ -1,0 +1,36 @@
+// expect: owned value
+// expect: Trouble.limit
+// expect: propagation
+// expect: inner 7
+package main
+
+use "fmt"
+
+type Trouble = .missing | .limit
+type Inner = .ok(int) | .err(string)
+
+fun evaluate(v int) !string {
+    if v == 0 { return .ok("owned " + "value") }
+    if v == 1 { return .err(Trouble.limit) }
+    return .err(errors.new("propaga" + "tion"))
+}
+
+fun wrapped() !Inner { return .ok(7) }
+
+pub fun main() {
+    for i in 0..3 {
+        switch evaluate(i) {
+            .ok(x) :: { fmt.println(x) }
+            .err(e) :: { fmt.println(e) }
+        }
+    }
+    switch wrapped() {
+        .ok(item) :: {
+            switch item {
+                .ok(n) :: { fmt.println("inner", n) }
+                .err(e) :: { fmt.println(e) }
+            }
+        }
+        .err(e) :: { fmt.println(e) }
+    }
+}

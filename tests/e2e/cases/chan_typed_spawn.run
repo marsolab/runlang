@@ -1,0 +1,58 @@
+// expect: buffered payload
+// expect: true
+// expect: first second true 23 3
+// expect: 12
+// expect: zero arguments
+package main
+
+use "fmt"
+
+type Item struct {
+    label string
+    number int
+    ready bool
+}
+
+var order = 0
+var messages = alloc(chan[string], 1)
+
+fun next() int {
+    order = order + 1
+    return order
+}
+
+fun report(gate chan bool, result chan Item, prefix string, item Item, a int, b int) {
+    go := <-gate
+    result <- Item{label: prefix + " " + item.label, number: 10 * a + b, ready: go and item.ready}
+}
+
+fun launch(gate chan bool, result chan Item) {
+    var record = Item{label: "second", number: 0, ready: true}
+    run(node: next() - 1) report(gate, result, "first", record, next(), next())
+    record.label = "changed"
+}
+
+fun sendMessage() {
+    messages <- "zero arguments"
+}
+
+pub fun main() {
+    messages <- "buffered payload"
+    fmt.println(<-messages)
+    var floats = alloc(chan[f64], 1)
+    floats <- 7
+    fmt.println(<-floats == 7.0)
+    var gate = alloc(chan[bool])
+    var result = alloc(chan[Item])
+    launch(gate, result)
+    gate <- true
+    item := <-result
+    fmt.println(item.label, item.ready, item.number, order)
+    order = 0
+    run report(gate, result, "third", item, next(), next())
+    gate <- true
+    second := <-result
+    fmt.println(second.number)
+    run sendMessage()
+    fmt.println(<-messages)
+}

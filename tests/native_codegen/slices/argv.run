@@ -1,0 +1,15 @@
+package main
+
+use "fmt"
+use "os"
+
+fun arguments() []string { return os.args() }
+
+fun dump(args []string) {
+    fmt.println("argc", len(args))
+    for i in 0..len(args) {
+        fmt.println(i, args[i])
+    }
+}
+
+pub fun main() { dump(arguments()) }

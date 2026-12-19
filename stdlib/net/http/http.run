@@ -287,7 +287,7 @@ pub FormFile struct {
     filename string
     header   Header
     size     int
-    content  io.Reader
+    content  io.Reader?
 }
 
 // MultipartForm represents a parsed multipart form.
@@ -426,7 +426,7 @@ pub Response struct {
     body           io.ReadCloser?
     proto          string
     contentLength int
-    request        @Request?
+    request        (@Request)?
     uncompressed   bool
 }
 
@@ -608,9 +608,9 @@ pub fun newServer(addr string, handler Handler) Server {
     return Server{
         addr: addr,
         handler: handler,
-        readTimeout: 0,
-        writeTimeout: 0,
-        idleTimeout: 0,
+        readTimeout: time.Duration(0),
+        writeTimeout: time.Duration(0),
+        idleTimeout: time.Duration(0),
         maxHeaderBytes: 0,
         baseContext: null,
     }
@@ -679,13 +679,13 @@ pub Client struct {
     timeout        time.Duration
     transport      Transport?
     jar            CookieJar?
-    checkRedirect fun(req @Request, via []@Request) !void
+    checkRedirect (fun(req @Request, via []@Request) !void)?
     maxRedirects  int
 }
 
 // defaultClient is the default HTTP client used by package-level functions.
 pub var defaultClient = Client{
-    timeout: 0,
+    timeout: time.Duration(0),
     transport: null,
     jar: null,
     checkRedirect: null,
@@ -695,7 +695,7 @@ pub var defaultClient = Client{
 // newClient creates a new Client with sensible defaults.
 pub fun newClient() Client {
     return Client{
-        timeout: 0,
+        timeout: time.Duration(0),
         transport: null,
         jar: null,
         checkRedirect: null,
@@ -886,17 +886,7 @@ pub fun listenAndServeTls(addr string, certFile string, keyFile string, handler 
 pub fun newRequest(method Method, rawUrl string, body io.Reader?) !Request {
     return Request{
         method: method,
-        url: url.Url{
-            scheme: "",
-            host: "",
-            port: "",
-            path: "",
-            rawPath: "",
-            query: "",
-            fragment: "",
-            user: "",
-            password: "",
-        },
+        url: try url.parse(rawUrl),
         header: Header{ data: alloc(map[string][]string) },
         body: null,
         host: "",

@@ -1,0 +1,10 @@
+// expect-stderr: run: string range out of bounds
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+pub fun main() {
+    fmt.println("abc"[2..4])
+}

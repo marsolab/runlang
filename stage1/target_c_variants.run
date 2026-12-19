@@ -1,0 +1,520 @@
+package main
+
+use "fmt"
+
+fun isNullable(ty string) bool { return len(ty) > 1 and ty[0] == '?' }
+
+// Escape punctuation for compound C type names. Underscores are escaped too,
+// so package-qualified and nested type keys cannot alias another spelling.
+fun compoundCName(ty string) string {
+    var name = "compound_"
+    for i in 0..len(ty) {
+        c := ty[i]
+        if isLetter(c) and c != '_' or isDigit(c) { name = name + ty[i..i + 1] }
+        else { name = name + fmt.sprintf("_%d_", c) }
+    }
+    return name
+}
+
+fun sumCount(b &Backend, ty string) int {
+    decl := b.nodes[b.records[ty]]
+    if decl.tag == "type_alias" { return decl.rhs }
+    return 0
+}
+
+fun sumPayloadType(b &Backend, ty string, index int) string {
+    sum := b.nodes[b.records[ty]]
+    arm := b.nodes[b.extra[sum.lhs + index]]
+    return backendType(b, arm.lhs)
+}
+
+fun sumPayloadField(index int) string { return fmt.sprintf(".data.v%d", index) }
+
+// A payload-free sum can act as an inferred error set. The actual success
+// type always takes precedence, including an optional success of that type.
+fun tagOnlySum(b &Backend, source string) bool {
+    if sumCount(b, source) == 0 { return false }
+    sum := b.nodes[b.records[source]]
+    for i in 0..sum.rhs {
+        if b.nodes[b.extra[sum.lhs + i]].lhs != 0 { return false }
+    }
+    return true
+}
+
+fun implicitErrorSet(b &Backend, dest string, source string) bool {
+    if not isResult(dest) or not tagOnlySum(b, source) { return false }
+    var inner = dest[1..]
+    for isNullable(inner) { inner = inner[1..] }
+    return inner != source
+}
+
+fun resultConstructor(b &Backend, id int, expected string) string {
+    if not isResult(expected) or b.nodes[id].tag != "variant" { return "" }
+    name := backendText(b, b.nodes[id].mainToken + 1)
+    if name != "ok" and name != "err" { return "" }
+    // A constructor declared by the success type is a regular value.
+    if variantIndex(b, expected[1..], name) >= 0 { return "" }
+    return name
+}
+
+fun errorConstructor(b &Backend, id int) bool {
+    n := b.nodes[id]
+    if n.tag != "call" { return false }
+    callee := b.nodes[n.lhs]
+    if callee.tag != "field_access" or b.nodes[callee.lhs].tag != "ident" { return false }
+    if backendText(b, b.nodes[callee.lhs].mainToken) != "errors" or backendText(b, callee.mainToken + 1) != "new" { return false }
+    return lookupLocal(b, "errors") < 0 and backendMember(b, n.lhs) == ""
+}
+
+fun errorMessage(b &Backend, id int) CValue {
+    if errorConstructor(b, id) {
+        n := b.nodes[id]
+        if listCount(b, n.rhs) != 1 { return badValue(b, id, "expected errors.new(message)") }
+        return backendExpected(b, b.extra[n.rhs], "string")
+    }
+    message := backendExpr(b, id)
+    if tagOnlySum(b, message.ty) { return CValue{ty: "string", code: errorSetMessage(b, message)} }
+    if message.ty != "string" { return badValue(b, id, "invalid error payload " + message.ty) }
+    return message
+}
+
+fun explicitResult(b &Backend, id int, ty string, name string) CValue {
+    payload := b.nodes[id].lhs
+    result := tempValue(b, ty, "{0}")
+    if name == "ok" {
+        if ty == "!void" {
+            if payload != 0 { return badValue(b, id, "variant .ok does not carry data") }
+            return result
+        }
+        if payload == 0 { return badValue(b, id, "variant .ok requires data") }
+        value := backendExpected(b, payload, ty[1..])
+        ownerInit(b, value.ty, result.code + ".value", value.code)
+    } else {
+        if payload == 0 { return badValue(b, id, "variant .err requires data") }
+        message := errorMessage(b, payload)
+        backendLine(b, result.code + ".is_error = true;")
+        ownerInit(b, "string", result.code + ".error_msg", message.code)
+    }
+    return result
+}
+
+fun errorSetName(b &Backend, ty string, index int) string {
+    sum := b.nodes[b.records[ty]]
+    arm := b.nodes[b.extra[sum.lhs + index]]
+    return backendText(b, sum.mainToken + 1) + "." + backendText(b, arm.mainToken + 1)
+}
+
+// The native error ABI carries a string. Read the evaluated tag once, never
+// re-evaluate a call to reconstruct the name of its chosen case.
+fun errorSetMessage(b &Backend, value CValue) string {
+    message := tempValue(b, "string", "{0}")
+    backendLine(b, "switch (" + value.code + ".tag) {")
+    for i in 0..sumCount(b, value.ty) {
+        label := errorSetName(b, value.ty, i)
+        backendLine(b, fmt.sprintf("case %d: %s = (run_string_t){\"%s\", %d}; break;", i, message.code, label, len(label)))
+    }
+    backendLine(b, "default: abort(); }")
+    return message.code
+}
+
+fun recordFields(b &Backend, ty string) AstNode {
+    decl := b.nodes[b.records[ty]]
+    if decl.tag == "struct_decl" {
+        return AstNode{tag: "type_anon_struct", mainToken: decl.mainToken, lhs: decl.lhs + 1 + b.extra[decl.lhs], rhs: decl.rhs}
+    }
+    if decl.tag == "tuple_literal" { return AstNode{tag: "inferred_tuple", mainToken: decl.mainToken, lhs: decl.rhs, rhs: listCount(b, decl.rhs)} }
+    if decl.tag == "type_decl" { return b.nodes[decl.lhs] }
+    return decl
+}
+
+fun fieldNameAt(b &Backend, fields AstNode, i int) string {
+    if tupleFields(fields) { return fmt.sprintf("item%d", i) }
+    return backendText(b, b.nodes[b.extra[fields.lhs + i]].mainToken)
+}
+
+fun fieldTypeAt(b &Backend, fields AstNode, i int) string {
+    item := b.extra[fields.lhs + i]
+    if fields.tag == "inferred_tuple" { return b.tupleElements[item] }
+    if fields.tag == "type_tuple" { return backendType(b, item) }
+    return backendType(b, b.nodes[item].lhs)
+}
+
+// Record layout text may first be discovered while checking a local. Emit it
+// at file scope, after forwards, in dependency order.
+fun layoutLine(b &Backend, line string) {
+    b.layouts[b.layoutCount] = line
+    b.layoutCount = b.layoutCount + 1
+}
+
+fun tupleFields(fields AstNode) bool { return fields.tag == "type_tuple" or fields.tag == "inferred_tuple" }
+
+fun anonymousType(b &Backend, id int) string {
+    var n = b.nodes[id]
+    if n.tag == "tuple_literal" { n = AstNode{tag: "inferred_tuple", mainToken: n.mainToken, lhs: n.rhs, rhs: listCount(b, n.rhs)} }
+    var key = n.tag
+    if tupleFields(n) { key = "type_tuple" }
+    for i in 0..n.rhs {
+        if n.tag == "type_anon_struct" {
+            field := b.nodes[b.extra[n.lhs + i]]
+            // A private field belongs to its declaring package. Public fields
+            // retain structural identity across package boundaries.
+            if b.tokens[field.mainToken - 1].tag == "kw_pub" { key = key + ":public" }
+            else { key = key + ":" + backendSymbol(b, id, "private") }
+        }
+        key = key + ":" + fieldNameAt(b, n, i) + "=" + fieldTypeAt(b, n, i)
+    }
+    var rep = b.shapes[key]
+    if rep == 0 {
+        rep = id
+        b.shapes[key] = id
+    }
+    name := fmt.sprintf("anon_%d", rep)
+    if b.records[name] == 0 {
+        b.records[name] = rep
+        queueLayout(b, id, name)
+        b.forwards = b.forwards + "typedef struct s_" + name + " s_" + name + ";\n"
+    }
+    return name
+}
+
+// Resolve spelling without forcing layout through a pointer or collection edge.
+// Only by-value fields and payloads require a complete C type immediately.
+fun queueLayout(b &Backend, id int, ty string) {
+    if b.layoutOrigins[ty] == 0 {
+        b.layoutOrigins[ty] = id
+        b.pendingLayouts[len(b.pendingLayouts)] = ty
+    }
+}
+
+fun defineValueLayout(b &Backend, id int, ty string) {
+    if b.records[ty] != 0 { defineAggregate(b, ty) }
+    else if b.layoutOrigins[ty] != 0 { defineWrapper(b, id, ty) }
+}
+
+fun defineWrapper(b &Backend, id int, ty string) {
+    if b.recordState[ty] == 2 { return }
+    if b.recordState[ty] == 1 { backendError(b, id, "recursive value type " + ty)
+        return }
+    b.recordState[ty] = 1
+    if isFixedArray(ty) {
+        elem := arrayElementType(ty)
+        defineValueLayout(b, id, elem)
+        layoutLine(b, "typedef struct { " + backendCType(elem) + " elements[" + arrayLengthText(ty) + "]; } " + backendCType(ty) + ";")
+        b.recordState[ty] = 2
+        return
+    }
+    inner := ty[1..]
+    defineValueLayout(b, id, inner)
+    var prefix = "bool has_value;"
+    if isResult(ty) { prefix = "bool is_error; run_string_t error_msg;" }
+    layoutLine(b, "typedef struct { " + prefix + " " + backendCType(inner) + " value; } " + backendCType(ty) + ";")
+    b.recordState[ty] = 2
+}
+
+fun defineAggregate(b &Backend, name string) {
+    id := b.records[name]
+    if b.recordState[name] == 2 { return }
+    if b.recordState[name] == 1 { backendError(b, id, "recursive struct value")
+        return }
+    b.recordState[name] = 1
+    fields := recordFields(b, name)
+    var body = "struct s_" + name + " {\n"
+    if fields.rhs == 0 { body = body + "char empty;\n" }
+    seen := alloc(map[string]int)
+    if fields.tag == "type_alias" {
+        body = body + "int tag;\nunion { char empty;\n"
+        for i in 0..fields.rhs {
+            aid := b.extra[fields.lhs + i]
+            arm := b.nodes[aid]
+            key := backendText(b, arm.mainToken + 1)
+            if seen[key] != 0 { backendError(b, aid, "duplicate variant " + key) }
+            seen[key] = 1
+            if arm.lhs != 0 {
+                ty := sumPayloadType(b, name, i)
+                if ty == "void" { backendError(b, aid, "void variant payload") }
+                defineValueLayout(b, aid, ty)
+                body = body + fmt.sprintf("%s v%d;\n", backendCType(ty), i)
+            }
+        }
+        body = body + "} data;\n"
+    } else {
+        for i in 0..fields.rhs {
+            fid := b.extra[fields.lhs + i]
+            key := fieldNameAt(b, fields, i)
+            ty := fieldTypeAt(b, fields, i)
+            if not tupleFields(fields) {
+                backendName(b, fid, key, false)
+            }
+            if seen[key] != 0 { backendError(b, fid, "duplicate field " + key) }
+            seen[key] = 1
+            if ty == "void" { backendError(b, fid, "unsupported field type " + ty) }
+            defineValueLayout(b, fid, ty)
+            body = body + backendCType(ty) + " m_" + key + ";\n"
+        }
+    }
+    layoutLine(b, body + "};")
+    b.recordState[name] = 2
+}
+
+fun variantIndex(b &Backend, ty string, name string) int {
+    if isNullable(ty) {
+        if name == "null" { return 0 }
+        if name == "some" { return 1 }
+        return -1
+    }
+    sum := b.nodes[b.records[ty]]
+    for i in 0..sumCount(b, ty) {
+        arm := b.nodes[b.extra[sum.lhs + i]]
+        if backendText(b, arm.mainToken + 1) == name { return i }
+    }
+    return -1
+}
+
+fun variantPayload(b &Backend, ty string, index int) CValue {
+    if isNullable(ty) {
+        if index == 1 { return CValue{ty: ty[1..], code: ".value"} }
+        return CValue{ty: "void", code: ""}
+    }
+    return CValue{ty: sumPayloadType(b, ty, index), code: sumPayloadField(index)}
+}
+
+// A qualified sum constructor has the same syntax as a field or method until
+// the receiver resolves to a type. Keep the parser's nodes intact for tools.
+fun qualifiedSum(b &Backend, id int) string {
+    n := b.nodes[id]
+    if n.tag == "call" { n = b.nodes[n.lhs] }
+    if n.tag != "field_access" { return "" }
+    receiver := b.nodes[n.lhs]
+    var ty = ""
+    if receiver.tag == "ident" {
+        key := backendText(b, receiver.mainToken)
+        if lookupLocal(b, key) >= 0 { return "" }
+        ty = backendSymbol(b, n.lhs, key)
+    } else if receiver.tag == "field_access" {
+        ty = backendMember(b, n.lhs)
+    }
+    if ty != "" and sumCount(b, ty) > 0 { return ty }
+    return ""
+}
+
+fun variantSyntax(b &Backend, id int) AstNode {
+    n := b.nodes[id]
+    if n.tag == "variant" { return n }
+    var arg = 0
+    if n.tag == "call" {
+        if listCount(b, n.rhs) != 1 { backendError(b, id, "wrong variant arity") }
+        else { arg = b.extra[n.rhs] }
+        n = b.nodes[n.lhs]
+    }
+    return AstNode{tag: "variant", mainToken: n.mainToken, lhs: arg, rhs: 0}
+}
+
+fun variantValue(b &Backend, id int, ty string) CValue {
+    n := variantSyntax(b, id)
+    name := backendText(b, n.mainToken + 1)
+    index := variantIndex(b, ty, name)
+    if index < 0 { return badValue(b, id, "unknown variant ." + name + " of " + ty) }
+    payload := variantPayload(b, ty, index)
+    if payload.ty == "void" and n.lhs != 0 { return badValue(b, id, "variant ." + name + " does not carry data") }
+    if payload.ty != "void" and n.lhs == 0 { return badValue(b, id, "variant ." + name + " requires data") }
+    var init = fmt.sprintf(".tag=%d", index)
+    if isNullable(ty) { init = fmt.sprintf(".has_value=%d", index) }
+    obj := tempValue(b, ty, "(" + backendCType(ty) + "){" + init + "}")
+    if n.lhs != 0 {
+        value := backendExpected(b, n.lhs, payload.ty)
+        ownerInit(b, value.ty, obj.code + payload.code, value.code)
+    }
+    return obj
+}
+
+fun recordValue(b &Backend, id int, ty string) CValue {
+    fields := recordFields(b, ty)
+    n := b.nodes[id]
+    tuple := n.tag == "tuple_literal"
+    if fields.tag != "type_anon_struct" and not tupleFields(fields) { return badValue(b, id, "expected record type, found " + ty) }
+    if tuple != tupleFields(fields) { return badValue(b, id, "wrong literal for " + ty) }
+    count := listCount(b, n.rhs)
+    if tuple and count != fields.rhs { return badValue(b, id, "wrong aggregate arity") }
+    obj := tempValue(b, ty, "{0}")
+    seen := alloc(map[string]int)
+    for i in 0..count {
+        fid := b.extra[n.rhs + i]
+        var key = ""
+        var expected = ""
+        var expr = fid
+        if tuple {
+            key = fieldNameAt(b, fields, i)
+            expected = fieldTypeAt(b, fields, i)
+        } else {
+            field := b.nodes[fid]
+            key = backendText(b, field.mainToken)
+            expected = fieldType(b, fid, ty, key)
+            expr = field.lhs
+        }
+        if seen[key] != 0 { return badValue(b, fid, "duplicate initializer " + key) }
+        seen[key] = 1
+        rhs := backendExpected(b, expr, expected)
+        ownerInit(b, rhs.ty, obj.code + ".m_" + key, rhs.code)
+    }
+    if not tuple and count < fields.rhs {
+        // Evaluate omitted defaults with the declaring file's imports and globals.
+        floor := b.localFloor
+        closure := b.calls.currentClosure
+        b.calls.currentClosure = 0
+        b.localFloor = b.localCount
+        for i in 0..fields.rhs {
+            key := fieldNameAt(b, fields, i)
+            if seen[key] != 0 { continue }
+            field := b.nodes[b.extra[fields.lhs + i]]
+            if field.rhs == 0 {
+                backendError(b, id, "missing struct field '" + key + "'")
+                break
+            }
+            if b.expandingDefaults[field.rhs] {
+                backendError(b, field.rhs, "recursive field default for '" + key + "'")
+                break
+            }
+            b.expandingDefaults[field.rhs] = true
+            rhs := backendExpected(b, field.rhs, fieldTypeAt(b, fields, i))
+            b.expandingDefaults[field.rhs] = false
+            ownerInit(b, rhs.ty, obj.code + ".m_" + key, rhs.code)
+        }
+        b.calls.currentClosure = closure
+        b.localFloor = floor
+    }
+    return obj
+}
+
+// Provide an expected type to syntax whose meaning depends on its destination.
+// Other expressions retain their inferred type (including pre-wrapped values).
+fun backendContext(b &Backend, id int, expected string) CValue {
+    v := backendContextValue(b, id, expected)
+    if b.irMode { b.irTypes[id] = v.ty }
+    return v
+}
+
+fun backendContextValue(b &Backend, id int, expected string) CValue {
+    n := b.nodes[id]
+    var ty = expected
+    if isResult(ty) { ty = ty[1..] }
+    if n.tag == "int_literal" and wideUnsigned(ty) {
+        value := integerBits(b, id, backendText(b, n.mainToken), false, true)
+        return CValue{ty: ty, code: "((uint64_t)" + integerSpelling(value) + ")"}
+    }
+    if n.tag == "array_literal" and isSlice(ty) { return callSliceLiteral(b, id, ty) }
+    if n.tag == "variant" {
+        constructor := resultConstructor(b, id, expected)
+        if constructor != "" { return explicitResult(b, id, expected, constructor) }
+        if isNullable(ty) and variantIndex(b, ty, backendText(b, n.mainToken + 1)) < 0 { ty = ty[1..] }
+        return variantValue(b, id, ty)
+    }
+    if n.tag == "anon_struct_literal" or n.tag == "tuple_literal" {
+        for isNullable(ty) { ty = ty[1..] }
+        return recordValue(b, id, ty)
+    }
+    if n.tag == "addr_of" and expected != "" { return backendAddress(b, n.lhs, true) }
+    if n.tag == "if_expr" and expected != "" { return backendIfValue(b, id, expected) }
+    return backendExpr(b, id)
+}
+
+fun backendExpected(b &Backend, id int, ty string) CValue {
+    if ty == "" { return backendExpr(b, id) }
+    v := backendContext(b, id, ty)
+    if isResult(ty) and v.ty != ty {
+        result := tempValue(b, ty, "{0}")
+        if implicitErrorSet(b, ty, v.ty) {
+            message := errorSetMessage(b, v)
+            backendLine(b, result.code + ".is_error = true;")
+            ownerInit(b, "string", result.code + ".error_msg", message)
+            return result
+        }
+        if ty == "!void" and v.ty == "void" { return result }
+        inner := coerceValue(b, id, v, ty[1..])
+        ownerInit(b, inner.ty, result.code + ".value", inner.code)
+        return result
+    }
+    return coerceValue(b, id, v, ty)
+}
+
+fun nullableValue(b &Backend, id int, v CValue, ty string) CValue {
+    if v.ty == "null" { return tempValue(b, ty, "{0}") }
+    if (v.ty == "any" and b.interfaces[ty[1..]] != 0) or ((v.ty == "any" or b.interfaces[v.ty] != 0) and dynamicConcrete(b, ty[1..])) {
+        return dynamicExtraction(b, id, v, ty[1..], true)
+    }
+    // A checked extraction into T? returns null on a dynamic type mismatch.
+    // Only copy an active payload, in particular when T owns string storage.
+    if v.ty == "any" and (ty == "?any" or anyKind(ty[1..]) != "") {
+        obj := tempValue(b, ty, "{0}")
+        test := anyPresenceTest(ty[1..]) + "(" + v.code + ")"
+        backendLine(b, "if (" + test + ") {")
+        payload := coerceValue(b, id, v, ty[1..])
+        ownerInit(b, payload.ty, obj.code + ".value", payload.code)
+        backendLine(b, obj.code + ".has_value = true;")
+        backendLine(b, "}")
+        return obj
+    }
+    inner := coerceValue(b, id, v, ty[1..])
+    obj := tempValue(b, ty, "(" + backendCType(ty) + "){.has_value=true}")
+    ownerInit(b, inner.ty, obj.code + ".value", inner.code)
+    return obj
+}
+
+fun nullableComparison(b &Backend, id int, op string, value CValue) CValue {
+    if not isNullable(value.ty) or (op != "==" and op != "!=") {
+        return badValue(b, id, "null comparison requires a nullable operand and == or !=")
+    }
+    flag := value.code + ".has_value"
+    if op == "==" { return tempValue(b, "bool", "!" + flag) }
+    return tempValue(b, "bool", flag)
+}
+
+fun taggedPattern(b &Backend, id int, subject CValue, pattern SwitchPattern) string {
+    if pattern.binding != "" {
+        value := CValue{ty: pattern.payload.ty, code: subject.code + pattern.payload.code}
+        bindLocal(b, id, pattern.binding, value, false)
+    }
+    if isResult(subject.ty) {
+        if pattern.name == "err" { return subject.code + ".is_error" }
+        return "!" + subject.code + ".is_error"
+    }
+    if isNullable(subject.ty) {
+        if pattern.index == 1 { return subject.code + ".has_value" }
+        return "!" + subject.code + ".has_value"
+    }
+    return fmt.sprintf("%s.tag == %d", subject.code, pattern.index)
+}
+
+// Infer each tuple element once, then use the same structural layout as an
+// explicitly typed tuple. Calls in the initializer run in source order.
+fun inferredTuple(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    count := listCount(b, n.rhs)
+    values := alloc(map[int]CValue)
+    for i in 0..count {
+        item := b.extra[n.rhs + i]
+        v := backendExpr(b, item)
+        if v.ty == "null" or v.ty == "void" { return badValue(b, item, "tuple element needs a value type") }
+        values[i] = v
+        b.tupleElements[item] = v.ty
+    }
+    ty := anonymousType(b, id)
+    obj := tempValue(b, ty, "{0}")
+    for i in 0..count {
+        v := values[i]
+        ownerInit(b, v.ty, obj.code + fmt.sprintf(".m_item%d", i), v.code)
+    }
+    return obj
+}
+
+fun tupleIndex(b &Backend, id int, base CValue, fields AstNode) CValue {
+    n := b.nodes[id]
+    if n.tag != "int_literal" { return badValue(b, id, "tuple index must be a nonnegative integer literal") }
+    spelling := backendText(b, n.mainToken)
+    var index = 0
+    for i in 0..len(spelling) {
+        if not isDigit(spelling[i]) or index >= fields.rhs { return badValue(b, id, "invalid tuple index") }
+        index = index * 10 + spelling[i] - 48
+    }
+    if index >= fields.rhs { return badValue(b, id, "tuple index out of range") }
+    return copiedValue(b, fieldTypeAt(b, fields, index), base.code + ".m_" + fieldNameAt(b, fields, index))
+}

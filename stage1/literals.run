@@ -1,0 +1,46 @@
+package main
+
+fun escapedByte(b &Backend, id int, c byte) int {
+    switch c {
+        'n' :: { return 10 }
+        't' :: { return 9 }
+        'r' :: { return 13 }
+        '0' :: { return 0 }
+        '"', '\\' :: { return c }
+    }
+    backendError(b, id, "unsupported string escape")
+    return 0
+}
+
+fun checkStringLiteral(b &Backend, id int, text string) {
+    var i = 1
+    for i < len(text) - 1 {
+        if text[i] == '\\' {
+            i = i + 1
+            escapedByte(b, id, text[i])
+            if b.diagnostic != "" { return }
+        }
+        i = i + 1
+    }
+}
+
+// Preserve token positions and the original spelling for tools. Both output
+// formats use the decimal spelling without Run digit separators.
+fun floatSpelling(b &Backend, id int, text string) string {
+    if not isDigit(text[len(text) - 1]) {
+        backendError(b, id, "floating-point literal must end with a digit")
+        return "0.0"
+    }
+    var first = 0
+    for first < len(text) and text[first] != '_' { first = first + 1 }
+    if first == len(text) { return text }
+    bytes := alloc([]byte, len(text))
+    for i in 0..len(text) {
+        if text[i] != '_' { bytes = append(bytes, text[i]) }
+        else if i == 0 or not isDigit(text[i - 1]) or not isDigit(text[i + 1]) {
+            backendError(b, id, "digit separator must appear between digits")
+            return "0.0"
+        }
+    }
+    return bytes
+}

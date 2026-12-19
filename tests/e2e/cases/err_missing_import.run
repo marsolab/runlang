@@ -1,0 +1,6 @@
+// compile-error: cannot resolve import 'missing/fmt'
+package main
+
+use "missing/fmt"
+
+pub fun main() {}

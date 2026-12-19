@@ -1,0 +1,46 @@
+// expect: 11
+// expect: 7
+// expect: 42
+// expect: 4
+package main
+
+use "fmt"
+
+type Node struct { tag int }
+type Entry struct { node Node }
+type Counter struct { calls int }
+
+fun (n &Node) bump() { n.tag = n.tag + 1 }
+fun (n @Node) read() int { return n.tag }
+
+fun index(c &Counter) int {
+    c.calls = c.calls + 1
+    return 1
+}
+
+fun entries(s []Entry, c &Counter) []Entry {
+    c.calls = c.calls + 1
+    return s
+}
+
+pub fun main() {
+    var nodes = alloc([]Node, 2)
+    nodes = append(nodes, Node{tag: 5})
+    nodes = append(nodes, Node{tag: 10})
+    c := Counter{calls: 0}
+    nodes[index(&c)].bump()
+    p := @nodes[1]
+    fmt.println(p.read())
+
+    var rows = alloc([]Entry, 1)
+    rows = append(rows, Entry{node: Node{tag: 5}})
+    entries(rows, &c)[0].node.tag = 6
+    rows[0].node.bump()
+    fmt.println(rows[0].node.read())
+    field := &entries(rows, &c)[0].node.tag
+    field.* = 42
+    fmt.println(rows[0].node.tag)
+    element := &nodes[index(&c)]
+    element.bump()
+    fmt.println(c.calls)
+}

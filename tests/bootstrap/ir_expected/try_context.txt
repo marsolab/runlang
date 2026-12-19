@@ -1,0 +1,106 @@
+=== optimized IR ===
+string 0 "negative"
+string 1 "loading config"
+string 2 ": "
+field 0 run_err_int64_t.is_error bool
+field 1 run_err_int64_t.error_msg run_string_t
+field 2 run_err_int64_t.value int64_t
+local 0 int64_t x align 0
+local 1 run_err_int64_t _err_1_6 align 0
+local 2 run_err_int64_t _err_2_9 align 0
+local 3 int64_t x align 0
+local 4 run_err_int64_t _try_4_4 align 0
+local 5 run_err_int64_t _err_5_10 align 0
+local 6 int64_t v align 0
+local 7 run_err_int64_t _err_7_14 align 0
+local 8 run_err_int64_t _switch_eu_8_3 align 0
+local 9 int64_t v align 0
+local 10 run_string_t e align 0
+call 0 run_main__inner -> run_err_int64_t %2
+call 1 run_string_concat -> run_string_t %6 %7
+call 2 run_string_concat -> run_string_t %8 %5
+call 3 run_main__outer -> run_err_int64_t %1
+call 4 run_fmt_println_args -> void variadic %6
+call 5 run_fmt_println_args -> void variadic %9
+fn run_main__inner -> run_err_int64_t
+  param %1 int64_t _param_x
+  block 0
+    %0 = local_set 0 1
+    %2 = local_get 0 0
+    %3 = const_int 0 0
+    %4 = lt 2 3
+    %0 = br_cond 4 1
+    %0 = br 2 0
+  block 1
+    %5 = const_string 0 0
+    %0 = local_zero 1 0
+    %6 = const_bool 1 0
+    %6 = local_field_set 1 0
+    %5 = local_field_set 1 1
+    %7 = local_get 1 0
+    %0 = ret 7 0
+  block 2
+    %8 = local_get 0 0
+    %0 = local_zero 2 0
+    %8 = local_field_set 2 2
+    %9 = local_get 2 0
+    %0 = ret 9 0
+fn run_main__outer -> run_err_int64_t
+  param %1 int64_t _param_x
+  block 0
+    %0 = local_set 3 1
+    %2 = local_get 3 0
+    %3 = call 0 0
+    %0 = local_set 4 3
+    %4 = local_field_get 4 0
+    %0 = br_cond 4 1
+    %0 = br 2 0
+  block 1
+    %5 = local_field_get 4 1
+    %6 = const_string 1 0
+    %7 = const_string 2 0
+    %8 = call 1 0
+    %9 = call 2 0
+    %0 = local_zero 5 0
+    %10 = const_bool 1 0
+    %10 = local_field_set 5 0
+    %9 = local_field_set 5 1
+    %11 = local_get 5 0
+    %0 = ret 11 0
+  block 2
+    %12 = local_field_get 4 2
+    %0 = local_set 6 12
+    %13 = local_get 6 0
+    %0 = local_zero 7 0
+    %13 = local_field_set 7 2
+    %14 = local_get 7 0
+    %0 = ret 14 0
+fn run_main__main -> void
+  block 0
+    %1 = const_int 4294967295 4294967295
+    %2 = call 3 0
+    %0 = local_set 8 2
+    %0 = br 2 0
+  block 1
+    %0 = ret_void 0 0
+  block 2
+    %3 = local_field_get 8 0
+    %4 = log_not 3 0
+    %0 = br_cond 4 3
+    %0 = br 4 0
+  block 3
+    %5 = local_field_get 8 2
+    %0 = local_set 9 5
+    %6 = local_get 9 0
+    %0 = call 4 0
+    %0 = br 1 0
+  block 4
+    %7 = local_field_get 8 0
+    %0 = br_cond 7 5
+    %0 = br 1 0
+  block 5
+    %8 = local_field_get 8 1
+    %0 = local_set 10 8
+    %9 = local_get 10 0
+    %0 = call 5 0
+    %0 = br 1 0

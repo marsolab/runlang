@@ -1,0 +1,357 @@
+package main
+
+use "fmt"
+
+fun checkFail(b &Backend,id int,msg string) string { backendError(b,id,msg)
+    return "invalid" }
+
+fun checkCompatible(b &Backend,to string,from string) bool {
+    if to == "any" { globalBox(b, from) }
+    if to == from or to == "any" or from == "any" { return true }
+    if isResult(to) {
+        if from == "#error" or (b.targets["errors"] > 0 and from == packageSymbol(b.targets["errors"],"Error")) { return true }
+        return implicitErrorSet(b, to, from) or checkCompatible(b,to[1..],from)
+    }
+    if from == "null" { return isNullable(to) }
+    if isNullable(to) { return checkCompatible(b,to[1..],from) }
+    if isNullable(from) { return false }
+    if b.interfaces[from] != 0 and dynamicConcrete(b, to) { return declaresInterface(b, to, from) }
+    if isRef(to) and isRef(from) { return pointee(to) == pointee(from) and (constRef(to) or not constRef(from)) }
+    if b.interfaces[to] != 0 { return interfaceAssignable(b, from, to) }
+    if isRef(to) or isRef(from) { return false }
+    if isNumber(to) and isNumber(from) { return true }
+    if (to == "string" and from == "[]byte") or (to == "[]byte" and from == "string") { return true }
+    if rawFunctionType(to) or rawFunctionType(from) {
+        a := checkSignature(b,to)
+        z := checkSignature(b,from)
+        return a != 0 and z != 0 and rawSignature(b,a) == rawSignature(b,z)
+    }
+    return false
+}
+
+fun checkExpected(b &Backend,id int,ty string) string {
+    return checkExpectedAt(b,id,ty,id)
+}
+
+fun checkExpectedAt(b &Backend,id int,ty string,at int) string {
+    got := checkExpr(b,id,ty)
+    if ty == "" { return got }
+    if got == "null" and not checkCompatible(b,ty,got) { return checkFail(b,id,"cannot assign null to non-nullable type " + ty) }
+    if not checkCompatible(b,ty,got) {
+        category := if b.nodes[at].tag == "assign" :: "type mismatch in assignment" else "type mismatch"
+        checkTypeMismatch(b,at,category,ty,got)
+    }
+    return ty
+}
+
+fun checkSignature(b &Backend,ty string) int {
+    if b.calls.signature[ty] != 0 { return b.calls.signature[ty] }
+    alias := b.calls.aliases[ty]
+    if alias != 0 and b.nodes[b.nodes[alias].lhs].tag == "type_fn" { return b.nodes[alias].lhs }
+    return 0
+}
+
+fun checkSymbolValue(b &Backend,id int,key string) string {
+    fid := b.functions[key]
+    if fid != 0 { globalDependency(b,fid)
+        return rawSignature(b,fid) }
+    gid := b.globals.byName[key]
+    if gid != 0 { globalDependency(b,gid)
+        return checkGlobal(b,gid) }
+    if b.records[key] != 0 or b.calls.aliases[key] != 0 or b.interfaces[key] != 0 { return "#type:" + key }
+    return checkUndefinedName(b,id)
+}
+
+fun checkElement(ty string) string {
+    if isSlice(ty) { return ty[2..] }
+    if isFixedArray(ty) { return arrayElementType(ty) }
+    if ty == "string" { return "byte" }
+    if isMap(ty) { return ty[mapSplit(ty)+1..] }
+    if isChannel(ty) { return ty[5..len(ty)-1] }
+    return checkVectorElement(ty)
+}
+
+fun checkMethod(b &Backend,id int,ty string,name string) int {
+    if b.interfaces[ty] != 0 { return interfaceMethod(b, ty, name) }
+    fid := b.methods[ty+"."+name]
+    if fid != 0 and not backendSamePackage(b,id,fid) and b.publicMethods[fid] == 0 { backendError(b,id,privateMemberMessage(b, ty, name)) }
+    return fid
+}
+
+fun checkField(b &Backend,id int) string {
+    n := b.nodes[id]
+    name := backendText(b,n.mainToken+1)
+    key := backendMember(b,id)
+    if key != "" { return checkSymbolValue(b,id,key) }
+    base := checkExpr(b,n.lhs,"")
+    if len(base)>6 and base[0..6] == "#type:" {
+        ty := base[6..]
+        index := variantIndex(b,ty,name)
+        if index < 0 { return checkFail(b,id,"unknown variant " + name) }
+        if variantPayload(b,ty,index).ty != "void" { return checkFail(b,id,"variant ." + name + " requires data") }
+        return ty
+    }
+    ty := pointee(base)
+    if isNullable(ty) { ty = ty[1..] }
+    if constRef(base) { b.constExprs[id] = 1 }
+    if b.records[ty] != 0 and sumCount(b,ty) == 0 {
+        fields := recordFields(b,ty)
+        for i in 0..fields.rhs {
+            if fieldNameAt(b,fields,i) == name { return fieldType(b,id,ty,name) }
+        }
+    }
+    method := checkMethod(b,id,ty,name)
+    if method != 0 { globalDependency(b,method)
+        return rawSignature(b,method) }
+    if ty == "string" and name == "bytes" { return "[]byte" }
+    if ty == "#stat" and (name == "size" or name == "modTime" or name == "modeType") { return "int" }
+    if ty == "#entry" { if name == "type" { return "int" }
+        if name == "name" { return "string" } }
+    return fieldType(b,id,ty,name)
+}
+
+fun checkExpr(b &Backend,id int,expected string) string {
+    ty := checkExprValue(b,id,expected)
+    if expected == "any" and isRef(ty) and not dynamicConcrete(b,pointee(ty)) {
+        return checkFail(b,id,"cannot box " + ty)
+    }
+    if b.irMode and id != 0 { b.irTypes[id] = ty }
+    return ty
+}
+
+fun checkExprValue(b &Backend,id int,expected string) string {
+    if id == 0 { return "void" }
+    if b.diagnostic != "" { return "invalid" }
+    n := b.nodes[id]
+    var ty = expected
+    if isResult(ty) { ty = ty[1..] }
+    switch n.tag {
+        "int_literal" :: {
+            integerBits(b, id, backendText(b, n.mainToken), false, wideUnsigned(ty))
+            if wideUnsigned(ty) { return ty }
+            return "int"
+        }
+        "char_literal" :: { return "int" }
+        "float_literal" :: { floatSpelling(b, id, backendText(b, n.mainToken))
+            return "f64" }
+        "bool_literal" :: { return "bool" }
+        "string_literal" :: { checkStringLiteral(b, id, backendText(b, n.mainToken))
+            return "string" }
+        "null_literal" :: { return "null" }
+        "ident" :: {
+            name := backendText(b,n.mainToken)
+            ix := lookupLocal(b,name)
+            if ix >= 0 {
+                if b.checkMove[ix] == -1 { return checkFail(b,id,"use of moved value '" + name + "'") }
+                result := b.locals[ix].value.ty
+                if constRef(result) { b.constExprs[id] = 1 }
+                return result
+            }
+            if hiddenCapture(b, name) { return checkFail(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')") }
+            return checkSymbolValue(b,id,backendSymbol(b,id,name))
+        }
+        "field_access" :: { return checkField(b,id) }
+        "call" :: { return checkCall(b,id) }
+        "addr_of","addr_of_const" :: {
+            v := checkExpr(b,n.lhs,"")
+            if not checkAddressable(b,n.lhs) { return checkFail(b,id,"taking an address requires addressable storage") }
+            if n.tag == "addr_of_const" { return "@" + v }
+            if immutablePackageGlobal(b,n.lhs) != 0 { return checkFail(b,id,"cannot take mutable address of immutable global") }
+            if readOnlyPath(b,n.lhs) {
+                if b.nodes[n.lhs].tag == "field_access" { return checkFail(b,id,"cannot take mutable address of field of read-only reference") }
+                return checkFail(b,id,"cannot take mutable address through read-only reference")
+            }
+            return "&" + v
+        }
+        "deref" :: {
+            v := checkExpr(b,n.lhs,"")
+            if not isRef(v) { return checkFail(b,id,"cannot dereference non-pointer type " + v) }
+            return pointee(v)
+        }
+        "chan_recv" :: {
+            v := checkExpr(b,n.lhs,"")
+            if not isChannel(v) { return checkFail(b,id,"receive expects a channel") }
+            return checkElement(v)
+        }
+        "try_expr" :: {
+            v := checkExpr(b,n.lhs,"")
+            if not isResult(v) { return checkFail(b,id,"'try' requires an error union operand") }
+            if not isResult(b.returnType) { return checkFail(b,id,"'try' requires enclosing function to return an error union") }
+            if n.rhs != 0 { checkExpected(b,n.rhs,"string") }
+            return v[1..]
+        }
+        "alloc_expr" :: {
+            if b.extra[n.rhs] != 0 { checkInteger(b, b.extra[n.rhs], "allocation capacity must be an integer") }
+            if b.extra[n.rhs+1] != 0 { checkExpr(b,b.extra[n.rhs+1],"") }
+            t := backendType(b,n.lhs)
+            if isFixedArray(t) { return "&" + t }
+            return t
+        }
+        "if_expr" :: {
+            checkExpected(b,n.lhs,"bool")
+            v := checkExpected(b,b.extra[n.rhs],expected)
+            checkExpected(b,b.extra[n.rhs+1],v)
+            return v
+        }
+        "range" :: {
+            if n.lhs != 0 { checkInteger(b,n.lhs,"range bound must be an integer") }
+            if n.rhs != 0 { checkInteger(b,n.rhs,"range bound must be an integer") }
+            return "#range"
+        }
+        "index_access" :: {
+            base := pointee(checkExpr(b,n.lhs,""))
+            if b.nodes[n.rhs].tag == "range" and base != "string" and not isSlice(base) {
+                return checkFail(b,id,"range indexing requires a slice or string")
+            }
+            elem := checkElement(base)
+            if elem == "" {
+                fields := recordFields(b,base)
+                if tupleFields(fields) { return tupleIndex(b,n.rhs,CValue{ty:base,code:""},fields).ty }
+                return checkFail(b,id,"cannot index a value of type '" + base + "'")
+            }
+            if isMap(base) { checkExpected(b,n.rhs,base[4..mapSplit(base)]) }
+            else if b.nodes[n.rhs].tag == "range" {
+                checkExpr(b,n.rhs,"")
+                if base == "string" { return base }
+                return "[]" + elem
+            } else if base == "string" { checkInteger(b,n.rhs,"string index must be an integer") }
+            else { checkInteger(b,n.rhs,"index must be an integer") }
+            return elem
+        }
+        "binary_op" :: {
+            a := checkExpr(b,n.lhs,"")
+            z := checkExpr(b,n.rhs,a)
+            op := backendText(b,n.mainToken)
+            if op == "==" or op == "!=" {
+                if a == z and checkVectorElement(a) != "" { return checkMask(a) }
+                if (a == "null" and z != "any" and not isNullable(z)) or (z == "null" and a != "any" and not isNullable(a)) {
+                    return checkFail(b,id,"null comparison requires a nullable operand and == or !=")
+                }
+                if a != "null" and z != "null" and not checkCompatible(b,a,z) { return checkFail(b,id,"incompatible comparison") }
+                return "bool"
+            }
+            if op == "and" or op == "or" {
+                if a != "bool" or z != "bool" { return checkFail(b,id,"logical operator requires bool operands") }
+                return "bool"
+            }
+            if op == "+" and a == "string" and z == "string" { return a }
+            if checkVectorElement(a) != "" or checkVectorElement(z) != "" {
+                if a != z { return checkFail(b,id,"SIMD operator " + op + " requires matching vector operands") }
+                if op == "<" or op == "<=" or op == ">" or op == ">=" { return checkMask(a) }
+                return a
+            }
+            if op == "<" or op == "<=" or op == ">" or op == ">=" {
+                if not isNumber(a) or not isNumber(z) { return checkFail(b,id,"ordering comparison '" + op + "' requires numeric operands, got '" + a + "' and '" + z + "'") }
+                return "bool"
+            }
+            if not isNumber(a) or not isNumber(z) { return checkFail(b,id,"operator " + op + " requires numeric operands, got " + a + " and " + z) }
+            if isFloat(a) or isFloat(z) {
+                if op == "%" { return checkFail(b, id, "remainder requires integer operands") }
+                return "f64"
+            }
+            if op == "/" or op == "%" { checkConstantDivisor(b, id) }
+            return "int"
+        }
+        "unary_op" :: {
+            op := backendText(b,n.mainToken)
+            if op == "-" and b.nodes[n.lhs].tag == "int_literal" {
+                integerLiteralValue(b, n.lhs, backendText(b, b.nodes[n.lhs].mainToken), true)
+                return "int"
+            }
+            v := checkExpr(b,n.lhs,"")
+            if op == "-" and isNumber(v) { return v }
+            if (op == "not" or op == "!") and v == "bool" { return v }
+            return checkFail(b,id,"invalid unary operand " + v)
+        }
+        "variant" :: {
+            name := backendText(b,n.mainToken+1)
+            if resultConstructor(b, id, expected) != "" {
+                if n.lhs == 0 and (name != "ok" or ty != "void") { return checkFail(b,id,"variant ." + name + " requires data") }
+                if name == "ok" and ty == "void" and n.lhs != 0 { return checkFail(b,id,"variant .ok does not carry data") }
+                if name == "ok" { checkExpected(b,n.lhs,ty) }
+                else { e := checkExpr(b,n.lhs,"")
+                    if not checkErrorType(b,e) { return checkFail(b,id,"invalid error payload " + e) } }
+                return expected
+            }
+            if isNullable(ty) and variantIndex(b,ty,name) < 0 { ty = ty[1..] }
+            ix := variantIndex(b,ty,name)
+            if ix < 0 { return checkFail(b,id,"."+name+" is not a variant of type '"+ty+"'") }
+            payload := variantPayload(b,ty,ix).ty
+            if n.lhs == 0 and payload != "void" { return checkFail(b,id,"variant ." + name + " requires data") }
+            if n.lhs != 0 and payload == "void" { return checkFail(b,id,"variant ." + name + " does not carry data") }
+            if n.lhs != 0 {
+                got := checkExpr(b,n.lhs,payload)
+                if not checkCompatible(b,payload,got) { return checkFail(b,id,"variant payload type mismatch: expected " + payload + ", got " + got) }
+            }
+            return ty
+        }
+        "struct_literal","anon_struct_literal" :: {
+            if isNullable(ty) { ty = ty[1..] }
+            if n.lhs != 0 {
+                t := checkExpr(b,n.lhs,"")
+                if len(t)<=6 or t[0..6] != "#type:" { return checkFail(b,id,"expected record type") }
+                ty = t[6..]
+            }
+            if b.records[ty] == 0 { return checkFail(b,id,"expected record type, found " + ty) }
+            fields := recordFields(b,ty)
+            seen := alloc(map[string]bool)
+            for i in 0..listCount(b,n.rhs) {
+                field := b.extra[n.rhs+i]
+                f := b.nodes[field]
+                name := backendText(b,f.mainToken)
+                if seen[name] { return checkFail(b,field,"duplicate field " + name) }
+                seen[name] = true
+                want := fieldType(b,field,ty,name)
+                if want == "invalid" { return "invalid" }
+                got := checkExpr(b,f.lhs,want)
+                if not checkCompatible(b,want,got) { return checkFail(b,field,"field '" + name + "' type mismatch: expected '" + want + "', got '" + got + "'") }
+            }
+            for i in 0..fields.rhs {
+                f := b.nodes[b.extra[fields.lhs+i]]
+                field := fieldNameAt(b,fields,i)
+                if not seen[field] and f.rhs == 0 { return checkFail(b,id,"missing field '" + field + "' in " + ty + " literal") }
+            }
+            return ty
+        }
+        "closure" :: { checkFunction(b,id)
+            return rawSignature(b,id) }
+        "simd_literal","array_literal","tuple_literal" :: {
+            if n.tag == "simd_literal" {
+                ty = backendText(b,b.nodes[n.lhs].mainToken)
+                if checkVectorElement(ty) == "" {
+                    t := checkExpr(b,n.lhs,"")
+                    if len(t) <= 6 or t[0..6] != "#type:" or b.records[t[6..]] == 0 or listCount(b,n.rhs) != 0 { return checkFail(b,id,"expected record literal") }
+                    return t[6..]
+                }
+            }
+            else if n.lhs != 0 { ty = backendType(b,n.lhs) }
+            elem := checkElement(ty)
+            for i in 0..listCount(b,n.rhs) {
+                item := b.extra[n.rhs+i]
+                if n.tag == "tuple_literal" { b.tupleElements[item] = checkExpr(b,item,"") }
+                else { elem = checkExpected(b,item,elem) }
+            }
+            if n.tag == "tuple_literal" { return anonymousType(b,id) }
+            if ty == "" and elem != "" { return "[]" + elem }
+            if elem == "" { return checkFail(b,id,"missing array element type") }
+            if n.tag == "simd_literal" and listCount(b,n.rhs) != checkLaneCount(ty) { return checkFail(b,id,"wrong SIMD lane count") }
+            return ty
+        }
+        "asm_expr" :: {
+            count := b.extra[n.lhs]
+            for i in 0..count { checkExpr(b,b.nodes[b.extra[n.lhs+1+i]].lhs,"") }
+            return backendType(b,b.extra[n.lhs+count+2+b.extra[n.lhs+count+1]])
+        }
+    }
+    return checkFail(b,id,"unsupported expression " + n.tag)
+}
+
+fun checkErrorType(b &Backend,ty string) bool {
+    return ty == "string" or ty == "#error" or tagOnlySum(b,ty) or (b.targets["errors"] > 0 and ty == packageSymbol(b.targets["errors"],"Error"))
+}
+
+
+fun checkInteger(b &Backend,id int,message string) {
+    ty := checkExpr(b,id,"")
+    if not isNumber(ty) or isFloat(ty) { backendError(b,id,message) }
+}

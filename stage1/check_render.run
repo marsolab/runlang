@@ -1,0 +1,206 @@
+package main
+
+use "fmt"
+
+// The programmatic checker uses a single-line diagnostic. The terminal client
+// opts into source excerpts, and selects color independently.
+type CheckStyle struct {
+    rich bool
+    color bool
+}
+
+fun checkPaint(style CheckStyle, code string, text string) string {
+    if not style.color { return text }
+    esc := fmt.sprintf("%c", 27)
+    return esc + "[" + code + "m" + text + esc + "[0m"
+}
+
+fun checkHeader(style CheckStyle, message string) string {
+    return checkPaint(style, "1;31", "error") + ": " + checkPaint(style, "1", message)
+}
+
+fun checkRepeat(text string, count int) string {
+    var result = ""
+    var chunk = text
+    var n = count
+    for n > 0 {
+        if n % 2 == 1 { result = result + chunk }
+        n = n / 2
+        if n > 0 { chunk = chunk + chunk }
+    }
+    return result
+}
+
+fun checkReportToken(b &Backend, token int, message string, label string, kind string, annotation string) {
+    if b.diagnostic != "" { return }
+    t := b.tokens[token]
+    file := backendFile(b, t.start)
+    path := b.paths[file]
+    start := b.starts[file]
+    style := b.checkStyle
+    if not style.rich {
+        b.diagnostic = checkLocation(path, b.source, start, t.start) + ": " + message
+        if annotation != "" and kind == "help" { b.diagnostic = b.diagnostic + "; " + annotation }
+        return
+    }
+    var line = 1
+    var first = start
+    for i in start..t.start {
+        if b.source[i] == '\n' { first = i + 1
+            line = line + 1 }
+    }
+    var last = t.start
+    for last < len(b.source) and b.source[last] != '\n' { last = last + 1 }
+    var end = t.end
+    if end > last { end = last }
+    var width = end - t.start
+    if width < 1 { width = 1 }
+    column := t.start - first
+    number := fmt.sprintf("%d", line)
+    margin := checkRepeat(" ", len(number) + 1)
+    bar := checkPaint(style, "1;36", "|")
+    gutter := margin + bar
+    var caption = label
+    if caption == "" { caption = message }
+    marker := checkRepeat("^", width) + " " + caption
+    var report = checkHeader(style, message) + "\n " + checkPaint(style, "1;36", "-->") + " " + path + ":" + number + fmt.sprintf(":%d", column + 1)
+    report = report + "\n" + gutter + "\n" + checkPaint(style, "1", number) + " " + bar + " " + b.source[first..last]
+    report = report + "\n" + gutter + " " + checkRepeat(" ", column) + checkPaint(style, "1;31", marker) + "\n" + gutter
+    if annotation != "" {
+        color := if kind == "note" :: "1;34" else "1;36"
+        report = report + "\n" + margin + checkPaint(style, "1;36", "=") + " " + checkPaint(style, color, kind) + ": " + annotation
+    }
+    b.diagnostic = report
+}
+
+fun checkReportResult(b &Backend) string {
+    if not b.checkStyle.rich or b.checkErrorCount == 0 { return b.checkErrors }
+    plural := if b.checkErrorCount == 1 :: "" else "s"
+    message := fmt.sprintf("aborting due to %d previous error%s", b.checkErrorCount, plural)
+    return b.checkErrors + "\n" + checkHeader(b.checkStyle, message)
+}
+
+fun checkConversionNote(expected string, got string) string {
+    if isNumber(expected) and got == "string" { return "string and numeric types are not implicitly convertible" }
+    if expected == "string" and isNumber(got) { return "numeric types are not implicitly convertible to string" }
+    if expected == "bool" and isNumber(got) { return "use a comparison like '!= 0' to convert a number to bool" }
+    if isNumber(expected) and got == "bool" { return "bool is not implicitly convertible to a numeric type" }
+    if isNullable(got) and not isNullable(expected) { return "nullable types must be unwrapped before use; handle the null case with a switch" }
+    if isResult(got) and not isResult(expected) { return "error union types must be unwrapped with 'try' or handled with a switch" }
+    if isRef(expected) and not isRef(got) { return "expected a pointer type; use '&' to take a reference" }
+    if not isRef(expected) and isRef(got) { return "expected a value, not a pointer; dereference with '.*'" }
+    return ""
+}
+
+fun checkTypeMismatch(b &Backend, id int, category string, expected string, got string) {
+    label := "expected '" + packageTypeName(b,expected) + "'"
+    message := category + ": " + label + ", got '" + packageTypeName(b,got) + "'"
+    note := checkConversionNote(expected, got)
+    checkReportToken(b, b.nodes[id].mainToken, message, if note == "" :: "" else label, "note", note)
+}
+
+// Only distances below the current best matter. Bound both the workspace
+// and search radius as the diagnostic spelling search runs on arbitrary input.
+fun checkNameDistance(name string, candidate string, limit int) int {
+    if len(name) > 64 or len(candidate) > 64 or len(name) - len(candidate) >= limit or len(candidate) - len(name) >= limit { return limit }
+    var row [65]int
+    for j in 0..len(candidate) + 1 { row[j] = j }
+    for i in 0..len(name) {
+        var diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..len(candidate) {
+            above := row[j + 1]
+            var distance = diagonal
+            if name[i] != candidate[j] { distance = distance + 1 }
+            if above + 1 < distance { distance = above + 1 }
+            if row[j] + 1 < distance { distance = row[j] + 1 }
+            row[j + 1] = distance
+            diagonal = above
+        }
+    }
+    return row[len(candidate)]
+}
+
+type CheckSpelling struct {
+    name string
+    best string
+    distance int
+}
+
+fun checkCandidate(s &CheckSpelling, name string) {
+    if name == "" or name == "_" or name == s.name { return }
+    distance := checkNameDistance(s.name, name, s.distance)
+    if distance < s.distance {
+        s.distance = distance
+        s.best = name
+    }
+}
+
+fun checkSuggest(b &Backend, id int, name string) string {
+    s := CheckSpelling{name: name, best: "", distance: 3}
+    var i = b.localCount
+    for i > b.localFloor { i = i - 1
+        checkCandidate(&s, b.locals[i].name) }
+    root := b.nodes[0]
+    file := backendFile(b, b.tokens[b.nodes[id].mainToken].start)
+    for j in 0..root.rhs {
+        decl := checkDecl(b, b.extra[root.lhs + j])
+        if not backendSamePackage(b, id, decl) { continue }
+        n := b.nodes[decl]
+        switch n.tag {
+            "fn_decl" :: { if receiverId(b, decl) == 0 { checkCandidate(&s, backendText(b, n.mainToken + 1)) } }
+            "let_decl", "var_decl", "type_decl", "type_alias" :: { checkCandidate(&s, backendText(b, n.mainToken + 1)) }
+            "interface_decl" :: { checkCandidate(&s, interfaceName(b, decl)) }
+            "struct_decl" :: { checkCandidate(&s, backendText(b, n.mainToken)) }
+            "import_decl" :: {
+                if file == backendFile(b, b.tokens[n.mainToken].start) {
+                    path := backendText(b, n.mainToken)
+                    checkCandidate(&s, packageBase(path[1..len(path) - 1]))
+                }
+            }
+        }
+    }
+    return s.best
+}
+
+fun checkUndefinedName(b &Backend, id int) string {
+    if b.diagnostic != "" { return "invalid" }
+    token := b.nodes[id].mainToken
+    name := backendText(b, token)
+    message := "undefined reference to '" + name + "'"
+    suggestion := checkSuggest(b, id, name)
+    if suggestion == "" { backendError(b, id, message) }
+    else { checkReportToken(b, token, message, "not found in this scope", "help", "did you mean '" + suggestion + "'?") }
+    return "invalid"
+}
+
+fun checkReportMissingField(b &Backend, id int, ty string, name string) {
+    n := b.nodes[id]
+    if n.tag == "struct_field_init" {
+        backendError(b, id, "unknown field '" + name + "' in struct '" + packageTypeName(b, ty) + "'")
+        return
+    }
+    message := "type '" + packageTypeName(b, ty) + "' has no field '" + name + "'"
+    var token = n.mainToken
+    if n.tag == "field_access" { token = token + 1 }
+    fields := recordFields(b, ty)
+    s := CheckSpelling{name: name, best: "", distance: 3}
+    var available = ""
+    if fields.tag == "type_anon_struct" {
+        for i in 0..fields.rhs {
+            field := b.nodes[b.extra[fields.lhs + i]]
+            if not backendSamePackage(b, id, b.records[ty]) and b.tokens[field.mainToken - 1].tag != "kw_pub" { continue }
+            other := fieldNameAt(b, fields, i)
+            checkCandidate(&s, other)
+            if fields.rhs <= 10 {
+                if available != "" { available = available + ", " }
+                available = available + other
+            }
+        }
+    }
+    if s.best != "" {
+        checkReportToken(b, token, message, "", "help", "did you mean '" + s.best + "'?")
+    } else if available != "" {
+        checkReportToken(b, token, message, "", "note", "available fields: " + available)
+    } else { checkReportToken(b, token, message, "", "", "") }
+}

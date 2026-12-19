@@ -1,0 +1,312 @@
+package main
+
+fun parseStmt(parser &Parser) int {
+    if not enterSyntax(parser) { return 0 }
+    node := parseStmtInner(parser)
+    parser.syntaxDepth = parser.syntaxDepth - 1
+    return node
+}
+
+fun parseStmtInner(parser &Parser) int {
+    if peekTag(parser) == "identifier" {
+        stmtName := tokenText(parser, parser.pos)
+        if stmtName == "const" {
+            report(parser, "keyword_suggestion", "kw_let")
+
+            for not isAtEnd(parser) and peekTag(parser) != "newline" {
+                advance(parser)
+            }
+            return 0
+        }
+    }
+    switch peekTag(parser) {
+        "kw_return" :: { return parseReturn(parser) }
+        "kw_defer" :: { return parseDefer(parser) }
+        "kw_break" :: { return parseBreak(parser) }
+        "kw_continue" :: { return parseContinue(parser) }
+        "kw_if" :: { return parseIf(parser) }
+        "kw_for" :: { return parseFor(parser) }
+        "kw_switch" :: { return parseSwitch(parser) }
+        "kw_var" :: { return parseVarDecl(parser) }
+        "kw_let" :: { return parseLetDecl(parser) }
+        "kw_run" :: { return parseRun(parser) }
+    }
+    return parseExprOrAssign(parser)
+}
+
+fun parseReturn(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_return")
+    var expr = 0
+    if peekTag(parser) != "newline" and peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        expr = parseExpr(parser)
+    }
+    return addNode(parser, "return_stmt", tok, expr, 0)
+}
+
+fun parseDefer(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_defer")
+    expr := parseExpr(parser)
+    return addNode(parser, "defer_stmt", tok, expr, 0)
+}
+
+fun parseBreak(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_break")
+    return addNode(parser, "break_stmt", tok, 0, 0)
+}
+
+fun parseContinue(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_continue")
+    return addNode(parser, "continue_stmt", tok, 0, 0)
+}
+
+fun parseRun(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_run")
+
+    var nodeExpr = 0
+    if peekTag(parser) == "l_paren" {
+        if peekTagAt(parser, 1) == "identifier" and peekTagAt(parser, 2) == "colon" {
+            identTok := parser.pos + 1
+            identLoc := parser.tokens[identTok]
+            identText := parser.source[identLoc.start..identLoc.end]
+            if identText == "node" {
+                advance(parser)
+                advance(parser)
+                advance(parser)
+                nodeExpr = parseExpr(parser)
+                expectToken(parser, "r_paren")
+            }
+        }
+    }
+
+    expr := parseExpr(parser)
+    return addNode(parser, "run_stmt", tok, expr, nodeExpr)
+}
+
+fun parseIf(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_if")
+    prevAllowStructLiterals := parser.allowStructLiterals
+    parser.allowStructLiterals = false
+    condition := parseExpr(parser)
+    parser.allowStructLiterals = prevAllowStructLiterals
+
+    if peekTag(parser) == "colon_colon" {
+        return parseIfExprRest(parser, tok, condition)
+    }
+
+    skipNewlines(parser)
+    thenBlock := parseBlock(parser)
+
+    var elseNode = 0
+    skipNewlines(parser)
+    if peekTag(parser) == "kw_else" {
+        advance(parser)
+        skipNewlines(parser)
+        if peekTag(parser) == "kw_if" {
+            elseNode = parseStmt(parser)
+        } else {
+            elseNode = parseBlock(parser)
+        }
+    }
+
+    start := parser.extraCount
+    addExtra(parser, thenBlock)
+    addExtra(parser, elseNode)
+
+    return addNode(parser, "if_stmt", tok, condition, start)
+}
+
+fun parseIfExprRest(parser &Parser, tok int, condition int) int {
+    expectToken(parser, "colon_colon")
+    thenExpr := parseExpr(parser)
+    expectToken(parser, "kw_else")
+    elseExpr := parseExpr(parser)
+
+    start := parser.extraCount
+    addExtra(parser, thenExpr)
+    addExtra(parser, elseExpr)
+
+    return addNode(parser, "if_expr", tok, condition, start)
+}
+
+fun parseFor(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_for")
+
+    skipNewlines(parser)
+
+    if peekTag(parser) == "l_brace" {
+        body := parseBlock(parser)
+        return addNode(parser, "for_stmt", tok, 0, body)
+    }
+
+    prevAllowStructLiterals := parser.allowStructLiterals
+    parser.allowStructLiterals = false
+    first := parseExpr(parser)
+    parser.allowStructLiterals = prevAllowStructLiterals
+
+    var second = 0
+    if peekTag(parser) == "comma" {
+        advance(parser)
+        skipNewlines(parser)
+        second = parseExpr(parser)
+        skipNewlines(parser)
+    }
+    if second != 0 or peekTag(parser) == "kw_in" {
+        requireBinding(parser, first)
+        requireBinding(parser, second)
+        expectToken(parser, "kw_in")
+        parser.allowStructLiterals = false
+        iterable := parseExpr(parser)
+        parser.allowStructLiterals = prevAllowStructLiterals
+        header := addExtra(parser, first)
+        addExtra(parser, second)
+        addExtra(parser, iterable)
+        skipNewlines(parser)
+        body := parseBlock(parser)
+        return addNode(parser, "for_in_stmt", tok, header, body)
+    }
+
+    skipNewlines(parser)
+    body := parseBlock(parser)
+    return addNode(parser, "for_stmt", tok, first, body)
+}
+
+fun parseSwitch(parser &Parser) int {
+    tok := parser.pos
+    expect(parser, "kw_switch")
+
+    prevAllowStructLiterals := parser.allowStructLiterals
+    parser.allowStructLiterals = false
+    subject := parseExpr(parser)
+    parser.allowStructLiterals = prevAllowStructLiterals
+    skipNewlines(parser)
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var arms = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+        arm := parseSwitchArm(parser)
+        arms = append(arms, arm)
+        skipNewlines(parser)
+        if peekTag(parser) == "comma" { advance(parser) }
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, arms)
+    addExtra(parser, len(arms))
+
+    return addNode(parser, "switch_stmt", tok, subject, start)
+}
+
+fun parseSwitchArm(parser &Parser) int {
+    tok := parser.pos
+    var pattern = parseExpr(parser)
+
+    if peekTag(parser) == "comma" {
+        var patterns = alloc([]int, 4)
+
+        patterns = append(patterns, pattern)
+        for peekTag(parser) == "comma" {
+            advance(parser)
+            skipNewlines(parser)
+            patterns = append(patterns, parseExpr(parser))
+        }
+        start := parser.extraCount
+        appendExtra(parser, patterns)
+        addExtra(parser, len(patterns))
+        pattern = addNode(parser, "tuple_literal", tok, 0, start)
+    }
+
+    expectToken(parser, "colon_colon")
+    skipNewlines(parser)
+
+    var body = 0
+    if peekTag(parser) == "l_brace" {
+        body = parseBlock(parser)
+    } else {
+        body = parseExpr(parser)
+    }
+
+    return addNode(parser, "switch_arm", tok, pattern, body)
+}
+
+fun requireBinding(parser &Parser, id int) {
+    if id != 0 and parser.nodes[id].tag != "ident" {
+        reportAt(parser, parser.nodes[id].mainToken, "expected_identifier", "")
+    }
+}
+
+fun parseExprOrAssign(parser &Parser) int {
+    lhs := parseExpr(parser)
+
+    if peekTag(parser) == "colon_equal" {
+        requireBinding(parser, lhs)
+        tok := parser.pos
+        advance(parser)
+        rhs := parseExpr(parser)
+        return addNode(parser, "short_var_decl", tok, lhs, rhs)
+    }
+
+    if peekTag(parser) == "equal" {
+        tok := parser.pos
+        advance(parser)
+        rhs := parseExpr(parser)
+        return addNode(parser, "assign", tok, lhs, rhs)
+    }
+
+    if peekTag(parser) == "arrow_left" {
+        tok := parser.pos
+        advance(parser)
+        val := parseExpr(parser)
+        return addNode(parser, "chan_send", tok, lhs, val)
+    }
+
+    return addNode(parser, "expr_stmt", parser.pos, lhs, 0)
+}
+
+fun parseBlock(parser &Parser) int {
+    tok := parser.pos
+    expectToken(parser, "l_brace")
+    skipNewlines(parser)
+
+    var stmts = alloc([]int, 4)
+
+    for peekTag(parser) != "r_brace" and not isAtEnd(parser) {
+        skipNewlines(parser)
+        if peekTag(parser) == "r_brace" { break }
+
+        if peekTag(parser) == "semicolon" {
+            report(parser, "unnecessary_semicolon", "")
+            advance(parser)
+            continue
+        }
+        stmt := parseStmt(parser)
+        if stmt != 0 {
+            stmts = append(stmts, stmt)
+        }
+
+        if peekTag(parser) == "semicolon" {
+            report(parser, "unnecessary_semicolon", "")
+            advance(parser)
+        }
+        skipNewlines(parser)
+    }
+    expectToken(parser, "r_brace")
+
+    start := parser.extraCount
+    appendExtra(parser, stmts)
+    count := len(stmts)
+
+    return addNode(parser, "block", tok, start, count)
+}

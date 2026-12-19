@@ -1,0 +1,46 @@
+// expect: true true
+// expect: zero 0
+// expect: 0
+// expect: 5
+// expect: true true
+// expect: before
+// expect: 7 joined!
+package main
+
+use "fmt"
+
+type State = .count(int) | .label(string) | .done
+type Mode = .on | .off
+
+fun emit() (int, string) { return (7, "join" + "ed!") }
+
+pub fun main() {
+    var missing int?
+    var state State
+    var initial !int
+    fmt.println(null == missing, missing == null)
+    switch state {
+        .count(v) :: fmt.println("zero", v)
+        _ :: fmt.println("invalid")
+    }
+    switch initial {
+        .ok(v) :: fmt.println(v)
+        _ :: fmt.println("invalid")
+    }
+    missing = 5
+    switch missing {
+        null :: {}
+        .some(v) :: fmt.println(v)
+    }
+    fmt.println(null != missing, Mode.on == Mode.on)
+    var selected State = .label("be" + "fore")
+    switch selected {
+        .label(saved) :: {
+            selected = .done
+            fmt.println(saved)
+        }
+        _ :: {}
+    }
+    pair := emit()
+    fmt.println(pair[0], pair[1])
+}

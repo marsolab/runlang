@@ -1,0 +1,6 @@
+// compile-error: spawning a closure with missing arguments
+package main
+
+pub fun main() {
+    run fun(n int) { }
+}

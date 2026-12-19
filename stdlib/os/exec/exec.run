@@ -19,9 +19,9 @@ pub Cmd struct {
 
 // ProcessState contains information about an exited process.
 pub ProcessState struct {
-    pid       int
-    exitCode int
-    success   bool
+    pub pid       int
+    pub exitCode int
+    pub success   bool
 }
 
 // command returns a Cmd handle to execute the named program.
@@ -29,7 +29,8 @@ pub fun command(name string) Cmd {
     return Cmd{ handle: 0 }
 }
 
-// addArgsCmd adds arguments to the command.
+// addArgsCmd appends literal arguments in order. Spaces and empty strings
+// are preserved. An embedded NUL causes the next launch to fail.
 pub fun addArgsCmd(c Cmd, args ...string) {
 }
 
@@ -37,21 +38,24 @@ pub fun addArgsCmd(c Cmd, args ...string) {
 pub fun setDirCmd(c Cmd, dir string) {
 }
 
-// setEnvCmd sets the environment variables for the command.
+// setEnvCmd sets a custom environment on POSIX. On Windows a launch with
+// a custom environment returns an error.
 pub fun setEnvCmd(c Cmd, env []string) {
 }
 
-// runCmd starts the command and waits for it to complete.
+// runCmd starts the program directly and waits. A launch failure, signal,
+// or nonzero exit yields an error. Use processStateCmd to inspect the status.
+// Native process launch is available on POSIX and Windows. WASI returns an error.
 pub fun runCmd(c Cmd) !void {
 }
 
-// outputCmd runs the command and returns its standard output.
+// outputCmd runs the command and returns its standard output on POSIX.
 pub fun outputCmd(c Cmd) ![]byte {
     return alloc([]byte, 0)
 }
 
 // combinedOutputCmd runs the command and returns its combined
-// standard output and standard error.
+// standard output and standard error on POSIX.
 pub fun combinedOutputCmd(c Cmd) ![]byte {
     return alloc([]byte, 0)
 }
@@ -60,29 +64,30 @@ pub fun combinedOutputCmd(c Cmd) ![]byte {
 pub fun startCmd(c Cmd) !void {
 }
 
-// waitCmd waits for the command to exit and releases any resources.
+// waitCmd waits for a started command to exit. Call it before freeing the command.
 pub fun waitCmd(c Cmd) !void {
 }
 
-// stdinPipeCmd returns a pipe file descriptor that will be connected
-// to the command's standard input when the command starts.
+// stdinPipeCmd returns a caller-owned pipe file descriptor that will be connected
+// to the command's standard input when the command starts on POSIX.
 pub fun stdinPipeCmd(c Cmd) !int {
     return 0
 }
 
-// stdoutPipeCmd returns a pipe file descriptor that will be connected
-// to the command's standard output when the command starts.
+// stdoutPipeCmd returns a caller-owned pipe file descriptor that will be connected
+// to the command's standard output when the command starts on POSIX.
 pub fun stdoutPipeCmd(c Cmd) !int {
     return 0
 }
 
-// stderrPipeCmd returns a pipe file descriptor that will be connected
-// to the command's standard error when the command starts.
+// stderrPipeCmd returns a caller-owned pipe file descriptor that will be connected
+// to the command's standard error when the command starts on POSIX.
 pub fun stderrPipeCmd(c Cmd) !int {
     return 0
 }
 
-// processStateCmd returns the process state after waitCmd completes.
+// processStateCmd returns the state after runCmd or waitCmd completes.
+// pid is zero before completion. exitCode is -1 for POSIX signal termination.
 pub fun processStateCmd(c Cmd) ProcessState {
     return ProcessState{ pid: 0, exitCode: 0, success: false }
 }
@@ -92,7 +97,7 @@ pub fun freeCmd(c Cmd) {
 }
 
 // lookPath searches for an executable named file in the directories
-// listed in the PATH environment variable.
+// listed in the PATH environment variable. This query requires POSIX.
 pub fun lookPath(file string) !string {
     return ""
 }

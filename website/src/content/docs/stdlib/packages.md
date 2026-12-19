@@ -542,25 +542,31 @@ skip_while(it Iterator, f fun(any) bool) Iterator
 ```
 contains(s []any, v any) bool             — membership test
 index(s []any, v any) int?               — first index of v
-last_index(s []any, v any) int?          — last index of v
+lastIndex(s []any, v any) int?          — last index of v
 compact(s []any) []any                   — remove consecutive duplicates
-sort_func(s []any, cmp fun(a, b any) int) — sort in-place
-is_sorted_func(s []any, cmp fun(a, b any) int) bool
+sortFunc(s []any, cmp fun(a, b any) int) — sort in-place
+isSortedFunc(s []any, cmp fun(a, b any) int) bool
 reverse(s []any)                         — reverse in place
 grow(s []any, n int) []any               — increase capacity
 insert(s []any, i int, v any) []any      — insert at index
 delete(s []any, i int) []any             — remove at index
 clone(s []any) []any                     — shallow copy
 equal(a, b []any) bool                   — element-wise equality
-min_func(s []any, cmp fun) any           — minimum by comparator
-max_func(s []any, cmp fun) any           — maximum by comparator
-binary_search_func(s []any, target any, cmp fun) int?
+minFunc(s []any, cmp fun) any           — minimum by comparator
+maxFunc(s []any, cmp fun) any           — maximum by comparator
+binarySearchFunc(s []any, target any, cmp fun) int?
 chunk(s []any, size int) [][]any         — split into chunks
 concat(slices [][]any) []any             — concatenate slices
 ```
 
 **Dependencies:** None
-**Status:** Stub exists
+**Bootstrap support.** Import `slices` to compile these functions from the bundled source.
+Create heterogeneous slices with `alloc([]any, capacity)` and populate them with `append`.
+Boxed values support null, booleans, strings, and primitive numbers. Equality uses the
+dynamic type and value, including numeric width and signedness. Strings compare by contents.
+A comparator can extract a scalar into a typed local. A mismatched dynamic type raises a runtime error.
+The slices returned by `chunk` borrow the input storage. When calling the compiled
+object from C, pass `run_slice_borrow(s)` to retain ownership of the input slice.
 
 ---
 
@@ -574,14 +580,18 @@ keys(m map[any]any) []any                — all keys as slice
 values(m map[any]any) []any              — all values as slice
 clone(m map[any]any) map[any]any         — shallow copy
 equal(a, b map[any]any) bool             — key/value equality
-equal_func(a, b map[any]any, eq fun) bool — equality with custom comparator
-delete_func(m map[any]any, f fun(key, value any) bool) — conditional delete
+equalFunc(a, b map[any]any, eq fun) bool — equality with custom comparator
+deleteFunc(m map[any]any, f fun(key, value any) bool) — conditional delete
 copy(dst, src map[any]any)               — copy all entries from src to dst
 has(m map[any]any, key any) bool         — key membership test
 ```
 
 **Dependencies:** None
-**Status:** Stub exists
+**Bootstrap support.** Import `maps` to compile these functions from the bundled source.
+Pass a `map[any]any` to the package functions. Its keys and values accept the same scalar
+types as `[]any`. Both `maps.has(m, key)` and the built-in `hasKey(m, key)` test entry
+presence, including when the stored value is zero or null. The built-ins `hasKey` and
+`delete` also work on concrete map types. `delete(m, key)` reports whether it removed an entry.
 
 ---
 

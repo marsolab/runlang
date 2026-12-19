@@ -1,8 +1,7 @@
 const std = @import("std");
 const lsp = @import("lsp.zig");
 const debug_engine = @import("debug_engine.zig");
-const driver = @import("driver.zig");
-const ir = @import("ir.zig");
+const frontend = @import("tool_client.zig");
 
 const File = std.Io.File;
 
@@ -17,8 +16,6 @@ pub const DapServer = struct {
     engine: ?debug_engine.DebugEngine,
     seq: u32,
     initialized: bool,
-    source_path: ?[]const u8,
-    binary_path: ?[]const u8,
 
     pub fn init(allocator: std.mem.Allocator, reader: *std.Io.Reader, writer: *std.Io.Writer) DapServer {
         return .{
@@ -27,8 +24,6 @@ pub const DapServer = struct {
             .engine = null,
             .seq = 1,
             .initialized = false,
-            .source_path = null,
-            .binary_path = null,
         };
     }
 
@@ -46,6 +41,12 @@ pub const DapServer = struct {
             };
             defer msg.deinit();
 
+            // JSON response objects live for one request. The debugger and
+            // transport use the server allocator across requests.
+            var request = std.heap.ArenaAllocator.init(self.transport.allocator);
+            defer request.deinit();
+            self.allocator = request.allocator();
+            defer self.allocator = self.transport.allocator;
             const obj = msg.value.object;
             const msg_type = (obj.get("type") orelse continue).string;
             if (!std.mem.eql(u8, msg_type, "request")) continue;
@@ -134,32 +135,24 @@ pub const DapServer = struct {
             return;
         }
 
-        self.source_path = program;
-
-        // Compile the program with debug symbols
-        driver.compile(self.allocator, .{
-            .input_path = program.?,
-            .command = .build,
-            .debug = true,
-        }) catch {
+        const binary = std.fs.path.stem(program.?);
+        frontend.buildDebug(self.allocator, program.?, binary) catch {
             try self.sendErrorResponse(request_seq, "launch", "Compilation failed");
             return;
         };
 
-        // Determine binary path (strip .run extension)
-        const binary = std.fs.path.stem(program.?);
-        self.binary_path = binary;
-
         // Launch debugger (auto-detects GDB or LLDB) with the compiled binary
-        var gdb_engine = debug_engine.GdbEngine.initAutoDetect(self.allocator, binary, &.{}) catch {
+        var gdb_engine = debug_engine.GdbEngine.initAutoDetect(self.transport.allocator, binary, &.{}) catch {
             try self.sendErrorResponse(request_seq, "launch", "Failed to start debugger — neither GDB nor LLDB found");
             return;
         };
         gdb_engine.launch() catch {
+            gdb_engine.disconnect();
             try self.sendErrorResponse(request_seq, "launch", "GDB initialization failed");
             return;
         };
 
+        if (self.engine) |*previous| previous.disconnect();
         self.engine = .{ .gdb = gdb_engine };
 
         try self.sendResponse(request_seq, "launch", true, null);
@@ -232,6 +225,7 @@ pub const DapServer = struct {
 
         if (self.engine) |*engine| {
             const trace = engine.getStackTrace(1) catch &.{};
+            defer self.transport.allocator.free(trace);
             for (trace, 0..) |frame, i| {
                 var frame_obj = std.json.ObjectMap.empty;
                 try frame_obj.put(self.allocator, "id", .{ .integer = @intCast(i) });
@@ -277,6 +271,7 @@ pub const DapServer = struct {
 
         if (self.engine) |*engine| {
             const vars = engine.getVariables(0) catch &.{};
+            defer self.transport.allocator.free(vars);
             for (vars) |v| {
                 // Filter out SSA temporaries
                 if (debug_engine.isSsaTemporary(v.name)) continue;

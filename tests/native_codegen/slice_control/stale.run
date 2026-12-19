@@ -1,0 +1,13 @@
+package main
+
+use "fmt"
+
+pub fun main() {
+    var numbers = alloc([]int,2)
+    numbers = append(numbers,10)
+    numbers = append(numbers,20)
+    for _ in numbers {
+        numbers = append(numbers,30)
+    }
+    fmt.println("unexpected completion")
+}

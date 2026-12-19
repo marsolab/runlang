@@ -1,0 +1,351 @@
+package main
+
+use "fmt"
+
+fun backendLiteral(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    s := backendText(b, n.mainToken)
+    if n.tag == "bool_literal" { return CValue{ty: "bool", code: s} }
+    if n.tag == "char_literal" { return CValue{ty: "int", code: fmt.sprintf("INT64_C(%d)", n.lhs)} }
+    if n.tag == "int_literal" { return integerConstant(b, id, s) }
+    if n.tag == "float_literal" { return CValue{ty: "f64", code: floatSpelling(b, id, s)} }
+    // Fixed-width octal prevents a following digit from extending an escape.
+    var bytes = alloc([]byte, len(s))
+    var length = 0
+    var i = 1
+    for i < len(s) - 1 {
+        var c int = s[i]
+        if c == '\\' {
+            i = i + 1
+            c = escapedByte(b, id, s[i])
+            if b.diagnostic != "" { return CValue{ty: "invalid", code: "0"} }
+        }
+        if c >= 32 and c < 127 and c != '"' and c != '\\' and c != '?' {
+            bytes = append(bytes, c)
+        } else {
+            bytes = append(bytes, '\\')
+            bytes = append(bytes, '0' + c / 64)
+            bytes = append(bytes, '0' + c / 8 % 8)
+            bytes = append(bytes, '0' + c % 8)
+        }
+        i = i + 1
+        length = length + 1
+    }
+    var quoted string = bytes
+    return CValue{ty: "string", code: fmt.sprintf("(run_string_t){\"%s\", %d}", quoted, length)}
+}
+
+fun fieldType(b &Backend, id int, ty string, name string) string {
+    decl := b.records[ty]
+    if decl != 0 {
+        fields := recordFields(b, ty)
+        if not tupleFields(fields) and fields.tag != "type_anon_struct" { backendError(b, id, "expected record, found " + ty)
+            return "invalid" }
+        for i in 0..fields.rhs {
+            if fieldNameAt(b, fields, i) == name {
+                f := b.nodes[b.extra[fields.lhs + i]]
+                if not tupleFields(fields) and not backendSamePackage(b, id, decl) and b.tokens[f.mainToken - 1].tag != "kw_pub" {
+                    backendError(b, id, privateMemberMessage(b, ty, name))
+                }
+                return fieldTypeAt(b, fields, i)
+            }
+        }
+    }
+    if b.checking { checkReportMissingField(b, id, ty, name) }
+    else if interfaceHasMethod(b, id, ty, name) {
+        backendError(b, id, "interface method '" + packageTypeName(b, ty) + "." + name + "' requires a call")
+    }
+    else { backendError(b, id, "type '" + packageTypeName(b, ty) + "' has no field '" + name + "'") }
+    return "invalid"
+}
+
+fun backendField(b &Backend, id int, base CValue) CValue {
+    n := b.nodes[id]
+    field := backendText(b, n.mainToken + 1)
+    if base.ty == "exec.ProcessState" {
+        if field == "pid" or field == "exitCode" { return CValue{ty: "int", code: base.code + "." + field} }
+        if field == "success" { return CValue{ty: "bool", code: base.code + ".success"} }
+        return badValue(b, id, "unknown process state field " + field)
+    }
+    if isRef(base.ty) { return backendField(b, id, checkedStorage(base).value) }
+    return CValue{ty: fieldType(b, id, base.ty, field), code: "(" + base.code + ").m_" + field}
+}
+
+fun backendBinary(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    op := backendText(b, n.mainToken)
+    left := backendExpr(b, n.lhs)
+    if op == "and" or op == "or" {
+        check := coerceValue(b, id, left, "bool")
+        v := tempValue(b, "bool", check.code)
+        if op == "and" { backendLine(b, "if (" + v.code + ") {") } else { backendLine(b, "if (!" + v.code + ") {") }
+        right := coerceValue(b, id, backendExpr(b, n.rhs), "bool")
+        backendLine(b, v.code + " = " + right.code + "; }")
+        return v
+    }
+    right := backendExpr(b, n.rhs)
+    if (left.ty == "any" or right.ty == "any") and (op == "==" or op == "!=") {
+        a := boxedValue(b, id, left)
+        c := boxedValue(b, id, right)
+        neg := if op == "!=" :: "!" else ""
+        return tempValue(b, "bool", neg + "run_any_eq(" + a.code + ", " + c.code + ")")
+    }
+    if left.ty == "null" { return nullableComparison(b, id, op, right) }
+    if right.ty == "null" { return nullableComparison(b, id, op, left) }
+    if left.ty == "string" and right.ty == "string" {
+        args := "(" + left.code + ", " + right.code + ")"
+        if op == "==" { return tempValue(b, "bool", "run_string_eq" + args) }
+        if op == "!=" { return tempValue(b, "bool", "!run_string_eq" + args) }
+        if op == "+" { return tempValue(b, "string", "run_string_adopt(run_string_concat" + args + ")") }
+    }
+    if simdElement(left.ty) != "" or simdElement(right.ty) != "" { return simdBinary(b, id, op, left, right) }
+    numeric := isNumber(left.ty) and isNumber(right.ty)
+    if (op == "==" or op == "!=") and left.ty == right.ty and tagOnlySum(b, left.ty) {
+        return tempValue(b, "bool", left.code + ".tag " + op + " " + right.code + ".tag")
+    }
+    if not numeric and (op == "<" or op == ">" or op == "<=" or op == ">=") {
+        return badValue(b, id, "ordering comparison '" + op + "' requires numeric operands, got '" + left.ty + "' and '" + right.ty + "'")
+    }
+    if numeric and op == "%" and (isFloat(left.ty) or isFloat(right.ty)) { return badValue(b, id, "remainder requires integer operands") }
+    if numeric or (left.ty == "bool" and right.ty == "bool" and (op == "==" or op == "!=")) {
+        var result = "bool"
+        if op == "+" or op == "-" or op == "*" or op == "/" or op == "%" {
+            result = "int"
+            if isFloat(left.ty) or isFloat(right.ty) { result = "f64" }
+        }
+        if result == "int" { return integerOperation(b, id, op, left, right) }
+        return tempValue(b, result, left.code + " " + op + " " + right.code)
+    }
+    return badValue(b, id, "unsupported " + left.ty + " " + op + " " + right.ty)
+}
+
+// Reading a length or byte cannot let the string escape. Only borrow a local
+// when evaluating the index cannot replace its owner through an alias.
+fun simpleIndex(b &Backend, id int) bool {
+    if id == 0 { return true }
+    n := b.nodes[id]
+    if n.tag == "ident" or n.tag == "int_literal" or n.tag == "char_literal" { return true }
+    if n.tag == "binary_op" or n.tag == "range" { return simpleIndex(b, n.lhs) and simpleIndex(b, n.rhs) }
+    return false
+}
+
+fun stringReadOperand(b &Backend, id int, index int) CValue {
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        local := lookupLocal(b, backendText(b, n.mainToken))
+        if local >= 0 and b.locals[local].value.ty == "string" and simpleIndex(b, index) {
+            if b.irMode { b.irTypes[id] = "string" }
+            return b.locals[local].value
+        }
+    }
+    return backendExpr(b, id)
+}
+
+fun backendIndex(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    base := stringReadOperand(b, n.lhs, n.rhs)
+    return backendIndexValue(b, id, base)
+}
+
+fun backendIndexValue(b &Backend, id int, base CValue) CValue {
+    n := b.nodes[id]
+    if simdElement(base.ty) != "" { return loadStorage(b, storageOf(simdLane(b, n.rhs, base, backendExpr(b, n.rhs)), false)) }
+    if isFixedArray(base.ty) {
+        return loadStorage(b, fixedArrayElement(b, id, storageOf(base, false), backendExpr(b, n.rhs)))
+    }
+    fields := recordFields(b, base.ty)
+    if tupleFields(fields) { return tupleIndex(b, n.rhs, base, fields) }
+    idx := b.nodes[n.rhs]
+    if idx.tag == "range" {
+        if base.ty != "string" and not isSlice(base.ty) { return badValue(b, id, "range indexing requires a slice or string") }
+        var lo = "0"
+        var hi = base.code + ".len"
+        if idx.lhs != 0 { lo = rangeBound(b, idx.lhs).code }
+        if idx.rhs != 0 { hi = rangeBound(b, idx.rhs).code }
+        api := if base.ty == "string" :: "run_owner_string_range" else "run_slice_range"
+        return tempValue(b, base.ty, api + "(" + base.code + ", " + lo + ", " + hi + ")")
+    }
+    index := backendExpr(b, n.rhs)
+    if isMap(base.ty) {
+        mid := mapSplit(base.ty)
+        k := coerceValue(b, id, index, base.ty[4..mid])
+        v := tempValue(b, base.ty[mid + 1..], "{0}")
+        key := copiedValue(b, k.ty, k.code)
+        slot := freshName(b)
+        ct := backendCType(v.ty)
+        backendLine(b, ct + " *" + slot + " = run_map_value_slot(" + ownerMap(base.code) + ", &" + key.code + ");")
+        backendLine(b, "if (" + slot + ") " + v.code + " = " + ownerQualifiedCopy(b, v.ty, "*" + slot, base.code + ".read_only") + ";")
+        return v
+    }
+    if base.ty != "string" and not isSlice(base.ty) { return badValue(b, id, "cannot index a value of type '" + base.ty + "'") }
+    kind := if base.ty == "string" :: "string" else "slice"
+    key := integerOperand(b, n.rhs, index, kind + " index must be an integer expression")
+    if base.ty == "string" { return tempValue(b, "byte", "run_string_byte_at(" + base.code + ", " + key.code + ")") }
+    elem := base.ty[2..]
+    element := "*(" + backendCType(elem) + " *)run_slice_get(&" + base.code + ", " + key.code + ")"
+    return tempValue(b, elem, ownerQualifiedCopy(b, elem, element, base.code + ".read_only"))
+}
+
+fun backendPlace(b &Backend, id int, write bool) CValue {
+    p := backendStorage(b, id)
+    n := b.nodes[id]
+    if not p.addressable { return badValue(b, id, "assignment requires addressable storage") }
+    if write {
+        if p.readOnly {
+            if n.tag == "field_access" { return badValue(b, id, "cannot assign to field of read-only reference") }
+            return badValue(b, id, "cannot assign through read-only reference")
+        }
+        if n.tag == "ident" {
+            name := backendText(b, n.mainToken)
+            ix := lookupLocal(b, name)
+            if ix >= 0 and not b.locals[ix].writable { return badValue(b, id, "cannot assign to immutable variable '" + name + "' (immutable local)") }
+        }
+        if p.writeCheck != "" { backendLine(b, p.writeCheck) }
+    }
+    return p.value
+}
+
+fun backendNewSlice(b &Backend, ty string, size string) CValue {
+    ct := backendCType(ty[2..])
+    return tempValue(b, ty, "run_slice_new_aligned(sizeof(" + ct + "), _Alignof(" + ct + "), " + size + ")")
+}
+
+fun backendExpr(b &Backend, id int) CValue {
+    previous := b.debug.node
+    if b.debug.enabled { b.debug.node = id }
+    v := backendExprValue(b, id)
+    if b.irMode { b.irTypes[id] = v.ty }
+    b.debug.node = previous
+    if constRef(v.ty) { b.constExprs[id] = 1 }
+    return v
+}
+
+fun backendExprValue(b &Backend, id int) CValue {
+    n := b.nodes[id]
+    if b.diagnostic != "" { return CValue{ty: "invalid", code: "0"} }
+    if n.tag == "field_access" or n.tag == "call" {
+        sum := qualifiedSum(b, id)
+        if sum != "" { return variantValue(b, id, sum) }
+    }
+    // An empty T{} has the parser's positional-literal shape for both
+    // records and vectors. Resolve the named record before vector lowering.
+    if n.tag == "simd_literal" and listCount(b,n.rhs) == 0 {
+        target := b.nodes[n.lhs]
+        var ty = backendMember(b,n.lhs)
+        if target.tag == "ident" { ty = backendSymbol(b,id,backendText(b,target.mainToken)) }
+        if b.records[ty] != 0 { return recordValue(b,id,ty) }
+    }
+    switch n.tag {
+        "ident" :: {
+            name := backendText(b, n.mainToken)
+            if lookupLocal(b, name) < 0 and not hiddenCapture(b, name) {
+                symbol := backendSymbol(b, id, name)
+                fid := b.functions[symbol]
+                if fid != 0 { return namedFunctionValue(b, fid, symbol) }
+            }
+            v := backendPlace(b, id, false)
+            return copiedValue(b, v.ty, v.code)
+        }
+        "null_literal" :: { return CValue{ty: "null", code: "0"} }
+        "float_literal", "int_literal", "char_literal", "string_literal", "bool_literal" :: { return backendLiteral(b, id) }
+        "binary_op" :: { return backendBinary(b, id) }
+        "unary_op" :: {
+            op := backendText(b, n.mainToken)
+            if op == "-" and b.nodes[n.lhs].tag == "int_literal" {
+                return signedIntegerConstant(b, n.lhs, backendText(b, b.nodes[n.lhs].mainToken), true)
+            }
+            rhs := backendExpr(b, n.lhs)
+            if op == "-" and isNumber(rhs.ty) and not isFloat(rhs.ty) { return tempValue(b, rhs.ty, "UINT64_C(0) - (uint64_t)(" + rhs.code + ")") }
+            if op == "-" and isNumber(rhs.ty) { return tempValue(b, rhs.ty, "-(" + rhs.code + ")") }
+            if (op == "!" or op == "not") and rhs.ty == "bool" { return tempValue(b, "bool", "!(" + rhs.code + ")") }
+            return badValue(b, id, "invalid unary operand " + rhs.ty)
+        }
+        "field_access", "deref" :: {
+            key := backendMember(b, id)
+            if key != "" and b.functions[key] != 0 { return namedFunctionValue(b, b.functions[key], key) }
+            p := backendStorage(b, id)
+            if p.readOnly { b.constExprs[id] = 1 }
+            return loadStorage(b, p)
+        }
+        "addr_of", "addr_of_const" :: { return backendAddress(b, n.lhs, n.tag == "addr_of") }
+        "index_access" :: { return backendIndex(b, id) }
+        "if_expr" :: {
+            return backendIfValue(b, id, "")
+        }
+        "struct_literal" :: {
+            target := b.nodes[n.lhs]
+            var ty = backendMember(b, n.lhs)
+            if target.tag == "ident" { ty = backendSymbol(b, id, backendText(b, target.mainToken)) }
+            if ty == "" or b.records[ty] == 0 { return badValue(b, id, "unknown struct " + ty) }
+            return recordValue(b, id, ty)
+        }
+        "alloc_expr" :: {
+            ty := backendType(b, n.lhs)
+            if b.extra[n.rhs + 1] != 0 { return badValue(b, id, "unsupported allocator") }
+            cap := b.extra[n.rhs]
+            if isSlice(ty) {
+                return backendNewSlice(b, ty, allocationSize(b, cap))
+            }
+            if isFixedArray(ty) {
+                if cap != 0 { return badValue(b, id, "fixed array allocation has a declared length") }
+                return ownerNewArray(b, ty)
+            }
+            if isChannel(ty) { return channelNew(b, id, ty, cap) }
+            if isMap(ty) {
+                if cap != 0 { allocationSize(b, cap) }
+                mid := mapSplit(ty)
+                key := ty[4..mid]
+                var kind = if key == "string" :: "RUN_MAP_KEY_STRING" else "RUN_MAP_KEY_BYTES"
+                if key == "any" { kind = "RUN_MAP_KEY_ANY" }
+                elem := ty[mid + 1..]
+                hasUnique := if ownerHasUniqueStorage(b, key) or ownerHasUniqueStorage(b, elem) :: "true" else "false"
+                return tempValue(b, ty, "run_owner_map_new(sizeof(" + backendCType(key) + "), sizeof(" + backendCType(ty[mid + 1..]) + "), " + kind + ", " + ownerVisitor(b, key) + ", " + ownerVisitor(b, elem) + ", " + hasUnique + ")")
+            }
+        }
+        "try_expr" :: {
+            v := backendExpr(b, n.lhs)
+            if not isResult(v.ty) or not isResult(b.returnType) { return badValue(b, id, "try requires an error union and a failable function") }
+            backendLine(b, "if (" + v.code + ".is_error) {")
+            var message = v.code + ".error_msg"
+            if n.rhs != 0 {
+                ctx := backendExpr(b, n.rhs)
+                prefix := tempValue(b, "string", "run_string_adopt(run_string_concat(" + ctx.code + ", run_string_from_cstr(\": \")))")
+                joined := tempValue(b, "string", "run_string_adopt(run_string_concat(" + prefix.code + ", " + message + "))")
+                message = joined.code
+            }
+            emitDefers(b, 0)
+            backendLine(b, "return (" + backendCType(b.returnType) + "){.is_error=true,.error_msg=" + ownerCopy(b, "string", message) + "}; }")
+            if v.ty == "!void" { return CValue{ty: "void", code: ""} }
+            return copiedValue(b, v.ty[1..], v.code + ".value")
+        }
+        "asm_expr" :: { return backendAsm(b, id) }
+        "chan_recv" :: { return channelReceive(b, id) }
+        "tuple_literal" :: { return inferredTuple(b, id) }
+        "closure" :: { return closureValue(b, id) }
+        "simd_literal" :: { return simdLiteral(b, id) }
+        "array_literal" :: { return callSliceLiteral(b, id, "") }
+        "call" :: { return backendCall(b, id) }
+    }
+    return badValue(b, id, "unsupported expression " + n.tag)
+}
+
+fun backendIfValue(b &Backend, id int, expected string) CValue {
+    n := b.nodes[id]
+    cond := coerceValue(b, id, backendExpr(b, n.lhs), "bool")
+    slot := b.lineCount
+    backendLine(b, "")
+    backendLine(b, "if (" + cond.code + ") {")
+    yes := backendExpected(b, b.extra[n.rhs], expected)
+    if yes.ty == "void" { return badValue(b, id, "void if-expression branch") }
+    dest := freshName(b)
+    name := ownerName(b, yes.ty)
+    var declaration = backendCType(yes.ty) + " " + dest + " = {0};"
+    if name != "" {
+        declaration = declaration + fmt.sprintf("run_owner_root_t %s_root __attribute__((cleanup(run_owner_pop))); run_owner_push(&%s_root, &owners, &%s, %s_visit, %d, true);", dest, dest, dest, name, b.ownerDepth)
+    }
+    b.lines[slot] = declaration
+    backendLine(b, dest + " = " + ownerTransfer(b, yes.ty, yes.code, "owners", b.ownerDepth) + "; } else {")
+    no := backendExpected(b, b.extra[n.rhs + 1], yes.ty)
+    backendLine(b, dest + " = " + ownerTransfer(b, no.ty, no.code, "owners", b.ownerDepth) + "; }")
+    return CValue{ty: yes.ty, code: dest}
+}

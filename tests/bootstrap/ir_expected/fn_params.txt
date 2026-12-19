@@ -1,0 +1,22 @@
+=== optimized IR ===
+local 0 int64_t a align 0
+local 1 int64_t b align 0
+call 0 run_main__add -> int64_t %1 %2
+call 1 run_fmt_println_args -> void variadic %3
+fn run_main__add -> int64_t
+  param %1 int64_t _param_a
+  param %2 int64_t _param_b
+  block 0
+    %0 = local_set 0 1
+    %0 = local_set 1 2
+    %3 = local_get 0 0
+    %4 = local_get 1 0
+    %5 = add 3 4
+    %0 = ret 5 0
+fn run_main__main -> void
+  block 0
+    %1 = const_int 3 0
+    %2 = const_int 4 0
+    %3 = call 0 0
+    %0 = call 1 0
+    %0 = ret_void 0 0

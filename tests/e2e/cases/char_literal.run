@@ -1,0 +1,39 @@
+// expect: 97
+// expect: 128512
+// expect: 0
+// expect: 10
+// expect: 13
+// expect: 9
+// expect: 92
+// expect: 39
+// expect: 34
+// expect: 3
+// expect: true
+package main
+
+use "fmt"
+
+fun classify(b byte) int {
+    switch b {
+        '\n', '\t' :: { return 1 }
+        'a' :: { return 3 }
+        _ :: { return 0 }
+    }
+    return -1
+}
+
+pub fun main() {
+    let letter = 'a'
+    fmt.println(letter)
+    fmt.println('😀')
+    fmt.println('\0')
+    fmt.println('\n')
+    fmt.println('\r')
+    fmt.println('\t')
+    fmt.println('\\')
+    fmt.println('\'')
+    fmt.println('\"')
+    let text = "a"
+    fmt.println(classify(text[0]))
+    fmt.println(text[0] == letter)
+}

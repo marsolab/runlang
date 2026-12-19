@@ -6,59 +6,38 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 zig build              # Compile the `run` binary
-zig build test         # Run all unit tests (lexer + parser)
+zig build test         # Run compiler, tool and runtime regression tests
 zig build test-e2e     # Run end-to-end tests
 zig build run -- <command> <file.run>  # Run compiler commands
 ```
 
 Compiler commands: `run`, `build`, `check`, `tokens` (dump lexer output), `ast` (dump parsed AST).
 
+Pass a package directory to `run check`, `run build`, or `run run` to compile its non-test `.run` files together. For example, `run build -o runc1 stage1` builds the package in `stage1/`. Passing an explicit file selects only that entry file plus its imports. Local import paths are relative to the entry directory. Run `python3 tests/e2e/test_local_packages.py` after building to exercise both modes.
+
+Use `run run app.run -- source.run` to pass program arguments through to `os.args()`. Use `run build --emit-c generated.c -o app input.run` to retain generated C alongside the binary. After `zig build`, run `python3 tests/e2e/test_build_reproducibility.py` to check repeated and parallel builds.
+
+With Zig 0.16.0 on PATH, `zig build` installs the self-hosted compiler at `zig-out/bin/run`. The host compiles `bootstrap/run.c`, then uses it to translate `stage1/` for the requested target. Keep `bin/run-tools`, `lib/`, `include/run/` and `share/run/` together under the installation prefix. Use `--runtime-prefix` for a compiler outside the installation.
+
+Use `run build --linker=run -o app main.run` for native executable linking and `run link -o app entry.o lib.a` for existing objects. Cross-build with `--target <triple> --runtime-prefix <target-sdk>`. Use `--shared` and the platform sysroot to build an iOS or Android library. The target matrix, WASI setup and mobile SDK commands are in `website/src/content/docs/reference/compiler-status.md`. Run `zig build test-linker` for the installed native linker and `zig build test-linker-parity` for the macOS or Linux corpus.
+
+Use `run build --backend=native` for direct machine-code generation and `run build --backend=native -c --target <triple> -o library.o library/` for a relocatable object. Run `zig build test-native-codegen` to compare native and C output and call exported functions from C. On macOS and Linux, `zig build test-native-corpus` requires all fixtures to match, including expected diagnostics. Use `zig build -Doptimize=ReleaseFast bootstrap-native` to build two direct compiler generations with an empty PATH and compare the executables. Use `zig build test-native-windows` to check both PE targets against newly built runtime SDKs. Supported language features and runtime SDK requirements are in `website/src/content/docs/reference/compiler-status.md`.
+
+Run `zig build bootstrap` to compare two generations of generated C, `zig build verify-seed` to verify the checked-in snapshot, and `zig build test-stage1-parity` to exercise native programs, diagnostics, package loading and ownership. Regenerate the snapshot with `zig build update-seed` after changing compiler source. `zig build test-stage1-lexer test-stage1-parser` checks the reviewed frontend corpus.
+
+Use `run ir input.run` to inspect the lowered intermediate representation or `run build -c -o library.o library.run` to compile a library object.
+
+For the first runtime migration module, run `zig build test-runtime-policy test-runtime`. If `src/runtime/policy.run` changes, regenerate its checked-in translation with `zig-out/bin/run build -c --emit-c-only src/runtime/run_policy_snapshot.inc src/runtime/policy.run`, then run the snapshot check. Keep the platform query in C.
+
 ## Architecture
 
-Run is a systems programming language compiler written in Zig 0.16. The full compilation pipeline:
+The compiler is written in Run. Historical Zig compiler passes are preserved in `archive/stage0/`. `stage1/main.run` dispatches the public CLI. The lexer and recursive-descent parser in `stage1/lexer.run` and `stage1/parser*.run` build a flat AST with node and extra-data indices. The package loader resolves file-scoped imports before semantic checking or native compilation.
 
-```
-Source (.run) → Lexer → Parser → Naming → Resolve → TypeCheck → Lower (IR) → CodegenC → zig cc
-```
-
-**Frontend:**
-- **token.zig** — Token types (~90 variants), compile-time keyword map, and `Tag.displayName()` for human-readable error messages
-- **lexer.zig** — Stateless single-pass scanner. `Lexer.init(source)` then `.next()` for streaming or `.tokenize(allocator)` for batch. Detects unterminated strings/chars (returns `.invalid` token)
-- **parser.zig** — Single-pass recursive descent with precedence climbing for expressions. Collects errors without stopping (no panic mode)
-- **ast.zig** — Flat array design: `nodes: ArrayList(Node)` + `extra_data: ArrayList(NodeIndex)` for variable-length data. `null_node = 0` sentinel (node 0 is always `.root`)
-
-**Semantic analysis:**
-- **naming.zig** — Naming convention checker with `suggestFix()` for corrected name suggestions
-- **resolve.zig** — Name resolution and scope analysis with "did you mean?" suggestions, "first defined here" annotations, and immutable reassignment help
-- **symbol.zig** — Symbol table with scope stack
-- **typecheck.zig** — Type checking pass with contextual error messages (type mismatch help, argument validation, ordering comparison checks)
-- **types.zig** — Type system definitions
-- **diagnostics.zig** — Rust-style diagnostic reporting: `Diagnostic` with severity, `Annotation` (note/help/hint), `label` for caret lines, `editDistance`/`findClosestMatch` for fuzzy matching, rich rendering with source context and ANSI colors
-
-**Backend:**
-- **ir.zig** — Three-address code IR. Uses `local_set`/`local_get` for variables, `CallInfo` for named calls
-- **lower.zig** — AST→IR lowering
-- **codegen_c.zig** — IR→C code generation. Function name mangling: `run_main__<name>`, built-in mapping: `fmt.println` → `run_fmt_println`
-- **driver.zig** — Compilation pipeline orchestration (invokes `zig cc`)
-
-**Tooling:**
-- **formatter.zig** — Code formatter
-- **lsp.zig** — Language server protocol implementation
-- **dap.zig** / **debug_engine.zig** / **gdb_mi.zig** — Debug adapter protocol
-- **test_runner.zig** — Test runner
-- **init.zig** — Project scaffolding
-
-**Optimization:**
-- **const_fold.zig** — Constant folding
-- **dce.zig** — Dead code elimination
-- **ownership.zig** — Ownership analysis
-
-**Other:**
-- **main.zig** — CLI entry point dispatching commands
-- **root.zig** — Re-exports all modules; test entry point via `refAllDecls`
-- **runtime/** — C runtime library (librunrt.a): allocator, strings, slices, fmt, green thread scheduler, channels
-
-Tests are embedded `test` blocks in source files, discovered through root.zig.
+- `stage1/check*.run` checks declarations, signatures, method access, expressions and ownership constraints.
+- `stage1/target_c*.run` emits C for the native target. The ownership pass emits checked generational references and scope cleanup. `stage1/driver_native.run` calls the native toolchain.
+- `stage1/ir*.run` lowers typed operations for the public IR inspection command.
+- `stage1/tools_snapshot.run` exposes tokens and syntax trees to the formatter, language server and debug adapter in `src/`. The browser playground uses the same parser.
+- `src/runtime/` provides allocation, strings, slices, green threads, I/O polling, channels and the native entry point.
 
 ## Zig 0.16 Conventions
 
@@ -139,7 +118,7 @@ M7 is the foundation (assembly provides the low-level escape hatch). M8 and M9 c
 
 ### Long-term Goal: Self-Hosted Compiler (#188)
 
-Once the compiler and language are stable enough (post-M6 at minimum), the compiler will be rewritten in Run itself. The current Zig implementation becomes the bootstrap compiler (stage 0), the Run rewrite becomes stage 1, and self-hosting is proven when stage 1 can compile itself (stage 2) with matching output.
+The self-hosted compiler is built from its C snapshot. The bootstrap workflow and snapshot regeneration procedure are documented in `bootstrap/README.md`.
 
 ### Labels
 

@@ -1,0 +1,48 @@
+// expect: true false
+// expect: Run42 Run
+// expect: <Run/Run42> <test/test123>
+// expect: 2
+// expect: x y z
+// expect: true false
+// expect: -a-b-
+// expect: a b
+// expect: RegexError.invalidCharClass
+// expect: RegexError.unmatchedParenthesis
+// expect: RegexError.invalidRepetition
+// expect: RegexError.invalidSyntax
+package main
+
+use "fmt"
+use "regex"
+
+fun reject(pattern string) {
+    switch regex.compile(pattern) {
+        .ok(_) :: { fmt.println("unexpected match") }
+        .err(e) :: { fmt.println(e) }
+    }
+}
+
+pub fun main() {
+    var word = regex.mustCompile("(?P<name>[a-zA-Z]+)[0-9]+")
+    fmt.println(word.isMatch("Run42"), word.isMatch("123"))
+    switch word.find("a Run42 test123") {
+        .some(m) :: { fmt.println(m.string(), __builtin_unwrap(m.groupByName(&word, "name"))) }
+        .null :: { fmt.println("missing") }
+    }
+    fmt.println(word.replaceAll("Run42 test123", "<$1/$0>"))
+    fmt.println(len(word.findAll("Run42 test123")))
+    parts := word.split("x Run42y test123z")
+    fmt.println(parts[0][0..1], parts[1][0..1], parts[2])
+    var repeated = regex.mustCompile("^(a?|b)*$")
+    fmt.println(repeated.isMatch("abba"), repeated.isMatch("c"))
+    var empty = regex.mustCompile("(?:)*")
+    fmt.println(empty.replaceAll("ab", "-"))
+    letters := empty.split("ab")
+    fmt.println(letters[0], letters[1])
+    reject("[z-a]")
+    reject(")")
+    reject("a**")
+    var deep = ""
+    for i in 0..256 { deep = deep + "(" }
+    reject(deep)
+}

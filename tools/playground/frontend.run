@@ -1,0 +1,29 @@
+package main
+
+// Check the editor buffer with the same package checker as a native build.
+// A separate file supplies the playground's historical unqualified print calls.
+fun playgroundDiagnostic(source string) string {
+    graph := loadGraphForMode("source.run", "/", true)
+    if graph.diagnostic != "" { return graph.diagnostic }
+    loadPackageImport(&graph, "fmt", "playground.run:1:1")
+    if graph.diagnostic != "" { return graph.diagnostic }
+    tokens := tokenize(source)
+    var print = true
+    var println = true
+    for i in 0..len(tokens) - 1 {
+        tag := tokens[i].tag
+        if tag != "kw_fun" and tag != "kw_var" and tag != "kw_let" and tag != "kw_type" { continue }
+        name := source[tokens[i + 1].start..tokens[i + 1].end]
+        if name == "print" { print = false }
+        if name == "println" { println = false }
+    }
+    var prelude = "package main\nuse \"fmt\"\n"
+    if print { prelude = prelude + "fun print(items ...any) { fmt.print(items) }\n" }
+    if println { prelude = prelude + "fun println(items ...any) { fmt.println(items) }\n" }
+    graph.files[graph.fileCount] = PackageFile{path: "playground.run", source: prelude, packageId: 0}
+    graph.fileCount = graph.fileCount + 1
+    paths := alloc([]string, graph.fileCount)
+    for i in 0..graph.fileCount { paths = append(paths, graph.files[i].path) }
+    checked := analyzePackage(paths, &graph, false, false, true)
+    return checked.diagnostic
+}

@@ -16,7 +16,7 @@ pub fun index(s []any, v any) int? {
     var i = 0
     for i < len(s) {
         if s[i] == v {
-            return .some(i)
+            return i
         }
         i = i + 1
     }
@@ -29,7 +29,7 @@ pub fun lastIndex(s []any, v any) int? {
     var i = len(s) - 1
     for i >= 0 {
         if s[i] == v {
-            return .some(i)
+            return i
         }
         i = i - 1
     }
@@ -101,49 +101,42 @@ pub fun reverse(s []any) {
 
 // grow increases the capacity of s by at least n additional elements.
 pub fun grow(s []any, n int) []any {
-    var result = alloc([]any, len(s) + n)
-    var i = 0
-    for i < len(s) {
-        result[i] = s[i]
-        i = i + 1
+    var capacity = len(s)
+    if n > 0 {
+        capacity = capacity + n
+    }
+    var result = alloc([]any, capacity)
+    for item in s {
+        result = append(result, item)
     }
     return result
 }
 
 // insert inserts the value v at index i, shifting subsequent elements right.
 pub fun insert(s []any, i int, v any) []any {
+    var before = s[0..i]
+    var after = s[i..len(s)]
     var result = alloc([]any, len(s) + 1)
-    // Copy elements before i.
-    var j = 0
-    for j < i {
-        result[j] = s[j]
-        j = j + 1
+    for item in before {
+        result = append(result, item)
     }
-    // Insert the new value.
-    result[i] = v
-    // Copy elements after i.
-    j = i
-    for j < len(s) {
-        result[j + 1] = s[j]
-        j = j + 1
+    result = append(result, v)
+    for item in after {
+        result = append(result, item)
     }
     return result
 }
 
 // delete removes the element at index i from s.
 pub fun delete(s []any, i int) []any {
+    var before = s[0..i]
+    var after = s[i + 1..len(s)]
     var result = alloc([]any, len(s) - 1)
-    // Copy elements before i.
-    var j = 0
-    for j < i {
-        result[j] = s[j]
-        j = j + 1
+    for item in before {
+        result = append(result, item)
     }
-    // Copy elements after i.
-    j = i + 1
-    for j < len(s) {
-        result[j - 1] = s[j]
-        j = j + 1
+    for item in after {
+        result = append(result, item)
     }
     return result
 }
@@ -151,10 +144,8 @@ pub fun delete(s []any, i int) []any {
 // clone returns a shallow copy of s.
 pub fun clone(s []any) []any {
     var result = alloc([]any, len(s))
-    var i = 0
-    for i < len(s) {
-        result[i] = s[i]
-        i = i + 1
+    for item in s {
+        result = append(result, item)
     }
     return result
 }
@@ -216,7 +207,7 @@ pub fun binarySearchFunc(s []any, target any, cmp fun(a any, b any) int) int? {
         var mid = lo + (hi - lo) / 2
         var c = cmp(s[mid], target)
         if c == 0 {
-            return .some(mid)
+            return mid
         }
         if c < 0 {
             lo = mid + 1
@@ -253,7 +244,7 @@ pub fun concat(slicesList [][]any) []any {
     for sl in slicesList {
         total = total + len(sl)
     }
-    var result = alloc([]any, 0)
+    var result = alloc([]any, total)
     for sl in slicesList {
         var i = 0
         for i < len(sl) {

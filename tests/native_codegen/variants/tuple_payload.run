@@ -1,0 +1,30 @@
+// expect: empty
+// expect: 1 testing
+package main
+
+use "fmt"
+
+type Payload = .pair((int, string)) | .nothing
+
+fun fetch(n int) !(int, string) {
+    if n == 0 { return errors.new("empty") }
+    return (n, "test" + "ing")
+}
+
+fun item(n int) !Payload {
+    return .pair(try fetch(n))
+}
+
+pub fun main() {
+    for i in 0..2 {
+        switch item(i) {
+            .err(message) :: fmt.println(message)
+            .ok(payload) :: {
+                switch payload {
+                    .pair(pair) :: fmt.println(pair[0], pair[1])
+                    .nothing :: {}
+                }
+            }
+        }
+    }
+}

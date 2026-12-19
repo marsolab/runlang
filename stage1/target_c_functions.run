@@ -1,0 +1,234 @@
+package main
+
+use "fmt"
+
+// A Run function value is a C function pointer. Its Run type retains the
+// complete signature, including the distinction between []T and ...T.
+fun newCallState() CallState {
+    return CallState{
+        aliases: alloc(map[string]int), aliasState: alloc(map[string]int),
+        rawByShape: alloc(map[string]string), signature: alloc(map[string]int),
+        rawByNode: alloc(map[int]string), closures: alloc(map[int]int),
+        closureSeen: alloc(map[int]int), enclosing: alloc(map[int]int),
+        hidden: alloc(map[string]int), closureCount: 0, currentClosure: 0,
+        prototypes: "", defers: alloc(map[int]DeferredCall), deferCount: 0,
+    }
+}
+
+fun functionResult(b &Backend, id int) string {
+    n := b.nodes[id]
+    if n.tag == "type_fn" { return backendType(b, n.rhs) }
+    end := n.lhs + listCount(b, n.lhs) + 1
+    if n.tag == "closure" or n.tag == "method_sig" { return backendType(b, b.extra[end]) }
+    return backendType(b, b.extra[end + 1])
+}
+
+fun parameterType(b &Backend, paramId int, index int, count int) string {
+    p := b.nodes[paramId]
+    ty := backendType(b, p.lhs)
+    if ty == "void" { backendError(b, paramId, "void parameter") }
+    if p.tag == "variadic_param" {
+        if index + 1 != count { backendError(b, paramId, "variadic parameter must be last") }
+        return "[]" + ty
+    }
+    return ty
+}
+
+fun rawSignature(b &Backend, id int) string {
+    cached := b.calls.rawByNode[id]
+    if cached != "" { return cached }
+    n := b.nodes[id]
+    count := listCount(b, n.lhs)
+    var key = ""
+    for i in 0..count {
+        p := b.extra[n.lhs + i]
+        if b.nodes[p].tag == "variadic_param" { key = key + "..." }
+        key = key + parameterType(b, p, i, count) + ";"
+    }
+    key = key + ":" + functionResult(b, id)
+    var raw = b.calls.rawByShape[key]
+    if raw == "" {
+        raw = fmt.sprintf("#fn%d", id)
+        b.calls.rawByShape[key] = raw
+        b.calls.signature[raw] = id
+    }
+    b.calls.rawByNode[id] = raw
+    return raw
+}
+
+fun rawFunctionType(ty string) bool {
+    return len(ty) > 3 and ty[0..3] == "#fn"
+}
+
+fun defineCallAlias(b &Backend, name string) {
+    id := b.calls.aliases[name]
+    if id == 0 or b.calls.aliasState[name] == 2 { return }
+    if b.calls.aliasState[name] == 1 {
+        backendError(b, id, "cyclic type definition " + name)
+        return
+    }
+    b.calls.aliasState[name] = 1
+    base := backendType(b, b.nodes[id].lhs)
+    defineCallAlias(b, base)
+    if not rawFunctionType(base) and b.calls.aliases[base] == 0 and not callScalar(base) {
+        backendError(b, id, "unsupported named type over " + base)
+        return
+    }
+    if b.calls.signature[base] != 0 { b.calls.signature[name] = b.calls.signature[base] }
+    backendLine(b, "typedef " + backendCType(base) + " " + backendCType(name) + ";")
+    b.calls.aliasState[name] = 2
+}
+
+fun callScalar(ty string) bool {
+    return isNumber(ty) or ty == "bool" or ty == "string"
+}
+
+fun callConversion(b &Backend, id int, ty string, start int, count int) CValue {
+    if count != 1 { return badValue(b, id, "type conversion expects exactly one argument") }
+    var src = backendContext(b, b.extra[start], ty)
+    if isRef(src.ty) and b.calls.aliases[pointee(src.ty)] != 0 { src = loadStorage(b, checkedStorage(src)) }
+    destDecl := b.calls.aliases[ty]
+    srcDecl := b.calls.aliases[src.ty]
+    if destDecl != 0 and backendType(b, b.nodes[destDecl].lhs) == src.ty {
+        return CValue{ty: ty, code: src.code}
+    }
+    if srcDecl != 0 and backendType(b, b.nodes[srcDecl].lhs) == ty {
+        return CValue{ty: ty, code: src.code}
+    }
+    if callScalar(ty) and srcDecl == 0 and checkCompatible(b, ty, src.ty) {
+        return coerceValue(b, id, src, ty)
+    }
+    return badValue(b, id, "cannot convert " + src.ty + " to " + ty)
+}
+
+fun callParameterList(b &Backend, fid int) string {
+    f := b.nodes[fid]
+    count := listCount(b, f.lhs)
+    if count == 0 { return "void" }
+    var types = ""
+    for i in 0..count {
+        if i != 0 { types = types + ", " }
+        types = types + backendCType(parameterType(b, b.extra[f.lhs + i], i, count))
+    }
+    return types
+}
+
+fun namedFunctionValue(b &Backend, fid int, symbol string) CValue {
+    globalDependency(b, fid)
+    return CValue{ty: rawSignature(b, fid), code: "(stage1_fn)f_" + symbol}
+}
+
+fun closureName(id int) string { return fmt.sprintf("closure_%d", id) }
+
+fun recordClosureScope(b &Backend, id int) {
+    b.calls.enclosing[id] = b.calls.currentClosure
+    for i in b.localFloor..b.localCount {
+        b.calls.hidden[fmt.sprintf("%d:%s", id, b.locals[i].name)] = 1
+    }
+}
+
+fun closureValue(b &Backend, id int) CValue {
+    globalDependency(b, id)
+    if b.calls.closureSeen[id] == 0 {
+        b.calls.closureSeen[id] = 1
+        recordClosureScope(b, id)
+        b.calls.closures[b.calls.closureCount] = id
+        b.calls.closureCount = b.calls.closureCount + 1
+        head := backendCType(functionResult(b, id)) + " " + closureName(id) + "(" + callParameterList(b, id) + ");"
+        b.calls.prototypes = b.calls.prototypes + "static " + head + "\n"
+    }
+    return CValue{ty: rawSignature(b, id), code: "(stage1_fn)" + closureName(id)}
+}
+
+fun hiddenCapture(b &Backend, name string) bool {
+    var id = b.calls.currentClosure
+    for id != 0 {
+        if b.calls.hidden[fmt.sprintf("%d:%s", id, name)] != 0 { return true }
+        id = b.calls.enclosing[id]
+    }
+    return false
+}
+
+fun callValue(b &Backend, id int, callee CValue) CValue {
+    fid := b.calls.signature[callee.ty]
+    if fid == 0 { return badValue(b, id, "value of type " + callee.ty + " is not callable") }
+    n := b.nodes[id]
+    args := callArguments(b, id, fid, n.rhs, listCount(b, n.rhs))
+    result := functionResult(b, fid)
+    cast := backendCType(result) + " (*)(" + callParameterList(b, fid) + ")"
+    return tempValue(b, result, "((" + cast + ")(" + callee.code + "))(" + args + ")")
+}
+
+fun callSliceLiteral(b &Backend, id int, expected string) CValue {
+    n := b.nodes[id]
+    count := listCount(b, n.rhs)
+    var ty = expected
+    if n.lhs != 0 { ty = backendType(b, n.lhs) }
+    var first = CValue{ty: "", code: ""}
+    if ty == "" and count != 0 {
+        first = backendExpr(b, b.extra[n.rhs])
+        ty = "[]" + first.ty
+    }
+    if not isSlice(ty) { return badValue(b, id, "slice literal requires an element type") }
+    slice := backendNewSlice(b, ty, fmt.sprint(count))
+    for i in 0..count {
+        var item = first
+        if i != 0 or first.ty == "" { item = backendExpected(b, b.extra[n.rhs + i], ty[2..]) }
+        ownerAppend(b, slice, item)
+    }
+    return slice
+}
+
+fun typedArgument(b &Backend, id int, ty string, position int) CValue {
+    return coerceTypedValue(b, id, backendContext(b, id, ty), ty, position)
+}
+
+fun variadicTail(b &Backend, start int, count int, ty string, position int) CValue {
+    elem := ty[2..]
+    var first = CValue{ty: "", code: ""}
+    if count == 1 {
+        id := b.extra[start]
+        n := b.nodes[id]
+        if n.tag == "array_literal" and n.lhs == 0 and listCount(b, n.rhs) == 0 {
+            return callSliceLiteral(b, id, ty)
+        }
+        if n.tag != "anon_struct_literal" and n.tag != "variant" {
+            first = backendExpr(b, id)
+            if first.ty == ty { return first }
+            first = coerceTypedValue(b, id, first, elem, position)
+        }
+    }
+    slice := backendNewSlice(b, ty, fmt.sprint(count))
+    for i in 0..count {
+        var val = first
+        if i != 0 or first.ty == "" { val = typedArgument(b, b.extra[start + i], elem, position + i) }
+        ownerAppend(b, slice, val)
+    }
+    return slice
+}
+
+fun callArguments(b &Backend, id int, fid int, start int, count int) string {
+    f := b.nodes[fid]
+    params := listCount(b, f.lhs)
+    variadic := params > 0 and b.nodes[b.extra[f.lhs + params - 1]].tag == "variadic_param"
+    if (not variadic and count != params) or (variadic and count < params - 1) {
+        var expected = fmt.sprint(params)
+        if variadic { expected = "at least " + fmt.sprint(params - 1) }
+        backendError(b, id, fmt.sprintf("function expects %s argument(s), got %d", expected, count))
+        return ""
+    }
+    var args = ""
+    for i in 0..params {
+        p := b.extra[f.lhs + i]
+        ty := parameterType(b, p, i, params)
+        var value = CValue{ty: "", code: ""}
+        if variadic and i == params - 1 {
+            value = variadicTail(b, start + i, count - i, ty, i + 1)
+        } else {
+            value = typedArgument(b, b.extra[start + i], ty, i + 1)
+        }
+        if i != 0 { args = args + ", " }
+        args = args + value.code
+    }
+    return args
+}

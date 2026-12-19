@@ -1,0 +1,33 @@
+package main
+
+use "fmt"
+
+fun counted(c &int) v4f64 {
+    c.* = c.* + 1
+    return simd.broadcast(v4f64,2.0)
+}
+
+fun pos(c &int) int {
+    c.* = c.* + 1
+    return c.*
+}
+
+pub fun main() {
+    var calls = 0
+    let a = v4f64{4.0, 0.25, 16.0, 9.0}
+    let b = simd.sqrt(a)
+    let c = simd.fma(counted(&calls),b,counted(&calls))
+    fmt.println(calls, c[0], c[1], c[2], c[3])
+    let v = v4f64{-2.5, 1.5, -3.75, 4.125}
+    fmt.println(simd.abs(v)[2],simd.ceil(v)[0],simd.floor(v)[2],simd.round(v)[1])
+    let f = simd.broadcast(v8f32,7.0)
+    let converted = simd.i32ToF32(simd.f32ToI32(f))
+    fmt.println(simd.hadd(f / converted),simd.dot(f,f))
+    let reversed = simd.shuffle(c,3,2,1,0)
+    fmt.println(reversed[pos(&calls)],calls)
+    let negative = simd.broadcast(v4f32,-0.0)
+    let positive = simd.broadcast(v4f32,0.0)
+    let ones = simd.broadcast(v4f32,1.0)
+    fmt.println(simd.hadd(negative),simd.dot(negative,ones))
+    fmt.println(simd.min(negative,positive)[0],simd.max(positive,negative)[0])
+}

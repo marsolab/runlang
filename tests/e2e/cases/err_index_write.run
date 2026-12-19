@@ -1,0 +1,10 @@
+// compile-error: cannot index a value of type 'int'
+package main
+
+fun number() int {
+    return 7
+}
+
+pub fun main() {
+    number()[0] = 42
+}

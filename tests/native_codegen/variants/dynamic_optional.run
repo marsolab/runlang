@@ -1,0 +1,28 @@
+// expect: 42 true true
+// expect: true true
+package main
+
+use "fmt"
+
+type Getter interface { get() int }
+
+Number struct {
+    implements(Getter)
+    value int
+}
+
+Other struct { implements(Getter) }
+
+fun (n Number) get() int { return n.value }
+fun (n Other) get() int { return 0 }
+
+fun number(g Getter) Number? { return g }
+fun wrapped(g Getter) any? { return g }
+fun getter(value any) Getter? { return value }
+
+pub fun main() {
+    var n Getter = Number{value: 42}
+    var other Getter = Other{}
+    fmt.println(__builtin_unwrap(number(n)).get(), number(other) == null, wrapped(n) != null)
+    fmt.println(getter("wrong") == null, getter(__builtin_unwrap(wrapped(other))) != null)
+}

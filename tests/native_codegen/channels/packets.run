@@ -1,0 +1,62 @@
+// expect: copied 42
+// expect: before 36
+// expect: 8386560
+// expect: worker 55
+package main
+use "fmt"
+
+type Reply struct { label string
+    total int }
+type Work struct { text string
+    answer chan Reply }
+
+fun worker(gate chan bool, job Work, a int, b int, c int, d int, e int, f int, g int, h int) Work {
+    if <-gate {
+        job.answer <- Reply{label: job.text, total: a + b + c + d + e + f + g + h}
+    }
+    return job
+}
+
+fun launch(gate chan bool, out chan Reply) {
+    var job = Work{text: "before", answer: out}
+    run(node: 0) worker(gate, job, 1, 2, 3, 4, 5, 6, 7, 8)
+    job.text = "after"
+    job.answer = alloc(chan[Reply], 1)
+}
+
+fun put(mailbox chan Work) {
+    replies := alloc(chan[Reply], 1)
+    replies <- Reply{label: "copied", total: 42}
+    mailbox <- Work{text: "unused", answer: replies}
+}
+
+fun produce(queue chan int) {
+    for n in 0..4096 { queue <- n }
+}
+
+pub fun main() {
+    mailbox := alloc(chan[Work], 1)
+    put(mailbox)
+    job := <-mailbox
+    first := <-job.answer
+    fmt.println(first.label, first.total)
+    gate := alloc(chan[bool])
+    out := alloc(chan[Reply])
+    launch(gate, out)
+    gate <- true
+    result := <-out
+    fmt.println(result.label, result.total)
+
+    queue := alloc(chan[int], 2)
+    run produce(queue)
+    var total = 0
+    for i in 0..4096 { total = total + <-queue }
+    fmt.println(total)
+
+    run fun(dst chan Reply, n int) string {
+        dst <- Reply{label: "worker", total: n}
+        return "ignored"
+    }(out, 55)
+    last := <-out
+    fmt.println(last.label, last.total)
+}

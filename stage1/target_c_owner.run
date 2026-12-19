@@ -1,0 +1,320 @@
+package main
+
+use "fmt"
+
+// A value copy borrows generational owners. An escaping value first claims
+// matching owners from its activation. C cleanup unwinds every live root.
+fun ownerMap(expr string) string { return "run_owner_map_ptr(" + expr + ")" }
+
+fun ownerKind(b &Backend, ty string) string {
+    if isSlice(ty) { return "slice" }
+    if isMap(ty) or isRef(ty) or ty == "exec.Cmd" { return "ref" }
+    if isFixedArray(ty) { return "aggregate" }
+    if b.interfaces[ty] != 0 { return "interface" }
+    if b.calls.aliases[ty] != 0 {
+        alias := b.calls.aliases[ty]
+        if b.calls.aliasState[ty] == 2 { return ownerKind(b, backendType(b, b.nodes[alias].lhs)) }
+    }
+    if ty == "string" or ty == "any" { return ty }
+    if len(ty) > 5 and ty[..5] == "chan[" { return "channel" }
+    if isResult(ty) or isNullable(ty) or b.records[ty] != 0 { return "aggregate" }
+    return ""
+}
+
+// A transfer only follows unique generational handles. Other managed values
+// (strings and channels) require cleanup but have no such edges.
+fun ownerHasUniqueStorage(b &Backend, ty string) bool {
+    kind := ownerKind(b, ty)
+    if kind == "ref" or kind == "slice" or kind == "interface" or kind == "any" { return true }
+    if kind != "aggregate" { return false }
+    if isFixedArray(ty) { return ownerHasUniqueStorage(b, arrayElementType(ty)) }
+    if isNullable(ty) or isResult(ty) { return ownerHasUniqueStorage(b, ty[1..]) }
+    variants := sumCount(b, ty)
+    if variants > 0 {
+        for i in 0..variants {
+            if ownerHasUniqueStorage(b, sumPayloadType(b, ty, i)) { return true }
+        }
+        return false
+    }
+    fields := recordFields(b, ty)
+    for i in 0..fields.rhs {
+        if ownerHasUniqueStorage(b, fieldTypeAt(b, fields, i)) { return true }
+    }
+    return false
+}
+
+fun ownerName(b &Backend, ty string) string {
+    if ownerKind(b, ty) == "" { return "" }
+    var index = b.ownerIds[ty]
+    if index == 0 {
+        index = b.ownerCount + 1
+        b.ownerCount = index
+        b.ownerIds[ty] = index
+        b.ownerTypes[index] = ty
+    }
+    return fmt.sprintf("owner_%d", index)
+}
+
+fun ownerCopy(b &Backend, ty string, expr string) string {
+    name := ownerName(b, ty)
+    if name == "" { return expr }
+    return name + "_copy(" + expr + ", false)"
+}
+
+fun ownerReadOnly(b &Backend, ty string, expr string) string {
+    return ownerQualifiedCopy(b, ty, expr, "true")
+}
+
+fun ownerQualifiedCopy(b &Backend, ty string, expr string, readOnly string) string {
+    name := ownerName(b, ty)
+    if name == "" { return expr }
+    return name + "_copy(" + expr + ", " + readOnly + ")"
+}
+
+fun ownerDrop(b &Backend, ty string, place string) string {
+    name := ownerName(b, ty)
+    if name == "" { return "" }
+    return name + "_visit(&(" + place + "), NULL);"
+}
+
+fun ownerTransfer(b &Backend, ty string, expr string, roots string, depth int) string {
+    name := ownerName(b, ty)
+    if name == "" { return expr }
+    return fmt.sprintf("%s_move(%s, %s, %d)", name, expr, roots, depth)
+}
+
+fun ownerEscape(b &Backend, ty string, expr string) string {
+    return ownerTransfer(b, ty, expr, "owners", -1)
+}
+
+fun ownerDestination(slot string, roots string) string {
+    return "(&(run_owner_root_t){.slot=" + slot + ", .previous=" + roots + "})"
+}
+
+fun ownerRoot(place string, name string, tail string) string {
+    return "(&(run_owner_root_t){.slot=&(" + place + "),.visit=" + name + "_visit,.previous=" + tail + ",.depth=INT_MAX})"
+}
+
+fun ownerStoreAt(b &Backend, ty string, dest string, source string, depth int, donor string) {
+    name := ownerName(b, ty)
+    if name == "" {
+        backendLine(b, dest + " = " + source + ";")
+        return
+    }
+    slot := freshName(b)
+    backendLine(b, backendCType(ty) + " *" + slot + " = &(" + dest + ");")
+    roots := ownerDestination(slot, ownerRoot("*" + slot, name, donor))
+    next := freshName(b)
+    backendLine(b, backendCType(ty) + " " + next + " = " + ownerTransfer(b, ty, source, roots, depth) + ";")
+    backendLine(b, name + "_visit(" + slot + ", NULL); *" + slot + " = " + next + ";")
+}
+
+fun ownerStore(b &Backend, ty string, dest string, source string) {
+    ownerStoreAt(b, ty, dest, source, -1, "owners")
+}
+
+fun ownerVisitor(b &Backend, ty string) string {
+    name := ownerName(b, ty)
+    if name == "" { return "NULL" }
+    return name + "_visit"
+}
+
+fun ownerAppend(b &Backend, arr CValue, v CValue) {
+    ct := backendCType(v.ty)
+    slot := freshName(b)
+    // Retain the element before append can invalidate its source.
+    item := ownerTemp(b, v.ty, ownerTransfer(b, v.ty, v.code, ownerDestination("run_slice_owner(&" + arr.code + ")", "owners"), -1), true)
+    visitor := ownerVisitor(b, v.ty)
+    var appendSlot = "run_slice_append_slot"
+    if visitor != "NULL" and not ownerHasUniqueStorage(b, v.ty) { appendSlot = "run_owner_append_leaf_slot" }
+    backendLine(b, ct + " *" + slot + " = " + appendSlot + "(&" + arr.code + ", sizeof(" + ct + "), _Alignof(" + ct + "), " + visitor + ");")
+    ownerStoreAt(b, v.ty, "*" + slot, item.code, b.ownerDepth, "owners")
+}
+
+fun ownerTemp(b &Backend, ty string, expr string, temporary bool) CValue {
+    if ty == "void" {
+        backendLine(b, expr + ";")
+        return CValue{ty: ty, code: ""}
+    }
+    t := freshName(b)
+    backendLine(b, backendCType(ty) + " " + t + " = " + expr + ";")
+    name := ownerName(b, ty)
+    if name != "" {
+        root := t + "_root"
+        backendLine(b, "run_owner_root_t " + root + " __attribute__((cleanup(run_owner_pop)));")
+        backendLine(b, fmt.sprintf("run_owner_push(&%s, &owners, &%s, %s_visit, %d, %s);", root, t, name, b.ownerDepth, if temporary :: "true" else "false"))
+    }
+    return CValue{ty: ty, code: t}
+}
+
+fun copiedValue(b &Backend, ty string, expr string) CValue {
+    return tempValue(b, ty, ownerCopy(b, ty, expr))
+}
+
+fun ownerMember(b &Backend, ty string, path string, condition string, op string) {
+    name := ownerName(b, ty)
+    if name == "" { return }
+    var line = ""
+    if op == "visit" { line = "if (" + name + "_visit(&v->" + path + ", target)) return true;" }
+    if op == "copy" { line = "v." + path + " = " + name + "_copy(v." + path + ", ro);" }
+    if op == "claim" { line = name + "_claim(&v->" + path + ", roots, depth);" }
+    if op == "task" { line = name + "_task(&v->" + path + ");" }
+    if condition != "" { line = "if (" + condition + ") { " + line + " }" }
+    backendLine(b, line)
+}
+
+fun ownerMembers(b &Backend, ty string, op string) {
+    pre := if op == "copy" :: "v." else "v->"
+    if isFixedArray(ty) {
+        backendLine(b, "for (size_t i = 0; i < " + arrayLengthText(ty) + "; ++i) {")
+        ownerMember(b, arrayElementType(ty), "elements[i]", "", op)
+        backendLine(b, "}")
+    } else if isResult(ty) {
+        ownerMember(b, "string", "error_msg", pre + "is_error", op)
+        ownerMember(b, ty[1..], "value", "!" + pre + "is_error", op)
+    } else if isNullable(ty) {
+        ownerMember(b, ty[1..], "value", pre + "has_value", op)
+    } else if sumCount(b, ty) > 0 {
+        for i in 0..sumCount(b, ty) {
+            ownerMember(b, sumPayloadType(b, ty, i), sumPayloadField(i)[1..], fmt.sprintf("%stag == %d", pre, i), op)
+        }
+    } else {
+        fields := recordFields(b, ty)
+        for i in 0..fields.rhs {
+            ownerMember(b, fieldTypeAt(b, fields, i), "m_" + fieldNameAt(b, fields, i), "", op)
+        }
+    }
+}
+
+fun emitOwnerType(b &Backend, ty string) {
+    name := ownerName(b, ty)
+    ct := backendCType(ty)
+    kind := ownerKind(b, ty)
+    backendLine(b, "static " + ct + " " + name + "_copy(" + ct + " v, bool ro) {")
+    switch kind {
+        "slice" :: { backendLine(b, "v = run_slice_borrow(v); if (ro) v = run_slice_readonly(v);") }
+        "ref" :: {
+            backendLine(b, "v = run_gen_ref_borrow(v);")
+            if isMap(ty) { backendLine(b, "v.read_only |= ro;") }
+        }
+        "string" :: { backendLine(b, "v = run_owner_string_copy(v);") }
+        "channel" :: { backendLine(b, "if (v) run_chan_retain(v);") }
+        "interface" :: { backendLine(b, "v = run_interface_borrow(v, ro);") }
+        "any" :: {
+            backendLine(b, "if (v.tag == RUN_ANY_STRING) v.val.s = run_owner_string_copy(v.val.s);")
+            backendLine(b, "if (v.tag == RUN_ANY_INTERFACE) v.val.object = run_interface_borrow(v.val.object, ro);")
+        }
+        "aggregate" :: { ownerMembers(b, ty, "copy") }
+    }
+    backendLine(b, "return v; }")
+    backendLine(b, "static bool " + name + "_visit(void *slot, run_move_target_t *target) { " + ct + " *v = slot;")
+    switch kind {
+        "slice" :: { backendLine(b, "return run_owner_visit_slice(v, target);") }
+        "ref" :: {
+            backendLine(b, "return run_owner_visit_ref(v, target);")
+        }
+        "string" :: { backendLine(b, "if (!target) run_owner_string_drop(v);") }
+        "channel" :: { backendLine(b, "if (!target && *v) { run_chan_release(*v); *v = NULL; }") }
+        "interface" :: { backendLine(b, "return run_owner_visit_ref(&v->data, target);") }
+        "any" :: {
+            backendLine(b, "if (!target && v->tag == RUN_ANY_STRING) run_owner_string_drop(&v->val.s);")
+            backendLine(b, "if (v->tag == RUN_ANY_INTERFACE) return run_owner_visit_ref(&v->val.object.data, target);")
+        }
+        "aggregate" :: { ownerMembers(b, ty, "visit") }
+    }
+    backendLine(b, "return false; }")
+    backendLine(b, "static void " + name + "_claim(" + ct + " *v, run_owner_root_t *roots, int depth) {")
+    switch kind {
+        "slice" :: { backendLine(b, "if (v->ptr && !v->owns_storage) run_owner_find(roots, (run_move_target_t){v,true}, depth);") }
+        "ref" :: { backendLine(b, "if (v->ownership == RUN_REF_ROOT_ALIAS) run_owner_find(roots, (run_move_target_t){v,false}, depth);") }
+        "interface" :: { backendLine(b, "run_owner_claim_interface(v, roots, depth);") }
+        "any" :: { backendLine(b, "if (v->tag == RUN_ANY_INTERFACE) run_owner_claim_interface(&v->val.object, roots, depth);") }
+        "aggregate" :: { ownerMembers(b, ty, "claim") }
+    }
+    backendLine(b, "}")
+    backendLine(b, "static " + ct + " " + name + "_move(" + ct + " v, run_owner_root_t *roots, int depth) {")
+    backendLine(b, "v = " + name + "_copy(v, false); " + name + "_claim(&v, roots, depth); return v; }")
+    if b.dispatch.tasks {
+        backendLine(b, "static void " + name + "_task(const " + ct + " *v) {")
+        if kind == "aggregate" { ownerMembers(b, ty, "task") }
+        if kind == "any" { backendLine(b, "run_owner_check_task_any(v);") }
+        backendLine(b, "}")
+    }
+}
+
+fun emitOwnerTypes(b &Backend, slot int) {
+    begin := b.lineCount
+    var i = 1
+    for i <= b.ownerCount {
+        emitOwnerType(b, b.ownerTypes[i])
+        i = i + 1
+    }
+    bodies := backendJoin(b, begin, b.lineCount)
+    b.lineCount = begin
+    for j in 1..b.ownerCount + 1 {
+        ty := b.ownerTypes[j]
+        ct := backendCType(ty)
+        name := ownerName(b, ty)
+        backendLine(b, "static " + ct + " " + name + "_copy(" + ct + ", bool);")
+        backendLine(b, "static bool " + name + "_visit(void *, run_move_target_t *);")
+        backendLine(b, "static void " + name + "_claim(" + ct + " *, run_owner_root_t *, int);")
+        backendLine(b, "static " + ct + " " + name + "_move(" + ct + ", run_owner_root_t *, int);")
+        if b.dispatch.tasks { backendLine(b, "static void " + name + "_task(const " + ct + " *);") }
+    }
+    b.lines[slot] = backendJoin(b, begin, b.lineCount) + bodies
+    b.lineCount = begin
+}
+
+fun ownerMapSet(b &Backend, base CValue, key CValue, value CValue) {
+    map := "run_owner_map_mut(" + base.code + ")"
+    slot := freshName(b)
+    ct := backendCType(value.ty)
+    backendLine(b, ct + " *" + slot + " = run_map_value_slot(" + map + ", &" + key.code + ");")
+    backendLine(b, "if (" + slot + ") {")
+    ownerStore(b, value.ty, "*" + slot, value.code)
+    backendLine(b, "} else {")
+    k := freshName(b)
+    v := freshName(b)
+    backendLine(b, backendCType(key.ty) + " " + k + " = " + ownerCopy(b, key.ty, key.code) + ";")
+    backendLine(b, ct + " " + v + " = " + ownerTransfer(b, value.ty, value.code, ownerDestination(base.code + ".ptr", "owners"), -1) + ";")
+    backendLine(b, "run_map_set(" + map + ", &" + k + ", &" + v + "); }")
+}
+
+fun ownerInit(b &Backend, ty string, dest string, source string) {
+    ownerStoreAt(b, ty, dest, source, b.ownerDepth, "owners")
+}
+
+// A direct projection from a mutable caller-owned builder can donate its
+// field. Restrict this path to stable names so evaluation remains once-only.
+fun ownerDonor(b &Backend, id int, ty string) string {
+    name := ownerName(b, ty)
+    if name == "" { return "owners" }
+    var root = id
+    for b.nodes[root].tag == "field_access" { root = b.nodes[root].lhs }
+    if root == id or b.nodes[root].tag != "ident" { return "owners" }
+    ix := lookupLocal(b, backendText(b, b.nodes[root].mainToken))
+    if ix < 0 { return "owners" }
+    rt := b.locals[ix].value.ty
+    if len(rt) < 2 or rt[0] != '&' { return "owners" }
+    place := backendPlace(b, id, false)
+    return ownerRoot(place.code, name, "owners")
+}
+
+fun ownerNewArray(b &Backend, ty string) CValue {
+    ct := backendCType(ty)
+    addr := freshName(b)
+    backendLine(b, ct + " *" + addr + " = run_gen_alloc_aligned(sizeof(" + ct + "), _Alignof(" + ct + "));")
+    backendLine(b, "run_gen_set_element_visitor(" + addr + ", sizeof(" + ct + "), " + ownerVisitor(b, ty) + ");")
+    return tempValue(b, "&" + ty, "run_gen_ref_owned(" + addr + ")")
+}
+
+fun ownerScope(b &Backend) {
+    backendLine(b, fmt.sprintf("void *lifetime%d __attribute__((cleanup(run_owner_stack_end))) = NULL;", b.ownerDepth))
+}
+
+fun ownerEnterScope(b &Backend) {
+    b.ownerDepth = b.ownerDepth + 1
+    ownerScope(b)
+}
+
+fun ownerLifetimeName(depth int) string { return fmt.sprintf("lifetime%d", depth) }

@@ -1,0 +1,9 @@
+package main
+
+use "mathbox"
+
+pub fun main() {}
+
+pub fun result(n int) int {
+    return mathbox.compute(n) + mathbox.countdown(n)
+}

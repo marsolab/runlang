@@ -1,0 +1,16 @@
+// expect: 4
+package main
+
+use "fmt"
+
+fun returnedTail() []int {
+    xs := alloc([]int, 2)
+    xs = append(xs, 2)
+    xs = append(xs, 4)
+    xs = xs[1..]
+    return xs[..]
+}
+
+pub fun main() {
+    fmt.println(returnedTail()[0])
+}

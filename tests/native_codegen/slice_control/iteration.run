@@ -1,0 +1,61 @@
+package main
+
+use "fmt"
+
+fun source() []int {
+    fmt.println("source")
+    return []int{2,3}
+}
+
+fun found(input []string) []string {
+    for word in input {
+        if word == "next" {
+            answer := []string{word+"!"}
+            defer fmt.println("return",answer[0])
+            return answer
+        }
+    }
+    return []string{}
+}
+
+pub fun main() {
+    total := 0
+    for i,v in source() {
+        for inner in []int{2,4} {
+            if inner == 2 { continue }
+            total = total + v*inner + i
+            break
+        }
+    }
+    for _ in []int{} { fmt.println(999) }
+    fmt.println(total)
+
+    var s = alloc([]int,8)
+    s = append(s,7)
+    s = append(s,11)
+    for i,v in s {
+        if i == 0 {
+            s = append(s,90)
+            s[1] = 13
+        }
+        fmt.println(i,v)
+    }
+    fmt.println(len(s))
+
+    words := []string{"first","second","last"}
+    for i,w in words {
+        defer fmt.println(i,w)
+        if i == 0 {
+            words[0] = "changed"
+            words[1] = "next"
+            continue
+        }
+        break
+    }
+    kept := found(words)
+    words = []string{}
+    fmt.println(kept[0])
+    for b in []bool{false,true} { fmt.println(b) }
+    for b in []byte{0,255} { fmt.println(b) }
+    for v in []i16{0,32767} { fmt.println(v) }
+}

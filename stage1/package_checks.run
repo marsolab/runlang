@@ -1,0 +1,94 @@
+package main
+
+fun packageTokenLocation(b &Backend, tok int) string {
+    offset := b.tokens[tok].start
+    file := backendFile(b, offset)
+    return checkLocation(b.paths[file], b.source, b.starts[file], offset)
+}
+
+fun typeDeclaration(b &Backend, ty string) int {
+    if b.records[ty] != 0 { return b.records[ty] }
+    if b.calls.aliases[ty] != 0 { return b.calls.aliases[ty] }
+    return b.interfaces[ty]
+}
+
+fun packageTypeName(b &Backend, ty string) string {
+    if isRef(ty) { return ty[0..1] + packageTypeName(b, pointee(ty)) }
+    if isRuntimeInterface(ty) { return diagnosticType(ty) }
+    decl := typeDeclaration(b,ty)
+    if decl == 0 { return diagnosticType(ty) }
+    pkg := backendPackage(b,decl)
+    if pkg == 0 { return ty }
+    prefix := packageSymbol(pkg,"")
+    if len(ty) <= len(prefix) or ty[0..len(prefix)] != prefix { return ty }
+    for path, target in b.targets {
+        if target == pkg { return path + "." + ty[len(prefix)..] }
+    }
+    return ty
+}
+
+fun privateMemberMessage(b &Backend, ty string, member string) string {
+    decl := typeDeclaration(b,ty)
+    prefix := packageSymbol(backendPackage(b,decl),"")
+    var name = ty
+    if len(ty) > len(prefix) and ty[0..len(prefix)] == prefix { name = ty[len(prefix)..] }
+    return "'" + name + "." + member + "' is private"
+}
+
+fun packageReceiver(b &Backend, id int, ty string) bool {
+    decl := typeDeclaration(b,ty)
+    if decl != 0 and backendSamePackage(b,id,decl) { return true }
+    backendError(b,id,"method receiver must name a type in the declaring package")
+    return false
+}
+
+// Traverse by-value fields only. References and containers end the layout edge.
+fun checkPackageLayout(b &Backend, ty string, state map[string]int) {
+    if isNullable(ty) or isResult(ty) { checkPackageLayout(b,ty[1..],state)
+        return }
+    if isFixedArray(ty) { checkPackageLayout(b,arrayElementType(ty),state)
+        return }
+    var decl = b.records[ty]
+    if decl == 0 { decl = b.calls.aliases[ty] }
+    if decl == 0 or state[ty] == 2 { return }
+    if state[ty] == 1 { backendError(b,decl,"recursive by-value type '" + packageTypeName(b,ty) + "'")
+        return }
+    state[ty] = 1
+    if b.calls.aliases[ty] != 0 {
+        checkPackageLayout(b, backendType(b, b.nodes[decl].lhs), state)
+        state[ty] = 2
+        return
+    }
+    fields := recordFields(b,ty)
+    names := alloc(map[string]bool)
+    for i in 0..fields.rhs {
+        fid := b.extra[fields.lhs + i]
+        var name = fieldNameAt(b, fields, i)
+        var kind = "field"
+        if fields.tag == "type_alias" {
+            name = backendText(b, b.nodes[fid].mainToken + 1)
+            kind = "variant"
+        }
+        if names[name] { backendError(b, fid, "duplicate " + kind + " " + name)
+            break }
+        names[name] = true
+        checkPackageLayout(b,fieldTypeAt(b,fields,i),state)
+        if b.diagnostic != "" { break }
+    }
+    state[ty] = 2
+}
+
+fun immutablePackageGlobal(b &Backend, id int) int {
+    n := b.nodes[id]
+    var gid = 0
+    if n.tag == "ident" {
+        name := backendText(b,n.mainToken)
+        if lookupLocal(b,name) < 0 { gid = backendGlobalId(b,id,name) }
+    } else if n.tag == "field_access" {
+        member := backendMember(b,id)
+        if member == "" { return immutablePackageGlobal(b,n.lhs) }
+        gid = b.globals.byName[member]
+    }
+    if gid != 0 and b.nodes[gid].tag == "let_decl" { return gid }
+    return 0
+}
