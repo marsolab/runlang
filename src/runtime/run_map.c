@@ -105,7 +105,7 @@ static uint64_t run_hash_any(const void *key, size_t key_size) {
         hash = run_hash_string(&a->val.s, sizeof(a->val.s));
         break;
     case RUN_ANY_INTERFACE:
-        hash = run_fnv1a(&a->val.object.data.ptr, sizeof(a->val.object.data.ptr));
+        hash = run_fnv1a((const void *)&a->val.object.data.ptr, sizeof(a->val.object.data.ptr));
         hash ^= a->val.object.data.generation;
         break;
     }

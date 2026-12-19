@@ -48,7 +48,9 @@ run_slice_t *run_native_slice_ptr(int64_t value) {
     return &box(value)->slice;
 }
 
-int64_t run_native_slice_kind(int64_t value) { return box(value)->kind; }
+int64_t run_native_slice_kind(int64_t value) {
+    return box(value)->kind;
+}
 
 int64_t run_native_slice_owned(run_slice_t slice, int64_t kind) {
     return handle(new_box(kind, slice));

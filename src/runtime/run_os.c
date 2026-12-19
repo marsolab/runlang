@@ -298,9 +298,11 @@ static int list_names(const char *path, run_slice_t *names, bool directories) {
             error = errno;
             break;
         }
-        if ((directories ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) &&
-            (error = append_name(names, entry->d_name)) != 0)
-            break;
+        if (directories ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) {
+            error = append_name(names, entry->d_name);
+            if (error != 0)
+                break;
+        }
     }
     if (closedir(dir) != 0 && !error)
         error = errno;
@@ -621,7 +623,7 @@ static bool stream_matches(FILE *file, run_string_t content) {
     size_t n;
     size_t pos = 0;
     while ((n = fread(buf, 1, sizeof(buf), file)) != 0) {
-        if (n > content.len - pos || memcmp(buf, content.ptr + pos, n))
+        if (n > content.len - pos || memcmp(buf, content.ptr + pos, n) != 0)
             return false;
         pos += n;
     }

@@ -164,7 +164,7 @@ void run_exec_set_env(run_exec_cmd_t *cmd, run_string_t *env, size_t nenv) {
         cmd->config_error = "exec: environment too large";
         return;
     }
-    cmd->envp = calloc(nenv + 1, sizeof(char *));
+    cmd->envp = (char **)calloc(nenv + 1, sizeof(char *));
     if (!cmd->envp) {
         cmd->config_error = "exec: out of memory";
         return;
@@ -214,7 +214,8 @@ static int search_path(const char *name, int (*visit)(const char *, void *), voi
     do {
         end = strchr(path, ':');
         size_t len = end ? (size_t)(end - path) : strlen(path);
-        memcpy(candidate, path, len);
+        memcpy(candidate, path, len); /* NOLINT(bugprone-not-null-terminated-result): strcpy below
+                                         terminates candidate. */
         if (len)
             candidate[len++] = '/';
         strcpy(candidate + len, name);
@@ -447,7 +448,7 @@ static int check_executable(const char *path, void *context) {
         return errno;
     if (!S_ISREG(info.st_mode))
         return EACCES;
-    char **found = context;
+    char **found = (char **)context;
     *found = strdup(path);
     return *found ? 0 : ENOMEM;
 }
@@ -461,7 +462,7 @@ run_string_t run_exec_look_path(run_string_t file, run_error_t *err) {
         return (run_string_t){0};
     }
     char *found = NULL;
-    int code = search_path(name, check_executable, &found);
+    int code = search_path(name, check_executable, (void *)&found);
     free(name);
     *err = code ? launch_error(code) : RUN_OK;
     return found ? run_string_from_cstr(found) : (run_string_t){0};

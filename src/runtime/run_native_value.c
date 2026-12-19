@@ -55,7 +55,9 @@ static _Noreturn void fail(const char *reason) {
     abort();
 }
 
-static int64_t handle(const void *p) { return (int64_t)(uintptr_t)p; }
+static int64_t handle(const void *p) {
+    return (int64_t)(uintptr_t)p;
+}
 
 static size_t size_for(size_t base, uint64_t count, size_t width) {
     if (count > (SIZE_MAX - base) / width)
@@ -151,7 +153,9 @@ int64_t run_native_object_resource_visit(void *pointer, run_visit_fn visit) {
     return new_resource((resource){.ptr = pointer, .visit = visit});
 }
 
-bool run_native_object_read_only(int64_t obj) { return as_object(obj)->read_only; }
+bool run_native_object_read_only(int64_t obj) {
+    return as_object(obj)->read_only;
+}
 
 void *run_native_object_ptr(int64_t obj) {
     object *o = as_object(obj);
@@ -169,7 +173,9 @@ void run_native_object_release_resource(int64_t obj) {
 /* A read snapshots the bytes but still denotes the same boxed key. Keep
  * the original allocation epoch (never an unchecked pointer). A binding or
  * assignment, in contrast, creates an independently owned value. */
-static uint64_t identity(object *o) { return o->origin ? o->origin : run_gen_get(o); }
+static uint64_t identity(object *o) {
+    return o->origin ? o->origin : run_gen_get(o);
+}
 
 uint64_t run_native_dynamic_identity(int64_t value) {
     object *o = as_object(value);
@@ -350,7 +356,8 @@ int64_t run_native_object_get(int64_t obj, int64_t index) {
 
 void run_native_object_put(int64_t frame, int64_t obj, int64_t index, int64_t kind, int64_t value,
                            int64_t depth) {
-    run_native_cell_store(frame, field(as_object(obj), (uint64_t)index), (cell){kind, value}, depth);
+    run_native_cell_store(frame, field(as_object(obj), (uint64_t)index), (cell){kind, value},
+                          depth);
 }
 
 void run_native_object_set(int64_t obj, int64_t index, int64_t kind, int64_t value) {
@@ -388,7 +395,8 @@ static value_root *root_at(int64_t frame, int64_t slot) {
     return r;
 }
 
-int64_t run_native_value_adopt(int64_t frame, int64_t slot, int64_t kind, int64_t owned, int64_t depth) {
+int64_t run_native_value_adopt(int64_t frame, int64_t slot, int64_t kind, int64_t owned,
+                               int64_t depth) {
     value_root *r = root_at(frame, slot);
     cell v = {kind, owned};
     /* A reference-counted channel can transfer a second reference to the same handle. */
@@ -403,7 +411,8 @@ int64_t run_native_value_adopt(int64_t frame, int64_t slot, int64_t kind, int64_
     return owned;
 }
 
-int64_t run_native_value_store(int64_t frame, int64_t slot, int64_t kind, int64_t value, int64_t depth) {
+int64_t run_native_value_store(int64_t frame, int64_t slot, int64_t kind, int64_t value,
+                               int64_t depth) {
     value_root *r = root_at(frame, slot);
     /* Frame slots live in a separate ledger. They cannot form an owning
      * back edge into a moved value, even when the value is a growing slice. */
