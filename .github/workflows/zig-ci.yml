@@ -95,6 +95,8 @@ jobs:
       - name: Verify ELF, PE, Android and WASI link targets
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm llvm-dev
           export PATH="$(llvm-config --bindir):$PATH"
           python3 tests/e2e/test_elf_link.py
           python3 tests/linker/pe.py
