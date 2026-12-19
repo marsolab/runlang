@@ -19,6 +19,7 @@
 #endif
 
 #ifdef __linux__
+#include <errno.h>
 #include <sys/socket.h>
 #endif
 
@@ -485,8 +486,14 @@ typedef struct {
 
 static void duplex_reader(void *arg) {
     duplex_ctx_t *ctx = arg;
-    run_poll_wait(&ctx->pd, RUN_POLL_READ);
-    (void)recv(ctx->pd.fd, &ctx->received, 1, MSG_DONTWAIT);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        run_poll_wait(&ctx->pd, RUN_POLL_READ);
+        ssize_t n = recv(ctx->pd.fd, &ctx->received, 1, MSG_DONTWAIT);
+        if (n == 1)
+            return;
+        if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+            return;
+    }
 }
 
 static void duplex_writer(void *arg) {

@@ -260,10 +260,11 @@ size_t run_stack_max_size(void) {
 void run_stack_growth_init(void) {}
 
 /* All cooperative tasks share the command's linear-memory stack. */
-extern unsigned char __stack_low[], __stack_high[]; // NOLINT(bugprone-reserved-identifier)
+extern unsigned char run_wasi_stack_low[] __asm__("__stack_low");
+extern unsigned char run_wasi_stack_high[] __asm__("__stack_high");
 void run_stack_check(void *sp) {
     uintptr_t p = (uintptr_t)sp;
-    if (p < (uintptr_t)__stack_low || p >= (uintptr_t)__stack_high)
+    if (p < (uintptr_t)run_wasi_stack_low || p >= (uintptr_t)run_wasi_stack_high)
         __builtin_trap();
     run_preemption_check();
 }
