@@ -104,58 +104,14 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # An Arm64 runner cross-links x86-64 macOS output; an Intel runner runs it.
+  # An Arm64 runner cross-links x86-64 macOS output (steps of the
+  # ios-simulator-arm64 job below, so no second Arm64 runner is needed); this
+  # Intel job runs it.
   # ---------------------------------------------------------------------------
-  macos-x86_64-cross-build:
-    # Standard Arm64 macOS runners are capacity limited: a job can be cancelled
-    # with "The job was not acquired by Runner of type hosted" and no steps run.
-    # That is infrastructure, not a test result; re-run the failed jobs.
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Confirm an Arm64 host
-        run: |
-          mkdir receipts
-          test "$(uname -m)" = arm64
-
-      - name: Bootstrap from bootstrap/run.c
-        id: boot
-        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-run.c -- python3 bootstrap/native.py --prefix run-out
-
-      - name: Cross-build the x86-64 programs and the x86-64 compiler SDK
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
-        run: |
-          python3 tests/platforms/step.py --log receipts/steps.jsonl --name cross-build-programs -- python3 tests/platforms/programs.py build --compiler run-out/bin/run --prefix run-out --target x86_64-macos --out handoff/programs
-          python3 tests/platforms/step.py --log receipts/steps.jsonl --name cross-install-x86_64-compiler -- env PATH= ./run-out/bin/run install --prefix handoff/x64 --sdk --target x86_64-macos .
-          python3 tests/platforms/step.py --log receipts/steps.jsonl --name inspect-cross-output -- bash -ec '
-            file handoff/x64/bin/run | grep -q "Mach-O 64-bit executable x86_64"
-            codesign --verify handoff/x64/bin/run
-            shasum -a 256 handoff/x64/bin/run
-            tar -cf x86_64-macos-handoff.tar -C handoff programs x64'
-
-      - name: Receipt
-        if: always()
-        run: |
-          python3 tests/platforms/receipt.py --platform macos-arm64-cross-build --log receipts/steps.jsonl \
-            --output receipts/receipt-macos-arm64-cross-build.json \
-            --proves "an Arm64 host produces x86-64 Mach-O programs and an x86-64 compiler (not executed on this runner)"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: receipt-macos-arm64-cross-build
-          path: receipts/*.json
-          if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: x86_64-macos-handoff
-          path: x86_64-macos-handoff.tar
-          if-no-files-found: error
-          retention-days: 3
-
   macos-x86_64-run-crosslinked:
-    needs: macos-x86_64-cross-build
+    needs: ios-simulator
+    # Run even when a simulator step failed: only the cross-build output matters.
+    if: ${{ !cancelled() }}
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
@@ -222,9 +178,15 @@ jobs:
           - name: ios-simulator-arm64
             os: macos-15
             target: aarch64-ios-simulator
+            cross: true
           - name: ios-simulator-x86_64
             os: macos-15-intel
             target: x86_64-ios-simulator
+            cross: false
+    # Standard Arm64 macOS runners are capacity limited. In run 51257017024 a
+    # macos-15 job got no runner for 15 minutes ("The job was not acquired by
+    # Runner of type hosted even after multiple attempts") and was cancelled.
+    # Hence a single Arm64 job carries both the simulator and the cross-build.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -263,11 +225,73 @@ jobs:
           path: receipts/*.json
           if-no-files-found: error
 
+      - name: Cross-build the x86-64 programs and compiler for the Intel runner
+        if: ${{ !cancelled() && matrix.cross && steps.boot.outcome == 'success' }}
+        run: |
+          mkdir receipts-cross
+          python3 tests/platforms/step.py --log receipts-cross/steps.jsonl --name cross-build-programs -- python3 tests/platforms/programs.py build --compiler run-out/bin/run --prefix run-out --target x86_64-macos --out handoff/programs
+          python3 tests/platforms/step.py --log receipts-cross/steps.jsonl --name cross-install-x86_64-compiler -- env PATH= ./run-out/bin/run install --prefix handoff/x64 --sdk --target x86_64-macos .
+          python3 tests/platforms/step.py --log receipts-cross/steps.jsonl --name inspect-cross-output -- bash -ec '
+            file handoff/x64/bin/run | grep -q "Mach-O 64-bit executable x86_64"
+            codesign --verify handoff/x64/bin/run
+            xcrun objdump --macho --bind handoff/x64/bin/run | grep -c INODE64
+            shasum -a 256 handoff/x64/bin/run
+            tar -cf x86_64-macos-handoff.tar -C handoff programs x64'
+
+      - name: Cross-build receipt
+        if: ${{ always() && matrix.cross }}
+        run: |
+          mkdir -p receipts-cross
+          python3 tests/platforms/receipt.py --platform macos-arm64-cross-build --log receipts-cross/steps.jsonl \
+            --output receipts-cross/receipt-macos-arm64-cross-build.json \
+            --proves "an Arm64 host produces x86-64 Mach-O programs and an x86-64 compiler (not executed on this runner)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() && matrix.cross }}
+        with:
+          name: receipt-macos-arm64-cross-build
+          path: receipts-cross/*.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ matrix.cross && !cancelled() }}
+        with:
+          name: x86_64-macos-handoff
+          path: x86_64-macos-handoff.tar
+          if-no-files-found: error
+          retention-days: 3
+
   # ---------------------------------------------------------------------------
   # Windows on real runners. windows-latest repeats Runtime CI's native steps
   # for the receipt. windows-11-arm is not covered by any other workflow.
   # ---------------------------------------------------------------------------
+  # Zig 0.16.0 itself crashes (exit 0xC0000005) compiling bootstrap/run.c on a
+  # windows-11-arm runner (run 51261707965). The Arm64 seed is therefore
+  # cross-compiled on Linux from the same reviewed snapshot; the Arm64 job
+  # installs it with tests/platforms/install_seed.py and runs everything else
+  # natively.
+  windows-arm64-seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Compile the reviewed snapshot for aarch64-windows-gnu
+        run: |
+          test "$(sha256sum < bootstrap/run.c | cut -d' ' -f1)" = "$(cut -d' ' -f1 < bootstrap/SHA256SUMS)"
+          zig cc -target aarch64-windows-gnu -O1 -fno-inline-functions -fno-stack-protector -mstack-arg-probe bootstrap/run.c -o run-seed.exe
+          file run-seed.exe | tee /dev/stderr | grep -q Aarch64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-arm64-seed
+          path: run-seed.exe
+          if-no-files-found: error
+          retention-days: 3
+
   windows:
+    needs: windows-arm64-seed
+    # The x64 entry does not use the seed job's result.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -276,12 +300,14 @@ jobs:
             os: windows-latest
             arch: x86_64
             experimental: false
+            cross_seed: false
           - name: windows-arm64
             os: windows-11-arm
             arch: aarch64
             # No workflow has ever run Run on Windows Arm64: the comparison
             # linker suite (zig build test-linker) is informational until seen green.
             experimental: true
+            cross_seed: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -312,33 +338,62 @@ jobs:
           zig version
           python3 -c "import platform,sys; m=platform.machine().lower(); a='${{ matrix.arch }}'; sys.exit(0 if m in ({'x86_64':('amd64','x86_64'),'aarch64':('arm64','aarch64')}[a]) else 1)"
 
+      - name: Probe whether Zig can compile and run C on this host
+        continue-on-error: true
+        run: |
+          printf 'int main(void) { return 7; }\n' > zigprobe.c
+          zig cc zigprobe.c -o zigprobe.exe
+          ./zigprobe.exe || test $? -eq 7
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ matrix.cross_seed }}
+        with:
+          name: windows-arm64-seed
+          path: seed-download
+
       - name: Bootstrap from bootstrap/run.c (Zig cc builds generation 1)
         id: boot
+        if: ${{ !matrix.cross_seed }}
         run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-run.c -- python3 bootstrap/native.py --prefix run-out
 
+      - name: Bootstrap from the cross-compiled Arm64 seed
+        id: boot_cross
+        if: ${{ matrix.cross_seed }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-cross-compiled-seed -- python3 tests/platforms/install_seed.py --seed seed-download/run-seed.exe --prefix run-out
+
       - name: Source-only fixed point (PE imports, byte comparison of generations 2 and 3)
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name source-bootstrap -- python3 tests/native_codegen/source_bootstrap.py --seed run-out/bin/run-seed.exe --prefix run-out
 
       - name: Runtime layouts and C clients
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         run: |
           zigexe="$(command -v zig)"
           python3 tests/platforms/step.py --log receipts/steps.jsonl --name source-runtime-clients -- python3 tests/native_codegen/runtime/verify.py --compiler run-out/bin/run-seed.exe --prefix run-out --zig "$zigexe"
           python3 tests/platforms/step.py --log receipts/steps.jsonl --name platform-probe -- python3 tests/native_codegen/runtime/probe.py --zig "$zigexe" --windows-arch ${{ matrix.arch }}
 
       - name: Run-built DLLs, COFF archives and C clients (executed natively on the matching architecture)
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         run: |
           zigexe="$(command -v zig)"
-          python3 tests/platforms/step.py --log receipts/steps.jsonl --name windows-sdk-clients -- python3 tests/native_codegen/source_windows.py --compiler run-out/bin/run-seed.exe --prefix run-out --zig "$zigexe"
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name windows-sdk-clients -- python3 tests/native_codegen/source_windows.py --compiler run-out/bin/run-seed.exe --prefix run-out --zig "$zigexe" --output clients
 
       - name: Build and execute the shared program list natively
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name execute-programs -- python3 tests/platforms/programs.py native --compiler run-out/bin/run.exe --prefix run-out --out receipts/programs --results receipts/programs.json
 
+      - name: Crash diagnostics for programs that fail natively (debugger-based, informational)
+        if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
+        continue-on-error: true
+        run: |
+          for exe in clients/${{ matrix.arch }}/entry.exe receipts/programs/20-math.exe; do
+            echo "=== $exe"
+            test -f "$exe" || { echo "not built"; continue; }
+            python3 tests/platforms/crashinfo.py "$exe" || true
+          done
+
       - name: Linker tests with installed Run tools (as Runtime CI)
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         continue-on-error: ${{ matrix.experimental }}
         run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker -- zig build test-linker
 
@@ -359,7 +414,7 @@ jobs:
 
   summary:
     if: always()
-    needs: [macos-x86_64-native, macos-x86_64-cross-build, macos-x86_64-run-crosslinked, ios-simulator, windows]
+    needs: [macos-x86_64-native, macos-x86_64-run-crosslinked, ios-simulator, windows-arm64-seed, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
