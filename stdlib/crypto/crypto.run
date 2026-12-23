@@ -5,6 +5,7 @@ use "crypto/chacha20poly1305"
 use "crypto/ed25519"
 use "crypto/hkdf"
 use "crypto/rand"
+use "crypto/subtle"
 
 // Hash is the interface for cryptographic hash functions.
 pub Hash interface {
@@ -148,6 +149,7 @@ pub fun sign(key PrivateKey, message []byte) ![]byte {
     }
 
     var privKey = try ed25519.newKeyFromSeed(keyBytes[0..ed25519.seedSize])
+    if not subtle.constantTimeCompare(keyBytes, privKey.bytes()) { return CryptoError.invalidKey }
     var sig = ed25519.sign(@privKey, message)
     return sig
 }
