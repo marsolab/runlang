@@ -40,6 +40,7 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     fmt hash/fnv log metrics os crypto/tls
     crypto crypto/argon2 crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/rsa
     crypto/scrypt crypto/x25519
+    crypto/internal/bigmod crypto/internal/nistec
 """.split())
 
 
@@ -51,7 +52,7 @@ def shipped_sources():
 FIXTURES = ROOT / "tests/e2e/stdlib"
 
 
-def crypto_case(name):
+def crypto_case(name, fixture=None):
     """Run either an SDK client or a driver alongside the actual package."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -61,7 +62,7 @@ def crypto_case(name):
             if package != "crypto":
                 lib /= package
             shutil.copy(lib / (package + ".run"), root / "library.run")
-        shutil.copy(FIXTURES / (name + ".run"), root / "main.run")
+        shutil.copy(FIXTURES / ((fixture or name) + ".run"), root / "main.run")
         helper = (FIXTURES / "show_hex.run").read_text()
         (root / "hex.run").write_text(helper.replace("package main", "package " + package, 1))
         app = root / ("app.exe" if os.name == "nt" else "app")
@@ -114,6 +115,16 @@ class StdlibChecks(unittest.TestCase):
             "d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887",
             "CryptoError.invalidParameter",
         ])
+
+    def test_native_nist_vectors(self):
+        # ECDSA, ECDH and RSA against RFC, NIST CAVS, pyca and Wycheproof data,
+        # with negative cases. gen_nist_vectors.py writes the fixtures and
+        # nist_vectors.json; crypto_vectors.md lists the sources.
+        expected = json.loads((FIXTURES / "nist_vectors.json").read_text())
+        for name in ("ecdsa", "ecdh", "rsa"):
+            with self.subTest(package=name):
+                self.assertEqual(crypto_case(name), expected[name])
+            print(f"Compared {len(expected[name])} native {name} results")
 
     def test_shipped_sources(self):
         files = shipped_sources()

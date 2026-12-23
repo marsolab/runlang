@@ -113,7 +113,7 @@ Type checking covers more constructs than native execution. Calls through [inter
 
 The native compiler can emit **92 of 92 standard library packages** as independent objects with `run build -c --no-dce` and an empty `PATH`. Of these, 52 also support an explicit C export. Native TCP supports IPv4, IPv6 and hostnames. The TLS record layer remains unimplemented and handshakes return an error. Object emission alone does not establish API or cryptographic correctness. The repository's `docs/stdlib/backlog/README.md` lists the remaining library work.
 
-Native tests check SHA-2, BLAKE2b, BLAKE3, PBKDF2, HKDF and scrypt against published vectors. **Argon2id, ECDH, ECDSA, Ed25519, RSA and X25519 still fail conformance tests.** Do not use these implementations or the convenience functions that depend on them for cryptographic operations. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+Native tests check SHA-2, BLAKE2b, BLAKE3, PBKDF2, HKDF and scrypt against published vectors, and ECDSA and ECDH over P-256 and P-384 and RSA against RFC, NIST CAVS and Wycheproof vectors. **Argon2id, Ed25519 and X25519, and ECDH with X25519, still fail conformance tests.** Do not use these implementations or the convenience functions that depend on them for cryptographic operations. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
 ## Behavior at the limits
 
