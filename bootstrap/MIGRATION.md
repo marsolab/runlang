@@ -163,7 +163,7 @@ compiler installation. One source installation also builds import-free
 | macOS | Both Mach-O targets and both slices of the universal compiler and libraries, native object and archive link, ad hoc code signature | Arm64 host. No Intel execution environment. The universal DMG passed `hdiutil verify`. Release signing and notarization were not performed. |
 | Linux | Both ELF64 targets, position-independent executables, independent archive, shared library and object clients | Both glibc containers completed the source bootstrap. The Linux sanitizer run instruments the comparison runtime on Arm64. |
 | Windows | Both PE32+ targets, COFF objects and import libraries, 726 public DLL exports on each architecture | Wine on each architecture ran 177 runtime tests and 28 clients, including platform and Run links. No Windows hardware run. |
-| Android | Arm64, Armv7, x86 and x86-64 objects and shared libraries. Independent NDK clients link with unresolved symbols rejected | Two ABI probes and 21 programs per target in Bionic guests. The x86-64 suite passed on rerun, but an intermittent Bionic stack-walk fault remains under repeated guest execution. The 32-bit guests use QEMU. No device run. |
+| Android | Arm64, Armv7, x86 and x86-64 objects and shared libraries. Independent NDK clients link with unresolved symbols rejected | Two ABI probes and 21 programs per target in Bionic guests. Both 64-bit guests also ran each program with GWP-ASan sampling every allocation. The 32-bit guests use QEMU. No device run. |
 | iOS | Arm64 device, Arm64 simulator and x86-64 simulator builds. Xcode clients linked both ABI probes and 21 programs per target. Signatures checked | No device or installed simulator runtime. The clients were not executed. |
 | WASI | Hosted and freestanding objects, archives, standalone modules and independent `wasm-ld` links | Preview 1 via Node. The corpus matched 155 programs, rejected 61 invalid inputs and diagnosed both unsupported process cases. |
 | Browser | Import-free playground module built using the Run compiler | Five operations, both examples and repeated edits checked in Node. The site test suite ran without a CMS. |
@@ -188,19 +188,35 @@ with Xcode, or select an Android triple with `ANDROID_NDK_HOME` set.
 provide independent callers and execution environments. Compiling Run
 code for those targets requires only the target layouts.
 
-The Android x86-64 guest occasionally exits with SIGSEGV when Bionic walks
-frame pointers during allocation. A saved Run client reproduced the fault
-after hundreds of launches. The faulting instruction was in Bionic's
-`android_unsafe_frame_pointer_chase` at offset `0xcfde5` of `libc.so` and
-read eight bytes past the main thread's stack mapping. An NDK-only control
-client did not reproduce it in the same loop. The source SDK suite passed
-on a fresh rerun, so that result does not establish stability across many
-launches. Device execution and a proven correction remain open.
-Issue [#472](https://github.com/marsolab/runlang/issues/472) tracks the fault.
-For a retained caller and its source-built `libnative.so`, run
-`python3 tests/native_codegen/matrix_bionic64.py SDK_DIR x86_64-linux-android CALLER --source-runtime --repeat 300`.
+The Android x86-64 guest occasionally exited with SIGSEGV in Bionic's
+`android_unsafe_frame_pointer_chase`. GWP-ASan calls it to record sampled
+allocations and frees. Without overrides one process in 128 enables
+GWP-ASan and one allocation in 2,500 is sampled. x86-64 libc has no frame
+pointers. Its GWP-ASan free path leaves the address of its thread-local
+state in `rbp`. The walk follows any frame below the thread's `stack_top`.
+On the main thread that is `argv`, and the static TLS mapping lies below
+the main stack. On a Run task stack below both, the walk took the TLS
+address as a frame and read eight bytes past the mapping. An NDK client
+without Run code faults the same way when it frees sampled memory on an
+mmap'd stack on the main thread. It does not fault on the main stack or on
+a pthread, whose TLS lies above its `stack_top`. Arm64 libc keeps frame
+pointers and was not affected.
+
+On Android, `runStart` now runs the boot worker on a thread created by Run
+and the calling thread waits for it. Issue
+[#472](https://github.com/marsolab/runlang/issues/472) has the evidence.
+`--gwp-asan` in `matrix_bionic64.py` sets `GWP_ASAN_SAMPLE_RATE=1` and
+`GWP_ASAN_PROCESS_SAMPLING=1`, which makes the fault deterministic. The
+mobile source test runs each 64-bit Android program with and without it.
+On x86-64 it first checks that `bionic_gwp_control.c` still faults. The
+previous runtime failed 18 of 21 programs with GWP-ASan. Its
+`memory_buffers.run` client failed 16 of 3,000 launches without it. With
+the change the same caller passed 3,000 launches and then 1,000 with
+GWP-ASan. In the Docker x86-64 guest, run
+`python3 tests/native_codegen/matrix_bionic64.py SDK_DIR x86_64-linux-android CALLER --source-runtime --repeat 3000 [--gwp-asan]`.
 The JSON receipt beside the caller records the failing repetition and guest
-status.
+status. The manual `android-device.yml` workflow repeats the check on an
+x86-64 emulator with `tests/native_codegen/android_device.py`.
 
 ## Control suites
 

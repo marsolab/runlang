@@ -8,8 +8,9 @@ exercises the Bionic userspace ABI without an Android system or device.
 
 --gwp-asan samples every allocation with Bionic's GWP-ASan, which records
 each sampled allocation and free with android_unsafe_frame_pointer_chase.
-Without it only one process in 128 enables GWP-ASan and one allocation in
-2500 is sampled, so a stack-walk fault appears in a few launches per 1,000.
+Without it one process in 128 enables GWP-ASan and one allocation in 2500
+is sampled, so a fault in that walk shows up in only a few launches per
+1,000 (issue #472).
 --repeat compares the output of every launch with the first one.
 """
 import argparse

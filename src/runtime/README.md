@@ -219,8 +219,11 @@ The monotonic deadline is independent of this conversion.
 
 * `current.run` selects thread-local state and the Unix, Win32 or WASI worker
   and timer bindings. Set `RUN_MAXPROCS` before startup to limit processors.
-  Windows preemption is opt-in with `RUN_PREEMPT=1`. The scheduler commits
-  signal headroom before starting a worker or restoring a signal context.
+  Windows preemption is opt-in with `RUN_PREEMPT=1`. On Android the boot
+  worker runs on a thread created by Run while the caller waits. Bionic's
+  GWP-ASan stack walk relies on that thread's TLS lying above its stack top.
+  The scheduler commits signal headroom before starting a worker or
+  restoring a signal context.
   A native WASI build uses task stacks in linear memory and resumes
   continuations at suspension points.
 * Darwin uses `kqueue.run`. Linux uses `uring.run` with an epoll fallback and
