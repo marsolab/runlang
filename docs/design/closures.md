@@ -1,0 +1,239 @@
+# Design note: capturing closures
+
+Status: **draft, awaiting a decision on capture semantics (§3) and the
+function-value representation (§6)**. Nothing in this note is implemented yet.
+
+## 1. What exists today
+
+- `SPEC.md` (Functions) says only: "Full closures supported:
+  `fun(x int) int { return x + 1 }`" and (Concurrency) `run fun() { do_work() }`.
+  It does not say how captured variables behave.
+- The tour page `website/src/content/docs/tour/23-closures.md` shows a
+  `make_counter` example in which the closure assigns a captured `var count`
+  and the state persists across calls, with "each call to `make_counter`
+  creates a new independent counter". This example is satisfied by both
+  by-reference and by-value-with-mutable-copy semantics (§3), so it does not
+  settle the question.
+- `website/src/content/docs/reference/compiler-status.md` states that closures
+  that capture local variables are unsupported.
+- The compiler rejects every capture with "closures that capture outer
+  variables are unsupported": `stage1/check_expr.run:150`,
+  `stage1/check_call.run:12`, `stage1/target_c_call.run:117`,
+  `stage1/target_c_methods.run:114`. Capture detection is `hiddenCapture` /
+  `recordClosureScope` in `stage1/target_c_functions.run`.
+- A closure literal is lowered as a top-level function (`run_closure_<id>` in
+  IR, `closure_<id>` in C) and its value is a bare code address:
+  IR `closure_create` (`stage1/ir_expr.run:236,326`), native
+  `nativeFunctionValue` (`stage1/native_calls.run:11`), C `(stage1_fn)closure_<id>`
+  (`stage1/target_c_functions.run:134`), WebAssembly a table index.
+- Function values are one machine word (one `i32` on wasm). They can be stored
+  in locals, records, slices and maps and called indirectly
+  (`nativeIndirect`, `callValue`).
+- Function values, slices, maps and references are **not** task-copy safe
+  (`taskCopySafe`, `stage1/target_c_channel.run:14`): they cannot be spawn
+  arguments or cross tasks. `run fun() { ... }` spawns a non-capturing closure.
+- Ownership: slices, maps, strings and records with managed leaves have unique
+  backing storage. Assigning a managed value from a place *borrows* it
+  (generation-checked); returning or storing a temporary *moves* it
+  (`stage1/ir_owner.run`). Owners are released deterministically at scope
+  exit (`owner_unwind`). There is no reference counting and no GC.
+
+## 2. Constraints from SPEC
+
+1. No GC and no reference counting (Memory Model). A shared, mutable
+   environment cell therefore needs exactly one owner; other holders must be
+   generational borrows.
+2. Deterministic destruction: an environment must be freed at a statically
+   known point (when its single owning function value is released).
+3. Go-like defaults for pointers (`&T`), read-only `@T`.
+4. Green threads may run on several OS threads; anything reachable from two
+   tasks must be task-copy safe.
+
+## 3. Capture mode — the open, user-observable choice
+
+The observable difference is in programs like:
+
+```run
+var x = 0
+inc := fun() { x = x + 1 }
+inc()
+fmt.println(x)        // A: 1     B: 0
+x = 10
+inc()                 // A: closure sees 10 → 11    B: closure's copy 1 → 2
+```
+
+### Option A — by reference (Go, Swift, JS)
+
+Captured variables become cells in a heap environment shared by the enclosing
+frame and all closures created from it. Mutation is visible both ways.
+
+- Familiar to Go users; matches "Go-like semantics" in the pointer section.
+- Ownership problem: the cell must outlive both the frame and every closure,
+  but SPEC forbids RC/GC. With a single owner, either (a) the frame owns the
+  environment and an escaping closure (`make_counter`) traps on call after the
+  frame returns — unless returning the closure transfers ownership, which then
+  makes later frame accesses to `x` generation-checked and potentially
+  trapping (e.g. after the closure value stored in a record is destroyed); or
+  (b) the closure owns it, with the same frame-side trap. Two closures
+  capturing the same variable need one owner and one borrow, so destroying the
+  owner invalidates the other closure. Every access to a captured local
+  becomes an indirect, generation-checked access.
+- `run` with a by-reference capture is a data race across OS threads; it would
+  have to be rejected or forced to copy, so semantics would differ between
+  `run fun() {...}` and an ordinary call.
+
+### Option B — by value, closure-owned mutable copy (C++ `[=] mutable`, Rust `move`)
+
+At creation, each captured variable is copied into the closure's environment
+exactly as `let c = x` would copy it (scalars copied; managed values borrowed
+or moved by the existing assignment rules). The closure body may assign its
+copy; that state persists across calls of that closure value. The enclosing
+variable is unaffected.
+
+- `make_counter` works. The program above prints `0` / `2`.
+- Fits the memory model: the environment has exactly one owner (the function
+  value), freed deterministically when that value is released; copying a
+  function value borrows the environment like a slice header (generation
+  checked), moving it (return, store of a temporary) transfers ownership.
+- `run fun() {...}` is natural: the environment is moved into the task; the
+  captured types must be task-copy safe (same rule as spawn arguments).
+- Footgun for Go users: assignments inside the closure are invisible to the
+  enclosing scope and vice versa.
+
+### Option C — by value plus "capture = move" restrictions (recommended)
+
+Implement B, but reject the programs in which A and B would differ, so every
+accepted program behaves the same under both models:
+
+1. A `var` assigned inside a closure is *moved* into that closure: using it in
+   the enclosing function after the closure expression is a
+   "use of captured variable after it moved into a closure" error, and it may
+   be captured by only one closure.
+2. A captured variable may not be assigned in the enclosing function after
+   the closure expression ("captured variable modified after capture").
+3. `let`, parameters and variables that are never reassigned after capture are
+   unrestricted (A and B agree).
+
+This gives deterministic, single-owner environments now, keeps the tour
+example valid, never silently surprises Go users, and leaves room to relax to
+A later without changing the meaning of any accepted program. Loop variables:
+each closure captures the value of the current iteration (Go 1.22 semantics),
+identical under A and B.
+
+**Decision needed:** A, B or C. The rest of this note assumes C (or B).
+
+## 4. Managed values, references and lifetimes (under B/C)
+
+| Captured local type | Capture behaviour | Diagnostics |
+|---|---|---|
+| scalars, enums, plain records | copied | none |
+| `string` | copied as the existing assignment does (literal/immortal or owned copy) | none |
+| slice / map / record with managed leaves, **temporary or last use** | moved into the environment | use after move (existing move rules) |
+| slice / map / managed record **still used afterwards** | borrowed (generation-checked), as `let c = s` does today | if the closure escapes (returned, stored into a longer-lived place, or spawned) while borrowing a local owner: "closure escapes with a borrowed reference to local 's'" |
+| `&T` / `@T` locals | the reference is copied (it is already a generational borrow); `@T` stays read-only inside the closure | escaping is allowed: misuse traps at the generation check, as for any stored reference |
+| receiver / parameters | as their declared type above | same |
+| function values | copied as a borrow of the inner closure's environment, or moved when the inner closure is a temporary (nested closures) | escaping with a borrowed environment is diagnosed like slices |
+
+An escaping closure is one that is returned, stored into a field, element, map
+value, global or outer variable, passed as a `run` target, or sent on a
+channel. The check is conservative and local (no inter-procedural analysis).
+Passing a closure as an argument is not escaping (the callee only borrows it).
+
+## 5. Environment allocation and destruction
+
+- A non-capturing closure and a named function have no environment (null
+  environment pointer, no allocation) — existing code keeps its cost.
+- A capturing closure allocates one environment record per evaluation of the
+  closure expression through the runtime allocator (a generational
+  allocation, so borrows of it are checked). Layout: a header word holding
+  the environment's destroy function, then the captured values in declaration
+  order with their natural layout.
+- The function value that receives the result of `closure_create` is the
+  owner. It is released by the existing owner machinery: scope unwind, field
+  or element overwrite (`owner_replace`), map value replacement, record/slice
+  destruction. Release calls the environment's destroy function (which
+  releases moved-in managed captures, newest first) then frees it.
+- Function types therefore become "managed" for `ownerHasUniqueStorage`, which
+  is what makes records/slices/maps holding closures release them.
+
+## 6. Function-value representation and ABI
+
+A capturing closure needs an environment pointer at the call site. Options:
+
+- **R1 — two words `{code, env}`.** Indirect calls pass `env` as a hidden first
+  argument. Named functions used as values need a thunk (or a convention
+  where the hidden argument is ignored). Doubles the size of every function
+  value in records, slices and maps; changes record layouts that contain
+  function values.
+- **R2 — one word pointing at a closure object `{code, captured...}`**
+  (recommended). Named functions and non-capturing closures get one static,
+  immortal closure object in read-only data whose `code` is a thunk without
+  the hidden argument, or the function itself when the backend passes the
+  closure pointer in a register the callee ignores. Indirect call:
+  load `code` from `[f]`, call `code(f, args...)`. Size of a function value is
+  unchanged (one word; one `i32` linear-memory address on wasm, with the
+  `code` slot holding the table index for `call_indirect`). Environment
+  allocation and the function value's ownership coincide.
+
+Either way the meaning of a Run function value changes from "code address" to
+"closure object", which affects:
+
+- **Native backend (x86-64, AArch64; Mach-O/ELF/PE):** `nativeFunctionValue`
+  produces the static closure object's address for named functions;
+  `nativeIndirect` loads the code pointer and passes the closure as the first
+  integer argument. Direct calls of named functions are unchanged.
+- **WebAssembly:** function values become linear-memory addresses of closure
+  objects; `call_indirect` uses the loaded table index with the closure
+  pointer as an extra first `i32` parameter (type section gains the extended
+  signatures). Wasm task switching (`machine_wasm_tasks.run`) must treat the
+  extra argument like any other.
+- **Interfaces:** dispatch loads raw code addresses from static method tables
+  (`stage1/native_interfaces.run`), not Run function values, so
+  interfaces are unaffected.
+- **`--unsafe-c-abi` / C ABI types** (`abiImported`, `C…` function typedefs)
+  and exported callbacks: these must stay raw C code pointers. Only a named
+  function or a non-capturing closure converts to such a type; converting a
+  capturing closure gets the diagnostic "closure that captures 'x' cannot be
+  passed as a C function pointer". The runtime (built with `--unsafe-c-abi`)
+  and the SDK headers keep their current ABI.
+- **Explicit C export path (`target_c_*`):** either lowers the same closure
+  objects (`struct { stage1_fn code; ... }`) or keeps rejecting captures with
+  the precise diagnostic "closures that capture outer variables are not
+  supported by the C export path". Recommended: implement it, since the
+  seed/bootstrap C exports go through this path and the compiler itself may
+  start using closures.
+- **Seed and bootstrap:** the seed compiler (`bootstrap/run.c`) must compile
+  the new compiler sources. As long as the compiler sources do not use
+  capturing closures, generation 1 is unaffected; the representation change
+  is visible only in generations 2/3, which must stay byte-identical.
+
+**Decision needed:** whether changing the in-memory representation of function
+values (R2, or R1) is acceptable. It is an internal ABI change for Run
+function values, not for the C ABI.
+
+## 7. Green threads and channels
+
+- `run fun() { ... }` with captures: the environment is moved into the task;
+  every captured type must be task-copy safe (no slices, maps, references or
+  function values — same rule as spawn arguments). Diagnostic:
+  "closure passed to run captures 'x' of type []int, which cannot cross tasks".
+  Capturing a `var` in a `run` closure follows §3 rule 1 (it moves).
+- Function values remain non-task-copy-safe, so closures cannot be sent on
+  channels or passed as spawn arguments. Relaxing that would need a "sendable
+  closure" notion and is out of scope.
+
+## 8. Implementation outline (after the decision)
+
+1. Checker: replace the capture rejections with capture collection per closure
+   (name → binding, mutated?, used-after?), the §3/§4/§7 diagnostics, and mark
+   function types managed.
+2. IR: `closure_create` takes the captured values; `env_load`/`env_store` for
+   captured variables inside the body; indirect calls pass the closure.
+3. Native and wasm lowering per §6; owner release hooks per §5.
+4. C export path per §6.
+5. Tests: e2e/native corpus programs for counters, captured
+   strings/records/slices, nested closures, closures in records and maps,
+   passed/returned, under `run`, plus negative diagnostics; allocation balance
+   via the runtime's checks.
+6. Docs: compiler-status, tour page 23 (also fix its `x: int` parameter
+   spelling to SPEC's `x int`).
