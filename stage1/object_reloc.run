@@ -16,6 +16,9 @@ type ObjectPatch struct {
 }
 
 fun objectWidth(kind int) int {
+    if kind == 36 {
+        return 16
+    }
     if kind == 35 {
         return 2
     }
@@ -77,6 +80,9 @@ fun objectFinalize(image &MachineImage, shared bool) string {
     slots := alloc(map[int]int)
     for i in 0..len(image.objects.patches) {
         patch := image.objects.patches[i]
+        if patch.kind == 0 {
+            continue
+        }
         sym := image.symbols[patch.symbol]
         if sym.section == 0 and not patch.got and image.objects.importData[sym.name] {
             return "ExpectedImportPointer: " + sym.name

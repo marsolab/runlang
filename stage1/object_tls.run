@@ -250,14 +250,17 @@ fun elfTlsPrepare(image &MachineImage, shared bool) string {
         model := 0
         op := 261
         switch k {
-            16, 17, 18, 21, 23 :: {
+            16, 17, 18, 21, 23, 36 :: {
+                if k == 36 and not shared {
+                    return "UnsupportedStaticTlsRelocation: TLSDESC"
+                }
                 if shared and k == 23 {
                     return "LocalExecTlsInSharedObject: " + sym.name
                 }
                 if sym.section == 0 and k == 21 {
                     return "ExpectedLocalTls: " + sym.name
                 }
-                if shared and (k == 16 or k == 18 or (k == 17 and (sym.exported or sym.section == 0))) {
+                if shared and (k == 16 or k == 18 or k == 36 or (k == 17 and (sym.exported or sym.section == 0))) {
                     if p.section != 3 and p.section != 5 {
                         return "DynamicTlsRelocationOutsideData"
                     }
@@ -269,6 +272,9 @@ fun elfTlsPrepare(image &MachineImage, shared bool) string {
                         if k != 16 {
                             p.addend = p.addend + sym.offset
                         }
+                    }
+                    if not intel {
+                        p.kind = if k == 36 :: 1031 else k + 1012
                     }
                     tls.dynamic = append(tls.dynamic, p)
                     image.objects.patches[i].kind = 0

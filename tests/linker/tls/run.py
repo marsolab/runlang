@@ -48,7 +48,10 @@ def check_elf(path, arch, model):
     rela = by_name[b".rela.dyn"]
     ops = {struct.unpack_from("<I", data, at + 8)[0]
            for at in range(rela[4], rela[4] + rela[5], 24)}
-    if path.suffix == ".so":
+    if path.name == "dynamic.so":
+        required = {16, 17, 18, 36} if arch == "x86_64" else {1028, 1029, 1030, 1031}
+        assert required <= ops
+    elif path.suffix == ".so":
         if model == "initial-exec":
             assert (18 if arch == "x86_64" else 1030) in ops
         elif arch == "aarch64" or model == "desc":
@@ -90,6 +93,11 @@ def check_fields(folder, cc, link, arch):
     inputs = ["offsets.o", "data.o", "access.o", "main.o"]
     run(*link, "-o", "fields", *inputs, cwd=folder)
     check_elf(folder / "fields", arch, "local-exec")
+
+    run(*cc, "-g0", "-c", SRC / "dynamic.S", "-o", "dynamic.o", cwd=folder)
+    run(*cc, "-O2", "-fPIC", "-fno-sanitize=all", "-c", SRC / "data.c", "-o", "pic.o", cwd=folder)
+    run(*link, "--shared", "-o", "dynamic.so", "dynamic.o", "pic.o", cwd=folder)
+    check_elf(folder / "dynamic.so", arch, None)
 
     # An unsupported TLS operation must fail before replacing a good output.
     original = (folder / "fields").read_bytes()
