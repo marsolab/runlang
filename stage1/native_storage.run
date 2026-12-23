@@ -35,6 +35,31 @@ fun nativeLocalCell(b &Backend,m &NativeLower,index int,ty string,slot int,depth
     m.cells[index] = stable+1
 }
 
+// A binding captured by a closure lives in an owned reference cell. Other
+// bindings whose address is taken use a frame-owned object cell.
+fun nativeBindingCell(b &Backend,m &NativeLower,decl int,index int,ty string,slot int,depth int) {
+    name := b.locals[index].name
+    if name == "_" or m.refCells[index] > 0 { return }
+    if capturedDecl(b,decl) { nativeRefCell(b,m,index,ty,slot,depth) }
+    else if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,slot,depth) }
+}
+
+// The frame owns the cell until a closure holding it escapes to a longer
+// lived place. The runtime's claim then moves ownership to that closure
+// object and the frame keeps a checked borrow.
+fun nativeRefCell(b &Backend,m &NativeLower,index int,ty string,slot int,depth int) {
+    kind := nativeConst(b,m,nativeKind(b,ty))
+    tmp := nativeAdopt(b,m,4,nativeInvoke(b,m,"run_native_ref_alloc",true,[]int{nativeSliceFrame(b,m),kind,slot}))
+    stable := nativeSlot(m)
+    nativeManagedStore(b,m,4,stable,tmp,depth)
+    m.refCells[index] = stable+1
+}
+
+fun nativeCaptureRead(b &Backend,m &NativeLower,ref int,ty string) int {
+    if nativeKind(b,ty) == 0 { return nativeInvoke(b,m,"run_native_ref_capture_get",true,[]int{ref}) }
+    return nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_ref_capture_load",true,[]int{ref}))
+}
+
 fun nativeReferenceLoad(b &Backend,m &NativeLower,ref int,ty string) int {
     value := nativeInvoke(b,m,"run_native_ref_load",true,[]int{ref})
     return nativeResult(b,m,ty,value)
@@ -46,6 +71,7 @@ fun nativeBorrowedValue(b &Backend,m &NativeLower,ref int,write bool) int {
 }
 
 fun nativeLocalRead(b &Backend,m &NativeLower,index int) int {
+    if m.refCells[index] > 0 { return nativeCaptureRead(b,m,m.refCells[index]-1,b.locals[index].value.ty) }
     cell := m.cells[index]-1
     if cell >= 0 { return nativeObjectLoad(b,m,cell,0,b.locals[index].value.ty) }
     return m.locals[index]
@@ -116,6 +142,10 @@ fun nativeAddress(b &Backend,m &NativeLower,id int,readOnly bool) int {
     if gid != 0 { return nativeGlobalRef(b,m,gid,readOnly) }
     if n.tag == "ident" {
         local := lookupLocal(b,backendText(b,n.mainToken))
+        if local >= 0 and m.refCells[local] > 0 {
+            flag := nativeConst(b,m,if readOnly :: 1 else 0)
+            return nativeAdopt(b,m,4,nativeInvoke(b,m,"run_native_ref_capture_borrow",true,[]int{m.refCells[local]-1,flag}))
+        }
         if local >= 0 and m.cells[local] > 0 { return nativeObjectRef(b,m,m.cells[local]-1,0,readOnly) }
     }
     if n.tag == "deref" {
@@ -181,7 +211,11 @@ fun nativeAssign(b &Backend,m &NativeLower,id int) {
         value := nativeExpectedValue(b,m,n.rhs,ty)
         slot := m.locals[local]
         depth := b.locals[local].depth
-        if m.cells[local] > 0 { nativeObjectStoreDepth(b,m,m.cells[local]-1,0,ty,value,depth) }
+        if m.refCells[local] > 0 {
+            kind := nativeConst(b,m,nativeKind(b,ty))
+            nativeInvoke(b,m,"run_native_ref_capture_set",false,[]int{nativeSliceFrame(b,m),m.refCells[local]-1,kind,value})
+        }
+        else if m.cells[local] > 0 { nativeObjectStoreDepth(b,m,m.cells[local]-1,0,ty,value,depth) }
         else if nativeSliceType(b,ty) { nativeSliceStore(b,m,slot,value,depth) }
         else if nativeManagedType(b,ty) { nativeManagedStore(b,m,nativeKind(b,ty),slot,value,depth) }
         else { nativeValueCopy(b,m,ty,slot,value) }

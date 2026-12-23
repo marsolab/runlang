@@ -68,7 +68,7 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
             index := b.localCount
             slot := nativeSlot(m)
             nativeBindSlot(b,m,id,name,ty,slot)
-            if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,src,m.sliceDepth) }
+            if capturedDecl(b,id) or nativeCellRequired(b,m,name,ty) { nativeBindingCell(b,m,id,index,ty,src,m.sliceDepth) }
             else if ty == "string" and b.sdk.rangeSlots and nativeStringRangeExpr(b,n.rhs) and fixedStringLocal(b,id,name) {
                 // The range slot owns its result until this declaration
                 // runs again or exits. Escaping consumers still retain.

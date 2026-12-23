@@ -11,6 +11,10 @@ type NativeLower struct {
     publicAbi bool
     globals map[int]int
     cells map[int]int
+    refCells map[int]int
+    thunks []int
+    thunkSeen map[int]bool
+    thunkDone int
     addressTaken map[string]bool
     contracts map[int]bool
     dynamicTypes map[string]int
@@ -66,14 +70,26 @@ fun nativeRoot(b &Backend,m &NativeLower,slot int,text bool) int {
 }
 
 fun nativeBind(b &Backend,m &NativeLower,id int,name string,ty string,slot int) {
+    nativeBindAt(b,m,id,name,ty,slot,m.sliceDepth)
+}
+
+// A loop binding is fresh in every iteration. Its cell lives one scope
+// deeper than the loop statement, so a closure stored next to the loop
+// takes ownership of the cell of the iteration that created it.
+fun nativeBindLoop(b &Backend,m &NativeLower,id int,name string,ty string,slot int) {
+    nativeBindAt(b,m,id,name,ty,slot,if capturedDecl(b,id) :: m.sliceDepth+1 else m.sliceDepth)
+}
+
+fun nativeBindAt(b &Backend,m &NativeLower,id int,name string,ty string,slot int,depth int) {
     index := b.localCount
     nativeBindSlot(b,m,id,name,ty,slot)
-    if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,slot,m.sliceDepth) }
+    if name != "_" { nativeBindingCell(b,m,id,index,ty,slot,depth) }
 }
 
 fun nativeBindSlot(b &Backend,m &NativeLower,id int,name string,ty string,slot int) {
     if name == "_" { return }
     m.cells[b.localCount] = 0
+    m.refCells[b.localCount] = 0
     m.locals[b.localCount] = slot
     bindLocal(b,id,name,CValue{ty: ty,code: ""},b.nodes[id].tag != "let_decl")
 }
@@ -270,6 +286,17 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
         p := b.nodes[receiver]
         nativeBindSlot(b,m,receiver,backendText(b,p.mainToken),backendType(b,p.lhs),nativeSlot(m))
     }
+    // Every closure takes its closure object as a hidden first argument. A
+    // closure spawned by run receives copies of its captures instead.
+    var env = -1
+    if n.tag == "closure" {
+        env = nativeSlot(m)
+        if spawnedClosure(b,id) {
+            for i in 0..captureCount(b,id) {
+                nativeBindSlot(b,m,captureDecl(b,id,i),captureName(b,id,i),captureType(b,id,i),nativeSlot(m))
+            }
+        }
+    }
     count := listCount(b,n.lhs)
     for i in 0..count {
         param := b.extra[n.lhs+i]
@@ -292,8 +319,16 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
     if nativeManagedType(b,ty) { m.returnKind = nativeSlot(m) }
     for i in 0..b.localCount {
         local := b.locals[i]
-        if nativeCellRequired(b,m,local.name,local.value.ty) {
-            nativeLocalCell(b,m,i,local.value.ty,m.locals[i],0)
+        nativeBindingCell(b,m,local.decl,i,local.value.ty,m.locals[i],0)
+    }
+    if env >= 0 and not spawnedClosure(b,id) {
+        // Borrow each captured cell straight from the closure object. The
+        // caller keeps that object alive for the duration of the call.
+        for i in 0..captureCount(b,id) {
+            ref := nativeObjectGet(b,m,env,i+1)
+            index := b.localCount
+            nativeBindSlot(b,m,id,captureName(b,id,i),captureType(b,id,i),nativeSlot(m))
+            m.refCells[index] = ref+1
         }
     }
     nativeStmt(b,m,n.rhs)
@@ -318,7 +353,7 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
     b.lineCount = 0
     // Freestanding packages can be linked alongside an application's own exports.
     prefix := if graph.freestanding :: "run_" + graph.names[0] + "__" else "run_main__"
-    m := NativeLower{dynamicTypes:alloc(map[string]int),adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
+    m := NativeLower{dynamicTypes:alloc(map[string]int),adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),refCells: alloc(map[int]int),thunks: alloc([]int,0),thunkSeen: alloc(map[int]bool),thunkDone: 0,addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
         borrowQueue: alloc([]int,0), borrowSeen: alloc(map[int]bool),
         frameIndex: alloc(map[int]int), stringRoots: 0, valueRoots: 0,
         literalSlots: alloc(map[int]int), returnsLiteral: false, lengthOf: -1, knownLength: -1, bounds: alloc([]NativeStringCheck,0), boundsCount: 0,
@@ -360,6 +395,10 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
         if m.queue[i] < 0 { nativeTaskEntry(b,&m,-m.queue[i]) }
         else { nativeFunction(b,&m,m.queue[i]) }
         i = i+1
+        for m.thunkDone < len(m.thunks) and b.diagnostic == "" {
+            nativeThunk(b,&m,m.thunks[m.thunkDone])
+            m.thunkDone = m.thunkDone+1
+        }
     }
     if b.diagnostic != "" { return BackendResult{code:"",diagnostic:b.diagnostic} }
     if graph.sourceAbi {

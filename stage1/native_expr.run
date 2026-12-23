@@ -20,7 +20,7 @@ fun nativeExprContext(b &Backend,m &NativeLower,id int,expected string) int {
     if gid != 0 { return nativeGlobalLoad(b,m,gid) }
     switch n.tag {
         "asm_expr" :: { return nativeAssembly(b,m,id) }
-        "closure" :: { return nativeFunctionValue(b,m,id) }
+        "closure" :: { return nativeClosureValue(b,m,id) }
         "struct_literal","anon_struct_literal" :: {
             ty := if b.irTypes[id] == "" :: expected else b.irTypes[id]
             return nativeRecord(b,m,id,ty)

@@ -47,7 +47,7 @@ fun claimRef(move &Transfer, ref &CRef) {
 }
 
 fun claim(move &Transfer, cell &CCell) {
-    if cell.word == 0 { return }
+    if cell.word == 0 or shared(cell.*) { return }
     if cell.kind == sliceKind {
         slice := runNativeSlicePtr(cell.word)
         if int(slice.ptr) != 0 and not slice.ownsStorage { claimTarget(move, unsafe.address(slice), true) }
@@ -135,8 +135,9 @@ fun rootAt(frame int, slot int) &ValueRoot {
 /// One ledger per activation shared with the native slice ABI. An adopt
 /// consumes a fresh result. A store copies, then claims escaping storage.
 pub fun runNativeValueAdopt(frame int, slot int, kind int, owned int, depth int) int {
-    root := rootAt(frame, slot)
     next := CCell{kind: kind, word: owned}
+    if shared(next) { return owned }
+    root := rootAt(frame, slot)
     // Reference-counted handles can transfer another reference to the same address.
     if owned != 0 and root.value.kind == kind and root.value.word == owned and kind >= sliceKind and kind != channelKind {
         failRuntime(CString("native value already adopted"))

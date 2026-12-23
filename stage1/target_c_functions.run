@@ -12,6 +12,7 @@ fun newCallState() CallState {
         closureSeen: alloc(map[int]int), enclosing: alloc(map[int]int),
         hidden: alloc(map[string]int), closureCount: 0, currentClosure: 0,
         prototypes: "", defers: alloc(map[int]DeferredCall), deferCount: 0,
+        captures: newCaptureState(),
     }
 }
 

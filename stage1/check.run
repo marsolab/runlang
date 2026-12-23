@@ -175,6 +175,7 @@ fun checkGlobal(b &Backend, id int) string {
 fun checkBind(b &Backend,id int,name string,ty string,writable bool) {
     if name != "_" { backendName(b,id,name,false)
         b.checkMove[b.localCount] = 0
+        noteDeclaration(b,id)
         bindLocal(b,id,name,CValue{ty:ty,code:""},writable) }
 }
 
@@ -189,6 +190,7 @@ fun checkFunction(b &Backend,id int) {
     b.loopDepth = 0
     if n.tag == "closure" {
         recordClosureScope(b, id)
+        enterClosureScope(b, id, mark)
         b.calls.currentClosure = id
         b.localFloor = mark
     }
@@ -212,6 +214,7 @@ fun checkFunction(b &Backend,id int) {
     }
     b.returnType = old
     b.calls.currentClosure = outer
+    if n.tag == "fn_decl" { checkSpawnedCaptures(b) }
     b.localFloor = floor
     b.loopDepth = depth
     b.localCount = mark
@@ -222,7 +225,7 @@ fun checkAddressable(b &Backend,id int) bool {
     n := b.nodes[id]
     if n.tag == "ident" {
         name := backendText(b,n.mainToken)
-        return lookupLocal(b,name) >= 0 or b.globals.byName[backendSymbol(b,id,name)] != 0
+        return lookupLocal(b,name) >= 0 or captureIndex(b,name) >= 0 or b.globals.byName[backendSymbol(b,id,name)] != 0
     }
     if n.tag == "deref" { return true }
     if n.tag == "field_access" {

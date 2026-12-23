@@ -17,6 +17,7 @@ type Local struct {
     value CValue
     writable bool
     depth int
+    decl int
 }
 
 type DeferredCall struct {
@@ -40,6 +41,7 @@ type CallState struct {
     prototypes string
     defers map[int]DeferredCall
     deferCount int
+    captures CaptureState
 }
 
 type Backend struct {
@@ -315,7 +317,7 @@ fun bindLocal(b &Backend, id int, name string, value CValue, writable bool) {
     for i in b.scopeStart..b.localCount {
         if b.locals[i].name == name { backendError(b, id, "duplicate local " + name) }
     }
-    b.locals[b.localCount] = Local{name: name, value: value, writable: writable, depth: b.ownerDepth}
+    b.locals[b.localCount] = Local{name: name, value: value, writable: writable, depth: b.ownerDepth, decl: id}
     b.localCount = b.localCount + 1
 }
 

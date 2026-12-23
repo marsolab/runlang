@@ -108,11 +108,26 @@ fun nativeSpawn(b &Backend,m &NativeLower,id int) {
     count := listCount(b,f.lhs)
     var node = -1
     if n.rhs != 0 { node = nativeExpectedValue(b,m,n.rhs,"int") }
-    args := alloc([]int,count)
+    // A spawned closure receives copies of its captures ahead of its
+    // parameters. The checker proved nobody assigns them after the capture.
+    captures := if f.tag == "closure" :: captureCount(b,fid) else 0
+    types := alloc([]string,captures+count)
+    args := alloc([]int,captures+count)
+    for i in 0..captures {
+        ty := captureType(b,fid,i)
+        local := lookupLocal(b,captureName(b,fid,i))
+        if local < 0 { backendError(b,id,"captured variable " + captureName(b,fid,i) + " is not visible")
+            return }
+        value := nativeLocalRead(b,m,local)
+        nativeTaskCheck(b,m,ty,value)
+        types = append(types,ty)
+        args = append(args,value)
+    }
     for i in 0..count {
         ty := backendType(b,b.nodes[b.extra[f.lhs+i]].lhs)
         value := nativeExpectedValue(b,m,b.extra[call.rhs+i],ty)
         nativeTaskCheck(b,m,ty,value)
+        types = append(types,ty)
         args = append(args,value)
     }
     if b.diagnostic != "" { return }
@@ -122,13 +137,12 @@ fun nativeSpawn(b &Backend,m &NativeLower,id int) {
     nativeEnqueue(m,fid)
     nativeEnqueue(m,-fid)
     entry := nativeAddressOfFunction(b,m,nativeTaskName(fid))
-    size := nativeConst(b,m,count+1)
+    size := nativeConst(b,m,len(args)+1)
     packet := nativeInvoke(b,m,"run_native_object_new",true,[]int{size})
     zero := nativeConst(b,m,0)
     nativeInvoke(b,m,"run_native_object_init",false,[]int{packet,zero,zero,entry})
-    for i in 0..count {
-        ty := backendType(b,b.nodes[b.extra[f.lhs+i]].lhs)
-        kind := nativeConst(b,m,nativeKind(b,ty))
+    for i in 0..len(args) {
+        kind := nativeConst(b,m,nativeKind(b,types[i]))
         index := nativeConst(b,m,i+1)
         nativeInvoke(b,m,"run_native_object_set",false,[]int{packet,index,kind,args[i]})
     }
@@ -144,8 +158,12 @@ fun nativeTaskEntry(b &Backend,m &NativeLower,fid int) {
     backendLine(b,"")
     packet := nativeSlot(m)
     nativePoll(b,m)
-    count := listCount(b,b.nodes[fid].lhs)
-    args := alloc([]int,count)
+    var count = listCount(b,b.nodes[fid].lhs)
+    args := alloc([]int,count+1)
+    if b.nodes[fid].tag == "closure" {
+        args = append(args,nativeConst(b,m,0))
+        count = count+captureCount(b,fid)
+    }
     for i in 0..count { args = append(args,nativeObjectGet(b,m,packet,i+1)) }
     ty := functionResult(b,fid)
     result := nativeInvoke(b,m,nativeSymbol(b,m,fid),ty != "void",args)

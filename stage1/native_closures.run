@@ -1,0 +1,99 @@
+package main
+
+use "fmt"
+
+// A function value is one word pointing at a closure object (see
+// docs/design/closures.md). Field 0 holds code that takes the object as a
+// hidden first argument. Fields 1.. hold root-alias references to the cells
+// of the captured variables. Named functions and closures without captures
+// use an immortal object that the runtime interns once per function.
+
+fun nativeThunkName(fid int) string { return fmt.sprintf("run_local_thunk_%d", fid) }
+
+fun nativeFunctionValue(b &Backend,m &NativeLower,fid int) int {
+    if m.freestanding {
+        backendError(b,fid,"function values require the runtime")
+        return -1
+    }
+    nativeEnqueue(m,fid)
+    var code = -1
+    var raw = -1
+    if b.nodes[fid].tag == "closure" {
+        code = nativeAddressOfFunction(b,m,nativeSymbol(b,m,fid))
+        raw = nativeConst(b,m,0)
+    } else {
+        if not m.thunkSeen[fid] {
+            m.thunkSeen[fid] = true
+            m.thunks = append(m.thunks,fid)
+        }
+        code = nativeAddressOfFunction(b,m,nativeThunkName(fid))
+        raw = nativeAddressOfFunction(b,m,nativeSymbol(b,m,fid))
+    }
+    return nativeInvoke(b,m,"run_native_object_function",true,[]int{code,raw})
+}
+
+// A closure literal evaluates to a fresh object holding borrowed copies of
+// the cells it captures. Storing that object somewhere that outlives a
+// cell's scope makes the object the cell's owner.
+fun nativeClosureValue(b &Backend,m &NativeLower,id int) int {
+    count := captureCount(b,id)
+    if count == 0 { return nativeFunctionValue(b,m,id) }
+    if m.freestanding {
+        backendError(b,id,"closures require the runtime")
+        return -1
+    }
+    nativeEnqueue(m,id)
+    obj := nativeObjectNew(b,m,count+1)
+    nativeObjectStore(b,m,obj,0,"int",nativeAddressOfFunction(b,m,nativeSymbol(b,m,id)))
+    for i in 0..count {
+        name := captureName(b,id,i)
+        local := lookupLocal(b,name)
+        if local < 0 or m.refCells[local] == 0 {
+            backendError(b,id,"captured variable " + name + " has no cell")
+            return -1
+        }
+        ref := m.refCells[local]-1
+        frame := nativeSliceFrame(b,m)
+        field := nativeConst(b,m,i+1)
+        kind := nativeConst(b,m,4)
+        depth := nativeConst(b,m,m.sliceDepth)
+        nativeInvoke(b,m,"run_native_object_put",false,[]int{frame,obj,field,kind,ref,depth})
+    }
+    return obj
+}
+
+// Indirect calls load the code from the closure object and pass the object
+// first. An embedding host's C function pointer arrives as a negative word.
+fun nativeClosureCall(b &Backend,m &NativeLower,sig int,pointer int,args []int) int {
+    ty := functionResult(b,sig)
+    if m.publicAbi { return nativeCallbackCall(b,m,sig,pointer,args) }
+    return nativeObjectCall(b,m,ty,pointer,args)
+}
+
+fun nativeObjectCall(b &Backend,m &NativeLower,ty string,pointer int,args []int) int {
+    code := nativeObjectGet(b,m,pointer,0)
+    words := alloc([]int,len(args)+1)
+    words = append(words,pointer)
+    for arg in args { words = append(words,arg) }
+    return nativeIndirect(b,m,code,ty,words)
+}
+
+// A named function called through a value forwards its explicit arguments
+// and ignores the closure object.
+fun nativeThunk(b &Backend,m &NativeLower,fid int) {
+    ty := functionResult(b,fid)
+    nativeFunctionReset(b,m,ty)
+    header := b.lineCount
+    backendLine(b,"")
+    nativeSlot(m)
+    count := listCount(b,b.nodes[fid].lhs)
+    args := alloc([]int,count)
+    for i in 0..count { args = append(args,nativeSlot(m)) }
+    m.first = b.lineCount
+    nativePoll(b,m)
+    result := nativeInvoke(b,m,nativeSymbol(b,m,fid),ty != "void",args)
+    if ty == "void" { backendLine(b,"ret 0") }
+    else { backendLine(b,fmt.sprintf("ret 1 %d",result)) }
+    b.lines[header] = fmt.sprintf("fn %s 0 %d %d %d",nativeThunkName(fid),count+1,if ty == "void" :: 0 else 1,m.slots)
+    backendLine(b,"end")
+}

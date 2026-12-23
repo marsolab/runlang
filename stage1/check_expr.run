@@ -147,7 +147,14 @@ fun checkExprValue(b &Backend,id int,expected string) string {
                 if constRef(result) { b.constExprs[id] = 1 }
                 return result
             }
-            if hiddenCapture(b, name) { return checkFail(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')") }
+            captured := checkCaptured(b,id,name)
+            if captured >= 0 {
+                if b.checkMove[captured] == -1 { return checkFail(b,id,"use of moved value '" + name + "'") }
+                result := b.locals[captured].value.ty
+                if constRef(result) { b.constExprs[id] = 1 }
+                return result
+            }
+            if b.diagnostic != "" { return "invalid" }
             return checkSymbolValue(b,id,backendSymbol(b,id,name))
         }
         "field_access" :: { return checkField(b,id) }
@@ -156,6 +163,7 @@ fun checkExprValue(b &Backend,id int,expected string) string {
             v := checkExpr(b,n.lhs,"")
             if not checkAddressable(b,n.lhs) { return checkFail(b,id,"taking an address requires addressable storage") }
             if n.tag == "addr_of_const" { return "@" + v }
+            noteRootMutation(b,n.lhs,true)
             if immutablePackageGlobal(b,n.lhs) != 0 { return checkFail(b,id,"cannot take mutable address of immutable global") }
             if readOnlyPath(b,n.lhs) {
                 if b.nodes[n.lhs].tag == "field_access" { return checkFail(b,id,"cannot take mutable address of field of read-only reference") }
