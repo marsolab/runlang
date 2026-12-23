@@ -551,7 +551,7 @@ def hashes(v):
             add(f'shakeCase("{label}", sha3.newShake{bits}(), sha3.newShake{bits}(), hexBytes("{msg}"), {n})',
                 label, out)
     lines.append("shakeWriteAfterRead()")
-    expected.append("shake write after read CryptoError.invalidParameter")
+    expected.append("shake write after read sha3: write after read")
     uses = 'use "crypto/md5"\nuse "crypto/sha1"\nuse "crypto/sha3"'
     return lines_to_source(uses, HASH_HELPERS, lines), expected
 
