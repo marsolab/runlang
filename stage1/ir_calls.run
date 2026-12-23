@@ -244,7 +244,10 @@ fun irCallExpr(b &Backend, m &IrModule, id int, op string, node int) int {
                 }
             }
         }
-    } else if callee.tag == "closure" { target = n.lhs }
+    } else if callee.tag == "closure" {
+        irCaptureScope(b, m, n.lhs)
+        target = n.lhs
+    }
     else { indirect = true }
     if target != 0 {
         args = args + irArguments(b, m, target, n.rhs, count)

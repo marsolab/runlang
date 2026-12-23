@@ -145,6 +145,7 @@ fun irExprType(b &Backend, id int) string {
         name := backendText(b, n.mainToken)
         local := lookupLocal(b, name)
         if local >= 0 { return b.locals[local].value.ty }
+        if hiddenCapture(b, name) { return hiddenCaptureType(b, name) }
         return b.globals.types[backendGlobalId(b, id, name)]
     }
     if n.tag == "deref" { return pointee(irExprType(b, n.lhs)) }
@@ -323,7 +324,10 @@ fun irExprRaw(b &Backend, m &IrModule, id int) int {
         "call" :: { return irCallExpr(b, m, id, "call", 0) }
         "asm_expr" :: { return irAssembly(b, m, id) }
         "simd_literal" :: { return irSimd(b, m, id, "make") }
-        "closure" :: { return irCall(m, "closure_create", irTarget(b, id), "void*", "", false, id, 0) }
+        "closure" :: {
+            irCaptureScope(b, m, id)
+            return irCall(m, "closure_create", irTarget(b, id), "void*", "", false, id, 0)
+        }
         "if_expr" :: { return irIf(b, m, id, true) }
         "addr_of", "addr_of_const" :: { return irReference(b, m, n.lhs, n.tag == "addr_of") }
         "deref" :: { return irValue(m, "ptr_load_value", irAddress(b, m, id), irTypeId(m, irType(b, ty))) }

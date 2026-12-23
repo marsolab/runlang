@@ -10,7 +10,7 @@ fun newCallState() CallState {
         rawByShape: alloc(map[string]string), signature: alloc(map[string]int),
         rawByNode: alloc(map[int]string), closures: alloc(map[int]int),
         closureSeen: alloc(map[int]int), enclosing: alloc(map[int]int),
-        hidden: alloc(map[string]int), closureCount: 0, currentClosure: 0,
+        hidden: alloc(map[string]int), hiddenTypes: alloc(map[string]string), closureCount: 0, currentClosure: 0,
         prototypes: "", defers: alloc(map[int]DeferredCall), deferCount: 0,
         captures: newCaptureState(),
     }
@@ -128,7 +128,9 @@ fun closureName(id int) string { return fmt.sprintf("closure_%d", id) }
 fun recordClosureScope(b &Backend, id int) {
     b.calls.enclosing[id] = b.calls.currentClosure
     for i in b.localFloor..b.localCount {
-        b.calls.hidden[fmt.sprintf("%d:%s", id, b.locals[i].name)] = 1
+        key := fmt.sprintf("%d:%s", id, b.locals[i].name)
+        b.calls.hidden[key] = 1
+        b.calls.hiddenTypes[key] = b.locals[i].value.ty
     }
 }
 
@@ -155,6 +157,23 @@ fun hiddenCapture(b &Backend, name string) bool {
         id = b.calls.enclosing[id]
     }
     return false
+}
+
+// `run ir` lowers the C backend without semantic capture facts. It names
+// a captured variable by its type so the IR lowering can bind the
+// enclosing function's slot.
+fun hiddenCaptureType(b &Backend, name string) string {
+    var id = b.calls.currentClosure
+    for id != 0 {
+        key := fmt.sprintf("%d:%s", id, name)
+        if b.calls.hidden[key] != 0 { return b.calls.hiddenTypes[key] }
+        id = b.calls.enclosing[id]
+    }
+    return ""
+}
+
+fun irCaptureValue(b &Backend, name string) CValue {
+    return CValue{ty: hiddenCaptureType(b, name), code: "run_capture_" + name}
 }
 
 fun callValue(b &Backend, id int, callee CValue) CValue {

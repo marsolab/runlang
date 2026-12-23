@@ -114,6 +114,7 @@ fun backendCall(b &Backend, id int) CValue {
     if callee.tag != "ident" { return callValue(b, id, backendExpr(b, n.lhs)) }
     name := backendText(b, callee.mainToken)
     if lookupLocal(b, name) >= 0 { return callValue(b, id, backendExpr(b, n.lhs)) }
+    if hiddenCapture(b, name) and b.irMode { return callValue(b, id, irCaptureValue(b, name)) }
     if hiddenCapture(b, name) { return badValue(b, id, "closures that capture variables are not supported by the C export path (captured '" + name + "')") }
     symbol := backendSymbol(b, id, name)
     if backendGlobalId(b, id, name) != 0 { return callValue(b, id, backendExpr(b, n.lhs)) }
