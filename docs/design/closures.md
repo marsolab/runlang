@@ -46,7 +46,7 @@ semantics. The memory model forbids GC and reference counting.
 - Static closure objects need data with code relocations. The native object
   writers (Mach-O, ELF, PE, Wasm) do not support that today. Named functions
   and non-capturing closures instead use an *immortal* closure object that
-  the runtime interns on first use (`run_native_function_object`). It is
+  the runtime interns on first use (`run_native_object_function`). It is
   allocated once per function for the life of the process, never per use,
   and is outside the generational allocator, so allocation-balance probes do
   not count it. This is the one deviation from "static objects" in Q2. It is
@@ -286,3 +286,116 @@ function values, not for the C ABI.
    via the runtime's checks.
 6. Docs: compiler-status, tour page 23 (also fix its `x: int` parameter
    spelling to SPEC's `x int`).
+
+## 9. Implementation (as built)
+
+### 9.1 Checker (`stage1/closures.run`)
+
+- An identifier that names a local of an enclosing function is recorded as a
+  capture of every closure between its use and its declaration, so a nested
+  closure's captures also become captures of the closures around it. The
+  declaration is marked *captured*. Writability, moved-value and read-only
+  rules are those of the original local. Example: assigning to a captured `x := 0`
+  reports `cannot assign to immutable variable 'x'`.
+- `--unsafe-c-abi` (runtime and adapter code) rejects captures:
+  `closures that capture variables are not supported with --unsafe-c-abi`.
+- A closure under `run` reports
+  `closure passed to run captures 'x' of type T, which cannot cross tasks`
+  for slices, maps, references and function values. It reports
+  `closure passed to run captures 'x', which is assigned after the capture (run closures copy their captures)`
+  when the captured variable is assigned (`=`, compound assignment, `&x`
+  or a mutating method call):
+  - inside any closure, or
+  - after the `run` statement in the same function, or
+  - anywhere when the variable belongs to an enclosing closure's frame, or
+  - inside a loop that also contains the `run` statement but not the
+    declaration.
+
+### 9.2 Representation and calls (`stage1/native_closures.run`)
+
+- A function value is one word, a kind-3 object `{code, capture refs...}`.
+  `code` takes the object as a hidden first argument. Each capture field is a
+  root-alias reference (kind 4) to the variable's cell.
+- A named function becomes a value through `run_local_thunk_<id>`, which
+  ignores the hidden argument and calls the function. Its object, and the
+  object of a closure without captures, is interned once per code address by
+  `run_native_object_function` (immortal, outside the generational
+  allocator). Copies, stores and drops treat an immortal object as shared, so
+  it never moves and is never freed.
+- A call through a function value loads `code` from field 0 and performs an
+  indirect call with the object prepended to the arguments. Interface
+  method tables still contain raw function addresses.
+- On the public ABI of an exported function, a C function pointer arrives
+  as a negative word and is called directly (or through the generated
+  adapter). A Run value leaving through a C function-pointer parameter or
+  result is converted by `runNativeObjectForeign`:
+  - an immortal object yields its raw address;
+  - a capturing closure fails with
+    `a closure that captures variables cannot be passed as a C function pointer`;
+  - any other Run function value fails with
+    `this Run function cannot be passed as a C function pointer`.
+- `run ir` resolves a captured name to the enclosing function's slot, which
+  matches by-reference semantics. The closure lists those slots as
+  `capture <slot> <type> <name>` lines in its header. Slots visible where a
+  closure is created are not constant-folded afterwards. When a program has
+  captures, `run ir` also runs the checker.
+- The C export path (`--emit-c`, `--emit-c-only`) rejects capturing closures
+  with `closures that capture variables are not supported by the C export
+  path (captured 'x')`. Freestanding objects reject every function value
+  (`function values require the runtime`).
+
+### 9.3 Cells, ownership and escape
+
+- A captured local (or parameter) lives in an owned reference cell
+  (`run_native_ref_alloc`) rooted in the declaring frame at the declaration's
+  depth. A captured loop variable gets a fresh cell per iteration (depth + 1),
+  so closures created in different iterations see different variables.
+- Inside the closure body, captured variables are reached through the
+  environment's references. These are read with `run_native_ref_capture_get` or
+  `run_native_ref_capture_load`, written with `run_native_ref_capture_set`, and
+  borrowed for `&x` or method receivers with `run_native_ref_capture_borrow`.
+  Every access first checks that the cell's generation is still live.
+- A closure object is a normal managed object, so the existing claim pass
+  applies. Returning it (`run_native_value_escape`) or storing it into a
+  place outlived by the frame transfers each cell from the frame's root to
+  the object (`runGenRefTake`). That place can be a global or a record,
+  slice or map at a shallower depth. The frame keeps a borrow. Later
+  claims see that the frame no longer owns the cell and leave it with its
+  first owner.
+- Reading a captured *function value* copies the object reference (one
+  word plus a root-alias reference per capture); it does not copy the cells.
+
+### 9.4 Programs that trap
+
+Every trap below aborts with
+`run: captured variable used after the closure or frame that owned it was destroyed`
+(exit 134/SIGABRT on POSIX, exit 3 on Windows). Each is covered by an
+executable fixture.
+
+1. **The owning closure is destroyed while another holder still uses the
+   cell** (`closure_capture_trap_owner.run`). Two closures capture `n`. Storing
+   the first in a global moves the cell into it. The second closure, which is
+   returned, holds a borrow. Replacing the global frees the cell, and the
+   next call of the second closure traps.
+2. **The declaring frame outlives the owner it gave the cell to**
+   (`closure_capture_trap_frame.run`). `main` stores a closure capturing `n` in a
+   global, which takes the cell. `main` keeps a borrow. After the global is
+   replaced, reading `n` in `main` traps.
+3. **A callee, not the declaring frame, stores the closure in a longer-lived
+   place** (`closure_capture_trap_callee.run`). A store claims cells only
+   from the roots of the frame that performs it. When `keep(f)` stores `f`
+   in a global, `setup`'s frame still owns the cell, the global holds a
+   borrow, and the cell is freed when `setup` returns. Calling the global
+   afterwards traps. To keep such a closure alive, return it (or store it)
+   from the function that declares the captured variable.
+
+Programs not covered by these three cases do not trap. These include:
+
+- calling, returning or passing down a closure;
+- storing it into locals, records, slices or maps of the declaring function
+  and returning those;
+- re-capturing in nested closures;
+- `run` closures, which copy their captures.
+
+The allocation-balance fixture (`closure_capture_balance.run`) checks that these
+paths free every cell and object.

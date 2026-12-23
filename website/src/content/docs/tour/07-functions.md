@@ -15,7 +15,7 @@ package main
 
 use "fmt"
 
-fun add(a: int, b: int) int {
+fun add(a int, b int) int {
     return a + b
 }
 
@@ -30,7 +30,7 @@ pub fun main() {
 Functions are private by default. Use `pub` to make a function accessible from other packages.
 
 ```go
-pub fun add(a: int, b: int) int {
+pub fun add(a int, b int) int {
     return a + b
 }
 
@@ -44,7 +44,7 @@ fun helper() {
 Functions that do not return a value simply omit the return type.
 
 ```go
-fun greet(name: string) {
+fun greet(name string) {
     fmt.println("Hello, " + name)
 }
 ```
@@ -54,14 +54,14 @@ fun greet(name: string) {
 A function that can fail returns `!T` — an error union. A function that returns nothing but can fail uses bare `!`:
 
 ```go
-fun divide(a: int, b: int) !int {
+fun divide(a int, b int) !int {
     if b == 0 {
         return error.division_by_zero
     }
     return a / b
 }
 
-fun save(path: string, data: string) ! {
+fun save(path string, data string) ! {
     file := try os.create(path)
     defer file.close()
     try file.write(data)
