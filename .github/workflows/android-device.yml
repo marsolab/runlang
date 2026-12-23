@@ -1,0 +1,66 @@
+# Issue #472 on an x86-64 Android emulator with KVM. The Docker Bionic
+# guests in tests/native_codegen run without an Android system or kernel.
+# This job repeats the same regression on Android itself and uploads the
+# JSON receipt written by tests/native_codegen/android_device.py.
+name: Android device
+
+on:
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: Launches of memory_buffers.run with and without GWP-ASan
+        required: false
+        default: "1000"
+      api-level:
+        description: API level of the x86-64 emulator image
+        required: false
+        default: "34"
+
+permissions:
+  contents: read
+
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      REPEAT: ${{ inputs.repeat || '1000' }}
+      API_LEVEL: ${{ inputs.api-level || '34' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build the Run compiler from the seed
+        run: python3 bootstrap/native.py --prefix run-out
+
+      - name: Build the Android programs
+        run: |
+          python3 tests/native_codegen/android_device.py build --compiler run-out/bin/run \
+            --prefix run-out --ndk "$ANDROID_NDK_LATEST_HOME" --out device
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on the emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: default
+          arch: x86_64
+          cores: 4
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 tests/native_codegen/android_device.py run --out device --repeat "$REPEAT" --receipt device/receipt.json
+
+      - name: Upload the receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-device-x86_64-api${{ env.API_LEVEL }}
+          path: |
+            device/receipt.json
+            device/manifest.json
+          if-no-files-found: warn
