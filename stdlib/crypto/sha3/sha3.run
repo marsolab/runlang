@@ -1,6 +1,7 @@
 package sha3
 
 use "crypto"
+use "errors"
 use "unsafe"
 
 // Output sizes in bytes.
@@ -141,7 +142,7 @@ pub fun newShake256() ShakeHash {
 // write absorbs more data into the SHAKE state. Writing after the first
 // read is an error, because the output stream has already started.
 pub fun (d &ShakeDigest) write(data []byte) !int {
-    if d.squeezed { return crypto.CryptoError.invalidParameter }
+    if d.squeezed { return errors.new("sha3: write after read") }
     d.buf = absorb(d.state, d.buf, data, d.rate)
     return len(data)
 }

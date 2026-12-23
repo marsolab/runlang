@@ -118,4 +118,4 @@ and the loop exit).
 (FIPS 180-4, RFC 1321); both are broken for collision resistance. `seal`
 with a nonce of the wrong length returns `dst` unchanged, because its
 signature cannot report an error. Writing to a SHAKE hash after the first
-`read` returns `CryptoError.invalidParameter`.
+`read` returns an error.
