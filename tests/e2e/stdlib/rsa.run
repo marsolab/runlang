@@ -1,0 +1,35 @@
+package rsa
+
+fun digit(ch byte) int {
+    if ch <= 57 { return ch - 48 }
+    return ch - 87
+}
+
+fun hexBytes(parts []string) []byte {
+    var s = ""
+    for part in parts { s = s + part }
+    var data = alloc([]byte, len(s) / 2)
+    for i in 0..len(s) / 2 { data = append(data, digit(s[i * 2]) * 16 + digit(s[i * 2 + 1])) }
+    return data
+}
+
+// RFC 7515 Appendix A.2, public RS256 verification primitive (RFC 8017).
+pub fun main() {
+    modulus := hexBytes([]string{"a1f8160ae2e3c9b465ce8d2d656263362b927dbe29e1f02477fc1625cc90a136",
+        "e38bd93497c5b6ea63dd7711e67c7429f956b0fb8a8f089adc4b69893cc1333f",
+        "53edd019b87784252fec914fe4857769594bea4280d32c0f55bf62944f130396",
+        "bc6e9bdf6ebdd2bda3678eeca0c668f701b38dbffb38c8342ce2fe6d27fade4a",
+        "5a4874979dd4b9cf9adec4c75b05852c2c0f5ef8a5c1750392f944e8ed64c110",
+        "c6b647609aa4783aeb9c6c9ad755313050638b83665c6f6f7a82a396702a1f64",
+        "1b82d3ebf2392219491fb686872c5716f50af8358d9a8b9d17c340728f7f87d8",
+        "9a18d8fcab67ad84590c2ecf759339363c07034d6f606f9e21e05456cae5e9a1"})
+    sig := hexBytes([]string{"702e218943e88fd11eb5d82dbf7845f34106ae1b81fff7731116add1717d8365",
+        "6d420afd3c96eedd73a2663e5166687b000b87226e0187ed1073f945e582adfc",
+        "ef16d85a798ee8c66ddb3db8975b17d09402beedd5d9d97007108db28160d5f8",
+        "040ca7445762b81fbe7ff9d92e0ae76f24f25b33bbe6f44ae61eb1040acb2004",
+        "4d3ef9128ed40130795bd4bd3b41eecad066ab651981fde48df77f372dc38b9f",
+        "afdd3befb18b5da3cc3c2eb02f9e3a41d612caad15911273a05f23b9e838faaf",
+        "849d698429ef5a1e88798236c3d40e604522a544c8f27a7a2db80663d16cf7ca",
+        "ea56de405cb2215a45b2c25566b55ac1a748a070dfc8a32a469543d019eefb47"})
+    show(rsaOperation(sig, intToBytes(65537), modulus))
+}

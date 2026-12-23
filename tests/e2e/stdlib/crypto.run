@@ -1,0 +1,5 @@
+package crypto
+
+pub fun main() {
+    show(hash([]byte{}))
+}

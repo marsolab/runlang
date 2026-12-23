@@ -1,0 +1,13 @@
+package main
+
+use "fmt"
+
+fun show(data []byte) {
+    digits := "0123456789abcdef"
+    var out = alloc([]byte, 2 * len(data))
+    for x in data {
+        out = append(out, digits[x / 16])
+        out = append(out, digits[x % 16])
+    }
+    fmt.println(string(out))
+}

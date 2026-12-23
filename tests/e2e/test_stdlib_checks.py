@@ -2,6 +2,7 @@
 import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import json
 import os
 import random
 import struct
@@ -37,6 +38,8 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     compress/gzip context crypto/jwt net/http testing text/template
     cli crypto/chacha20poly1305 crypto/hkdf crypto/hmac crypto/pbkdf2
     fmt hash/fnv log metrics os crypto/tls
+    crypto crypto/argon2 crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/rsa
+    crypto/scrypt crypto/x25519
 """.split())
 
 
@@ -45,7 +48,65 @@ def shipped_sources():
                   if not p.name.endswith("_test.run"))
 
 
+FIXTURES = ROOT / "tests/e2e/stdlib"
+
+
+def crypto_case(name):
+    """Run either an SDK client or a driver alongside the actual package."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = "main" if name == "crypto_vectors" else name
+        if package != "main":
+            lib = ROOT / "stdlib/crypto"
+            if package != "crypto":
+                lib /= package
+            shutil.copy(lib / (package + ".run"), root / "library.run")
+        shutil.copy(FIXTURES / (name + ".run"), root / "main.run")
+        helper = (FIXTURES / "show_hex.run").read_text()
+        (root / "hex.run").write_text(helper.replace("package main", "package " + package, 1))
+        app = root / ("app.exe" if os.name == "nt" else "app")
+        build = subprocess.run([RUN.resolve(), "build", "--no-dce", "-o", app, root],
+                               env={**os.environ, "PATH": ""}, capture_output=True,
+                               text=True, timeout=180)
+        if build.returncode:
+            raise AssertionError(f"{name} failed to build: {build.stderr}")
+        result = subprocess.run([app], cwd=root, capture_output=True, text=True, timeout=420)
+        if result.returncode or result.stderr:
+            raise AssertionError(f"{name} exited {result.returncode}: {result.stderr}")
+        return result.stdout.splitlines()
+
+
 class StdlibChecks(unittest.TestCase):
+    def test_native_crypto_vectors(self):
+        # The streaming driver prints a single write, then a multi-write sum
+        # with a prefix after reset. Some APIs also expose a fixed-array sum.
+        expected = []
+        for name, mode, digest in json.loads((FIXTURES / "crypto_vectors.json").read_text()):
+            self.assertIn(mode, {"once", "both", "stream"})
+            if mode in {"once", "both"}:
+                expected.append((name + " one-shot", digest))
+            if mode in {"both", "stream"}:
+                expected.append((name + " single write", digest))
+                expected.append((name + " multiple writes", "2a" + digest))
+        actual = crypto_case("crypto_vectors")
+        self.assertEqual(len(actual), len(expected))
+        for (name, digest), line in zip(expected, actual):
+            with self.subTest(vector=name):
+                self.assertEqual(line, digest)
+        print(f"Compared {len(actual)} native hash and PBKDF2 results")
+
+    def test_native_crypto_wrappers(self):
+        self.assertEqual(crypto_case("crypto"), [
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        ])
+        # RFC 7914 section 12, first two scrypt vectors.
+        self.assertEqual(crypto_case("scrypt"), [
+            "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442"
+            "fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906",
+            "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b373162"
+            "2eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640",
+        ])
+
     def test_shipped_sources(self):
         files = shipped_sources()
         self.assertTrue(files)
