@@ -245,16 +245,10 @@ directory with `run build -c --no-dce` and an empty `PATH`, prints the
 first diagnostic for failures and checks the required package list.
 
 The original audit started with 44 passing packages. The self-hosting
-cutover reached 66. The native compiler now emits **84 of 92** independent
-objects, retaining the previous 82. Requiring a C side output as well gives 52,
-including `io`.
-
-| First diagnostic | Packages still affected | First unbound call |
-| --- | --- | --- |
-| `unsupported external function in native code` | `crypto` | `blake3.new` |
-| Same | `crypto/argon2` | `blake2b.new512` |
-| Same | `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/rsa`, `crypto/x25519` | `sha512.new` |
-| Same | `crypto/scrypt` | `pbkdf2.key` |
+cutover reached 66. Support for defaults, boxing and SDK calls raised
+that to 82. Native `os`, `net` and the crypto algorithms brought the native
+compiler to **92 of 92** independent objects. Requiring a C side output as
+well gives 52, including `io`.
 
 Empty record literals now initialize zero values alongside declared defaults.
 Native dynamic values can carry slices, maps and function signatures.
@@ -262,6 +256,18 @@ Referenced SDK globals share the module's initialization order. Selected
 SDK functions use checked Run bodies while keeping their existing contract
 types, including `hash.Hash32`. The native fixtures exercise these paths,
 descriptor output, FNV checksums, stream bytes and a terminating panic.
+
+The eight additional objects are `crypto`, `crypto/argon2`, `crypto/ecdh`,
+`crypto/ecdsa`, `crypto/ed25519`, `crypto/rsa`, `crypto/scrypt` and
+`crypto/x25519`. Fixed-array stores now update the original array.
+The native gate [checks published vectors](../tests/e2e/stdlib/crypto_vectors.md)
+for SHA-2, BLAKE2b, BLAKE3, PBKDF2, HKDF and scrypt.
+
+Object emission measures lowering. Run `python3 tests/e2e/crypto_findings.py`
+to reproduce six outstanding conformance failures. Argon2id aborts on a
+slice bounds check. The ECDH, ECDSA, Ed25519, RSA and X25519 probes
+return incorrect bytes. These implementations and convenience functions
+that depend on them are unsuitable for cryptographic use.
 
 The required set includes `os`, `net` and `crypto/tls`. Native file methods
 use the existing descriptor, metadata and directory services plus target
