@@ -51,6 +51,7 @@ class StdlibChecks(unittest.TestCase):
 
     def check_objects(self, export, required):
         built = set()
+        failed = 0
         for package in sorted({p.parent for p in shipped_sources()}):
             name = package.relative_to(ROOT / "stdlib").as_posix()
             with self.subTest(package=name), tempfile.TemporaryDirectory() as tmp:
@@ -60,6 +61,11 @@ class StdlibChecks(unittest.TestCase):
                                          "-o", obj, package], capture_output=True, timeout=90,
                                         env={**os.environ, "PATH": ""})
                 if result.returncode:
+                    failed += 1
+                    if not export:
+                        lines = result.stderr.decode(errors="replace").splitlines()
+                        first = next((line for line in lines if line.strip()), "no diagnostic")
+                        print(f"FAIL {name}: {first}", flush=True)
                     # Unsupported input must fail before either file is written.
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertTrue(result.stderr.strip())
@@ -73,9 +79,11 @@ class StdlibChecks(unittest.TestCase):
                     self.assertFalse(code.exists())
                 self.assertGreater(obj.stat().st_size, 0)
                 built.add(name)
+                if not export:
+                    print(f"PASS {name}", flush=True)
         self.assertFalse(required - built, required - built)
         mode = "with a C export" if export else "without a C compiler"
-        print(f"{len(built)} standard library packages built as native objects {mode}")
+        print(f"{len(built)} standard library packages built as native objects {mode}, {failed} failed")
 
     def test_jwk_lookup_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
