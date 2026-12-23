@@ -1,0 +1,48 @@
+package main
+
+use "fmt"
+use "net"
+use "os"
+use "time"
+
+fun exchange(c net.Conn) !void {
+    defer c.close()
+    var data []byte = "ping"
+    var pos = 0
+    for pos < len(data) {
+        let n = try c.write(data[pos..])
+        if n == 0 { panic("short write") }
+        pos = pos + n
+    }
+    pos = 0
+    for pos < len(data) {
+        let n = try c.read(data[pos..])
+        if n == 0 { panic("short read") }
+        pos = pos + n
+    }
+    fmt.println(string(data))
+}
+
+fun exercise() !void {
+    let args = os.args()
+    try exchange(try net.dial("tcp", args[1]))
+    try exchange(try net.dialTimeout("tcp4", args[2], time.Duration(5000000000)))
+    if len(args) > 4 { try exchange(try net.dial("tcp6", args[4])) }
+    switch net.dial("tcp", args[3]) {
+        .ok(c) :: { c.close()
+            panic("unexpected connection") },
+        .err(e) :: { fmt.println(e) },
+    }
+    switch net.dial("tcp", "localhost:65536") {
+        .ok(c) :: { c.close()
+            panic("invalid port accepted") },
+        .err(e) :: { fmt.println("invalid port") },
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

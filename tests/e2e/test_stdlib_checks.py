@@ -1,7 +1,10 @@
 """Check a source installation, including native-only and explicit C output."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -28,7 +31,7 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     errors io/fs iter math/rand net/grpc net/http2 numa simd
     compress/gzip context crypto/jwt net/http testing text/template
     cli crypto/chacha20poly1305 crypto/hkdf crypto/hmac crypto/pbkdf2
-    fmt hash/fnv log metrics
+    fmt hash/fnv log metrics os crypto/tls
 """.split())
 
 
@@ -119,6 +122,94 @@ class StdlibChecks(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((result.stdout, result.stderr), (stdout, stderr))
+
+    def test_os_and_tcp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("os_files", "tcp"):
+                src = ROOT / "tests/e2e/stdlib" / (name + ".run")
+                result = subprocess.run(
+                    [RUN.resolve(), "build", "--no-dce", "-o", root / (name + ".exe"), src],
+                    env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.run_os_and_tcp(root)
+
+    def test_tls_rejects_placeholder_handshake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy(ROOT / "stdlib/crypto/tls/tls.run", root / "tls.run")
+            shutil.copy(ROOT / "tests/e2e/stdlib/tls.run", root / "main.run")
+            app = root / "tls.exe"
+            subprocess.run([RUN.resolve(), "build", "--no-dce", "-o", app, root],
+                           env={**os.environ, "PATH": ""}, check=True, timeout=120)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                listener.settimeout(5)
+                address = f"127.0.0.1:{listener.getsockname()[1]}"
+                result = subprocess.run([app, address], cwd=root, capture_output=True,
+                                        text=True, check=True, timeout=15)
+                self.assertEqual(result.stdout.strip(), "tls: record layer is not implemented")
+                with listener.accept()[0] as conn:
+                    conn.settimeout(5)
+                    self.assertEqual(conn.recv(1), b"")
+
+    def run_os_and_tcp(self, root, runner=()):
+        # Used for cross-built binaries in a glibc or Wine container too.
+        def run(name, *args):
+            app = root / (name + ".exe")
+            result = subprocess.run([*runner, app, *args], cwd=root, capture_output=True,
+                                    text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.splitlines()
+
+        self.assertEqual(run("os_files", "sample"), [
+            "sample", "roundtrip", "true true", "true true", "6", "2", "3 cde",
+            "6 0 true", "abcdef", "1 b 0", "1", "1", "file not found",
+        ])
+        self.assertFalse((root / "sample-dir").exists())
+
+        # net.listen has no implementation yet. Use a real loopback
+        # listener and require the peer to receive all four bytes.
+        def reply(listener):
+            with listener.accept()[0] as conn:
+                conn.settimeout(10)
+                with conn.makefile("rb") as stream:
+                    self.assertEqual(stream.read(4), b"ping")
+                conn.sendall(b"pong")
+
+        with ExitStack() as stack:
+            def bind(family, host):
+                sock = stack.enter_context(socket.socket(family))
+                sock.bind((host, 0))
+                sock.settimeout(15)
+                return sock
+
+            v4 = bind(socket.AF_INET, "127.0.0.1")
+            v4.listen()
+            port = v4.getsockname()[1]
+            refused = bind(socket.AF_INET, "127.0.0.1")
+            args = [f"127.0.0.1:{port}", f"localhost:{port}",
+                    f"127.0.0.1:{refused.getsockname()[1]}"]
+            # Darwin can time out on a bound, non-listening socket.
+            refused.close()
+            listeners = [v4, v4]
+            try:
+                v6 = bind(socket.AF_INET6, "::1")
+            except OSError:
+                print("IPv6 loopback unavailable")
+            else:
+                v6.listen()
+                listeners.append(v6)
+                args.append(f"[::1]:{v6.getsockname()[1]}")
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                replies = [pool.submit(reply, sock) for sock in listeners]
+                output = run("tcp", *args)
+                self.assertEqual(output, ["pong"] * len(listeners) +
+                                 ["net: connection refused", "invalid port"])
+                for reply_task in replies:
+                    reply_task.result()
 
     def test_invalid_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
