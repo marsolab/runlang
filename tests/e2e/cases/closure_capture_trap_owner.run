@@ -1,0 +1,31 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect-stderr: run: captured variable used after the closure or frame that owned it was destroyed
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+var handler fun() int
+
+// Storing the first closure in a global moves the cell of n into it. The
+// returned closure only borrows the cell, so replacing the global frees n.
+fun setup() fun() int {
+    var n = 0
+    handler = fun() int {
+        n = n + 1
+        return n
+    }
+    return fun() int { return n }
+}
+
+// Buffered output is lost when the runtime aborts, so only the trap prints.
+pub fun main() {
+    peek := setup()
+    if handler() != 1 or peek() != 1 {
+        fmt.println("the shared cell is not shared")
+        return
+    }
+    handler = fun() int { return 0 }
+    fmt.println(peek())
+}

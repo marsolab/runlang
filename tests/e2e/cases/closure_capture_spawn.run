@@ -1,0 +1,36 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect: task-1 42 7 seven
+// expect: loop 0
+// expect: loop 1
+// expect: loop 2
+// expect: 12
+package main
+
+use "fmt"
+
+type Job struct {
+    id int
+    label string
+}
+
+// A run closure receives copies of its captures. The checker accepts it only
+// when no one assigns those variables after the capture.
+pub fun main() {
+    replies := alloc(chan[string])
+    let base = 40
+    var name = "task"
+    name = name + "-1"
+    job := Job{id: 7, label: "seven"}
+    run fun() {
+        replies <- fmt.sprintf("%s %d %d %s", name, base + 2, job.id, job.label)
+    }
+    fmt.println(<-replies)
+    for i in 0..3 {
+        run fun() { replies <- fmt.sprintf("loop %d", i) }
+        fmt.println(<-replies)
+    }
+    numbers := alloc(chan[int])
+    let offset = 10
+    run fun(n int) { numbers <- n + offset }(2)
+    fmt.println(<-numbers)
+}

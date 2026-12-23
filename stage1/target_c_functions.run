@@ -133,6 +133,9 @@ fun recordClosureScope(b &Backend, id int) {
 }
 
 fun closureValue(b &Backend, id int) CValue {
+    if captureCount(b, id) > 0 {
+        return badValue(b, id, "closures that capture variables are not supported by the C export path (captured '" + captureName(b, id, 0) + "')")
+    }
     globalDependency(b, id)
     if b.calls.closureSeen[id] == 0 {
         b.calls.closureSeen[id] = 1

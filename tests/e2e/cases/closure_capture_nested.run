@@ -1,0 +1,39 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect: 6
+// expect: 15
+// expect: 3
+package main
+
+use "fmt"
+
+fun curry(a int) fun(int) fun(int) int {
+    return fun(b int) fun(int) int {
+        return fun(c int) int { return a + b + c }
+    }
+}
+
+pub fun main() {
+    var total = 0
+    outer := fun(n int) {
+        inner := fun() { total = total + n }
+        inner()
+        inner()
+    }
+    outer(3)
+    fmt.println(total)
+
+    fmt.println(curry(4)(5)(6))
+
+    var depth = 0
+    level1 := fun() {
+        level2 := fun() {
+            level3 := fun() { depth = depth + 1 }
+            level3()
+            level3()
+        }
+        level2()
+        depth = depth + 1
+    }
+    level1()
+    fmt.println(depth)
+}

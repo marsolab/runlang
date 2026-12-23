@@ -1,0 +1,9 @@
+// compile-error: closure passed to run captures 'values' of type []int, which cannot cross tasks
+package main
+
+use "fmt"
+
+pub fun main() {
+    values := alloc([]int, 4)
+    run fun() { fmt.println(len(values)) }
+}

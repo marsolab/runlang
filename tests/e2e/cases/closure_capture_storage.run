@@ -1,0 +1,76 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect: 2
+// expect: 101
+// expect: 8
+// expect: 0
+// expect: 10
+// expect: 20
+// expect: 12
+// expect: 15
+// expect: 42
+// expect: 2
+package main
+
+use "fmt"
+
+type Holder struct {
+    name string
+    action fun() int
+}
+
+fun makeAdder(base int) fun(int) int {
+    return fun(n int) int { return base + n }
+}
+
+fun apply(f fun(int) int, v int) int { return f(v) }
+
+fun twice(f fun()) {
+    f()
+    f()
+}
+
+fun double(n int) int { return n * 2 }
+
+// Both closures escape together. One of them owns the shared cell and the
+// other borrows it, which stays valid while the pair is alive.
+fun makePair() struct { inc fun() int, get fun() int } {
+    var shared = 10
+    return .{ inc: fun() int {
+        shared = shared + 1
+        return shared
+    }, get: fun() int { return shared } }
+}
+
+pub fun main() {
+    var hits = 0
+    h := Holder{name: "h", action: fun() int {
+        hits = hits + 1
+        return hits
+    }}
+    h.action()
+    fmt.println(h.action())
+
+    table := alloc(map[string]fun(int) int)
+    table["add"] = makeAdder(100)
+    table["double"] = double
+    fmt.println(table["add"](1))
+    fmt.println(table["double"](4))
+
+    // Each iteration captures its own loop variable.
+    var fs = alloc([]fun() int, 0)
+    for i in 0..3 {
+        fs = append(fs, fun() int { return i * 10 })
+    }
+    for f in fs { fmt.println(f()) }
+
+    pair := makePair()
+    pair.inc()
+    pair.inc()
+    fmt.println(pair.get())
+
+    fmt.println(apply(makeAdder(5), 10))
+    fmt.println(apply(double, 21))
+    var calls = 0
+    twice(fun() { calls = calls + 1 })
+    fmt.println(calls)
+}
