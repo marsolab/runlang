@@ -9,6 +9,9 @@ fun objectSystemImport(name string, target string) bool {
     if name == "__assert_rtn" or name == "sys_dcache_flush" {
         return cliEndsWith(target, "-macos") or cliIOS(target)
     }
+    if name == "__tls_get_addr" {
+        return cliEndsWith(target, "-linux-gnu") or cliAndroid(target)
+    }
     if name == "__assert_fail" {
         return cliEndsWith(target, "-linux-gnu")
     }

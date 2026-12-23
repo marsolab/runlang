@@ -16,7 +16,10 @@ type ObjectPatch struct {
 }
 
 fun objectWidth(kind int) int {
-    return if kind == 257 or kind == 260 :: 8 else 4
+    if kind == 35 {
+        return 2
+    }
+    return if kind == 257 or kind == 260 or (kind >= 16 and kind <= 18) :: 8 else 4
 }
 
 fun objectPatch(image &MachineImage, section ObjectSection, offset int, symbol int, kind int, addend int, minus int, got bool) string {
@@ -28,7 +31,7 @@ fun objectPatch(image &MachineImage, section ObjectSection, offset int, symbol i
     }
     patch := ObjectPatch{section: section.segment, offset: section.offset + offset, symbol: symbol, kind: kind, addend: addend, minus: minus, got: got}
     if kind == 257 {
-        if section.segment != 3 {
+        if section.segment != 3 and section.segment != 5 and section.segment < 7 {
             return "PointerOutsideData"
         }
         image.objects.pointers = append(image.objects.pointers, patch)
@@ -40,14 +43,23 @@ fun objectPatch(image &MachineImage, section ObjectSection, offset int, symbol i
 
 // An indirect reference may become local after loading an archive. Keep a
 // real pointer slot for these references as required by non-relaxable loads.
-fun objectFinalize(image &MachineImage) string {
+fun objectFinalize(image &MachineImage, shared bool) string {
     if wasmTarget(image.target) {
         return woFinalize(image)
     }
     if cliEndsWith(image.target, "-windows-gnu") {
         objectCrt(image)
+    } else if cliEndsWith(image.target, "-linux-gnu") or (cliAndroid(image.target) and not narrowTarget(image.target)) {
+        issue := elfTlsPrepare(image, shared)
+        if issue != "" {
+            return issue
+        }
     }
-    for sym in image.symbols {
+    for i in 0..len(image.symbols) {
+        sym := image.symbols[i]
+        if shared and image.objects.tls.external[i] {
+            continue
+        }
         if sym.section == 0 and not image.objects.weak[sym.name] and image.objects.dll[sym.name] == "" and not objectSystemImport(sym.name, image.target) {
             if cliIOS(image.target) or cliEndsWith(image.target, "-macos") {
                 return "UndefinedSymbol: _" + sym.name
@@ -93,7 +105,10 @@ fun objectFinalize(image &MachineImage) string {
 
 fun objectApply(image &MachineImage, out &MachineBytes, text int, constants int, data int, addresses []int, got []int) string {
     for patch in image.objects.patches {
-        at := patch.offset + (if patch.section == 1 :: text else if patch.section == 2 :: constants else if patch.section == 4 :: image.objects.unwind else data)
+        if patch.kind == 0 {
+            continue
+        }
+        at := patch.offset + (if patch.section == 1 :: text else if patch.section == 2 :: constants else if patch.section == 4 :: image.objects.unwind else if patch.section == 5 :: image.objects.tls.base else data)
         dest := if patch.got :: got[patch.symbol] else addresses[patch.symbol]
         if patch.minus >= 0 {
             if image.symbols[patch.minus].section == 0 or image.symbols[patch.symbol].section == 0 {
@@ -104,6 +119,21 @@ fun objectApply(image &MachineImage, out &MachineBytes, text int, constants int,
         kind := patch.kind
         value := dest + patch.addend
         delta := if patch.minus >= 0 :: value else value - at
+        if kind < 257 or kind >= 512 {
+            if kind != 543 {
+                value = image.symbols[patch.symbol].offset + patch.addend
+                if kind == 16 {
+                    value = 1 + patch.addend
+                } else if kind == 18 or kind == 23 or kind >= 544 {
+                    value = value + image.objects.tls.tp
+                }
+            }
+            issue := objectTlsApply(out, at, kind, value)
+            if issue != "" {
+                return issue
+            }
+            continue
+        }
         if kind == 260 {
             machinePut64(out, at, delta)
             continue

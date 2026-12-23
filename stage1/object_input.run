@@ -45,6 +45,7 @@ type ObjectInput struct {
     patches []ObjectPatch
     pointers []ObjectPatch
     wasm WasmInputs
+    tls ObjectTls
     pdata MachineBytes
     unwind int
 }
@@ -111,6 +112,21 @@ fun objectSection(image &MachineImage, obj &LinkObject, bytes []byte, section &O
         }
         if section.segment == 3 {
             objectCopy(&image.data, bytes, section, alignment, zero)
+        }
+        if section.segment == 5 or section.segment == 6 {
+            tls := &image.objects.tls
+            if alignment > tls.alignment {
+                tls.alignment = alignment
+            }
+            if section.segment == 5 {
+                objectCopy(&tls.data, bytes, section, alignment, false)
+            } else {
+                if alignment > tls.bssAlign {
+                    tls.bssAlign = alignment
+                }
+                section.offset = machineAlign(tls.bss, alignment)
+                tls.bss = section.offset + section.size
+            }
         }
         if section.segment == 4 {
             objectCopy(&image.objects.pdata, bytes, section, 4, zero)
@@ -345,6 +361,7 @@ fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared
     if wasmTarget(image.target) {
         woInit(&image.objects.wasm)
     }
+    image.objects.tls.sizes = alloc(map[int]int)
     image.objects.files = alloc([]string, len(paths))
     image.objects.members = alloc([]ObjectMember, len(paths))
     image.objects.providers = alloc(map[string]int)
@@ -431,7 +448,7 @@ fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared
     if image.diagnostic != "" {
         return image.diagnostic
     }
-    return objectFinalize(image)
+    return objectFinalize(image, shared)
 }
 
 fun objectLink(paths []string, output string, target string, root string, prefix string, shared bool) int {
