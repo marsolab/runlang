@@ -93,6 +93,7 @@ fun runHostBind(worker &CMachine)
 fun runHostStartWorker(worker &CMachine) bool
 fun runHostSignalStack() CPtr
 fun runHostReleaseStack(stack CPtr)
+fun runHostJoinBoot(worker CPtr) bool
 fun runHostMask(block bool)
 fun runHostInterrupt(worker &CMachine)
 fun runHostTimerStart(micros u32) bool
