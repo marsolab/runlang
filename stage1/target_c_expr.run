@@ -203,8 +203,14 @@ fun backendIndexValue(b &Backend, id int, base CValue, borrow bool) CValue {
 }
 
 fun backendPlace(b &Backend, id int, write bool) CValue {
-    p := backendStorage(b, id)
     n := b.nodes[id]
+    if write and n.tag == "ident" {
+        name := backendText(b, n.mainToken)
+        if lookupLocal(b, name) < 0 and hiddenCaptureReadOnly(b, name) {
+            return badValue(b, id, "cannot assign to immutable variable '" + name + "' (immutable local)")
+        }
+    }
+    p := backendStorage(b, id)
     if not p.addressable { return badValue(b, id, "assignment requires addressable storage") }
     if write {
         if p.readOnly {

@@ -62,10 +62,14 @@ class Harness:
         elif not dest.is_file() or dest.stat().st_size == 0:
             raise AssertionError(f"missing output for {src}")
 
-    def compare(self, src, expected=None, errors=()):
+    def compare(self, src, expected=None, errors=(), c_export=()):
         results = []
         for native in (False, True):
             exe = self.work / (src.stem + ("-native" if native else "-C"))
+            if c_export and not native:
+                # The C backend rejects this feature with its own diagnostic.
+                self.compile(src, exe, native, c_export)
+                continue
             self.compile(src, exe, native, errors)
             if errors:
                 continue
@@ -79,7 +83,7 @@ class Harness:
                     again = self.invoke(exe, env={"RUN_MAXPROCS": count})
                     if observation(again) != results[-1]:
                         raise AssertionError((src, count, observation(again)))
-        if not errors and results[0] != results[1]:
+        if not errors and len(results) == 2 and results[0] != results[1]:
             raise AssertionError((src, results))
         return None if errors else p
 
@@ -87,7 +91,9 @@ class Harness:
         lines = [x.strip() for x in src.read_bytes().splitlines()]
         errors = [line.partition(b":")[2].strip() for line in lines
                   if line.startswith(b"// compile-error:")]
-        self.compare(src, expected_output(src, lines), errors)
+        c_export = [line.partition(b":")[2].strip() for line in lines
+                    if line.startswith(b"// c-export-error:")]
+        self.compare(src, expected_output(src, lines), errors, c_export)
         print(f"matched {src.name}", flush=True)
 
     def source(self, name, text):

@@ -129,7 +129,7 @@ fun recordClosureScope(b &Backend, id int) {
     b.calls.enclosing[id] = b.calls.currentClosure
     for i in b.localFloor..b.localCount {
         key := fmt.sprintf("%d:%s", id, b.locals[i].name)
-        b.calls.hidden[key] = 1
+        b.calls.hidden[key] = if b.locals[i].writable :: 2 else 1
         b.calls.hiddenTypes[key] = b.locals[i].value.ty
     }
 }
@@ -170,6 +170,16 @@ fun hiddenCaptureType(b &Backend, name string) string {
         id = b.calls.enclosing[id]
     }
     return ""
+}
+
+fun hiddenCaptureReadOnly(b &Backend, name string) bool {
+    var id = b.calls.currentClosure
+    for id != 0 {
+        mode := b.calls.hidden[fmt.sprintf("%d:%s", id, name)]
+        if mode != 0 { return mode == 1 }
+        id = b.calls.enclosing[id]
+    }
+    return false
 }
 
 fun irCaptureValue(b &Backend, name string) CValue {
