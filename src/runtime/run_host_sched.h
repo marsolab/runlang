@@ -6,6 +6,7 @@
 
 void run_preempt_tick(void * p_arg);
 void * run_preemption_worker(void * p_arg);
+void * run_boot_thread(void * p_arg);
 void * run_signal_dispatch(void * p_arg);
 bool run_handle_stack_fault(void * p_ptr);
 void * run_m_thread_entry(void * p_arg);
@@ -18,6 +19,7 @@ void * run_host_signal_stack(void);
 void run_host_release_stack(void * p_ptr);
 void run_host_mask(bool p_block);
 void run_host_interrupt(run_m_t * p_worker);
+bool run_host_join_boot(void * p_worker);
 int32_t run_host_signal_number(int32_t p_index);
 void run_host_signal_action(int32_t p_index, int32_t p_mode);
 bool run_host_signal_start(void);
