@@ -46,6 +46,7 @@ type CallState struct {
 }
 
 type Backend struct {
+    rootName string
     irMode bool
     irTypes map[int]string
     checkStyle CheckStyle
@@ -840,7 +841,7 @@ fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, n
     start := parser.extraCount
     appendExtra(&parser, decls)
     parser.nodes[0] = AstNode{tag: "root", mainToken: 0, lhs: start, rhs: len(decls)}
-    b := Backend{abiLayouts: alloc([]int, 0), abiArrays: alloc(map[string]int), prototypeTypes: alloc(map[string]string), abiCleanup: "", memoryPackage: 0, memoryPrelude: 0, wordPrelude: 0, kernelPrefix: "", unsafeAbi: graph.unsafeAbi, checkStyle: graph.checkStyle, checkErrorCount: 0, checkErrors: "", checkMove: alloc(map[int]int), debug: debugSourceMap(graph, tokens, ends), irMode: irMode, irTypes: alloc(map[int]string), checking: checking, objectOnly: objectOnly, noDce: noDce, calls: newCallState(), source: source, starts: starts, paths: paths, tokens: tokens, nodes: parser.nodes, extra: parser.extra,
+    b := Backend{rootName: rootName, abiLayouts: alloc([]int, 0), abiArrays: alloc(map[string]int), prototypeTypes: alloc(map[string]string), abiCleanup: "", memoryPackage: 0, memoryPrelude: 0, wordPrelude: 0, kernelPrefix: "", unsafeAbi: graph.unsafeAbi, checkStyle: graph.checkStyle, checkErrorCount: 0, checkErrors: "", checkMove: alloc(map[int]int), debug: debugSourceMap(graph, tokens, ends), irMode: irMode, irTypes: alloc(map[int]string), checking: checking, objectOnly: objectOnly, noDce: noDce, calls: newCallState(), source: source, starts: starts, paths: paths, tokens: tokens, nodes: parser.nodes, extra: parser.extra,
         methods: alloc(map[string]int), publicMethods: alloc(map[int]int), inlineDecls: alloc(map[int]bool), coldDecls: alloc(map[int]bool), constExprs: alloc(map[int]int),
         sdk: graph.sdk, atomicMethods: alloc(map[int]bool), borrowAtomic: false, strings: newStringFacts(),
         pendingLayouts: alloc(map[int]string), layoutOrigins: alloc(map[string]int), tupleElements: alloc(map[int]string),

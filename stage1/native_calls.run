@@ -55,6 +55,11 @@ fun nativeContractBody(b &Backend,fid int) bool {
     pkg := backendPackage(b,fid)
     if pkg <= 0 or b.nodes[fid].tag != "fn_decl" or b.nodes[fid].rhs == 0 { return false }
     if pkg == b.targets["crypto/chacha20"] or pkg == b.targets["crypto/subtle"] or pkg == b.targets["crypto/hmac"] { return true }
+    if pkg == b.targets["crypto/sha256"] or pkg == b.targets["crypto/sha512"] or pkg == b.targets["crypto/pbkdf2"] { return true }
+    if pkg == b.targets["crypto/blake2b"] or pkg == b.targets["crypto/blake3"] or pkg == b.targets["crypto/hkdf"] { return true }
+    // Only the crypto package itself needs these dependencies for its
+    // wrappers. Keep incomplete algorithms out of general SDK dispatch.
+    if b.rootName == "crypto" and (pkg == b.targets["crypto/ed25519"] or pkg == b.targets["crypto/chacha20poly1305"]) { return true }
     if pkg == b.targets["os"] { return true }
     if pkg == b.targets["net"] {
         recv := receiverId(b,fid)
