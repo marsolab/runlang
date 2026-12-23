@@ -2,6 +2,7 @@ package aes
 
 use "crypto"
 use "crypto/cipher"
+use "unsafe"
 
 // The AES block size in bytes.
 pub let blockSize = 16
@@ -31,78 +32,40 @@ pub Block struct {
 // The key argument should be the AES key, either 16, 24, or 32 bytes
 // to select AES-128, AES-192, or AES-256.
 pub fun newCipher(key []byte) !Block {
-    let k = len(key)
-    if k != 16 {
-        if k != 24 {
-            if k != 32 {
-                return crypto.CryptoError.invalidKeyLength
-            }
-        }
+    k := len(key)
+    if k != keySize128 and k != keySize192 and k != keySize256 {
+        return crypto.CryptoError.invalidKeyLength
     }
-
-    // Determine number of rounds based on key size.
     var nr = rounds128
-    if k == 24 {
-        nr = rounds192
+    if k == keySize192 { nr = rounds192 }
+    if k == keySize256 { nr = rounds256 }
+
+    var keyCopy = alloc([]byte, k)
+    for b in key { keyCopy = append(keyCopy, b) }
+
+    // FIPS 197 section 5.2 KeyExpansion: (nr + 1) * 4 big-endian words.
+    nk := k / 4
+    total := (nr + 1) * 4
+    var words = alloc([]int, total)
+    for i in 0..nk {
+        var word = 0
+        for j in 0..4 { word = unsafe.bitOr(unsafe.shiftLeft(word, 8), int(key[4 * i + j])) }
+        words = append(words, word)
     }
-    if k == 32 {
-        nr = rounds256
-    }
-
-    // Copy the key.
-    var keyCopy = alloc([]byte, 0)
-    var i = 0
-    for i < k {
-        keyCopy = append(keyCopy, key[i])
-        i = i + 1
-    }
-
-    // Expand the key into round keys.
-    // AES key schedule produces (nr + 1) * 4 words.
-    let nk = k / 4
-    let totalWords = (nr + 1) * 4
-    var roundKeys = alloc([]u32, totalWords)
-
-    // Pack key bytes into u32 words (big-endian).
-    var w = 0
-    for w < nk {
-        let b0 = shl32(key[4 * w], 24)
-        let b1 = shl32(key[4 * w + 1], 16)
-        let b2 = shl32(key[4 * w + 2], 8)
-        let b3 = key[4 * w + 3]
-        roundKeys[w] = or32(or32(b0, b1), or32(b2, b3))
-        w = w + 1
-    }
-
-    // Round constants for AES key expansion.
-    var rcon = alloc([]u32, 0)
-    rcon = append(rcon, 16777216)
-    rcon = append(rcon, 33554432)
-    rcon = append(rcon, 67108864)
-    rcon = append(rcon, 134217728)
-    rcon = append(rcon, 268435456)
-    rcon = append(rcon, 536870912)
-    rcon = append(rcon, 1073741824)
-    rcon = append(rcon, 2147483648)
-    rcon = append(rcon, 452984832)
-    rcon = append(rcon, 905969664)
-
-    // Expand remaining round key words.
-    var idx = nk
-    for idx < totalWords {
-        var temp = roundKeys[idx - 1]
-        if idx % nk == 0 {
-            // RotWord + SubWord + Rcon
-            temp = xor32(subWord(rotWord(temp)), rcon[idx / nk - 1])
+    var rcon = 1
+    for i in nk..total {
+        var temp = words[i - 1]
+        if i % nk == 0 {
+            rotated := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(temp, 8), unsafe.shiftRight(temp, 24)), 0xffffffff)
+            temp = unsafe.bitXor(subWord(rotated), unsafe.shiftLeft(rcon, 24))
+            rcon = xtimeByte(rcon)
+        } else if nk == 8 and i % nk == 4 {
+            temp = subWord(temp)
         }
-        if nk == 8 {
-            if idx % nk == 4 {
-                temp = subWord(temp)
-            }
-        }
-        roundKeys[idx] = xor32(roundKeys[idx - nk], temp)
-        idx = idx + 1
+        words = append(words, unsafe.bitXor(words[i - nk], temp))
     }
+    var roundKeys = alloc([]u32, total)
+    for w in words { roundKeys = append(roundKeys, u32(w)) }
 
     return Block{
         key:       keyCopy,
@@ -111,112 +74,16 @@ pub fun newCipher(key []byte) !Block {
     }
 }
 
-// encrypt encrypts a single 16-byte block from src into dst.
+// encrypt encrypts a single 16-byte block from src into dst. dst and src
+// may be the same slice.
 pub fun (b @Block) encrypt(dst []byte, src []byte) {
-    // Load state from src (column-major, big-endian).
-    var s0 = or32(or32(shl32(src[0], 24), shl32(src[1], 16)), or32(shl32(src[2], 8), src[3]))
-    var s1 = or32(or32(shl32(src[4], 24), shl32(src[5], 16)), or32(shl32(src[6], 8), src[7]))
-    var s2 = or32(or32(shl32(src[8], 24), shl32(src[9], 16)), or32(shl32(src[10], 8), src[11]))
-    var s3 = or32(or32(shl32(src[12], 24), shl32(src[13], 16)), or32(shl32(src[14], 8), src[15]))
-
-    // Initial AddRoundKey.
-    s0 = xor32(s0, b.roundKeys[0])
-    s1 = xor32(s1, b.roundKeys[1])
-    s2 = xor32(s2, b.roundKeys[2])
-    s3 = xor32(s3, b.roundKeys[3])
-
-    // Main rounds: SubBytes + ShiftRows + MixColumns + AddRoundKey.
-    var r = 1
-    for r < b.rounds {
-        let t0 = xor32(sboxLookup(s0, s1, s2, s3, 0), b.roundKeys[4 * r])
-        let t1 = xor32(sboxLookup(s1, s2, s3, s0, 1), b.roundKeys[4 * r + 1])
-        let t2 = xor32(sboxLookup(s2, s3, s0, s1, 2), b.roundKeys[4 * r + 2])
-        let t3 = xor32(sboxLookup(s3, s0, s1, s2, 3), b.roundKeys[4 * r + 3])
-        s0 = t0
-        s1 = t1
-        s2 = t2
-        s3 = t3
-        r = r + 1
-    }
-
-    // Final round: SubBytes + ShiftRows + AddRoundKey (no MixColumns).
-    let rkBase = 4 * b.rounds
-    let f0 = xor32(subBytesF(s0, s1, s2, s3), b.roundKeys[rkBase])
-    let f1 = xor32(subBytesF(s1, s2, s3, s0), b.roundKeys[rkBase + 1])
-    let f2 = xor32(subBytesF(s2, s3, s0, s1), b.roundKeys[rkBase + 2])
-    let f3 = xor32(subBytesF(s3, s0, s1, s2), b.roundKeys[rkBase + 3])
-
-    // Store state to dst (big-endian).
-    dst[0] = and32(shr32(f0, 24), 255)
-    dst[1] = and32(shr32(f0, 16), 255)
-    dst[2] = and32(shr32(f0, 8), 255)
-    dst[3] = and32(f0, 255)
-    dst[4] = and32(shr32(f1, 24), 255)
-    dst[5] = and32(shr32(f1, 16), 255)
-    dst[6] = and32(shr32(f1, 8), 255)
-    dst[7] = and32(f1, 255)
-    dst[8] = and32(shr32(f2, 24), 255)
-    dst[9] = and32(shr32(f2, 16), 255)
-    dst[10] = and32(shr32(f2, 8), 255)
-    dst[11] = and32(f2, 255)
-    dst[12] = and32(shr32(f3, 24), 255)
-    dst[13] = and32(shr32(f3, 16), 255)
-    dst[14] = and32(shr32(f3, 8), 255)
-    dst[15] = and32(f3, 255)
+    encryptBlock(b.roundKeys, b.rounds, dst, src)
 }
 
-// decrypt decrypts a single 16-byte block from src into dst.
+// decrypt decrypts a single 16-byte block from src into dst. dst and src
+// may be the same slice.
 pub fun (b @Block) decrypt(dst []byte, src []byte) {
-    // Load state from src (big-endian).
-    var s0 = or32(or32(shl32(src[0], 24), shl32(src[1], 16)), or32(shl32(src[2], 8), src[3]))
-    var s1 = or32(or32(shl32(src[4], 24), shl32(src[5], 16)), or32(shl32(src[6], 8), src[7]))
-    var s2 = or32(or32(shl32(src[8], 24), shl32(src[9], 16)), or32(shl32(src[10], 8), src[11]))
-    var s3 = or32(or32(shl32(src[12], 24), shl32(src[13], 16)), or32(shl32(src[14], 8), src[15]))
-
-    // Initial AddRoundKey with last round key.
-    let rkBase = 4 * b.rounds
-    s0 = xor32(s0, b.roundKeys[rkBase])
-    s1 = xor32(s1, b.roundKeys[rkBase + 1])
-    s2 = xor32(s2, b.roundKeys[rkBase + 2])
-    s3 = xor32(s3, b.roundKeys[rkBase + 3])
-
-    // Inverse main rounds.
-    var r = b.rounds - 1
-    for r > 0 {
-        let t0 = xor32(invSboxLookup(s0, s3, s2, s1, 0), b.roundKeys[4 * r])
-        let t1 = xor32(invSboxLookup(s1, s0, s3, s2, 1), b.roundKeys[4 * r + 1])
-        let t2 = xor32(invSboxLookup(s2, s1, s0, s3, 2), b.roundKeys[4 * r + 2])
-        let t3 = xor32(invSboxLookup(s3, s2, s1, s0, 3), b.roundKeys[4 * r + 3])
-        s0 = t0
-        s1 = t1
-        s2 = t2
-        s3 = t3
-        r = r - 1
-    }
-
-    // Final inverse round.
-    let f0 = xor32(invSubBytesF(s0, s3, s2, s1), b.roundKeys[0])
-    let f1 = xor32(invSubBytesF(s1, s0, s3, s2), b.roundKeys[1])
-    let f2 = xor32(invSubBytesF(s2, s1, s0, s3), b.roundKeys[2])
-    let f3 = xor32(invSubBytesF(s3, s2, s1, s0), b.roundKeys[3])
-
-    // Store state to dst (big-endian).
-    dst[0] = and32(shr32(f0, 24), 255)
-    dst[1] = and32(shr32(f0, 16), 255)
-    dst[2] = and32(shr32(f0, 8), 255)
-    dst[3] = and32(f0, 255)
-    dst[4] = and32(shr32(f1, 24), 255)
-    dst[5] = and32(shr32(f1, 16), 255)
-    dst[6] = and32(shr32(f1, 8), 255)
-    dst[7] = and32(f1, 255)
-    dst[8] = and32(shr32(f2, 24), 255)
-    dst[9] = and32(shr32(f2, 16), 255)
-    dst[10] = and32(shr32(f2, 8), 255)
-    dst[11] = and32(f2, 255)
-    dst[12] = and32(shr32(f3, 24), 255)
-    dst[13] = and32(shr32(f3, 16), 255)
-    dst[14] = and32(shr32(f3, 8), 255)
-    dst[15] = and32(f3, 255)
+    decryptBlock(b.roundKeys, b.rounds, dst, src)
 }
 
 // blockSize returns the AES block size (always 16).
@@ -224,213 +91,844 @@ pub fun (b @Block) blockSize() int {
     return blockSize
 }
 
-// --- Internal helper functions ---
-
-// rotWord rotates a 32-bit word left by 8 bits.
-fun rotWord(w u32) u32 {
-    return or32(shl32(w, 8), shr32(w, 24))
+// xtimeByte multiplies a public round constant by x in GF(2^8).
+fun xtimeByte(a int) int {
+    return unsafe.bitAnd(unsafe.bitXor(unsafe.shiftLeft(a, 1), unsafe.shiftRight(a, 7) * 0x1b), 255)
 }
 
-// subWord applies the AES S-box to each byte of a 32-bit word.
-fun subWord(w u32) u32 {
-    let b0 = sbox(and32(shr32(w, 24), 255))
-    let b1 = sbox(and32(shr32(w, 16), 255))
-    let b2 = sbox(and32(shr32(w, 8), 255))
-    let b3 = sbox(and32(w, 255))
-    return or32(or32(shl32(b0, 24), shl32(b1, 16)), or32(shl32(b2, 8), b3))
+// --- Generated by stdlib/crypto/aes/gen_aes.py. ---
+
+// subWord applies the S-box to each byte of a key schedule word.
+fun subWord(w int) int {
+    gp0 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(w, 0x01010101) * 0x08040201, 24), 15))
+    gp1 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 1), 0x01010101) * 0x08040201, 24), 15))
+    gp2 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 2), 0x01010101) * 0x08040201, 24), 15))
+    gp3 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 3), 0x01010101) * 0x08040201, 24), 15))
+    gp4 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 4), 0x01010101) * 0x08040201, 24), 15))
+    gp5 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 5), 0x01010101) * 0x08040201, 24), 15))
+    gp6 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 6), 0x01010101) * 0x08040201, 24), 15))
+    gp7 := (unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(w, 7), 0x01010101) * 0x08040201, 24), 15))
+    gx0 := gp7
+    gx1 := gp6
+    gx2 := gp5
+    gx3 := gp4
+    gx4 := gp3
+    gx5 := gp2
+    gx6 := gp1
+    gx7 := gp0
+    gy14 := unsafe.bitXor(gx3, gx5)
+    gy13 := unsafe.bitXor(gx0, gx6)
+    gy9 := unsafe.bitXor(gx0, gx3)
+    gy8 := unsafe.bitXor(gx0, gx5)
+    gt0 := unsafe.bitXor(gx1, gx2)
+    gy1 := unsafe.bitXor(gt0, gx7)
+    gy4 := unsafe.bitXor(gy1, gx3)
+    gy12 := unsafe.bitXor(gy13, gy14)
+    gy2 := unsafe.bitXor(gy1, gx0)
+    gy5 := unsafe.bitXor(gy1, gx6)
+    gy3 := unsafe.bitXor(gy5, gy8)
+    gt1 := unsafe.bitXor(gx4, gy12)
+    gy15 := unsafe.bitXor(gt1, gx5)
+    gy20 := unsafe.bitXor(gt1, gx1)
+    gy6 := unsafe.bitXor(gy15, gx7)
+    gy10 := unsafe.bitXor(gy15, gt0)
+    gy11 := unsafe.bitXor(gy20, gy9)
+    gy7 := unsafe.bitXor(gx7, gy11)
+    gy17 := unsafe.bitXor(gy10, gy11)
+    gy19 := unsafe.bitXor(gy10, gy8)
+    gy16 := unsafe.bitXor(gt0, gy11)
+    gy21 := unsafe.bitXor(gy13, gy16)
+    gy18 := unsafe.bitXor(gx0, gy16)
+    gt2 := unsafe.bitAnd(gy12, gy15)
+    gt3 := unsafe.bitAnd(gy3, gy6)
+    gt4 := unsafe.bitXor(gt3, gt2)
+    gt5 := unsafe.bitAnd(gy4, gx7)
+    gt6 := unsafe.bitXor(gt5, gt2)
+    gt7 := unsafe.bitAnd(gy13, gy16)
+    gt8 := unsafe.bitAnd(gy5, gy1)
+    gt9 := unsafe.bitXor(gt8, gt7)
+    gt10 := unsafe.bitAnd(gy2, gy7)
+    gt11 := unsafe.bitXor(gt10, gt7)
+    gt12 := unsafe.bitAnd(gy9, gy11)
+    gt13 := unsafe.bitAnd(gy14, gy17)
+    gt14 := unsafe.bitXor(gt13, gt12)
+    gt15 := unsafe.bitAnd(gy8, gy10)
+    gt16 := unsafe.bitXor(gt15, gt12)
+    gt17 := unsafe.bitXor(gt4, gt14)
+    gt18 := unsafe.bitXor(gt6, gt16)
+    gt19 := unsafe.bitXor(gt9, gt14)
+    gt20 := unsafe.bitXor(gt11, gt16)
+    gt21 := unsafe.bitXor(gt17, gy20)
+    gt22 := unsafe.bitXor(gt18, gy19)
+    gt23 := unsafe.bitXor(gt19, gy21)
+    gt24 := unsafe.bitXor(gt20, gy18)
+    gt25 := unsafe.bitXor(gt21, gt22)
+    gt26 := unsafe.bitAnd(gt21, gt23)
+    gt27 := unsafe.bitXor(gt24, gt26)
+    gt28 := unsafe.bitAnd(gt25, gt27)
+    gt29 := unsafe.bitXor(gt28, gt22)
+    gt30 := unsafe.bitXor(gt23, gt24)
+    gt31 := unsafe.bitXor(gt22, gt26)
+    gt32 := unsafe.bitAnd(gt31, gt30)
+    gt33 := unsafe.bitXor(gt32, gt24)
+    gt34 := unsafe.bitXor(gt23, gt33)
+    gt35 := unsafe.bitXor(gt27, gt33)
+    gt36 := unsafe.bitAnd(gt24, gt35)
+    gt37 := unsafe.bitXor(gt36, gt34)
+    gt38 := unsafe.bitXor(gt27, gt36)
+    gt39 := unsafe.bitAnd(gt29, gt38)
+    gt40 := unsafe.bitXor(gt25, gt39)
+    gt41 := unsafe.bitXor(gt40, gt37)
+    gt42 := unsafe.bitXor(gt29, gt33)
+    gt43 := unsafe.bitXor(gt29, gt40)
+    gt44 := unsafe.bitXor(gt33, gt37)
+    gt45 := unsafe.bitXor(gt42, gt41)
+    gz0 := unsafe.bitAnd(gt44, gy15)
+    gz1 := unsafe.bitAnd(gt37, gy6)
+    gz2 := unsafe.bitAnd(gt33, gx7)
+    gz3 := unsafe.bitAnd(gt43, gy16)
+    gz4 := unsafe.bitAnd(gt40, gy1)
+    gz5 := unsafe.bitAnd(gt29, gy7)
+    gz6 := unsafe.bitAnd(gt42, gy11)
+    gz7 := unsafe.bitAnd(gt45, gy17)
+    gz8 := unsafe.bitAnd(gt41, gy10)
+    gz9 := unsafe.bitAnd(gt44, gy12)
+    gz10 := unsafe.bitAnd(gt37, gy3)
+    gz11 := unsafe.bitAnd(gt33, gy4)
+    gz12 := unsafe.bitAnd(gt43, gy13)
+    gz13 := unsafe.bitAnd(gt40, gy5)
+    gz14 := unsafe.bitAnd(gt29, gy2)
+    gz15 := unsafe.bitAnd(gt42, gy9)
+    gz16 := unsafe.bitAnd(gt45, gy14)
+    gz17 := unsafe.bitAnd(gt41, gy8)
+    gt46 := unsafe.bitXor(gz15, gz16)
+    gt47 := unsafe.bitXor(gz10, gz11)
+    gt48 := unsafe.bitXor(gz5, gz13)
+    gt49 := unsafe.bitXor(gz9, gz10)
+    gt50 := unsafe.bitXor(gz2, gz12)
+    gt51 := unsafe.bitXor(gz2, gz5)
+    gt52 := unsafe.bitXor(gz7, gz8)
+    gt53 := unsafe.bitXor(gz0, gz3)
+    gt54 := unsafe.bitXor(gz6, gz7)
+    gt55 := unsafe.bitXor(gz16, gz17)
+    gt56 := unsafe.bitXor(gz12, gt48)
+    gt57 := unsafe.bitXor(gt50, gt53)
+    gt58 := unsafe.bitXor(gz4, gt46)
+    gt59 := unsafe.bitXor(gz3, gt54)
+    gt60 := unsafe.bitXor(gt46, gt57)
+    gt61 := unsafe.bitXor(gz14, gt57)
+    gt62 := unsafe.bitXor(gt52, gt58)
+    gt63 := unsafe.bitXor(gt49, gt58)
+    gt64 := unsafe.bitXor(gz4, gt59)
+    gt65 := unsafe.bitXor(gt61, gt62)
+    gt66 := unsafe.bitXor(gz1, gt63)
+    gs0 := unsafe.bitXor(gt59, gt63)
+    gs6 := unsafe.bitXor(gt56, unsafe.bitXor(gt62, -1))
+    gs7 := unsafe.bitXor(gt48, unsafe.bitXor(gt60, -1))
+    gt67 := unsafe.bitXor(gt64, gt65)
+    gs3 := unsafe.bitXor(gt53, gt66)
+    gs4 := unsafe.bitXor(gt51, gt66)
+    gs5 := unsafe.bitXor(gt47, gt65)
+    gs1 := unsafe.bitXor(gt64, unsafe.bitXor(gs3, -1))
+    gs2 := unsafe.bitXor(gt55, unsafe.bitXor(gt67, -1))
+    gw0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(gs7, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(gs6, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(gs5, 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(gs4, 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(gs3, 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(gs2, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(gs1, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(gs0, 15) * 0x08040201, 0x08080808), 4))))
+    return gw0
 }
 
-// sbox returns the AES S-box substitution for a byte value.
-// This is a simplified lookup using the standard AES S-box table.
-fun sbox(b u32) u32 {
-    var x = and32(b, 255)
-    // Affine transformation approximation for demonstration.
-    x = xor32(x, xor32(shl32(x, 1), xor32(shl32(x, 2), xor32(shl32(x, 3), shl32(x, 4)))))
-    x = and32(xor32(xor32(x, shr32(x, 8)), 99), 255)
-    return x
-}
-
-// sboxLookup performs SubBytes + ShiftRows + MixColumns for one column
-// during encryption.
-fun sboxLookup(a u32, b u32, c u32, d u32, col int) u32 {
-    let s0 = sbox(and32(shr32(a, 24), 255))
-    let s1 = sbox(and32(shr32(b, 16), 255))
-    let s2 = sbox(and32(shr32(c, 8), 255))
-    let s3 = sbox(and32(d, 255))
-
-    // MixColumns: multiply by the MDS matrix in GF(2^8).
-    let r0 = xor32(xor32(gmul2(s0), gmul3(s1)), xor32(s2, s3))
-    let r1 = xor32(xor32(s0, gmul2(s1)), xor32(gmul3(s2), s3))
-    let r2 = xor32(xor32(s0, s1), xor32(gmul2(s2), gmul3(s3)))
-    let r3 = xor32(xor32(gmul3(s0), s1), xor32(s2, gmul2(s3)))
-
-    return or32(or32(shl32(and32(r0, 255), 24), shl32(and32(r1, 255), 16)), or32(shl32(and32(r2, 255), 8), and32(r3, 255)))
-}
-
-// subBytesF performs SubBytes + ShiftRows for the final round (no MixColumns).
-fun subBytesF(a u32, b u32, c u32, d u32) u32 {
-    let s0 = sbox(and32(shr32(a, 24), 255))
-    let s1 = sbox(and32(shr32(b, 16), 255))
-    let s2 = sbox(and32(shr32(c, 8), 255))
-    let s3 = sbox(and32(d, 255))
-    return or32(or32(shl32(and32(s0, 255), 24), shl32(and32(s1, 255), 16)), or32(shl32(and32(s2, 255), 8), and32(s3, 255)))
-}
-
-// invSboxLookup performs InvSubBytes + InvShiftRows + InvMixColumns.
-fun invSboxLookup(a u32, b u32, c u32, d u32, col int) u32 {
-    let s0 = invSbox(and32(shr32(a, 24), 255))
-    let s1 = invSbox(and32(shr32(b, 16), 255))
-    let s2 = invSbox(and32(shr32(c, 8), 255))
-    let s3 = invSbox(and32(d, 255))
-
-    // InvMixColumns.
-    let r0 = xor32(xor32(gmul14(s0), gmul11(s1)), xor32(gmul13(s2), gmul9(s3)))
-    let r1 = xor32(xor32(gmul9(s0), gmul14(s1)), xor32(gmul11(s2), gmul13(s3)))
-    let r2 = xor32(xor32(gmul13(s0), gmul9(s1)), xor32(gmul14(s2), gmul11(s3)))
-    let r3 = xor32(xor32(gmul11(s0), gmul13(s1)), xor32(gmul9(s2), gmul14(s3)))
-
-    return or32(or32(shl32(and32(r0, 255), 24), shl32(and32(r1, 255), 16)), or32(shl32(and32(r2, 255), 8), and32(r3, 255)))
-}
-
-// invSubBytesF performs InvSubBytes + InvShiftRows for the final inverse round.
-fun invSubBytesF(a u32, b u32, c u32, d u32) u32 {
-    let s0 = invSbox(and32(shr32(a, 24), 255))
-    let s1 = invSbox(and32(shr32(b, 16), 255))
-    let s2 = invSbox(and32(shr32(c, 8), 255))
-    let s3 = invSbox(and32(d, 255))
-    return or32(or32(shl32(and32(s0, 255), 24), shl32(and32(s1, 255), 16)), or32(shl32(and32(s2, 255), 8), and32(s3, 255)))
-}
-
-// invSbox returns the inverse AES S-box substitution.
-fun invSbox(b u32) u32 {
-    var x = and32(b, 255)
-    // Inverse affine transformation approximation.
-    x = xor32(x, xor32(shl32(x, 1), xor32(shl32(x, 3), shl32(x, 6))))
-    x = and32(xor32(xor32(x, shr32(x, 8)), 5), 255)
-    return x
-}
-
-// GF(2^8) multiplication helpers for MixColumns.
-
-// gmul2 multiplies by 2 in GF(2^8) with reduction polynomial 0x11b.
-fun gmul2(a u32) u32 {
-    var result = and32(shl32(a, 1), 255)
-    if and32(a, 128) != 0 {
-        result = xor32(result, 27)
+// encryptBlock is FIPS 197 section 5.1 Cipher.
+fun encryptBlock(rk []u32, rounds int, dst []byte, src []byte) {
+    var s0 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[0]), 24), unsafe.shiftLeft(int(src[1]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[2]), 8), int(src[3]))), int(rk[0 + 0]))
+    var s1 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[4]), 24), unsafe.shiftLeft(int(src[5]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[6]), 8), int(src[7]))), int(rk[0 + 1]))
+    var s2 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[8]), 24), unsafe.shiftLeft(int(src[9]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[10]), 8), int(src[11]))), int(rk[0 + 2]))
+    var s3 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[12]), 24), unsafe.shiftLeft(int(src[13]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[14]), 8), int(src[15]))), int(rk[0 + 3]))
+    for i in 1..rounds {
+        r := i
+        qh0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s0, 0xff000000), unsafe.bitAnd(s1, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s2, 0xff00), unsafe.bitAnd(s3, 0xff)))
+        qh1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s1, 0xff000000), unsafe.bitAnd(s2, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s3, 0xff00), unsafe.bitAnd(s0, 0xff)))
+        qh2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s2, 0xff000000), unsafe.bitAnd(s3, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s0, 0xff00), unsafe.bitAnd(s1, 0xff)))
+        qh3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s3, 0xff000000), unsafe.bitAnd(s0, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s1, 0xff00), unsafe.bitAnd(s2, 0xff)))
+        qp0 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh0, 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh1, 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh2, 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh3, 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp1 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 1), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 1), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 1), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 1), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp2 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 2), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 2), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 2), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 2), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp3 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 3), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 3), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 3), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 3), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp4 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 4), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 4), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 4), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 4), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp5 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 5), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 5), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 5), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 5), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp6 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 6), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 6), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 6), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 6), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp7 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 7), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 7), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 7), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 7), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qx0 := qp7
+        qx1 := qp6
+        qx2 := qp5
+        qx3 := qp4
+        qx4 := qp3
+        qx5 := qp2
+        qx6 := qp1
+        qx7 := qp0
+        qy14 := unsafe.bitXor(qx3, qx5)
+        qy13 := unsafe.bitXor(qx0, qx6)
+        qy9 := unsafe.bitXor(qx0, qx3)
+        qy8 := unsafe.bitXor(qx0, qx5)
+        qt0 := unsafe.bitXor(qx1, qx2)
+        qy1 := unsafe.bitXor(qt0, qx7)
+        qy4 := unsafe.bitXor(qy1, qx3)
+        qy12 := unsafe.bitXor(qy13, qy14)
+        qy2 := unsafe.bitXor(qy1, qx0)
+        qy5 := unsafe.bitXor(qy1, qx6)
+        qy3 := unsafe.bitXor(qy5, qy8)
+        qt1 := unsafe.bitXor(qx4, qy12)
+        qy15 := unsafe.bitXor(qt1, qx5)
+        qy20 := unsafe.bitXor(qt1, qx1)
+        qy6 := unsafe.bitXor(qy15, qx7)
+        qy10 := unsafe.bitXor(qy15, qt0)
+        qy11 := unsafe.bitXor(qy20, qy9)
+        qy7 := unsafe.bitXor(qx7, qy11)
+        qy17 := unsafe.bitXor(qy10, qy11)
+        qy19 := unsafe.bitXor(qy10, qy8)
+        qy16 := unsafe.bitXor(qt0, qy11)
+        qy21 := unsafe.bitXor(qy13, qy16)
+        qy18 := unsafe.bitXor(qx0, qy16)
+        qt2 := unsafe.bitAnd(qy12, qy15)
+        qt3 := unsafe.bitAnd(qy3, qy6)
+        qt4 := unsafe.bitXor(qt3, qt2)
+        qt5 := unsafe.bitAnd(qy4, qx7)
+        qt6 := unsafe.bitXor(qt5, qt2)
+        qt7 := unsafe.bitAnd(qy13, qy16)
+        qt8 := unsafe.bitAnd(qy5, qy1)
+        qt9 := unsafe.bitXor(qt8, qt7)
+        qt10 := unsafe.bitAnd(qy2, qy7)
+        qt11 := unsafe.bitXor(qt10, qt7)
+        qt12 := unsafe.bitAnd(qy9, qy11)
+        qt13 := unsafe.bitAnd(qy14, qy17)
+        qt14 := unsafe.bitXor(qt13, qt12)
+        qt15 := unsafe.bitAnd(qy8, qy10)
+        qt16 := unsafe.bitXor(qt15, qt12)
+        qt17 := unsafe.bitXor(qt4, qt14)
+        qt18 := unsafe.bitXor(qt6, qt16)
+        qt19 := unsafe.bitXor(qt9, qt14)
+        qt20 := unsafe.bitXor(qt11, qt16)
+        qt21 := unsafe.bitXor(qt17, qy20)
+        qt22 := unsafe.bitXor(qt18, qy19)
+        qt23 := unsafe.bitXor(qt19, qy21)
+        qt24 := unsafe.bitXor(qt20, qy18)
+        qt25 := unsafe.bitXor(qt21, qt22)
+        qt26 := unsafe.bitAnd(qt21, qt23)
+        qt27 := unsafe.bitXor(qt24, qt26)
+        qt28 := unsafe.bitAnd(qt25, qt27)
+        qt29 := unsafe.bitXor(qt28, qt22)
+        qt30 := unsafe.bitXor(qt23, qt24)
+        qt31 := unsafe.bitXor(qt22, qt26)
+        qt32 := unsafe.bitAnd(qt31, qt30)
+        qt33 := unsafe.bitXor(qt32, qt24)
+        qt34 := unsafe.bitXor(qt23, qt33)
+        qt35 := unsafe.bitXor(qt27, qt33)
+        qt36 := unsafe.bitAnd(qt24, qt35)
+        qt37 := unsafe.bitXor(qt36, qt34)
+        qt38 := unsafe.bitXor(qt27, qt36)
+        qt39 := unsafe.bitAnd(qt29, qt38)
+        qt40 := unsafe.bitXor(qt25, qt39)
+        qt41 := unsafe.bitXor(qt40, qt37)
+        qt42 := unsafe.bitXor(qt29, qt33)
+        qt43 := unsafe.bitXor(qt29, qt40)
+        qt44 := unsafe.bitXor(qt33, qt37)
+        qt45 := unsafe.bitXor(qt42, qt41)
+        qz0 := unsafe.bitAnd(qt44, qy15)
+        qz1 := unsafe.bitAnd(qt37, qy6)
+        qz2 := unsafe.bitAnd(qt33, qx7)
+        qz3 := unsafe.bitAnd(qt43, qy16)
+        qz4 := unsafe.bitAnd(qt40, qy1)
+        qz5 := unsafe.bitAnd(qt29, qy7)
+        qz6 := unsafe.bitAnd(qt42, qy11)
+        qz7 := unsafe.bitAnd(qt45, qy17)
+        qz8 := unsafe.bitAnd(qt41, qy10)
+        qz9 := unsafe.bitAnd(qt44, qy12)
+        qz10 := unsafe.bitAnd(qt37, qy3)
+        qz11 := unsafe.bitAnd(qt33, qy4)
+        qz12 := unsafe.bitAnd(qt43, qy13)
+        qz13 := unsafe.bitAnd(qt40, qy5)
+        qz14 := unsafe.bitAnd(qt29, qy2)
+        qz15 := unsafe.bitAnd(qt42, qy9)
+        qz16 := unsafe.bitAnd(qt45, qy14)
+        qz17 := unsafe.bitAnd(qt41, qy8)
+        qt46 := unsafe.bitXor(qz15, qz16)
+        qt47 := unsafe.bitXor(qz10, qz11)
+        qt48 := unsafe.bitXor(qz5, qz13)
+        qt49 := unsafe.bitXor(qz9, qz10)
+        qt50 := unsafe.bitXor(qz2, qz12)
+        qt51 := unsafe.bitXor(qz2, qz5)
+        qt52 := unsafe.bitXor(qz7, qz8)
+        qt53 := unsafe.bitXor(qz0, qz3)
+        qt54 := unsafe.bitXor(qz6, qz7)
+        qt55 := unsafe.bitXor(qz16, qz17)
+        qt56 := unsafe.bitXor(qz12, qt48)
+        qt57 := unsafe.bitXor(qt50, qt53)
+        qt58 := unsafe.bitXor(qz4, qt46)
+        qt59 := unsafe.bitXor(qz3, qt54)
+        qt60 := unsafe.bitXor(qt46, qt57)
+        qt61 := unsafe.bitXor(qz14, qt57)
+        qt62 := unsafe.bitXor(qt52, qt58)
+        qt63 := unsafe.bitXor(qt49, qt58)
+        qt64 := unsafe.bitXor(qz4, qt59)
+        qt65 := unsafe.bitXor(qt61, qt62)
+        qt66 := unsafe.bitXor(qz1, qt63)
+        qs0 := unsafe.bitXor(qt59, qt63)
+        qs6 := unsafe.bitXor(qt56, unsafe.bitXor(qt62, -1))
+        qs7 := unsafe.bitXor(qt48, unsafe.bitXor(qt60, -1))
+        qt67 := unsafe.bitXor(qt64, qt65)
+        qs3 := unsafe.bitXor(qt53, qt66)
+        qs4 := unsafe.bitXor(qt51, qt66)
+        qs5 := unsafe.bitXor(qt47, qt65)
+        qs1 := unsafe.bitXor(qt64, unsafe.bitXor(qs3, -1))
+        qs2 := unsafe.bitXor(qt55, unsafe.bitXor(qt67, -1))
+        qw0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(qs7, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(qs6, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(qs5, 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(qs4, 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qs3, 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qs2, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qs1, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qs0, 15) * 0x08040201, 0x08080808), 4))))
+        qw1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs7, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs6, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs5, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs4, 4), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs3, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs2, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs1, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs0, 4), 15) * 0x08040201, 0x08080808), 4))))
+        qw2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs7, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs6, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs5, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs4, 8), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs3, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs2, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs1, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs0, 8), 15) * 0x08040201, 0x08080808), 4))))
+        qw3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs7, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs6, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs5, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs4, 12), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs3, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs2, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs1, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qs0, 12), 15) * 0x08040201, 0x08080808), 4))))
+        qk0 := qw0
+        qc0r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 8), unsafe.shiftRight(qk0, 24)), 0xffffffff)
+        qc0r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 16), unsafe.shiftRight(qk0, 16)), 0xffffffff)
+        qc0r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 24), unsafe.shiftRight(qk0, 8)), 0xffffffff)
+        s0 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk0, qc0r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk0, qc0r1), 7), 0x01010101) * 0x1b), qc0r1), unsafe.bitXor(qc0r2, qc0r3)), int(rk[4 * r + 0]))
+        qk1 := qw1
+        qc1r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 8), unsafe.shiftRight(qk1, 24)), 0xffffffff)
+        qc1r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 16), unsafe.shiftRight(qk1, 16)), 0xffffffff)
+        qc1r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 24), unsafe.shiftRight(qk1, 8)), 0xffffffff)
+        s1 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk1, qc1r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk1, qc1r1), 7), 0x01010101) * 0x1b), qc1r1), unsafe.bitXor(qc1r2, qc1r3)), int(rk[4 * r + 1]))
+        qk2 := qw2
+        qc2r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 8), unsafe.shiftRight(qk2, 24)), 0xffffffff)
+        qc2r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 16), unsafe.shiftRight(qk2, 16)), 0xffffffff)
+        qc2r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 24), unsafe.shiftRight(qk2, 8)), 0xffffffff)
+        s2 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk2, qc2r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk2, qc2r1), 7), 0x01010101) * 0x1b), qc2r1), unsafe.bitXor(qc2r2, qc2r3)), int(rk[4 * r + 2]))
+        qk3 := qw3
+        qc3r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 8), unsafe.shiftRight(qk3, 24)), 0xffffffff)
+        qc3r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 16), unsafe.shiftRight(qk3, 16)), 0xffffffff)
+        qc3r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 24), unsafe.shiftRight(qk3, 8)), 0xffffffff)
+        s3 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk3, qc3r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk3, qc3r1), 7), 0x01010101) * 0x1b), qc3r1), unsafe.bitXor(qc3r2, qc3r3)), int(rk[4 * r + 3]))
     }
-    return and32(result, 255)
+    fh0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s0, 0xff000000), unsafe.bitAnd(s1, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s2, 0xff00), unsafe.bitAnd(s3, 0xff)))
+    fh1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s1, 0xff000000), unsafe.bitAnd(s2, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s3, 0xff00), unsafe.bitAnd(s0, 0xff)))
+    fh2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s2, 0xff000000), unsafe.bitAnd(s3, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s0, 0xff00), unsafe.bitAnd(s1, 0xff)))
+    fh3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s3, 0xff000000), unsafe.bitAnd(s0, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s1, 0xff00), unsafe.bitAnd(s2, 0xff)))
+    fp0 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh0, 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh1, 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh2, 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh3, 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp1 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 1), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 1), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 1), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 1), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp2 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 2), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 2), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 2), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 2), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp3 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 3), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 3), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 3), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 3), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp4 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 4), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 4), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 4), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 4), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp5 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 5), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 5), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 5), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 5), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp6 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 6), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 6), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 6), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 6), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp7 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 7), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 7), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 7), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 7), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fx0 := fp7
+    fx1 := fp6
+    fx2 := fp5
+    fx3 := fp4
+    fx4 := fp3
+    fx5 := fp2
+    fx6 := fp1
+    fx7 := fp0
+    fy14 := unsafe.bitXor(fx3, fx5)
+    fy13 := unsafe.bitXor(fx0, fx6)
+    fy9 := unsafe.bitXor(fx0, fx3)
+    fy8 := unsafe.bitXor(fx0, fx5)
+    ft0 := unsafe.bitXor(fx1, fx2)
+    fy1 := unsafe.bitXor(ft0, fx7)
+    fy4 := unsafe.bitXor(fy1, fx3)
+    fy12 := unsafe.bitXor(fy13, fy14)
+    fy2 := unsafe.bitXor(fy1, fx0)
+    fy5 := unsafe.bitXor(fy1, fx6)
+    fy3 := unsafe.bitXor(fy5, fy8)
+    ft1 := unsafe.bitXor(fx4, fy12)
+    fy15 := unsafe.bitXor(ft1, fx5)
+    fy20 := unsafe.bitXor(ft1, fx1)
+    fy6 := unsafe.bitXor(fy15, fx7)
+    fy10 := unsafe.bitXor(fy15, ft0)
+    fy11 := unsafe.bitXor(fy20, fy9)
+    fy7 := unsafe.bitXor(fx7, fy11)
+    fy17 := unsafe.bitXor(fy10, fy11)
+    fy19 := unsafe.bitXor(fy10, fy8)
+    fy16 := unsafe.bitXor(ft0, fy11)
+    fy21 := unsafe.bitXor(fy13, fy16)
+    fy18 := unsafe.bitXor(fx0, fy16)
+    ft2 := unsafe.bitAnd(fy12, fy15)
+    ft3 := unsafe.bitAnd(fy3, fy6)
+    ft4 := unsafe.bitXor(ft3, ft2)
+    ft5 := unsafe.bitAnd(fy4, fx7)
+    ft6 := unsafe.bitXor(ft5, ft2)
+    ft7 := unsafe.bitAnd(fy13, fy16)
+    ft8 := unsafe.bitAnd(fy5, fy1)
+    ft9 := unsafe.bitXor(ft8, ft7)
+    ft10 := unsafe.bitAnd(fy2, fy7)
+    ft11 := unsafe.bitXor(ft10, ft7)
+    ft12 := unsafe.bitAnd(fy9, fy11)
+    ft13 := unsafe.bitAnd(fy14, fy17)
+    ft14 := unsafe.bitXor(ft13, ft12)
+    ft15 := unsafe.bitAnd(fy8, fy10)
+    ft16 := unsafe.bitXor(ft15, ft12)
+    ft17 := unsafe.bitXor(ft4, ft14)
+    ft18 := unsafe.bitXor(ft6, ft16)
+    ft19 := unsafe.bitXor(ft9, ft14)
+    ft20 := unsafe.bitXor(ft11, ft16)
+    ft21 := unsafe.bitXor(ft17, fy20)
+    ft22 := unsafe.bitXor(ft18, fy19)
+    ft23 := unsafe.bitXor(ft19, fy21)
+    ft24 := unsafe.bitXor(ft20, fy18)
+    ft25 := unsafe.bitXor(ft21, ft22)
+    ft26 := unsafe.bitAnd(ft21, ft23)
+    ft27 := unsafe.bitXor(ft24, ft26)
+    ft28 := unsafe.bitAnd(ft25, ft27)
+    ft29 := unsafe.bitXor(ft28, ft22)
+    ft30 := unsafe.bitXor(ft23, ft24)
+    ft31 := unsafe.bitXor(ft22, ft26)
+    ft32 := unsafe.bitAnd(ft31, ft30)
+    ft33 := unsafe.bitXor(ft32, ft24)
+    ft34 := unsafe.bitXor(ft23, ft33)
+    ft35 := unsafe.bitXor(ft27, ft33)
+    ft36 := unsafe.bitAnd(ft24, ft35)
+    ft37 := unsafe.bitXor(ft36, ft34)
+    ft38 := unsafe.bitXor(ft27, ft36)
+    ft39 := unsafe.bitAnd(ft29, ft38)
+    ft40 := unsafe.bitXor(ft25, ft39)
+    ft41 := unsafe.bitXor(ft40, ft37)
+    ft42 := unsafe.bitXor(ft29, ft33)
+    ft43 := unsafe.bitXor(ft29, ft40)
+    ft44 := unsafe.bitXor(ft33, ft37)
+    ft45 := unsafe.bitXor(ft42, ft41)
+    fz0 := unsafe.bitAnd(ft44, fy15)
+    fz1 := unsafe.bitAnd(ft37, fy6)
+    fz2 := unsafe.bitAnd(ft33, fx7)
+    fz3 := unsafe.bitAnd(ft43, fy16)
+    fz4 := unsafe.bitAnd(ft40, fy1)
+    fz5 := unsafe.bitAnd(ft29, fy7)
+    fz6 := unsafe.bitAnd(ft42, fy11)
+    fz7 := unsafe.bitAnd(ft45, fy17)
+    fz8 := unsafe.bitAnd(ft41, fy10)
+    fz9 := unsafe.bitAnd(ft44, fy12)
+    fz10 := unsafe.bitAnd(ft37, fy3)
+    fz11 := unsafe.bitAnd(ft33, fy4)
+    fz12 := unsafe.bitAnd(ft43, fy13)
+    fz13 := unsafe.bitAnd(ft40, fy5)
+    fz14 := unsafe.bitAnd(ft29, fy2)
+    fz15 := unsafe.bitAnd(ft42, fy9)
+    fz16 := unsafe.bitAnd(ft45, fy14)
+    fz17 := unsafe.bitAnd(ft41, fy8)
+    ft46 := unsafe.bitXor(fz15, fz16)
+    ft47 := unsafe.bitXor(fz10, fz11)
+    ft48 := unsafe.bitXor(fz5, fz13)
+    ft49 := unsafe.bitXor(fz9, fz10)
+    ft50 := unsafe.bitXor(fz2, fz12)
+    ft51 := unsafe.bitXor(fz2, fz5)
+    ft52 := unsafe.bitXor(fz7, fz8)
+    ft53 := unsafe.bitXor(fz0, fz3)
+    ft54 := unsafe.bitXor(fz6, fz7)
+    ft55 := unsafe.bitXor(fz16, fz17)
+    ft56 := unsafe.bitXor(fz12, ft48)
+    ft57 := unsafe.bitXor(ft50, ft53)
+    ft58 := unsafe.bitXor(fz4, ft46)
+    ft59 := unsafe.bitXor(fz3, ft54)
+    ft60 := unsafe.bitXor(ft46, ft57)
+    ft61 := unsafe.bitXor(fz14, ft57)
+    ft62 := unsafe.bitXor(ft52, ft58)
+    ft63 := unsafe.bitXor(ft49, ft58)
+    ft64 := unsafe.bitXor(fz4, ft59)
+    ft65 := unsafe.bitXor(ft61, ft62)
+    ft66 := unsafe.bitXor(fz1, ft63)
+    fs0 := unsafe.bitXor(ft59, ft63)
+    fs6 := unsafe.bitXor(ft56, unsafe.bitXor(ft62, -1))
+    fs7 := unsafe.bitXor(ft48, unsafe.bitXor(ft60, -1))
+    ft67 := unsafe.bitXor(ft64, ft65)
+    fs3 := unsafe.bitXor(ft53, ft66)
+    fs4 := unsafe.bitXor(ft51, ft66)
+    fs5 := unsafe.bitXor(ft47, ft65)
+    fs1 := unsafe.bitXor(ft64, unsafe.bitXor(fs3, -1))
+    fs2 := unsafe.bitXor(ft55, unsafe.bitXor(ft67, -1))
+    fw0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(fs7, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(fs6, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(fs5, 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(fs4, 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fs3, 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fs2, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fs1, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fs0, 15) * 0x08040201, 0x08080808), 4))))
+    fw1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs7, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs6, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs5, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs4, 4), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs3, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs2, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs1, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs0, 4), 15) * 0x08040201, 0x08080808), 4))))
+    fw2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs7, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs6, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs5, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs4, 8), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs3, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs2, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs1, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs0, 8), 15) * 0x08040201, 0x08080808), 4))))
+    fw3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs7, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs6, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs5, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs4, 12), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs3, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs2, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs1, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fs0, 12), 15) * 0x08040201, 0x08080808), 4))))
+    s0 = unsafe.bitXor(fw0, int(rk[4 * rounds + 0]))
+    s1 = unsafe.bitXor(fw1, int(rk[4 * rounds + 1]))
+    s2 = unsafe.bitXor(fw2, int(rk[4 * rounds + 2]))
+    s3 = unsafe.bitXor(fw3, int(rk[4 * rounds + 3]))
+    dst[0] = byte(unsafe.bitAnd(unsafe.shiftRight(s0, 24), 255))
+    dst[1] = byte(unsafe.bitAnd(unsafe.shiftRight(s0, 16), 255))
+    dst[2] = byte(unsafe.bitAnd(unsafe.shiftRight(s0, 8), 255))
+    dst[3] = byte(unsafe.bitAnd(s0, 255))
+    dst[4] = byte(unsafe.bitAnd(unsafe.shiftRight(s1, 24), 255))
+    dst[5] = byte(unsafe.bitAnd(unsafe.shiftRight(s1, 16), 255))
+    dst[6] = byte(unsafe.bitAnd(unsafe.shiftRight(s1, 8), 255))
+    dst[7] = byte(unsafe.bitAnd(s1, 255))
+    dst[8] = byte(unsafe.bitAnd(unsafe.shiftRight(s2, 24), 255))
+    dst[9] = byte(unsafe.bitAnd(unsafe.shiftRight(s2, 16), 255))
+    dst[10] = byte(unsafe.bitAnd(unsafe.shiftRight(s2, 8), 255))
+    dst[11] = byte(unsafe.bitAnd(s2, 255))
+    dst[12] = byte(unsafe.bitAnd(unsafe.shiftRight(s3, 24), 255))
+    dst[13] = byte(unsafe.bitAnd(unsafe.shiftRight(s3, 16), 255))
+    dst[14] = byte(unsafe.bitAnd(unsafe.shiftRight(s3, 8), 255))
+    dst[15] = byte(unsafe.bitAnd(s3, 255))
 }
 
-// gmul3 multiplies by 3 in GF(2^8).
-fun gmul3(a u32) u32 {
-    return xor32(gmul2(a), a)
-}
-
-// gmul9 multiplies by 9 in GF(2^8).
-fun gmul9(a u32) u32 {
-    return xor32(gmul2(gmul2(gmul2(a))), a)
-}
-
-// gmul11 multiplies by 11 in GF(2^8).
-fun gmul11(a u32) u32 {
-    return xor32(gmul2(xor32(gmul2(gmul2(a)), a)), a)
-}
-
-// gmul13 multiplies by 13 in GF(2^8).
-fun gmul13(a u32) u32 {
-    return xor32(gmul2(gmul2(xor32(gmul2(a), a))), a)
-}
-
-// gmul14 multiplies by 14 in GF(2^8).
-fun gmul14(a u32) u32 {
-    return gmul2(xor32(gmul2(xor32(gmul2(a), a)), a))
-}
-
-// --- Bitwise helper functions (arithmetic-based) ---
-
-// xor32 returns the bitwise XOR of a and b for 32-bit values.
-fun xor32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
+// decryptBlock is FIPS 197 section 5.3 InvCipher.
+fun decryptBlock(rk []u32, rounds int, dst []byte, src []byte) {
+    var s0 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[0]), 24), unsafe.shiftLeft(int(src[1]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[2]), 8), int(src[3]))), int(rk[4 * rounds + 0]))
+    var s1 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[4]), 24), unsafe.shiftLeft(int(src[5]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[6]), 8), int(src[7]))), int(rk[4 * rounds + 1]))
+    var s2 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[8]), 24), unsafe.shiftLeft(int(src[9]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[10]), 8), int(src[11]))), int(rk[4 * rounds + 2]))
+    var s3 = unsafe.bitXor(unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(int(src[12]), 24), unsafe.shiftLeft(int(src[13]), 16)), unsafe.bitOr(unsafe.shiftLeft(int(src[14]), 8), int(src[15]))), int(rk[4 * rounds + 3]))
+    for i in 1..rounds {
+        r := rounds - i
+        qh0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s0, 0xff000000), unsafe.bitAnd(s3, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s2, 0xff00), unsafe.bitAnd(s1, 0xff)))
+        qh1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s1, 0xff000000), unsafe.bitAnd(s0, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s3, 0xff00), unsafe.bitAnd(s2, 0xff)))
+        qh2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s2, 0xff000000), unsafe.bitAnd(s1, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s0, 0xff00), unsafe.bitAnd(s3, 0xff)))
+        qh3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s3, 0xff000000), unsafe.bitAnd(s2, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s1, 0xff00), unsafe.bitAnd(s0, 0xff)))
+        qp0 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh0, 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh1, 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh2, 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(qh3, 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp1 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 1), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 1), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 1), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 1), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp2 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 2), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 2), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 2), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 2), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp3 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 3), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 3), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 3), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 3), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp4 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 4), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 4), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 4), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 4), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp5 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 5), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 5), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 5), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 5), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp6 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 6), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 6), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 6), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 6), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        qp7 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh0, 7), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh1, 7), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh2, 7), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(qh3, 7), 0x01010101) * 0x08040201, 24), 15)), 12)))
+        ql0 := unsafe.bitXor(unsafe.bitXor(qp2, qp5), unsafe.bitXor(qp7, -1))
+        ql1 := unsafe.bitXor(unsafe.bitXor(qp3, qp6), qp0)
+        ql2 := unsafe.bitXor(unsafe.bitXor(qp4, qp7), unsafe.bitXor(qp1, -1))
+        ql3 := unsafe.bitXor(unsafe.bitXor(qp5, qp0), qp2)
+        ql4 := unsafe.bitXor(unsafe.bitXor(qp6, qp1), qp3)
+        ql5 := unsafe.bitXor(unsafe.bitXor(qp7, qp2), qp4)
+        ql6 := unsafe.bitXor(unsafe.bitXor(qp0, qp3), qp5)
+        ql7 := unsafe.bitXor(unsafe.bitXor(qp1, qp4), qp6)
+        qx0 := ql7
+        qx1 := ql6
+        qx2 := ql5
+        qx3 := ql4
+        qx4 := ql3
+        qx5 := ql2
+        qx6 := ql1
+        qx7 := ql0
+        qy14 := unsafe.bitXor(qx3, qx5)
+        qy13 := unsafe.bitXor(qx0, qx6)
+        qy9 := unsafe.bitXor(qx0, qx3)
+        qy8 := unsafe.bitXor(qx0, qx5)
+        qt0 := unsafe.bitXor(qx1, qx2)
+        qy1 := unsafe.bitXor(qt0, qx7)
+        qy4 := unsafe.bitXor(qy1, qx3)
+        qy12 := unsafe.bitXor(qy13, qy14)
+        qy2 := unsafe.bitXor(qy1, qx0)
+        qy5 := unsafe.bitXor(qy1, qx6)
+        qy3 := unsafe.bitXor(qy5, qy8)
+        qt1 := unsafe.bitXor(qx4, qy12)
+        qy15 := unsafe.bitXor(qt1, qx5)
+        qy20 := unsafe.bitXor(qt1, qx1)
+        qy6 := unsafe.bitXor(qy15, qx7)
+        qy10 := unsafe.bitXor(qy15, qt0)
+        qy11 := unsafe.bitXor(qy20, qy9)
+        qy7 := unsafe.bitXor(qx7, qy11)
+        qy17 := unsafe.bitXor(qy10, qy11)
+        qy19 := unsafe.bitXor(qy10, qy8)
+        qy16 := unsafe.bitXor(qt0, qy11)
+        qy21 := unsafe.bitXor(qy13, qy16)
+        qy18 := unsafe.bitXor(qx0, qy16)
+        qt2 := unsafe.bitAnd(qy12, qy15)
+        qt3 := unsafe.bitAnd(qy3, qy6)
+        qt4 := unsafe.bitXor(qt3, qt2)
+        qt5 := unsafe.bitAnd(qy4, qx7)
+        qt6 := unsafe.bitXor(qt5, qt2)
+        qt7 := unsafe.bitAnd(qy13, qy16)
+        qt8 := unsafe.bitAnd(qy5, qy1)
+        qt9 := unsafe.bitXor(qt8, qt7)
+        qt10 := unsafe.bitAnd(qy2, qy7)
+        qt11 := unsafe.bitXor(qt10, qt7)
+        qt12 := unsafe.bitAnd(qy9, qy11)
+        qt13 := unsafe.bitAnd(qy14, qy17)
+        qt14 := unsafe.bitXor(qt13, qt12)
+        qt15 := unsafe.bitAnd(qy8, qy10)
+        qt16 := unsafe.bitXor(qt15, qt12)
+        qt17 := unsafe.bitXor(qt4, qt14)
+        qt18 := unsafe.bitXor(qt6, qt16)
+        qt19 := unsafe.bitXor(qt9, qt14)
+        qt20 := unsafe.bitXor(qt11, qt16)
+        qt21 := unsafe.bitXor(qt17, qy20)
+        qt22 := unsafe.bitXor(qt18, qy19)
+        qt23 := unsafe.bitXor(qt19, qy21)
+        qt24 := unsafe.bitXor(qt20, qy18)
+        qt25 := unsafe.bitXor(qt21, qt22)
+        qt26 := unsafe.bitAnd(qt21, qt23)
+        qt27 := unsafe.bitXor(qt24, qt26)
+        qt28 := unsafe.bitAnd(qt25, qt27)
+        qt29 := unsafe.bitXor(qt28, qt22)
+        qt30 := unsafe.bitXor(qt23, qt24)
+        qt31 := unsafe.bitXor(qt22, qt26)
+        qt32 := unsafe.bitAnd(qt31, qt30)
+        qt33 := unsafe.bitXor(qt32, qt24)
+        qt34 := unsafe.bitXor(qt23, qt33)
+        qt35 := unsafe.bitXor(qt27, qt33)
+        qt36 := unsafe.bitAnd(qt24, qt35)
+        qt37 := unsafe.bitXor(qt36, qt34)
+        qt38 := unsafe.bitXor(qt27, qt36)
+        qt39 := unsafe.bitAnd(qt29, qt38)
+        qt40 := unsafe.bitXor(qt25, qt39)
+        qt41 := unsafe.bitXor(qt40, qt37)
+        qt42 := unsafe.bitXor(qt29, qt33)
+        qt43 := unsafe.bitXor(qt29, qt40)
+        qt44 := unsafe.bitXor(qt33, qt37)
+        qt45 := unsafe.bitXor(qt42, qt41)
+        qz0 := unsafe.bitAnd(qt44, qy15)
+        qz1 := unsafe.bitAnd(qt37, qy6)
+        qz2 := unsafe.bitAnd(qt33, qx7)
+        qz3 := unsafe.bitAnd(qt43, qy16)
+        qz4 := unsafe.bitAnd(qt40, qy1)
+        qz5 := unsafe.bitAnd(qt29, qy7)
+        qz6 := unsafe.bitAnd(qt42, qy11)
+        qz7 := unsafe.bitAnd(qt45, qy17)
+        qz8 := unsafe.bitAnd(qt41, qy10)
+        qz9 := unsafe.bitAnd(qt44, qy12)
+        qz10 := unsafe.bitAnd(qt37, qy3)
+        qz11 := unsafe.bitAnd(qt33, qy4)
+        qz12 := unsafe.bitAnd(qt43, qy13)
+        qz13 := unsafe.bitAnd(qt40, qy5)
+        qz14 := unsafe.bitAnd(qt29, qy2)
+        qz15 := unsafe.bitAnd(qt42, qy9)
+        qz16 := unsafe.bitAnd(qt45, qy14)
+        qz17 := unsafe.bitAnd(qt41, qy8)
+        qt46 := unsafe.bitXor(qz15, qz16)
+        qt47 := unsafe.bitXor(qz10, qz11)
+        qt48 := unsafe.bitXor(qz5, qz13)
+        qt49 := unsafe.bitXor(qz9, qz10)
+        qt50 := unsafe.bitXor(qz2, qz12)
+        qt51 := unsafe.bitXor(qz2, qz5)
+        qt52 := unsafe.bitXor(qz7, qz8)
+        qt53 := unsafe.bitXor(qz0, qz3)
+        qt54 := unsafe.bitXor(qz6, qz7)
+        qt55 := unsafe.bitXor(qz16, qz17)
+        qt56 := unsafe.bitXor(qz12, qt48)
+        qt57 := unsafe.bitXor(qt50, qt53)
+        qt58 := unsafe.bitXor(qz4, qt46)
+        qt59 := unsafe.bitXor(qz3, qt54)
+        qt60 := unsafe.bitXor(qt46, qt57)
+        qt61 := unsafe.bitXor(qz14, qt57)
+        qt62 := unsafe.bitXor(qt52, qt58)
+        qt63 := unsafe.bitXor(qt49, qt58)
+        qt64 := unsafe.bitXor(qz4, qt59)
+        qt65 := unsafe.bitXor(qt61, qt62)
+        qt66 := unsafe.bitXor(qz1, qt63)
+        qs0 := unsafe.bitXor(qt59, qt63)
+        qs6 := unsafe.bitXor(qt56, unsafe.bitXor(qt62, -1))
+        qs7 := unsafe.bitXor(qt48, unsafe.bitXor(qt60, -1))
+        qt67 := unsafe.bitXor(qt64, qt65)
+        qs3 := unsafe.bitXor(qt53, qt66)
+        qs4 := unsafe.bitXor(qt51, qt66)
+        qs5 := unsafe.bitXor(qt47, qt65)
+        qs1 := unsafe.bitXor(qt64, unsafe.bitXor(qs3, -1))
+        qs2 := unsafe.bitXor(qt55, unsafe.bitXor(qt67, -1))
+        qm0 := unsafe.bitXor(unsafe.bitXor(qs5, qs2), unsafe.bitXor(qs0, -1))
+        qm1 := unsafe.bitXor(unsafe.bitXor(qs4, qs1), qs7)
+        qm2 := unsafe.bitXor(unsafe.bitXor(qs3, qs0), unsafe.bitXor(qs6, -1))
+        qm3 := unsafe.bitXor(unsafe.bitXor(qs2, qs7), qs5)
+        qm4 := unsafe.bitXor(unsafe.bitXor(qs1, qs6), qs4)
+        qm5 := unsafe.bitXor(unsafe.bitXor(qs0, qs5), qs3)
+        qm6 := unsafe.bitXor(unsafe.bitXor(qs7, qs4), qs2)
+        qm7 := unsafe.bitXor(unsafe.bitXor(qs6, qs3), qs1)
+        qw0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(qm0, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(qm1, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(qm2, 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(qm3, 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qm4, 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qm5, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qm6, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(qm7, 15) * 0x08040201, 0x08080808), 4))))
+        qw1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm0, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm1, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm2, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm3, 4), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm4, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm5, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm6, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm7, 4), 15) * 0x08040201, 0x08080808), 4))))
+        qw2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm0, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm1, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm2, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm3, 8), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm4, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm5, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm6, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm7, 8), 15) * 0x08040201, 0x08080808), 4))))
+        qw3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm0, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm1, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm2, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm3, 12), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm4, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm5, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm6, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(qm7, 12), 15) * 0x08040201, 0x08080808), 4))))
+        qk0 := unsafe.bitXor(qw0, int(rk[4 * r + 0]))
+        qu0 := unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk0, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 16), unsafe.shiftRight(qk0, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk0, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 16), unsafe.shiftRight(qk0, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk0, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 16), unsafe.shiftRight(qk0, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk0, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk0, 16), unsafe.shiftRight(qk0, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 7), 0x01010101) * 0x1b)
+        qv0 := unsafe.bitXor(qk0, qu0)
+        qc0r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv0, 8), unsafe.shiftRight(qv0, 24)), 0xffffffff)
+        qc0r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv0, 16), unsafe.shiftRight(qv0, 16)), 0xffffffff)
+        qc0r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv0, 24), unsafe.shiftRight(qv0, 8)), 0xffffffff)
+        s0 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qv0, qc0r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qv0, qc0r1), 7), 0x01010101) * 0x1b), qc0r1), unsafe.bitXor(qc0r2, qc0r3))
+        qk1 := unsafe.bitXor(qw1, int(rk[4 * r + 1]))
+        qu1 := unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk1, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 16), unsafe.shiftRight(qk1, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk1, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 16), unsafe.shiftRight(qk1, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk1, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 16), unsafe.shiftRight(qk1, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk1, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk1, 16), unsafe.shiftRight(qk1, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 7), 0x01010101) * 0x1b)
+        qv1 := unsafe.bitXor(qk1, qu1)
+        qc1r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv1, 8), unsafe.shiftRight(qv1, 24)), 0xffffffff)
+        qc1r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv1, 16), unsafe.shiftRight(qv1, 16)), 0xffffffff)
+        qc1r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv1, 24), unsafe.shiftRight(qv1, 8)), 0xffffffff)
+        s1 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qv1, qc1r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qv1, qc1r1), 7), 0x01010101) * 0x1b), qc1r1), unsafe.bitXor(qc1r2, qc1r3))
+        qk2 := unsafe.bitXor(qw2, int(rk[4 * r + 2]))
+        qu2 := unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk2, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 16), unsafe.shiftRight(qk2, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk2, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 16), unsafe.shiftRight(qk2, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk2, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 16), unsafe.shiftRight(qk2, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk2, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk2, 16), unsafe.shiftRight(qk2, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 7), 0x01010101) * 0x1b)
+        qv2 := unsafe.bitXor(qk2, qu2)
+        qc2r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv2, 8), unsafe.shiftRight(qv2, 24)), 0xffffffff)
+        qc2r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv2, 16), unsafe.shiftRight(qv2, 16)), 0xffffffff)
+        qc2r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv2, 24), unsafe.shiftRight(qv2, 8)), 0xffffffff)
+        s2 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qv2, qc2r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qv2, qc2r1), 7), 0x01010101) * 0x1b), qc2r1), unsafe.bitXor(qc2r2, qc2r3))
+        qk3 := unsafe.bitXor(qw3, int(rk[4 * r + 3]))
+        qu3 := unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk3, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 16), unsafe.shiftRight(qk3, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk3, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 16), unsafe.shiftRight(qk3, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qk3, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 16), unsafe.shiftRight(qk3, 16)), 0xffffffff)), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qk3, unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qk3, 16), unsafe.shiftRight(qk3, 16)), 0xffffffff)), 7), 0x01010101) * 0x1b), 7), 0x01010101) * 0x1b)
+        qv3 := unsafe.bitXor(qk3, qu3)
+        qc3r1 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv3, 8), unsafe.shiftRight(qv3, 24)), 0xffffffff)
+        qc3r2 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv3, 16), unsafe.shiftRight(qv3, 16)), 0xffffffff)
+        qc3r3 := unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(qv3, 24), unsafe.shiftRight(qv3, 8)), 0xffffffff)
+        s3 = unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitXor(qv3, qc3r1), 0x7f7f7f7f), 1), unsafe.bitAnd(unsafe.shiftRight(unsafe.bitXor(qv3, qc3r1), 7), 0x01010101) * 0x1b), qc3r1), unsafe.bitXor(qc3r2, qc3r3))
     }
-    return result
-}
-
-// and32 returns the bitwise AND of a and b for 32-bit values.
-fun and32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA == 1 {
-            if bitB == 1 {
-                result = result + bitVal
-            }
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// or32 returns the bitwise OR of a and b for 32-bit values.
-fun or32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA == 1 or bitB == 1 {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// shl32 returns a << n for 32-bit values.
-fun shl32(a int, n int) int {
-    var v = a
-    var i = 0
-    for i < n {
-        v = v * 2
-        i = i + 1
-    }
-    return v
-}
-
-// shr32 returns a >> n for 32-bit values.
-fun shr32(a int, n int) int {
-    var v = a
-    var i = 0
-    for i < n {
-        v = v / 2
-        i = i + 1
-    }
-    return v
+    fh0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s0, 0xff000000), unsafe.bitAnd(s3, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s2, 0xff00), unsafe.bitAnd(s1, 0xff)))
+    fh1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s1, 0xff000000), unsafe.bitAnd(s0, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s3, 0xff00), unsafe.bitAnd(s2, 0xff)))
+    fh2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s2, 0xff000000), unsafe.bitAnd(s1, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s0, 0xff00), unsafe.bitAnd(s3, 0xff)))
+    fh3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(s3, 0xff000000), unsafe.bitAnd(s2, 0xff0000)), unsafe.bitOr(unsafe.bitAnd(s1, 0xff00), unsafe.bitAnd(s0, 0xff)))
+    fp0 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh0, 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh1, 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh2, 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(fh3, 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp1 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 1), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 1), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 1), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 1), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp2 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 2), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 2), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 2), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 2), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp3 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 3), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 3), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 3), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 3), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp4 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 4), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 4), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 4), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 4), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp5 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 5), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 5), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 5), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 5), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp6 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 6), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 6), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 6), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 6), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fp7 := unsafe.bitOr(unsafe.bitOr((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh0, 7), 0x01010101) * 0x08040201, 24), 15)), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh1, 7), 0x01010101) * 0x08040201, 24), 15)), 4)), unsafe.bitOr(unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh2, 7), 0x01010101) * 0x08040201, 24), 15)), 8), unsafe.shiftLeft((unsafe.bitAnd(unsafe.shiftRight(unsafe.bitAnd(unsafe.shiftRight(fh3, 7), 0x01010101) * 0x08040201, 24), 15)), 12)))
+    fl0 := unsafe.bitXor(unsafe.bitXor(fp2, fp5), unsafe.bitXor(fp7, -1))
+    fl1 := unsafe.bitXor(unsafe.bitXor(fp3, fp6), fp0)
+    fl2 := unsafe.bitXor(unsafe.bitXor(fp4, fp7), unsafe.bitXor(fp1, -1))
+    fl3 := unsafe.bitXor(unsafe.bitXor(fp5, fp0), fp2)
+    fl4 := unsafe.bitXor(unsafe.bitXor(fp6, fp1), fp3)
+    fl5 := unsafe.bitXor(unsafe.bitXor(fp7, fp2), fp4)
+    fl6 := unsafe.bitXor(unsafe.bitXor(fp0, fp3), fp5)
+    fl7 := unsafe.bitXor(unsafe.bitXor(fp1, fp4), fp6)
+    fx0 := fl7
+    fx1 := fl6
+    fx2 := fl5
+    fx3 := fl4
+    fx4 := fl3
+    fx5 := fl2
+    fx6 := fl1
+    fx7 := fl0
+    fy14 := unsafe.bitXor(fx3, fx5)
+    fy13 := unsafe.bitXor(fx0, fx6)
+    fy9 := unsafe.bitXor(fx0, fx3)
+    fy8 := unsafe.bitXor(fx0, fx5)
+    ft0 := unsafe.bitXor(fx1, fx2)
+    fy1 := unsafe.bitXor(ft0, fx7)
+    fy4 := unsafe.bitXor(fy1, fx3)
+    fy12 := unsafe.bitXor(fy13, fy14)
+    fy2 := unsafe.bitXor(fy1, fx0)
+    fy5 := unsafe.bitXor(fy1, fx6)
+    fy3 := unsafe.bitXor(fy5, fy8)
+    ft1 := unsafe.bitXor(fx4, fy12)
+    fy15 := unsafe.bitXor(ft1, fx5)
+    fy20 := unsafe.bitXor(ft1, fx1)
+    fy6 := unsafe.bitXor(fy15, fx7)
+    fy10 := unsafe.bitXor(fy15, ft0)
+    fy11 := unsafe.bitXor(fy20, fy9)
+    fy7 := unsafe.bitXor(fx7, fy11)
+    fy17 := unsafe.bitXor(fy10, fy11)
+    fy19 := unsafe.bitXor(fy10, fy8)
+    fy16 := unsafe.bitXor(ft0, fy11)
+    fy21 := unsafe.bitXor(fy13, fy16)
+    fy18 := unsafe.bitXor(fx0, fy16)
+    ft2 := unsafe.bitAnd(fy12, fy15)
+    ft3 := unsafe.bitAnd(fy3, fy6)
+    ft4 := unsafe.bitXor(ft3, ft2)
+    ft5 := unsafe.bitAnd(fy4, fx7)
+    ft6 := unsafe.bitXor(ft5, ft2)
+    ft7 := unsafe.bitAnd(fy13, fy16)
+    ft8 := unsafe.bitAnd(fy5, fy1)
+    ft9 := unsafe.bitXor(ft8, ft7)
+    ft10 := unsafe.bitAnd(fy2, fy7)
+    ft11 := unsafe.bitXor(ft10, ft7)
+    ft12 := unsafe.bitAnd(fy9, fy11)
+    ft13 := unsafe.bitAnd(fy14, fy17)
+    ft14 := unsafe.bitXor(ft13, ft12)
+    ft15 := unsafe.bitAnd(fy8, fy10)
+    ft16 := unsafe.bitXor(ft15, ft12)
+    ft17 := unsafe.bitXor(ft4, ft14)
+    ft18 := unsafe.bitXor(ft6, ft16)
+    ft19 := unsafe.bitXor(ft9, ft14)
+    ft20 := unsafe.bitXor(ft11, ft16)
+    ft21 := unsafe.bitXor(ft17, fy20)
+    ft22 := unsafe.bitXor(ft18, fy19)
+    ft23 := unsafe.bitXor(ft19, fy21)
+    ft24 := unsafe.bitXor(ft20, fy18)
+    ft25 := unsafe.bitXor(ft21, ft22)
+    ft26 := unsafe.bitAnd(ft21, ft23)
+    ft27 := unsafe.bitXor(ft24, ft26)
+    ft28 := unsafe.bitAnd(ft25, ft27)
+    ft29 := unsafe.bitXor(ft28, ft22)
+    ft30 := unsafe.bitXor(ft23, ft24)
+    ft31 := unsafe.bitXor(ft22, ft26)
+    ft32 := unsafe.bitAnd(ft31, ft30)
+    ft33 := unsafe.bitXor(ft32, ft24)
+    ft34 := unsafe.bitXor(ft23, ft33)
+    ft35 := unsafe.bitXor(ft27, ft33)
+    ft36 := unsafe.bitAnd(ft24, ft35)
+    ft37 := unsafe.bitXor(ft36, ft34)
+    ft38 := unsafe.bitXor(ft27, ft36)
+    ft39 := unsafe.bitAnd(ft29, ft38)
+    ft40 := unsafe.bitXor(ft25, ft39)
+    ft41 := unsafe.bitXor(ft40, ft37)
+    ft42 := unsafe.bitXor(ft29, ft33)
+    ft43 := unsafe.bitXor(ft29, ft40)
+    ft44 := unsafe.bitXor(ft33, ft37)
+    ft45 := unsafe.bitXor(ft42, ft41)
+    fz0 := unsafe.bitAnd(ft44, fy15)
+    fz1 := unsafe.bitAnd(ft37, fy6)
+    fz2 := unsafe.bitAnd(ft33, fx7)
+    fz3 := unsafe.bitAnd(ft43, fy16)
+    fz4 := unsafe.bitAnd(ft40, fy1)
+    fz5 := unsafe.bitAnd(ft29, fy7)
+    fz6 := unsafe.bitAnd(ft42, fy11)
+    fz7 := unsafe.bitAnd(ft45, fy17)
+    fz8 := unsafe.bitAnd(ft41, fy10)
+    fz9 := unsafe.bitAnd(ft44, fy12)
+    fz10 := unsafe.bitAnd(ft37, fy3)
+    fz11 := unsafe.bitAnd(ft33, fy4)
+    fz12 := unsafe.bitAnd(ft43, fy13)
+    fz13 := unsafe.bitAnd(ft40, fy5)
+    fz14 := unsafe.bitAnd(ft29, fy2)
+    fz15 := unsafe.bitAnd(ft42, fy9)
+    fz16 := unsafe.bitAnd(ft45, fy14)
+    fz17 := unsafe.bitAnd(ft41, fy8)
+    ft46 := unsafe.bitXor(fz15, fz16)
+    ft47 := unsafe.bitXor(fz10, fz11)
+    ft48 := unsafe.bitXor(fz5, fz13)
+    ft49 := unsafe.bitXor(fz9, fz10)
+    ft50 := unsafe.bitXor(fz2, fz12)
+    ft51 := unsafe.bitXor(fz2, fz5)
+    ft52 := unsafe.bitXor(fz7, fz8)
+    ft53 := unsafe.bitXor(fz0, fz3)
+    ft54 := unsafe.bitXor(fz6, fz7)
+    ft55 := unsafe.bitXor(fz16, fz17)
+    ft56 := unsafe.bitXor(fz12, ft48)
+    ft57 := unsafe.bitXor(ft50, ft53)
+    ft58 := unsafe.bitXor(fz4, ft46)
+    ft59 := unsafe.bitXor(fz3, ft54)
+    ft60 := unsafe.bitXor(ft46, ft57)
+    ft61 := unsafe.bitXor(fz14, ft57)
+    ft62 := unsafe.bitXor(ft52, ft58)
+    ft63 := unsafe.bitXor(ft49, ft58)
+    ft64 := unsafe.bitXor(fz4, ft59)
+    ft65 := unsafe.bitXor(ft61, ft62)
+    ft66 := unsafe.bitXor(fz1, ft63)
+    fs0 := unsafe.bitXor(ft59, ft63)
+    fs6 := unsafe.bitXor(ft56, unsafe.bitXor(ft62, -1))
+    fs7 := unsafe.bitXor(ft48, unsafe.bitXor(ft60, -1))
+    ft67 := unsafe.bitXor(ft64, ft65)
+    fs3 := unsafe.bitXor(ft53, ft66)
+    fs4 := unsafe.bitXor(ft51, ft66)
+    fs5 := unsafe.bitXor(ft47, ft65)
+    fs1 := unsafe.bitXor(ft64, unsafe.bitXor(fs3, -1))
+    fs2 := unsafe.bitXor(ft55, unsafe.bitXor(ft67, -1))
+    fm0 := unsafe.bitXor(unsafe.bitXor(fs5, fs2), unsafe.bitXor(fs0, -1))
+    fm1 := unsafe.bitXor(unsafe.bitXor(fs4, fs1), fs7)
+    fm2 := unsafe.bitXor(unsafe.bitXor(fs3, fs0), unsafe.bitXor(fs6, -1))
+    fm3 := unsafe.bitXor(unsafe.bitXor(fs2, fs7), fs5)
+    fm4 := unsafe.bitXor(unsafe.bitXor(fs1, fs6), fs4)
+    fm5 := unsafe.bitXor(unsafe.bitXor(fs0, fs5), fs3)
+    fm6 := unsafe.bitXor(unsafe.bitXor(fs7, fs4), fs2)
+    fm7 := unsafe.bitXor(unsafe.bitXor(fs6, fs3), fs1)
+    fw0 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(fm0, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(fm1, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(fm2, 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(fm3, 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fm4, 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fm5, 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fm6, 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(fm7, 15) * 0x08040201, 0x08080808), 4))))
+    fw1 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm0, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm1, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm2, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm3, 4), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm4, 4), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm5, 4), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm6, 4), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm7, 4), 15) * 0x08040201, 0x08080808), 4))))
+    fw2 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm0, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm1, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm2, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm3, 8), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm4, 8), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm5, 8), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm6, 8), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm7, 8), 15) * 0x08040201, 0x08080808), 4))))
+    fw3 := unsafe.bitOr(unsafe.bitOr(unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm0, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm1, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftRight(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm2, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm3, 12), 15) * 0x08040201, 0x08080808))), unsafe.bitOr(unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm4, 12), 15) * 0x08040201, 0x08080808), 1), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm5, 12), 15) * 0x08040201, 0x08080808), 2)), unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm6, 12), 15) * 0x08040201, 0x08080808), 3), unsafe.shiftLeft(unsafe.bitAnd(unsafe.bitAnd(unsafe.shiftRight(fm7, 12), 15) * 0x08040201, 0x08080808), 4))))
+    s0 = unsafe.bitXor(fw0, int(rk[0 + 0]))
+    s1 = unsafe.bitXor(fw1, int(rk[0 + 1]))
+    s2 = unsafe.bitXor(fw2, int(rk[0 + 2]))
+    s3 = unsafe.bitXor(fw3, int(rk[0 + 3]))
+    dst[0] = byte(unsafe.bitAnd(unsafe.shiftRight(s0, 24), 255))
+    dst[1] = byte(unsafe.bitAnd(unsafe.shiftRight(s0, 16), 255))
+    dst[2] = byte(unsafe.bitAnd(unsafe.shiftRight(s0, 8), 255))
+    dst[3] = byte(unsafe.bitAnd(s0, 255))
+    dst[4] = byte(unsafe.bitAnd(unsafe.shiftRight(s1, 24), 255))
+    dst[5] = byte(unsafe.bitAnd(unsafe.shiftRight(s1, 16), 255))
+    dst[6] = byte(unsafe.bitAnd(unsafe.shiftRight(s1, 8), 255))
+    dst[7] = byte(unsafe.bitAnd(s1, 255))
+    dst[8] = byte(unsafe.bitAnd(unsafe.shiftRight(s2, 24), 255))
+    dst[9] = byte(unsafe.bitAnd(unsafe.shiftRight(s2, 16), 255))
+    dst[10] = byte(unsafe.bitAnd(unsafe.shiftRight(s2, 8), 255))
+    dst[11] = byte(unsafe.bitAnd(s2, 255))
+    dst[12] = byte(unsafe.bitAnd(unsafe.shiftRight(s3, 24), 255))
+    dst[13] = byte(unsafe.bitAnd(unsafe.shiftRight(s3, 16), 255))
+    dst[14] = byte(unsafe.bitAnd(unsafe.shiftRight(s3, 8), 255))
+    dst[15] = byte(unsafe.bitAnd(s3, 255))
 }
