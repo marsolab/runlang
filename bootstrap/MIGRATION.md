@@ -282,6 +282,15 @@ cryptographic algorithms. Some library bodies are incomplete. Applications
 can still use individual operations such as OS file access and formatting
 through runtime intrinsics.
 
+`python3 tools/stdlib_audit.py` measures what programs can call. It builds a
+native program that calls every public function of every catalog package. A
+call to an SDK contract (a plain `packages.txt` line) that is not allowlisted
+in `nativeContractBody` fails with `unsupported external function in native
+code`, even in packages that pass the object gate. The tool also flags stub
+bodies. `docs/stdlib/backlog/README.md` lists, package by package, what
+remains. Each `docs/stdlib/backlog/<package>.md` is a self-contained
+implementation assignment.
+
 ## Local performance sample
 
 On Apple Silicon, `zig build -Doptimize=ReleaseFast bench-runtime` and
