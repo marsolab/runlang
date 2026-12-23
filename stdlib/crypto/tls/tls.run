@@ -106,8 +106,13 @@ pub fun dial(network string, addr string, config @Config) !Conn {
         conn.connState.serverName = extractHost(addr)
     }
     // Perform TLS handshake.
-    try conn.handshake()
-    return conn
+    switch conn.handshake() {
+        .ok :: { return conn },
+        .err(e) :: {
+            conn.inner.close()
+            return .err(e)
+        },
+    }
 }
 
 // dialWithDialer creates a TLS connection using a custom dialer for timeout control.
@@ -127,8 +132,13 @@ pub fun dialWithDialer(network string, addr string, config @Config, timeoutMs in
             negotiatedProtocol: "",
         },
     }
-    try conn.handshake()
-    return conn
+    switch conn.handshake() {
+        .ok :: { return conn },
+        .err(e) :: {
+            conn.inner.close()
+            return .err(e)
+        },
+    }
 }
 
 // newListener wraps a net.Listener to accept TLS connections.
@@ -341,7 +351,10 @@ fun serverHandshake(c &Conn) !void {
 
 // --- Runtime-provided TLS record layer functions ---
 
-fun readRecord(conn net.Conn) ![]byte { return alloc([]byte, 0) }
+// A working TCP connection must never mark a placeholder handshake complete.
+fun readRecord(conn net.Conn) ![]byte {
+    return errors.new("tls: record layer is not implemented")
+}
 fun decryptRecord(record []byte, suite int) ![]byte { return alloc([]byte, 0) }
 fun encryptRecord(plaintext []byte, suite int) ![]byte { return alloc([]byte, 0) }
 fun copyBytes(dst []byte, src []byte) int { return 0 }

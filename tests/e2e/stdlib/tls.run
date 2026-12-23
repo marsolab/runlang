@@ -1,0 +1,13 @@
+package tls
+
+use "os"
+use "fmt"
+
+pub fun main() {
+    let args = os.args()
+    var config = defaultConfig()
+    switch dial("tcp", args[1], @config) {
+        .ok(conn) :: { panic("placeholder TLS handshake succeeded") },
+        .err(e) :: { fmt.println(e) },
+    }
+}

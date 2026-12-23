@@ -1,0 +1,62 @@
+package main
+
+use "fmt"
+use "os"
+
+fun exercise() !void {
+    let args = os.args()
+    fmt.println(args[1])
+    try os.setenv("RUN_OS_FIXTURE", "roundtrip")
+    switch os.getenv("RUN_OS_FIXTURE") {
+        .some(value) :: { fmt.println(value) },
+        null :: { panic("missing environment variable") },
+    }
+    var found = false
+    for entry in os.environ() {
+        if entry == "RUN_OS_FIXTURE=roundtrip" { found = true }
+    }
+    try os.unsetenv("RUN_OS_FIXTURE")
+    fmt.println(found, os.getenv("RUN_OS_FIXTURE") == null)
+    fmt.println(os.getpid() > 0, len(try os.hostname()) > 0)
+    try os.mkdir("sample-dir")
+    try os.mkdirAll("sample-dir/inner")
+    try os.mkdirAll("sample-dir/inner")
+    try os.chdir("sample-dir")
+    try os.chdir("..")
+    try os.remove("sample-dir/inner")
+    var f = try os.create("sample-dir/a")
+    fmt.println(try f.write("abcdef"))
+    try f.close()
+    var input = try os.open("sample-dir/a")
+    fmt.println(try input.seek(2, .start))
+    var buf []byte = "..."
+    let n = try input.read(buf)
+    fmt.println(n, string(buf))
+    try input.close()
+    try os.rename("sample-dir/a", "sample-dir/b")
+    let info = try os.stat("sample-dir/b")
+    let raw = try syscall.stat("sample-dir/b")
+    fmt.println(raw.size, raw.modeType, raw.modTime > 0)
+    fmt.println(string(try os.readFile("sample-dir/b")))
+    let entries = try os.readDir("sample-dir")
+    let listing = try syscall.readdir("sample-dir")
+    fmt.println(len(entries), listing[0].name, listing[0].type)
+    fmt.println(len(try os.glob("sample-dir/b")))
+    try os.remove("sample-dir/b")
+    try os.setenv("TMPDIR", "sample-dir")
+    var temp = try os.createTemp("fixture-")
+    try temp.close()
+    fmt.println(len(try os.glob("sample-dir/fixture-*")))
+    try os.removeAll("sample-dir")
+    switch os.open("sample-dir/a") {
+        .err(e) :: { fmt.println(e) },
+        .ok(file) :: { panic("missing file opened") },
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}
