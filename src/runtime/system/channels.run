@@ -29,12 +29,12 @@ fun channelMutex(ch &Channel) &CMutex {
     return unsafe.pointer(CMutex, unsafe.address(&ch.lock))
 }
 
-fun lockChannel(ch &Channel) {
+inline fun lockChannel(ch &Channel) {
     if unsafe.defined(RUN_CHANNEL_UNFAIR_LOCK) { _os_unfair_lock_lock(&ch.lock) }
     else { runMutexLock(channelMutex(ch)) }
 }
 
-fun unlockChannel(ch &Channel) {
+inline fun unlockChannel(ch &Channel) {
     if unsafe.defined(RUN_CHANNEL_UNFAIR_LOCK) { _os_unfair_lock_unlock(&ch.lock) }
     else { runMutexUnlock(channelMutex(ch)) }
 }
@@ -92,12 +92,12 @@ pub fun runChanRetain(ch &Channel) &Channel {
     return ch
 }
 
-fun nextSlot(index int, capacity int) int {
+inline fun nextSlot(index int, capacity int) int {
     if index + 1 == capacity { return 0 }
     return index + 1
 }
 
-fun ringSlot(ch &Channel, index int) int {
+inline fun ringSlot(ch &Channel, index int) int {
     return int(ch.buffer) + index * ch.elemSize
 }
 
@@ -138,7 +138,7 @@ fun parkChannel(ch &Channel, queue &CQueue, slot CPtr, send bool) {
     runSchedule()
 }
 
-fun transfer(dst int, src int, size int) {
+inline fun transfer(dst int, src int, size int) {
     if size == 8 {
         unsafe.storeWord(dst, unsafe.loadWord(src))
         return
@@ -189,7 +189,7 @@ pub fun runChanRecv(ch &Channel, data CPtr) {
     } else { receiveChannel(ch, data) }
 }
 
-fun receiveChannel(ch &Channel, data CPtr) {
+inline fun receiveChannel(ch &Channel, data CPtr) {
     lockChannel(ch)
     if ch.senders.len != 0 {
         sender := runGQueuePop(&ch.senders)

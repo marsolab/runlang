@@ -21,6 +21,17 @@ fun rawSimpleOperand(b &Backend, rt &RawTarget, id int, reg int) string {
         name := rawName(b, if n.tag == "ident" :: id else n.lhs)
         index := rawFind(rt, name)
         if index < 0 {
+            if rt.armHot and n.tag == "ident" and b.globals.byName[name] != 0 {
+                decl := b.nodes[b.globals.byName[name]]
+                ty := rt.globals[name]
+                if decl.tag == "let_decl" and b.nodes[decl.rhs].tag == "int_literal" and (ty == "int" or ty == "i32" or ty == "u32") {
+                    bits := rawConstant(b, rt, decl.rhs)
+                    if bits >= 0 and bits < 65536 {
+                        rawImmediate(rt, reg, bits)
+                        return ty
+                    }
+                }
+            }
             return ""
         }
         local := rt.locals[index]

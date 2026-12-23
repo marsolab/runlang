@@ -18,6 +18,8 @@ abi {
     bind(CMachine, run_m_t)
     bind(CContext, run_context_t)
     bind(CAtomicBool, atomic(bool))
+    bind(CStatus, run_g_status_t)
+    bind(CAtomicStatus, atomic(run_g_status_t))
 
     if unsafe.defined(__linux__) or unsafe.defined(__APPLE__) {
         header("run_unix_snapshot.inc")
@@ -35,9 +37,11 @@ type CPtr int
 type CStart int
 type CThread int
 type CAtomicBool bool
+type CStatus int
+type CAtomicStatus CStatus
 type CContext struct {}
 type CGoroutine struct {
-    status i32
+    status CAtomicStatus
     context CContext
     preempt bool
     inSyscall bool
@@ -68,7 +72,7 @@ pub fun runHostYield() {
         worker := currentWorker
         if unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 { return }
         task := worker.currentG
-        task.status = i32(unsafe.constant(G_YIELDING))
+        unsafe.atomicStore(&task.status, CStatus(unsafe.constant(G_YIELDING)), seqCst)
         runContextSwitch(&task.context, &worker.g0.context)
     }
 }

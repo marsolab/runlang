@@ -125,7 +125,7 @@ pub fun runDebugDumpGoroutines(data CBuffer, size CSize) {
             index := unsafe.atomicLoad(&queue.head, relaxed)
             count := runLocalQueueLen(queue)
             for j in 0..int(count) {
-                dumpTask(&buf, queueItem(queue, u32(index + j) % queueSize))
+                dumpTask(&buf, queueItem(queue, u32(index + j)))
             }
             if unsafe.address(p.boundM) != 0 { dumpTask(&buf, p.boundM.currentG) }
         }

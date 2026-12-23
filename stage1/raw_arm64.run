@@ -105,6 +105,7 @@ fun rawOp(rt &RawTarget, op string) {
 }
 
 fun rawCall(rt &RawTarget, name string) {
+    if rt.armHot and rt.cursor > rt.armLive { rt.armLive = rt.cursor }
     if rt.wasm {
         wasmRawWords(rt, name, 0)
         return
@@ -200,6 +201,9 @@ fun rawSlotAddress(rt &RawTarget, reg int, slot int) {
         rawLoad(rt, reg, -slot)
     }
     else {
+        if rt.armHot and slot >= 16 and slot < 32 {
+            rt.armPinned = unsafe.bitOr(rt.armPinned, unsafe.shiftLeft(1, slot - 16))
+        }
         rawPlus(rt, reg, 31, slot * 8)
     }
 }
@@ -221,6 +225,10 @@ fun rawBranch(rt &RawTarget, mode int) int {
     }
     if rt.intel {
         return x64Jump(&rt.image.text, mode)
+    }
+    // Tag the aligned patch offset with the short branch predicate.
+    if rt.armHot and mode != 0 {
+        return machineReserve(&rt.image.text, 4) + mode
     }
     if mode == 1 {
         machineWord(&rt.image.text, 0xb5000040)
@@ -244,7 +252,19 @@ fun rawPatch(rt &RawTarget, at int, target int) {
         x64Patch(&rt.image.text, at, target)
         return
     }
-    machinePut32(&rt.image.text, at, armBranch(at, target, false))
+    if rt.armHot and at + 4 == target {
+        // An inlined return can already fall through to its continuation.
+        machinePut32(&rt.image.text, at, 0xd503201f)
+    } else if at % 4 != 0 {
+        mode := at % 4
+        distance := target - (at - mode)
+        if distance < 0 or distance >= 1048576 {
+            machineFatal("invalid short runtime branch")
+        }
+        machinePut32(&rt.image.text, at - mode, (if mode == 1 :: 0xb4000000 else 0xb5000000) + distance * 8)
+    } else {
+        machinePut32(&rt.image.text, at, armBranch(at, target, false))
+    }
 }
 
 fun rawEnd(rt &RawTarget, at int) {
@@ -274,6 +294,9 @@ fun rawFinishFrame(rt &RawTarget, at int) {
         x64Patch(&enter, x64Jump(&enter, 0), 44)
     } else {
         armEnter(&enter, machineAlign(rt.high * 8, 16))
+        if rt.armHot {
+            rawArmPreserve(rt, &enter, false)
+        }
         if rt.home {
             machinePut32(&enter, 0, 0xa9bb7bfd)
         }
@@ -465,13 +488,18 @@ fun rawArmContext(rt &RawTarget) {
     machineWord(out, 0x910003e2)
     for base in 0..2 {
         load := base == 1
-        armStack(out, load, base, 2, 0)
-        armStack(out, load, base, 30, 1)
-        for i in 0..11 {
-            armStack(out, load, base, 19 + i, 2 + i)
+        // Pair SP/LR, x19..x28 and d8..d15. Leave the reserved
+        // word after x29 untouched, including on a first activation.
+        mode := (if load :: 0x400000 else 0) + base * 32
+        machineWord(out, 0xa9000000 + mode + 30 * 1024 + 2)
+        for i in 0..5 {
+            reg := 19 + 2 * i
+            machineWord(out, 0xa9000000 + mode + (2 + 2 * i) * 32768 + (reg + 1) * 1024 + reg)
         }
-        for i in 0..8 {
-            machineWord(out, 0xfd000000 + (if load :: 0x400000 else 0) + (14 + i) * 1024 + base * 32 + 8 + i)
+        armStack(out, load, base, 29, 12)
+        for i in 0..4 {
+            reg := 8 + 2 * i
+            machineWord(out, 0x6d000000 + mode + (14 + 2 * i) * 32768 + (reg + 1) * 1024 + reg)
         }
     }
     machineWord(out, 0x9100005f)
@@ -503,7 +531,9 @@ fun rawArmAssembly(b &Backend, rt &RawTarget, id int) string {
     count := b.extra[n.lhs]
     clob := n.lhs + count + 1
     ret := backendType(b, b.extra[clob + 1 + b.extra[clob]])
-    slots := rawTemp(rt, count * 8)
+    // Separate scalars, not an addressable aggregate.
+    slots := rt.cursor
+    for i in 0..count { rawTemp(rt, 8) }
     for i in 0..count {
         arg := b.extra[n.lhs + i + 1]
         reg := rawName(b, arg)
@@ -538,6 +568,9 @@ fun rawArmAssembly(b &Backend, rt &RawTarget, id int) string {
             }
             ins = ins * 16 + digit
         }
+        // Only the fixed LSE queue instruction is known to preserve our
+        // temporary registers. Leave other inline assembly on the stack.
+        if ins != 0x88e0fc22 { rt.armPinned = -1 }
         machineWord(&rt.image.text, ins)
         return ret
     }
@@ -588,4 +621,35 @@ fun rawArmVaList(rt &RawTarget, state &RawAbi) int {
     rawImmediate(rt, 9, (state.floats - 8) * 16)
     rawMemory(rt, false, 9, 31, list * 8 + 28, 4, false)
     return list
+}
+
+// The freestanding core precedes the hosted units in the same text
+// section. A scalar wrapper forwarding all three words in order can
+// branch straight to it without disturbing LR or materializing a frame.
+fun rawArmForwardMemory(b &Backend, rt &RawTarget, id int) bool {
+    fnNode := b.nodes[id]
+    body := b.nodes[fnNode.rhs]
+    if body.tag != "block" or body.rhs != 1 or listCount(b, fnNode.lhs) != 3 { return false }
+    stmt := b.nodes[b.extra[body.lhs]]
+    if stmt.tag != "return_stmt" or stmt.lhs == 0 { return false }
+    expr := b.nodes[stmt.lhs]
+    if rt.result == "CPtr" and expr.tag == "call" and rawName(b, expr.lhs) == "CPtr" and listCount(b, expr.rhs) == 1 {
+        expr = b.nodes[b.extra[expr.rhs]]
+    } else if rt.result != "int" { return false }
+    if expr.tag != "call" or listCount(b, expr.rhs) != 3 { return false }
+    callee := b.nodes[expr.lhs]
+    if callee.tag != "field_access" or b.nodes[callee.lhs].tag != "ident" or rawName(b, callee.lhs) != "memory" { return false }
+    for i in 0..3 {
+        param := b.extra[fnNode.lhs + i]
+        ty := backendType(b, b.nodes[param].lhs)
+        if ty != "int" and ty != "CPtr" and ty != "CConstPtr" and ty != "CSize" { return false }
+        arg := b.extra[expr.rhs + i]
+        a := b.nodes[arg]
+        if a.tag == "call" and rawName(b, a.lhs) == "int" and listCount(b, a.rhs) == 1 { arg = b.extra[a.rhs] }
+        if b.nodes[arg].tag != "ident" or rawName(b, arg) != rawName(b, param) { return false }
+    }
+    index := rt.image.names["run_rtcore__" + rawDeclName(b, expr.lhs)]
+    if index == 0 or rt.image.symbols[index - 1].section != 1 { return false }
+    machineWord(&rt.image.text, armBranch(rawHere(rt), rt.image.symbols[index - 1].offset, false))
+    return true
 }

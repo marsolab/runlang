@@ -48,6 +48,13 @@ type RawTarget struct {
     keys map[string]int
     keyCount int
     localCount int
+    localFloor int
+    inlineDepth int
+    inlineExits PendingBranches
+    armHot bool
+    armPinned int
+    armLive int
+    armReturns PendingBranches
     locals []RawLocal
     cursor int
     high int

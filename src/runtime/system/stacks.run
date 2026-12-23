@@ -69,9 +69,9 @@ fun allocateStack(task &CGoroutine) {
     runVmemProtect(task.stackLo, CSize(initial), 3)
 }
 
-fun stackTop(task &CGoroutine) int { return int(task.stackBase) + task.stackSize }
+inline fun stackTop(task &CGoroutine) int { return int(task.stackBase) + task.stackSize }
 
-fun recordStack(task &CGoroutine, address int) int {
+inline fun recordStack(task &CGoroutine, address int) int {
     used := stackTop(task) - address
     if used < 0 or used > task.stackSize { return 0 }
     if used > task.stackWatermark { task.stackWatermark = used }
@@ -114,6 +114,7 @@ pub fun runHandleStackFault(ptr CPtr) bool {
     return false
 }
 
+// Dispatch filters stacks that have never grown before calling.
 fun trimStack(task &CGoroutine, used int) {
     current := task.stackCommitted
     floor := initialStackCommit()

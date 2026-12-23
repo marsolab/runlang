@@ -62,6 +62,10 @@ fun rawAssign(b &Backend, rt &RawTarget, id int) {
     if b.diagnostic != "" {
         return
     }
+    if rt.armHot and place.shape.kind != "record" and rawSimpleOperand(b, rt, n.rhs, 1) != "" {
+        rawWrite(rt, place.shape)
+        return
+    }
     dest := rawSpill(rt)
     rawExpr(b, rt, n.rhs)
     if b.diagnostic != "" {
@@ -195,10 +199,14 @@ fun rawStmt(b &Backend, rt &RawTarget, id int) {
                 rawExpr(b, rt, n.lhs)
                 other := rawBranch(rt, 1)
                 rawStmt(b, rt, b.extra[n.rhs])
-                end := rawBranch(rt, 0)
-                rawEnd(rt, other)
-                rawStmt(b, rt, b.extra[n.rhs + 1])
-                rawEnd(rt, end)
+                if rt.armHot and b.extra[n.rhs + 1] == 0 {
+                    rawEnd(rt, other)
+                } else {
+                    end := rawBranch(rt, 0)
+                    rawEnd(rt, other)
+                    rawStmt(b, rt, b.extra[n.rhs + 1])
+                    rawEnd(rt, end)
+                }
             }
         }
         "switch_stmt" :: {
