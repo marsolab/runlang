@@ -227,3 +227,20 @@ pub fun realpath(name CChars, buffer CPtr) CChars {
     unsafe.storeByte(dst + used, 0)
     return CChars(dst)
 }
+
+// The stdlib uses Linux-style access bits, independent of WASI oflags.
+pub fun runWasiOpen(path CChars, flags i32) i32 {
+    var loc Location
+    if not locate(path, &loc) { return -1 }
+    access := unsafe.bitAnd(int(flags), 3)
+    rights := if access == 0 :: 2 else if access == 1 :: 64 else 66
+    mode := 0
+    if unsafe.bitAnd(int(flags), 64) != 0 { mode = mode + 1 }
+    if unsafe.bitAnd(int(flags), 128) != 0 { mode = mode + 4 }
+    if unsafe.bitAnd(int(flags), 512) != 0 { mode = mode + 8 }
+    appendFlag := unsafe.bitAnd(int(flags), 1024) != 0
+    var fd i32
+    err := _wasi_path_open(loc.fd, 1, loc.path, loc.length, i32(mode), u64(rights), 0, i32(if appendFlag :: 1 else 0), &fd)
+    if err != 0 { return checked(err) }
+    return fd
+}

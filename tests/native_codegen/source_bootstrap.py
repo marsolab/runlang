@@ -57,7 +57,7 @@ def verify_dependencies(binary):
         from win.run import PE, MACHINES
         machine = MACHINES["aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"]
         imports = PE(binary, machine).imports()
-        if set(imports) != {"kernel32.dll", "ucrtbase.dll"}:
+        if set(imports) != {"kernel32.dll", "ucrtbase.dll", "ws2_32.dll"}:
             raise AssertionError(f"unexpected PE imports: {sorted(imports)}")
     elif platform.system() == "Linux":
         dynamic = subprocess.check_output(["readelf", "-dW", binary], text=True)

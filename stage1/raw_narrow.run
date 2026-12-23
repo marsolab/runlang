@@ -15,7 +15,7 @@ fun rawPosix32(rt &RawTarget, name string, ty string, shape RawShape, result boo
         "run_cpu_count", "syscall", "sysconf", "pthread_condattr_setclock", "waitpid" :: {
             return rt.shapes["i32"]
         }
-        "read", "write" :: {
+        "read", "write", "readlink", "recv", "send" :: {
             if result {
                 return rt.shapes["i32"]
             }

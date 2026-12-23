@@ -92,6 +92,15 @@ fun nativeFieldRead(b &Backend,m &NativeLower,id int) int {
         ty = ty[1..]
     }
     name := backendText(b,n.mainToken+1)
+    // syscall projections borrow the runtime's FileInfo and DirEntry
+    // records. FileMode is a tagged value, with the raw kind in slot 0.
+    if ty == "#stat" or ty == "#entry" {
+        if name == "name" { return nativeObjectLoad(b,m,obj,0,"string") }
+        if name == "size" { return nativeObjectGet(b,m,obj,1) }
+        if name == "modTime" { return nativeObjectGet(b,m,obj,4) }
+        mode := nativeObjectGet(b,m,obj,if ty == "#stat" :: 3 else 2)
+        return nativeObjectGet(b,m,mode,0)
+    }
     if ty == "string" and name == "bytes" {
         return nativeSliceAdopt(b,m,nativeInvoke(b,m,"run_native_slice_from_string",true,[]int{obj}))
     }

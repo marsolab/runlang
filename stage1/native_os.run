@@ -2,21 +2,30 @@ package main
 
 use "os"
 
-// The descriptor adapter retries short writes. Preserve its error payload
-// and return the requested byte count only after a complete write.
-fun nativeSyscallWrite(b &Backend,m &NativeLower,id int) int {
-    start := b.nodes[id].rhs
-    fd := nativeExpectedValue(b,m,b.extra[start],"int")
-    data := nativeExpectedValue(b,m,b.extra[start+1],"[]byte")
-    count := nativeExpectedValue(b,m,b.extra[start+2],"int")
-    zero := nativeConst(b,m,0)
-    part := nativeSliceAdopt(b,m,nativeInvoke(b,m,"run_native_slice_range",true,[]int{data,zero,count}))
-    result := nativeResult(b,m,"!int",nativeInvoke(b,m,"run_native_os_write_fd",true,[]int{fd,part}))
-    success := nativeBinary(b,m,"eq",nativeObjectGet(b,m,result,0),zero)
-    skip := nativeJump(b,success)
-    nativeObjectStore(b,m,result,1,"int",count)
-    nativeTarget(b,skip,nativeHere(b,m))
-    return result
+// The checker owns the signatures. Apply the same conversions as a
+// checked function call, including string arguments passed to []byte.
+fun nativeSyscall(b &Backend,m &NativeLower,id int,name string) int {
+    sig := checkIntrinsic("syscall." + name)
+    var symbol = "run_native_sys_" + name
+    switch name {
+        "args" :: { symbol = "run_native_slice_args" },
+        "exit" :: { symbol = "run_os_exit" },
+        "close" :: { symbol = "run_native_os_close_fd" },
+        "getcwd" :: { symbol = "run_native_os_cwd" },
+        "stat","lstat" :: { symbol = "run_native_os_" + name },
+        "readdir" :: { symbol = "run_native_os_read_dir" },
+    }
+    args := alloc([]int,0)
+    start := 0
+    for i in 0..len(sig) {
+        if sig[i] == ' ' {
+            arg := b.extra[b.nodes[id].rhs+len(args)]
+            args = append(args,nativeExpectedValue(b,m,arg,sig[start..i]))
+            start = i+1
+        }
+    }
+    ty := sig[start..]
+    return nativeResult(b,m,ty,nativeInvoke(b,m,symbol,ty != "void",args))
 }
 
 // Resolve only the installed os and os/exec contracts. The checker has already
@@ -37,6 +46,7 @@ fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int
     }
     spec := nativeCliSpec(if name == "os.getwd" :: "os.cwd" else name)
     if spec.result == "" {
+        if path == "os" { return nativeResolvedCall(b,m,id,backendMember(b,n.lhs)) }
         backendError(b,id,"unsupported native call " + name)
         return -1
     }

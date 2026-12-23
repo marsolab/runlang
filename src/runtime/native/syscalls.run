@@ -1,0 +1,351 @@
+package rtsystem
+
+use "unsafe"
+
+// Native syscall arguments borrow descriptors. Preserve errno before
+// freeing paths or returning a processor to the scheduler.
+fun open(path CChars, flags i32, mode i32) i32
+fun __open(path CChars, flags i32, mode i32) i32
+fun lseek(fd i32, offset int, whence i32) int
+fun lseek64(fd i32, offset int, whence i32) int
+fun __lseeki64(fd i32, offset int, whence i32) int
+fun unlink(path CChars) i32
+fun __unlink(path CChars) i32
+fun chdir(path CChars) i32
+fun __chdir(path CChars) i32
+fun chmod(path CChars, mode i32) i32
+fun __chmod(path CChars, mode i32) i32
+fun chown(path CChars, uid i32, gid i32) i32
+fun symlink(target CChars, path CChars) i32
+fun readlink(path CChars, buf CPtr, count CSize) int
+fun gethostname(buf CPtr, count CSize) i32
+fun getpid() i32
+fun _GetCurrentProcessId() u32
+fun _GetComputerNameA(buf CPtr, count &u32) bool
+fun runSetenv(key CChars, value CChars, overwrite i32) i32
+fun unsetenv(key CChars) i32
+fun ___p__environ() &CArgv
+fun runWasiEnviron() CArgv
+
+fun sysUnsupported() int { return fileFailure(CString("operation not supported")) }
+fun sysInvalid() int { return fileFailure(CString("invalidArgument")) }
+
+fun sysResult(value int, code i32) int {
+    if code == abiExists() { return fileFailure(CString("already exists")) }
+    if code != 0 { return fileFailure(fileError(code)) }
+    return tagged(0, wordKind, value)
+}
+
+// The os package uses portable flags 1/2, 64, 128, 512 and 1024 for
+// write/read-write, create, exclusive, truncate and append respectively.
+fun sysOpenFile(path CChars, flags int, mode int) i32 {
+    access := unsafe.bitAnd(flags, 3)
+    create := unsafe.bitAnd(flags, 64) != 0
+    exclusive := unsafe.bitAnd(flags, 128) != 0
+    truncate := unsafe.bitAnd(flags, 512) != 0
+    appendMode := unsafe.bitAnd(flags, 1024) != 0
+    var bits = access
+    if unsafe.defined(_WIN32) {
+        bits = bits + 0x8080 // binary, non-inheritable
+        if create { bits = bits + 0x100 }
+        if exclusive { bits = bits + 0x400 }
+        if truncate { bits = bits + 0x200 }
+        if appendMode { bits = bits + 8 }
+        return __open(path, i32(bits), i32(unsafe.bitAnd(mode, 0o600)))
+    } else if unsafe.defined(__wasi__) {
+        return runWasiOpen(path, i32(flags))
+    } else {
+        bits = bits + unsafe.constant(O_CLOEXEC)
+        if create { bits = bits + unsafe.constant(O_CREAT) }
+        if exclusive { bits = bits + unsafe.constant(O_EXCL) }
+        if truncate { bits = bits + (if unsafe.defined(__APPLE__) :: 1024 else 512) }
+        if appendMode { bits = bits + (if unsafe.defined(__APPLE__) :: 8 else 1024) }
+        return open(path, i32(bits), i32(mode))
+    }
+}
+
+fun runWasiOpen(path CChars, flags i32) i32
+
+pub fun runNativeSysOpen(path int, flags int, mode int) int {
+    if unsafe.bitAnd(flags, 0x6c3) != flags or unsafe.bitAnd(flags, 3) == 3 or mode < 0 or mode > 0o7777 { return sysInvalid() }
+    var error i32
+    name := copyPath(textView(path), &error)
+    var fd i32
+    if error == 0 {
+        fd = sysOpenFile(name, flags, mode)
+        if fd < 0 { error = ioError() }
+    }
+    free(CPtr(int(name)))
+    return sysResult(int(fd), error)
+}
+
+pub fun runNativeSysLseek(fd int, offset int, whence int) int {
+    if fd < 0 or fd > 2147483647 or whence < 0 or whence > 2 { return sysInvalid() }
+    var result int
+    if unsafe.defined(_WIN32) { result = __lseeki64(i32(fd), offset, i32(whence)) }
+    else if unsafe.defined(__wasi__) { return sysUnsupported() }
+    else if unsafe.defined(__ANDROID__) { result = lseek64(i32(fd), offset, i32(whence)) }
+    else { result = lseek(i32(fd), offset, i32(whence)) }
+    if result < 0 { return sysResult(0, ioError()) }
+    return sysResult(result, 0)
+}
+
+// The descriptor writer retries short writes. Report the count only on success.
+pub fun runNativeSysWrite(fd int, data int, count int) int {
+    if count < 0 or count > runNativeSliceLen(data) { return sysInvalid() }
+    part := runSliceRange(runNativeSlicePtr(data).*, u64(0), u64(count))
+    result := runOsWriteFd(fd, part)
+    if result.isError { return fileFailure(result.errorMsg) }
+    return sysResult(count, 0)
+}
+
+pub fun runNativeSysRead(fd int, data int, count int) int {
+    if count < 0 or count > runNativeSliceLen(data) { return sysInvalid() }
+    dest := runNativeSliceByteAddress(data)
+    result := runOsReadFd(fd, count)
+    if result.isError { return fileFailure(result.errorMsg) }
+    n := result.value.len
+    if n > 0 { copyBytes(dest, int(result.value.ptr), n) }
+    runSliceDrop(&result.value)
+    return sysResult(n, 0)
+}
+
+fun sysPath(path int, operation int, mode int, group int) int {
+    var error i32
+    name := copyPath(textView(path), &error)
+    if error != 0 { return sysResult(0, error) }
+    var rc i32
+    if operation == 0 { rc = abiMkdir(name, mode) }
+    else if operation == 1 { rc = abiRmdir(name) }
+    else if operation == 2 {
+        if unsafe.defined(_WIN32) { rc = __unlink(name) }
+        else if unsafe.defined(__wasi__) { rc = remove(name) }
+        else { rc = unlink(name) }
+    } else if operation == 3 {
+        if unsafe.defined(_WIN32) { rc = __chdir(name) }
+        else if unsafe.defined(__wasi__) { free(CPtr(int(name)))
+            return sysUnsupported() }
+        else { rc = chdir(name) }
+    } else if operation == 4 {
+        if unsafe.defined(_WIN32) { rc = __chmod(name, i32(unsafe.bitAnd(mode, 0o600))) }
+        else if unsafe.defined(__wasi__) { free(CPtr(int(name)))
+            return sysUnsupported() }
+        else { rc = chmod(name, i32(mode)) }
+    } else {
+        if unsafe.defined(_WIN32) or unsafe.defined(__wasi__) {
+            free(CPtr(int(name)))
+            return sysUnsupported()
+        } else { rc = chown(name, i32(mode), i32(group)) }
+    }
+    if rc != 0 { error = ioError() }
+    free(CPtr(int(name)))
+    return sysResult(0, error)
+}
+
+pub fun runNativeSysMkdir(path int, mode int) int { return sysPath(path, 0, mode, 0) }
+pub fun runNativeSysRmdir(path int) int { return sysPath(path, 1, 0, 0) }
+pub fun runNativeSysUnlink(path int) int { return sysPath(path, 2, 0, 0) }
+pub fun runNativeSysChdir(path int) int { return sysPath(path, 3, 0, 0) }
+pub fun runNativeSysChmod(path int, mode int) int { return sysPath(path, 4, mode, 0) }
+pub fun runNativeSysChown(path int, uid int, gid int) int { return sysPath(path, 5, uid, gid) }
+
+fun _CreateSymbolicLinkA(path CChars, target CChars, flags u32) byte
+fun _CreateFileA(path CChars, access u32, share u32, attrs CPtr, disposition u32, flags u32, template CPtr) CPtr
+fun _DeviceIoControl(handle CPtr, code u32, input CPtr, size u32, out CPtr, cap u32, written &u32, overlap CPtr) bool
+fun _CloseHandle(handle CPtr) bool
+
+fun sysPair(a int, b int, link bool) int {
+    var error i32
+    source := copyPath(textView(a), &error)
+    if error != 0 { return sysResult(0, error) }
+    dest := copyPath(textView(b), &error)
+    if error == 0 {
+        if not link { error = replaceOutput(source, dest) }
+        else if unsafe.defined(_WIN32) {
+            var info CFileInfo
+            flags := if runHostStat(source, true, &info) == 0 and info.kind == 1 :: 1 else 0
+            if _CreateSymbolicLinkA(dest, source, u32(flags + 2)) == 0 and _CreateSymbolicLinkA(dest, source, u32(flags)) == 0 { error = abiIo() }
+        } else if unsafe.defined(__wasi__) { error = abiIo() }
+        else if symlink(source, dest) != 0 { error = ioError() }
+    }
+    free(CPtr(int(source)))
+    free(CPtr(int(dest)))
+    return sysResult(0, error)
+}
+
+pub fun runNativeSysRename(a int, b int) int { return sysPair(a, b, false) }
+pub fun runNativeSysSymlink(a int, b int) int {
+    if unsafe.defined(__wasi__) { return sysUnsupported() }
+    return sysPair(a, b, true)
+}
+
+// Open the reparse point itself and decode its counted UTF-16 print name.
+fun winLink(name CChars, dest int, count int) int {
+    if unsafe.defined(_WIN32) {
+        handle := _CreateFileA(name, 0, 7, CPtr(0), 3, 0x02200000, CPtr(0))
+        if int(handle) == -1 { return -1 }
+        data := malloc(CSize(16384))
+        var n u32
+        ok := int(data) != 0 and _DeviceIoControl(handle, 0x900a8, CPtr(0), 0, data, 16384, &n, CPtr(0))
+        _CloseHandle(handle)
+        result := -1
+        if ok and n >= 20 and unsafe.load32(int(data)) == 0xa000000c {
+            start := 20 + int(unsafe.load16(int(data) + 12))
+            size := int(unsafe.load16(int(data) + 14))
+            if size > 0 and start + size <= int(n) {
+                result = int(_WideCharToMultiByte(65001, 0, CWide(int(data) + start), i32(size / 2), CBuffer(dest), i32(count), CPtr(0), CPtr(0)))
+                if result == 0 { result = -1 }
+            }
+        }
+        free(data)
+        return result
+    } else { return -1 }
+}
+
+pub fun runNativeSysReadlink(path int, buf int, count int) int {
+    if count <= 0 or count > runNativeSliceLen(buf) or count > 2147483647 { return sysInvalid() }
+    if unsafe.defined(__wasi__) { return sysUnsupported() }
+    var error i32
+    name := copyPath(textView(path), &error)
+    if error != 0 { return sysResult(0, error) }
+    dest := runNativeSliceByteAddress(buf)
+    var n int
+    if unsafe.defined(_WIN32) {
+        n = winLink(name, dest, count)
+        if n < 0 { error = abiIo() }
+    } else if not unsafe.defined(__wasi__) {
+        n = readlink(name, CPtr(dest), CSize(count))
+        if n < 0 { error = ioError() }
+    }
+    free(CPtr(int(name)))
+    return sysResult(n, error)
+}
+
+pub fun runNativeSysGetpid() int {
+    if unsafe.defined(_WIN32) { return int(_GetCurrentProcessId()) }
+    else if unsafe.defined(__wasi__) { return -1 }
+    else { return int(getpid()) }
+}
+
+pub fun runNativeSysGethostname(buf int, count int) int {
+    if count <= 0 or count > runNativeSliceLen(buf) or count > 2147483647 { return sysInvalid() }
+    dest := runNativeSliceByteAddress(buf)
+    if unsafe.defined(_WIN32) {
+        n := u32(count)
+        if not _GetComputerNameA(CPtr(dest), &n) { return sysResult(0, abiIo()) }
+        return sysResult(int(n), 0)
+    } else if unsafe.defined(__wasi__) { return sysUnsupported() }
+    else {
+        if gethostname(CPtr(dest), CSize(count)) != 0 { return sysResult(0, ioError()) }
+        n := findByte(dest, 0, count)
+        if n < 0 { return sysInvalid() }
+        return sysResult(n, 0)
+    }
+}
+
+var envMutex CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+pub fun runNativeSysGetenv(key int) int {
+    var error i32
+    name := copyPath(textView(key), &error)
+    if error != 0 { return tagged(0, wordKind, 0) }
+    runMutexLock(&envMutex)
+    value := getenv(name)
+    var text int
+    if int(value) != 0 { text = runNativeStrFromBytes(value, CSize(strlen(value))) }
+    runMutexUnlock(&envMutex)
+    free(CPtr(int(name)))
+    if int(value) == 0 { return tagged(0, wordKind, 0) }
+    return tagged(1, stringKind, text)
+}
+
+fun changeEnv(key int, value int, clear bool) int {
+    if unsafe.defined(__wasi__) { return sysUnsupported() }
+    var error i32
+    name := copyPath(textView(key), &error)
+    if error != 0 { return sysInvalid() }
+    if findByte(int(name), '=', strlen(name)) >= 0 { free(CPtr(int(name)))
+        return sysInvalid() }
+    var data CChars
+    if runNativeStrLen(value) != 0 { data = copyPath(textView(value), &error) }
+    if error == 0 {
+        runMutexLock(&envMutex)
+        if unsafe.defined(_WIN32) {
+            // The UCRT treats an empty value as deletion.
+            if not clear and int(data) == 0 { error = abiRootError() }
+            else { error = runSetenv(name, if clear :: abiEmpty() else data, 1) }
+        } else if not unsafe.defined(__wasi__) {
+            if clear {
+                if unsetenv(name) != 0 { error = ioError() }
+            } else if runSetenv(name, if int(data) == 0 :: abiEmpty() else data, 1) != 0 { error = ioError() }
+        }
+        runMutexUnlock(&envMutex)
+    }
+    free(CPtr(int(data)))
+    free(CPtr(int(name)))
+    return sysResult(0, error)
+}
+
+pub fun runNativeSysSetenv(key int, value int) int { return changeEnv(key, value, false) }
+pub fun runNativeSysUnsetenv(key int) int { return changeEnv(key, 0, true) }
+
+pub fun runNativeSysEnviron() int {
+    result := runNativeSliceNew(stringElement, 0)
+    runMutexLock(&envMutex)
+    var list CArgv
+    if unsafe.defined(_WIN32) { list = ___p__environ().* }
+    else if unsafe.defined(__wasi__) { list = runWasiEnviron() }
+    else { list = unsafe.hostValue(CArgv, environ) }
+    i := 0
+    for int(list) != 0 {
+        entry := abiArg(list, i)
+        if int(entry) == 0 { break }
+        runNativeSliceAppendOwned(result, runNativeStrFromBytes(entry, CSize(strlen(entry))))
+        i = i + 1
+    }
+    runMutexUnlock(&envMutex)
+    return result
+}
+
+// Never modify a borrowed string literal. createTemp supplies a writable
+// byte slice so it can retain the actual name chosen by exclusive creation.
+fun sysTemp(name CChars, length int, out int) int {
+    if length < 6 or compareBytes(int(name) + length - 6, int(CChars("XXXXXX")), 6) != 0 { return sysInvalid() }
+    suffix := int(name) + length - 6
+    alphabet := int(CChars("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
+    for attempt in 0..128 {
+        pos := 0
+        for pos < 6 {
+            n := runHostEntropy(CPtr(suffix + pos), CSize(6 - pos))
+            if n <= 0 { return sysResult(0, abiIo()) }
+            pos = pos + n
+        }
+        for i in 0..6 {
+            index := unsafe.bitAnd(int(unsafe.loadByte(suffix + i)), 63)
+            unsafe.storeByte(suffix + i, unsafe.loadByte(alphabet + index))
+        }
+        fd := sysOpenFile(name, 194, 0o600)
+        if fd >= 0 {
+            if out != 0 { copyBytes(out, int(name), length) }
+            return sysResult(int(fd), 0)
+        }
+        error := ioError()
+        if error != abiExists() { return sysResult(0, error) }
+    }
+    return sysResult(0, abiExists())
+}
+
+fun tempFrom(text CString, out int) int {
+    var error i32
+    name := copyPath(text, &error)
+    if error != 0 { return sysResult(0, error) }
+    result := sysTemp(name, text.len, out)
+    free(CPtr(int(name)))
+    return result
+}
+
+pub fun runNativeSysMkstemp(path int) int { return tempFrom(textView(path), 0) }
+pub fun runNativeTemp(buf int) int {
+    address := runNativeSliceByteAddress(buf)
+    return tempFrom(runStringFromParts(CChars(address), CSize(runNativeSliceLen(buf))), address)
+}

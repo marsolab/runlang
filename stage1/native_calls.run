@@ -60,7 +60,33 @@ fun nativeContractBody(b &Backend,fid int) bool {
     pkg := backendPackage(b,fid)
     if pkg <= 0 or b.nodes[fid].tag != "fn_decl" or b.nodes[fid].rhs == 0 { return false }
     if pkg == b.targets["crypto/chacha20"] or pkg == b.targets["crypto/subtle"] or pkg == b.targets["crypto/hmac"] { return true }
-    if pkg == b.targets["os"] { return fid == b.methods[packageSymbol(pkg,"File")+".write"] }
+    if pkg == b.targets["os"] { return true }
+    if pkg == b.targets["net"] {
+        recv := receiverId(b,fid)
+        if recv == 0 {
+            switch backendText(b,b.nodes[fid].mainToken+1) {
+                "dial","dialTimeout","tcpEndpoint","digits","splitHostPort","joinHostPort" :: { return true }
+            }
+            return false
+        }
+        ty := pointee(backendType(b,b.nodes[recv].lhs))
+        member := methodName(b,recv)
+        if ty == packageSymbol(pkg,"TcpConn") {
+            switch member {
+                "read","write","close","localAddr","remoteAddr","setDeadline","setReadDeadline","setWriteDeadline" :: { return true }
+            }
+        }
+        if ty == packageSymbol(pkg,"Dialer") { return member == "dial" }
+        if ty == packageSymbol(pkg,"TcpAddr") or ty == packageSymbol(pkg,"Ip") {
+            return member == "network" or member == "string"
+        }
+        return false
+    }
+    if pkg == b.targets["crypto/x509"] {
+        cert := packageSymbol(pkg,"Certificate")
+        if fid == b.methods[cert+".verify"] or fid == b.methods[cert+".isValidAt"] { return true }
+        return fid == b.functions[packageSymbol(pkg,"parseCertificatePEM")] or fid == b.functions[packageSymbol(pkg,"verifyOptions")]
+    }
     if pkg == b.targets["flag"] {
         return fid == b.functions[packageSymbol(pkg,"new")] or fid == b.methods[packageSymbol(pkg,"FlagSet")+".args"]
     }

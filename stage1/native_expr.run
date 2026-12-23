@@ -213,8 +213,8 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
         name := backendText(b,callee.mainToken+1)
         imported := b.imports[importKey(b,id,pkg)]
         if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets[pkg]) {
-            if pkg == "syscall" and name == "write" and not m.freestanding {
-                return nativeSyscallWrite(b,m,id)
+            if pkg == "syscall" and not m.freestanding {
+                return nativeSyscall(b,m,id,name)
             }
             if pkg == "simd" { return nativeSimdCall(b,m,id,name) }
             if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and atomicSignature(name) != "" {

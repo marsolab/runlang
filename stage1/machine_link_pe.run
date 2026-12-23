@@ -1,9 +1,10 @@
 package main
 
-// The direct runtime imports the system UCRT and the Win32 API only.
+// The direct runtime imports the system UCRT, Win32 and Winsock.
 // Resolve these at build time, without an import library or SDK DLL.
 fun peLibrary(name string) int {
     switch name {
+        "GetComputerNameA", "CreateSymbolicLinkA", "DeviceIoControl",
         "AcquireSRWLockExclusive", "AddVectoredExceptionHandler", "CloseHandle", "CompareStringOrdinal",
         "ConnectNamedPipe", "CreateEventW", "CreateFileA", "CreateNamedPipeA", "CreateProcessW",
         "CreateTimerQueueTimer", "DeleteProcThreadAttributeList", "DeleteTimerQueueTimer", "DuplicateHandle",
@@ -21,6 +22,9 @@ fun peLibrary(name string) int {
         "HeapFree", "GetTickCount", "Sleep" :: {
             return 1
         }
+        "WSAStartup", "WSACleanup", "WSAGetLastError", "WSAPoll", "ioctlsocket", "closesocket",
+        "connect", "getaddrinfo", "freeaddrinfo", "getsockname", "getsockopt", "setsockopt", "socket", "recv", "send" :: { return 3 }
+        "_open", "_lseeki64", "_chdir", "_chmod", "_unlink", "__p__environ",
         "_Exit", "_assert", "_wassert", "__acrt_iob_func", "__p___argc", "__p___argv", "__p___wargv", "__stdio_common_vfprintf",
         "__stdio_common_vsprintf", "_beginthreadex", "_close", "_configure_narrow_argv", "_configure_wide_argv",
         "_errno", "_fullpath", "_get_osfhandle", "_getcwd", "_lock_file", "_mkdir", "_open_osfhandle", "_pipe",
@@ -114,6 +118,7 @@ fun peImportModule(image &MachineImage, name string) string {
         return dll
     }
     switch peLibrary(name) {
+        3 :: { return "ws2_32.dll" }
         1 :: {
             return "kernel32.dll"
         }

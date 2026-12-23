@@ -25,6 +25,7 @@ The generated C translations are inputs to the seed and comparison tests.
 | `system/debug.run`, `failure.run`, `symbols.run`, `trace.run` | Panic paths, diagnostics, stack capture and symbol lookup | Host unwinder where available |
 | `entry.run`, `system/runtime.run`, `policy.run` | Program entry, runtime queries and startup | OS arguments, CPU query and scheduler |
 | `headers/`, `system/abi.run`, `bindings.run`, `sdk.run` | SDK types, constants, linkage, signatures and layout checks | Target layout data for native builds, system headers for C exports |
+| `native/syscalls.run`, `native/tcp.run`, `native/wasi_tcp.run` | File descriptors, paths, environment and TCP dialing | System file helpers, POSIX, UCRT, Win32 and Winsock, Preview 1 capability errors |
 | `native/start.run`, `native/posix.run`, `native/linux.run`, `native/windows.run` | Process entry, TLS, OS ABI adaptations and thread services | Target system ABI |
 | `native/processor.run`, `system/native_numa.run` | Feature detection, cache instructions, topology and region lifetime | Platform queries, instruction intrinsics and checked references |
 | `native/wasi/`, `native/preview1.run`, `native/wasi_scheduler.run` | WASI memory management, I/O, directory operations and cooperative tasks | Preview 1 imports and Wasm linear memory |
@@ -231,6 +232,13 @@ The monotonic deadline is independent of this conversion.
   or `wasipoll.run`. Events carry registration IDs. A closed descriptor cannot
   deliver an old notification to its replacement. `run_xev.h` and `librunxev`
   preserve existing caller and linker contracts. They use the Run event unit.
+* `native/tcp.run` uses nonblocking sockets. Ordinary POSIX waits park
+  the current task in the event driver. Timed connects use a monotonic
+  budget and check `SO_ERROR` on readiness. The platform resolver, timed
+  poll and Windows socket waits release the scheduler processor during
+  blocking calls. Name resolution can outlast the dial budget. The
+  Windows runtime imports `ws2_32.dll`. Independent static clients need
+  the Winsock import library (`-lws2_32` with Zig).
 * `posix.run` and `windows.run` bind OS operations. `spawn.run` and `winexec.run`
   handle child creation on supported targets. WASI and iOS omit child launch.
   `unwind.run`, `elf.run`, `wintrace.run` and `mobile_trace.run` isolate

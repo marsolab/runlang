@@ -1,0 +1,7 @@
+package rtsystem
+
+// Preview 1 has no outbound socket or name resolution capability.
+pub fun runNativeTcpOpen(host int, port int, family int, timeout int, endpoints int) int { return sysUnsupported() }
+pub fun runNativeTcpRead(fd int, buf int) int { return sysUnsupported() }
+pub fun runNativeTcpWrite(fd int, buf int) int { return sysUnsupported() }
+pub fun runNativeTcpClose(fd int) int { return sysUnsupported() }
