@@ -95,9 +95,7 @@ fun nativeMapBinding(b &Backend, m &NativeLower, id int, ty string, view int, cu
     which := nativeConst(b,m,part)
     word := nativeInvoke(b,m,"run_native_map_entry",true,[]int{view,cursor,which})
     value := nativeResult(b,m,ty,word)
-    index := b.localCount
-    nativeBind(b,m,id,name,ty,value)
-    if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,value,m.sliceDepth) }
+    nativeBindLoop(b,m,id,name,ty,value)
 }
 
 fun nativeMapLoop(b &Backend, m &NativeLower, id int, iterable int, ty string) {

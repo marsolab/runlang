@@ -41,7 +41,8 @@ fun checkStmt(b &Backend,id int) bool {
             if immutable != 0 { backendError(b,id,"cannot assign to immutable variable '" + backendText(b,b.nodes[immutable].mainToken+1) + "'") }
             else if target.tag == "ident" {
                 name := backendText(b,target.mainToken)
-                ix := lookupLocal(b,name)
+                var ix = lookupLocal(b,name)
+                if ix < 0 { ix = captureIndex(b,name) }
                 if ix >= 0 and not b.locals[ix].writable { backendError(b,id,"cannot assign to immutable variable '" + name + "'") }
                 if ix < 0 and b.nodes[b.globals.byName[backendSymbol(b,id,name)]].tag != "var_decl" { backendError(b,id,"immutable global " + name) }
             } else if target.tag != "field_access" and target.tag != "deref" and target.tag != "index_access" {
@@ -54,6 +55,7 @@ fun checkStmt(b &Backend,id int) bool {
                 else if checkExpr(b,target.lhs,"") == "string" { backendError(b,id,"string bytes are read-only") }
             }
             checkExpectedAt(b,n.rhs,ty,id)
+            noteRootMutation(b,n.lhs,false)
             if b.nodes[n.rhs].tag == "ident" {
                 slot := lookupLocal(b,backendText(b,b.nodes[n.rhs].mainToken))
                 if slot >= 0 and b.checkMove[slot] == 1 { b.checkMove[slot] = -1 }
@@ -62,6 +64,7 @@ fun checkStmt(b &Backend,id int) bool {
         "expr_stmt","defer_stmt" :: { checkExpr(b,n.lhs,"") }
         "run_stmt" :: {
             if taskFunction(b, id) == 0 { return false }
+            markSpawnedClosure(b, id)
             checkExpr(b, n.lhs, "")
             if n.rhs != 0 { checkInteger(b, n.rhs, "NUMA node must be an integer") }
         }

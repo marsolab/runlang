@@ -164,3 +164,36 @@ pub fun runNativeRefMove(frame int, ref int, source int) {
 pub fun runNativeRequireSome(tag int) {
     if tag == 0 { failRuntime(CString("cannot unwrap null")) }
 }
+
+// A captured variable is a reference cell. Exactly one holder owns it: the
+// declaring frame, or the closure it escaped into. Every other holder
+// borrows, so a use after the owner is gone fails here with a clear message.
+fun captureLive(value int) &Reference {
+    ref := referenceAt(value)
+    if int(ref.root.ptr) == 0 or (ref.root.generation != 0 and runGenGet(ref.root.owner) != ref.root.generation) {
+        failRuntime(CString("captured variable used after the closure or frame that owned it was destroyed"))
+    }
+    return ref
+}
+
+pub fun runNativeRefCaptureLoad(value int) int {
+    captureLive(value)
+    return runNativeRefLoad(value)
+}
+
+pub fun runNativeRefCaptureGet(value int) int {
+    captureLive(value)
+    return runNativeRefGet(value, 0)
+}
+
+pub fun runNativeRefCaptureSet(frame int, value int, kind int, item int) {
+    captureLive(value)
+    runNativeRefSet(frame, value, kind, item)
+}
+
+/// The address of a captured variable is an ordinary borrow of its cell.
+pub fun runNativeRefCaptureBorrow(value int, readOnly int) int {
+    ref := copyRef(captureLive(value), readOnly != 0, 0)
+    ref.root.ownership = borrowed
+    return unsafe.address(ref)
+}

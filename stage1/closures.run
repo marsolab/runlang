@@ -1,0 +1,186 @@
+package main
+
+use "fmt"
+
+// Capturing closures (docs/design/closures.md). Captures are by reference:
+// the checker records, for every closure literal, the outer bindings it uses
+// in first-use order and marks each captured declaration. Native lowering
+// stores a captured binding in an owned reference cell and gives each
+// closure object root-alias copies of those cells.
+//
+// A closure that is the target of `run` copies its captures into the task.
+// The copy is only indistinguishable from by-reference capture when nobody
+// assigns the variable after the capture, so the checker proves that before
+// accepting the program.
+type CaptureState struct {
+    count map[int]int
+    names map[string]string
+    types map[string]string
+    decls map[string]int
+    index map[string]int
+    captured map[int]bool
+    floor map[int]int
+    base map[int]int
+    spawned map[int]bool
+    spawnLoop map[int]int
+    declLoop map[int]int
+    mutations map[int]int
+    lastMutation map[int]int
+    closureMutation map[int]bool
+    runDecl []int
+    runToken []int
+    runSameFrame []bool
+    runLoop []int
+    runNode []int
+    runName []string
+}
+
+fun newCaptureState() CaptureState {
+    return CaptureState{count: alloc(map[int]int), names: alloc(map[string]string), types: alloc(map[string]string), decls: alloc(map[string]int), index: alloc(map[string]int),
+        captured: alloc(map[int]bool), floor: alloc(map[int]int), base: alloc(map[int]int),
+        spawned: alloc(map[int]bool), spawnLoop: alloc(map[int]int), declLoop: alloc(map[int]int),
+        mutations: alloc(map[int]int), lastMutation: alloc(map[int]int), closureMutation: alloc(map[int]bool),
+        runDecl: alloc([]int, 0), runToken: alloc([]int, 0), runSameFrame: alloc([]bool, 0), runLoop: alloc([]int, 0),
+        runNode: alloc([]int, 0), runName: alloc([]string, 0)}
+}
+
+fun captureCount(b &Backend, closure int) int { return b.calls.captures.count[closure] }
+
+fun captureName(b &Backend, closure int, i int) string {
+    return b.calls.captures.names[fmt.sprintf("%d:%d", closure, i)]
+}
+
+fun captureType(b &Backend, closure int, i int) string {
+    return b.calls.captures.types[fmt.sprintf("%d:%d", closure, i)]
+}
+
+// The declaration of the outer binding behind a capture.
+fun captureDecl(b &Backend, closure int, i int) int {
+    return b.calls.captures.decls[fmt.sprintf("%d:%d", closure, i)]
+}
+
+// The position of name among the captures of closure, or -1.
+fun captureSlot(b &Backend, closure int, name string) int {
+    return b.calls.captures.index[fmt.sprintf("%d:%s", closure, name)] - 1
+}
+
+fun capturedDecl(b &Backend, decl int) bool { return decl != 0 and b.calls.captures.captured[decl] }
+
+fun spawnedClosure(b &Backend, closure int) bool { return b.calls.captures.spawned[closure] }
+
+// The nearest visible binding of name below the current function body.
+fun outerLocal(b &Backend, name string) int {
+    var i = b.localFloor
+    for i > 0 {
+        i = i - 1
+        if b.locals[i].name == name { return i }
+    }
+    return -1
+}
+
+// Index of the outer binding that name refers to, without recording a use.
+fun captureIndex(b &Backend, name string) int {
+    if b.calls.currentClosure == 0 or not hiddenCapture(b, name) { return -1 }
+    return outerLocal(b, name)
+}
+
+// Resolve name as a captured outer variable of the closure being checked.
+// Every closure between the use and the declaration captures it, so an
+// inner closure can copy the cell from its parent's environment.
+fun checkCaptured(b &Backend, id int, name string) int {
+    j := captureIndex(b, name)
+    if j < 0 { return -1 }
+    if b.unsafeAbi {
+        backendError(b, id, "closures that capture variables are not supported with --unsafe-c-abi (captured '" + name + "')")
+        return -1
+    }
+    var k = b.calls.currentClosure
+    for k != 0 and b.calls.captures.floor[k] > j {
+        addCapture(b, id, k, name, j)
+        k = b.calls.enclosing[k]
+    }
+    b.calls.captures.captured[b.locals[j].decl] = true
+    return j
+}
+
+fun addCapture(b &Backend, id int, closure int, name string, j int) {
+    cs := &b.calls.captures
+    key := fmt.sprintf("%d:%s", closure, name)
+    if cs.index[key] != 0 { return }
+    n := cs.count[closure]
+    cs.names[fmt.sprintf("%d:%d", closure, n)] = name
+    cs.types[fmt.sprintf("%d:%d", closure, n)] = b.locals[j].value.ty
+    cs.decls[fmt.sprintf("%d:%d", closure, n)] = b.locals[j].decl
+    cs.index[key] = n + 1
+    cs.count[closure] = n + 1
+    if not cs.spawned[closure] { return }
+    ty := b.locals[j].value.ty
+    if not taskCopySafe(b, ty) {
+        backendError(b, id, "closure passed to run captures '" + name + "' of type " + ty + ", which cannot cross tasks")
+        return
+    }
+    cs.runDecl = append(cs.runDecl, b.locals[j].decl)
+    cs.runToken = append(cs.runToken, b.nodes[closure].mainToken)
+    cs.runSameFrame = append(cs.runSameFrame, j >= cs.base[closure])
+    cs.runLoop = append(cs.runLoop, cs.spawnLoop[closure])
+    cs.runNode = append(cs.runNode, id)
+    cs.runName = append(cs.runName, name)
+}
+
+fun enterClosureScope(b &Backend, id int, mark int) {
+    b.calls.captures.floor[id] = mark
+    b.calls.captures.base[id] = b.localFloor
+}
+
+fun noteDeclaration(b &Backend, decl int) { b.calls.captures.declLoop[decl] = b.loopDepth }
+
+// `run fun() {...}` and `run fun(...) {...}(args)` spawn a closure literal.
+fun markSpawnedClosure(b &Backend, stmt int) {
+    var target = b.nodes[stmt].lhs
+    if b.nodes[target].tag == "call" { target = b.nodes[target].lhs }
+    if b.nodes[target].tag != "closure" { return }
+    b.calls.captures.spawned[target] = true
+    b.calls.captures.spawnLoop[target] = b.loopDepth
+}
+
+// Record a write to the binding at the root of a place expression. An
+// address or a mutable receiver may be written later, so it counts as a
+// write at the end of the function.
+fun noteRootMutation(b &Backend, id int, late bool) {
+    var root = id
+    for b.nodes[root].tag == "field_access" or b.nodes[root].tag == "index_access" { root = b.nodes[root].lhs }
+    if b.nodes[root].tag != "ident" { return }
+    name := backendText(b, b.nodes[root].mainToken)
+    var j = lookupLocal(b, name)
+    inClosure := j < 0
+    if j < 0 { j = captureIndex(b, name) }
+    if j < 0 { return }
+    cs := &b.calls.captures
+    decl := b.locals[j].decl
+    cs.mutations[decl] = cs.mutations[decl] + 1
+    position := if late :: 9223372036854775807 else b.nodes[id].mainToken
+    if position > cs.lastMutation[decl] { cs.lastMutation[decl] = position }
+    if inClosure { cs.closureMutation[decl] = true }
+}
+
+// Checked once the outermost function body is complete, when every write
+// to a captured binding is known.
+fun checkSpawnedCaptures(b &Backend) {
+    cs := &b.calls.captures
+    for i in 0..len(cs.runDecl) {
+        decl := cs.runDecl[i]
+        var changed = cs.closureMutation[decl]
+        if not changed and cs.mutations[decl] > 0 {
+            changed = cs.lastMutation[decl] > cs.runToken[i] or not cs.runSameFrame[i] or cs.runLoop[i] > cs.declLoop[decl]
+        }
+        if changed and b.diagnostic == "" {
+            backendError(b, cs.runNode[i], "closure passed to run captures '" + cs.runName[i] + "', which is assigned after the capture (run closures copy their captures)")
+        }
+    }
+    cs.runDecl = alloc([]int, 0)
+    cs.runToken = alloc([]int, 0)
+    cs.runSameFrame = alloc([]bool, 0)
+    cs.runLoop = alloc([]int, 0)
+    cs.runNode = alloc([]int, 0)
+    cs.runName = alloc([]string, 0)
+}

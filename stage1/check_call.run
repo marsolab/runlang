@@ -9,9 +9,9 @@ fun checkCall(b &Backend,id int) string {
     var key = ""
     if c.tag == "ident" {
         name := backendText(b,c.mainToken)
-        if lookupLocal(b, name) < 0 and hiddenCapture(b, name) { return checkFail(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')") }
+        captured := lookupLocal(b, name) < 0 and captureIndex(b, name) >= 0
         key = backendSymbol(b,id,name)
-        if lookupLocal(b,name) < 0 and b.functions[key] == 0 and b.globals.byName[key] == 0 {
+        if not captured and lookupLocal(b,name) < 0 and b.functions[key] == 0 and b.globals.byName[key] == 0 {
             if b.interfaces[key] != 0 { return checkInterfaceCast(b, id, key) }
             if b.calls.aliases[key] != 0 or isNumber(name) or name == "string" or name == "bool" {
                 if count != 1 { return checkFail(b,id,"type conversion expects one argument") }
@@ -94,6 +94,7 @@ fun checkCall(b &Backend,id int) string {
                 if isRef(wants) and not constRef(wants) {
                     if readOnlyPath(b,c.lhs) { return checkFail(b,id,"cannot call mutating method '" + member + "' on read-only reference") }
                     if not isRef(base) and not checkAddressable(b,c.lhs) { return checkFail(b,id,"calling a mutable receiver method requires addressable storage") }
+                    if not isRef(base) { noteRootMutation(b,c.lhs,true) }
                 }
             }
             if b.nodes[fid].tag == "method_sig" { globalDispatch(b, ty, fid) }

@@ -23,22 +23,35 @@ fun nativeAdapterRequired(b &Backend, id int) bool {
 // A function pointer supplied by an embedding caller must reach the
 // platform calling convention even if forwarded through Run functions.
 // Use the negative address for this private word (including Wasm indices).
+// Every other function value is a closure object (docs/design/closures.md).
 fun nativeCallbackCall(b &Backend, m &NativeLower, id int, ptr int, args []int) int {
-    if not m.callbacks[id] {
+    adapted := nativeAdapterRequired(b, id)
+    if adapted and not m.callbacks[id] {
         m.callbacks[id] = true
         m.foreign = append(m.foreign, id)
     }
     ty := functionResult(b, id)
     zero := nativeConst(b, m, 0)
     normal := nativeJump(b, nativeBinary(b, m, "lt", ptr, zero))
-    params := []int{nativeBinary(b, m, "sub", zero, ptr)}
-    for arg in args {
-        params = append(params, arg)
+    foreign := nativeBinary(b, m, "sub", zero, ptr)
+    var result = -1
+    if adapted {
+        params := []int{foreign}
+        for arg in args {
+            params = append(params, arg)
+        }
+        result = nativeInvoke(b, m, "local_adapters_bridgeCallback" + fmt.sprint(id), ty != "void", params)
+    } else {
+        result = nativeOperands(b, m, fmt.sprintf("indirect %d", foreign), ty != "void", args)
     }
-    result := nativeInvoke(b, m, "local_adapters_bridgeCallback" + fmt.sprint(id), ty != "void", params)
     end := nativeJump(b, -1)
     nativeTarget(b, normal, nativeHere(b, m))
-    slot := nativeOperands(b, m, fmt.sprintf("indirect %d", ptr), ty != "void", args)
+    words := []int{ptr}
+    for arg in args {
+        words = append(words, arg)
+    }
+    code := nativeObjectGet(b, m, ptr, 0)
+    slot := nativeOperands(b, m, fmt.sprintf("indirect %d", code), ty != "void", words)
     if ty != "void" {
         nativeCopy(b, result, slot)
     }
@@ -362,9 +375,11 @@ fun boundaryConversion(b &Backend, api &NativeBoundary, ty string) string {
     var c BoundaryConversion
     if sig != 0 {
         c.decl = "type " + name + " = fun" + boundarySignature(b, api, sig, false) + "\n"
-        sign := if nativeAdapterRequired(b, sig) :: "-" else ""
-        c.read = "return " + sign + "int(x)"
-        c.write = "return " + name + "(" + sign + "v)"
+        // Host function pointers travel as negative words. A Run function
+        // value leaves as the C entry of a named function or fails at run time.
+        c.read = "return -int(x)"
+        c.write = "return " + name + "(runNativeObjectForeign(v, " + (if nativeAdapterRequired(b, sig) :: "1" else "0") + "))"
+        c.visit = "return false"
     } else if base == "string" {
         c.read = "return runNativeImportString(x)"
         c.write = "return runNativeExportString(v)"

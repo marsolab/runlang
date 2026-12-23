@@ -94,7 +94,7 @@ fun nativeRange(b &Backend,m &NativeLower,id int) {
     locals := b.localCount
     scope := b.scopeStart
     b.scopeStart = locals
-    nativeBind(b,m,id,backendText(b,binding.mainToken),"int",counter)
+    nativeBindLoop(b,m,b.extra[n.lhs],backendText(b,binding.mainToken),"int",counter)
     nativeLoopBody(b,m,n.rhs,step,mark)
     b.localCount = locals
     b.scopeStart = scope
@@ -123,7 +123,7 @@ fun nativeStringLoop(b &Backend,m &NativeLower,id int,source int,rawBytes bool) 
         if name != "_" {
             index := nativeSlot(m)
             nativeCopy(b,index,offset)
-            nativeBind(b,m,binding,name,"int",index)
+            nativeBindLoop(b,m,binding,name,"int",index)
         }
         binding = second
     }
@@ -139,7 +139,7 @@ fun nativeStringLoop(b &Backend,m &NativeLower,id int,source int,rawBytes bool) 
         step = nativeBinary(b,m,"bit_and",packed,nativeConst(b,m,7))
         elem = nativeInvoke(b,m,"run_native_div",true,[]int{packed,nativeConst(b,m,8)})
     }
-    nativeBind(b,m,binding,backendText(b,b.nodes[binding].mainToken),ty,elem)
+    nativeBindLoop(b,m,binding,backendText(b,b.nodes[binding].mainToken),ty,elem)
     nativeCopy(b,offset,nativeBinary(b,m,"add",offset,step))
     nativeLoopBody(b,m,n.rhs,start,mark)
     b.localCount = locals
@@ -170,12 +170,12 @@ fun nativeSliceLoop(b &Backend,m &NativeLower,id int,iterable int,ty string) {
     var binding = b.extra[n.lhs]
     second := b.extra[n.lhs+1]
     if second != 0 {
-        nativeBind(b,m,binding,backendText(b,b.nodes[binding].mainToken),"int",index)
+        nativeBindLoop(b,m,binding,backendText(b,b.nodes[binding].mainToken),"int",index)
         binding = second
     }
     // Even a discarded value is a checked load, like the C backend.
     elem := nativeSliceElement(b,m,view,index,ty)
-    nativeBind(b,m,binding,backendText(b,b.nodes[binding].mainToken),ty[2..],elem)
+    nativeBindLoop(b,m,binding,backendText(b,b.nodes[binding].mainToken),ty[2..],elem)
     nativeLoopBody(b,m,n.rhs,step,mark)
     b.localCount = locals
     b.scopeStart = scope

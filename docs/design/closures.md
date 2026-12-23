@@ -1,7 +1,56 @@
 # Design note: capturing closures
 
-Status: **draft, awaiting a decision on capture semantics (§3) and the
-function-value representation (§6)**. Nothing in this note is implemented yet.
+Status: **decided (2026-12-23)**. §0 records the decision and the
+implementation. §1–§8 are the original analysis that led to it.
+
+## 0. Decision (ADR)
+
+**Context.** SPEC.md promises "full closures" without defining capture
+semantics. The memory model forbids GC and reference counting.
+
+**Decision (project owner, 2026-12-23).**
+
+- **Q1 = A: capture by reference (Go-like).** `var x = 0; inc := fun() { x = x + 1 }; inc(); println(x)`
+  prints `1`. A captured variable lives in a heap cell. Each cell has exactly
+  one owner. Every other holder has a generational borrow. When the owner is
+  gone, a borrow traps deterministically with a clear runtime message. The
+  checker rejects what it can prove invalid. An escaping closure (returned,
+  stored in a record/map/slice/global, passed out) takes ownership of the
+  cells it captures. The frame keeps only a borrow ("move on escape").
+- **Q2 = R2: one-word function value pointing to a closure object
+  `{code, captures...}`.** Named functions and non-capturing closures do not
+  allocate per use. Indirect calls pass the closure object as a hidden first
+  argument. These are unchanged: C function-pointer types under
+  `--unsafe-c-abi`, exported callbacks, the runtime, SDK headers and interface
+  method tables. Passing a capturing closure where a C function pointer is
+  expected is a precise diagnostic.
+- **Q3 = yes.** A closure under `run` captures only task-copy-safe types
+  (no slices, maps, references or function values). Function values stay
+  non-sendable on channels. A `run` closure copies its captures. The checker
+  therefore rejects a `run` closure that captures a variable assigned after
+  the capture, whether by the closure itself or by the enclosing scope. The
+  copy is then indistinguishable from by-reference semantics.
+
+**Consequences / implementation mapping** (details in §9):
+
+- A captured local becomes an *owned reference cell* in the declaring frame.
+  This reuses the runtime's existing owned/root-alias/borrowed reference
+  states (`stage1`: `run_native_ref_alloc`; runtime:
+  `system/ownership.run`). A closure object holds root-alias copies of its
+  cells. The runtime's existing "claim" pass already runs when a value is
+  returned (`run_native_value_escape`) or stored into a longer-lived place
+  (`run_native_value_store`, `run_native_object_put`, slice and map stores).
+  It transfers ownership of a cell from the frame to the escaping closure
+  object (`runGenRefTake`). This gives "move on escape" without new
+  ownership machinery.
+- Static closure objects need data with code relocations. The native object
+  writers (Mach-O, ELF, PE, Wasm) do not support that today. Named functions
+  and non-capturing closures instead use an *immortal* closure object that
+  the runtime interns on first use (`run_native_function_object`). It is
+  allocated once per function for the life of the process, never per use,
+  and is outside the generational allocator, so allocation-balance probes do
+  not count it. This is the one deviation from "static objects" in Q2. It is
+  invisible to programs.
 
 ## 1. What exists today
 

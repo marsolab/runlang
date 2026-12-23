@@ -10,6 +10,8 @@ fun nativeKind(b &Backend,ty string) int {
     if isChannel(ty) { return 5 }
     if ty == "#stat" or ty == "#entry" { return 3 }
     if isMap(ty) or ty == "any" or isFixedArray(ty) or b.records[ty] != 0 or b.interfaces[ty] != 0 or nativeVariantType(b,ty) { return 3 }
+    // A function value is a closure object (docs/design/closures.md).
+    if checkSignature(b,ty) != 0 { return 3 }
     return 0
 }
 

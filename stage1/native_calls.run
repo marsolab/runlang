@@ -8,11 +8,6 @@ fun nativeAddressOfFunction(b &Backend,m &NativeLower,symbol string) int {
     return slot
 }
 
-fun nativeFunctionValue(b &Backend,m &NativeLower,fid int) int {
-    nativeEnqueue(m,fid)
-    return nativeAddressOfFunction(b,m,nativeSymbol(b,m,fid))
-}
-
 fun nativeIndirect(b &Backend,m &NativeLower,pointer int,ty string,args []int) int {
     var slot = -1
     var line = fmt.sprintf("indirect %d ",pointer)
@@ -191,10 +186,7 @@ fun nativeResolvedCall(b &Backend,m &NativeLower,id int,key string) int {
     if sig != 0 {
         pointer := nativeExpr(b,m,n.lhs)
         args := nativeArguments(b,m,id,sig,-1)
-        if m.publicAbi and nativeAdapterRequired(b,sig) {
-            return nativeCallbackCall(b,m,sig,pointer,args)
-        }
-        return nativeIndirect(b,m,pointer,functionResult(b,sig),args)
+        return nativeClosureCall(b,m,sig,pointer,args)
     }
     backendError(b,id,"native call target is not supported: " + key)
     return -1

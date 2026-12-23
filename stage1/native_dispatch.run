@@ -41,7 +41,8 @@ fun nativeFillMethods(b &Backend,m &NativeLower,obj int,concrete string,view str
             return
         }
         receiver := backendType(b,b.nodes[receiverId(b,method)].lhs)
-        nativeObjectStore(b,m,obj,4+2*i,"int",nativeFunctionValue(b,m,method))
+        nativeEnqueue(m,method)
+        nativeObjectStore(b,m,obj,4+2*i,"int",nativeAddressOfFunction(b,m,nativeSymbol(b,m,method)))
         nativeObjectStore(b,m,obj,5+2*i,"int",nativeConst(b,m,nativeReceiverMode(receiver)))
     }
 }
@@ -213,7 +214,8 @@ fun nativeInterfaceCall(b &Backend,m &NativeLower,id int,base int,ty string,name
     var obj = -1
     if b.nodes[base].tag == "ident" {
         local := lookupLocal(b,backendText(b,b.nodes[base].mainToken))
-        if local >= 0 and m.cells[local] > 0 { obj = nativeObjectGet(b,m,m.cells[local]-1,0) }
+        if local >= 0 and m.refCells[local] > 0 { obj = nativeInvoke(b,m,"run_native_ref_capture_get",true,[]int{m.refCells[local]-1}) }
+        else if local >= 0 and m.cells[local] > 0 { obj = nativeObjectGet(b,m,m.cells[local]-1,0) }
     }
     if obj < 0 { obj = nativeExpr(b,m,base) }
     baseType := nativeValueType(b,base)

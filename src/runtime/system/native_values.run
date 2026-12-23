@@ -14,6 +14,9 @@ let channelKind = 5
 type Object struct {
     count int
     readOnly bool
+    // A function object for a named function or a closure without captures.
+    // It is interned once and never copied, adopted or freed.
+    immortal bool
     origin u64
     resource CRef
 }
@@ -128,7 +131,7 @@ pub fun runNativeDynamicIdentity(value int) u64 {
 // assigns a fresh identity, while its checked interior references borrow.
 fun copyCell(source CCell, readOnly bool, snapshot bool) CCell {
     cell := source
-    if cell.word == 0 or cell.kind == wordKind { return cell }
+    if cell.word == 0 or cell.kind == wordKind or shared(cell) { return cell }
     if cell.kind == channelKind {
         runChanRetain(unsafe.pointer(Channel, cell.word))
     } else if cell.kind == stringKind {
@@ -165,6 +168,13 @@ pub fun runNativeValueCopy(kind int, value int, readOnly int) int {
 
 pub fun runNativeCellVisit(cell &CCell, target &CTarget) bool {
     if cell.word == 0 { return false }
+    if shared(cell.*) {
+        if unsafe.address(target) == 0 {
+            cell.kind = wordKind
+            cell.word = 0
+        }
+        return false
+    }
     drop := unsafe.address(target) == 0
     if cell.kind == channelKind {
         if drop { runChanRelease(unsafe.pointer(Channel, cell.word)) }
@@ -211,4 +221,84 @@ pub fun runNativeObjectPut(frame int, obj int, index int, kind int, value int, d
 
 pub fun runNativeObjectSet(obj int, index int, kind int, value int) {
     runNativeObjectPut(0, obj, index, kind, value, 0)
+}
+
+// A function value is a closure object: field 0 holds code that takes the
+// object as a hidden first argument, then one captured reference per field.
+// An embedding host passes its C function pointers as negative words.
+fun shared(cell CCell) bool {
+    return cell.kind == objectKind and cell.word != 0 and (cell.word < 0 or objectAt(cell.word).immortal)
+}
+
+type FunctionTable struct {
+    lock int
+    count int
+    capacity int
+    entries int
+}
+
+var functions FunctionTable
+
+fun functionSlot(table &FunctionTable, code int) int {
+    var i = unsafe.bitAnd(code + code / 64, table.capacity - 1)
+    for {
+        slot := table.entries + i * 16
+        key := unsafe.loadWord(slot)
+        if key == 0 or key == code { return slot }
+        i = unsafe.bitAnd(i + 1, table.capacity - 1)
+    }
+    return 0
+}
+
+fun growFunctions(table &FunctionTable) {
+    old := table.entries
+    oldCapacity := table.capacity
+    table.capacity = if oldCapacity == 0 :: 64 else oldCapacity * 2
+    table.entries = int(calloc(CSize(table.capacity), CSize(16)))
+    if table.entries == 0 { failRuntime(CString("out of memory interning a function value")) }
+    for i in 0..oldCapacity {
+        key := unsafe.loadWord(old + i * 16)
+        if key != 0 {
+            slot := functionSlot(table, key)
+            unsafe.storeWord(slot, key)
+            unsafe.storeWord(slot + 8, unsafe.loadWord(old + i * 16 + 8))
+        }
+    }
+    if old != 0 { free(CPtr(old)) }
+}
+
+/// Intern the immortal closure object of a function without captures. code
+/// takes the hidden closure argument; raw is the C-callable entry or zero.
+pub fun runNativeObjectFunction(code int, raw int) int {
+    table := &functions
+    for runAtomicWordCas(&table.lock, 0, 1) == 0 { runAtomicWordAdd(&table.count, 0) }
+    if (table.count + 1) * 2 > table.capacity { growFunctions(table) }
+    slot := functionSlot(table, code)
+    var value = unsafe.loadWord(slot + 8)
+    if value == 0 {
+        size := allocationSize(unsafe.sizeOf(Object), 2, unsafe.sizeOf(CCell))
+        value = int(calloc(CSize(1), CSize(size)))
+        if value == 0 { failRuntime(CString("out of memory interning a function value")) }
+        obj := objectAt(value)
+        obj.count = 2
+        obj.immortal = true
+        field(obj, 0).word = code
+        field(obj, 1).word = raw
+        unsafe.storeWord(slot, code)
+        unsafe.storeWord(slot + 8, value)
+        table.count = table.count + 1
+    }
+    runAtomicWordSwap(&table.lock, 0)
+    return value
+}
+
+/// The C function pointer for a Run function value crossing the public ABI.
+pub fun runNativeObjectForeign(value int, adapted int) int {
+    if value < 0 { return -value }
+    if value == 0 { return 0 }
+    obj := objectAt(value)
+    if obj.immortal and adapted == 0 and field(obj, 1).word != 0 { return field(obj, 1).word }
+    if not obj.immortal { failRuntime(CString("a closure that captures variables cannot be passed as a C function pointer")) }
+    failRuntime(CString("this Run function cannot be passed as a C function pointer"))
+    return 0
 }
