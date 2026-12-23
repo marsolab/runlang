@@ -36,6 +36,7 @@ type CallState struct {
     closureSeen map[int]int
     enclosing map[int]int
     hidden map[string]int
+    hiddenTypes map[string]string
     closureCount int
     currentClosure int
     prototypes string

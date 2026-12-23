@@ -18,11 +18,13 @@ fun irCommand(args []string) int {
     var input = ""
     var prefix = ""
     var noDce = false
+    var color = true
     var i = 2
     for i < len(args) {
         arg := args[i]
         if arg == "--no-dce" { noDce = true }
-        else if arg == "--no-color" or arg == "-g" {}
+        else if arg == "--no-color" { color = false }
+        else if arg == "-g" {}
         else if arg == "--runtime-prefix" and i + 1 < len(args) {
             i = i + 1
             prefix = args[i]
@@ -57,8 +59,29 @@ fun irCommand(args []string) int {
     result := backendCompileIR(paths, &graph, noDce)
     if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
         return 1 }
+    // The IR pass reads captured variables without semantic facts. Run
+    // the checker so captures it rejects are not shown as valid IR.
+    if irHasCaptures(result.code) {
+        var checkGraph = loadGraphForMode(input, prefix, true)
+        if checkGraph.diagnostic != "" { fmt.eprintln(checkGraph.diagnostic)
+            return 1 }
+        checkGraph.checkStyle = CheckStyle{rich: true, color: color}
+        checkPaths := alloc([]string, checkGraph.fileCount)
+        for j in 0..checkGraph.fileCount { checkPaths = append(checkPaths, checkGraph.files[j].path) }
+        checked := analyzePackage(checkPaths, &checkGraph, false, false, true)
+        if checked.diagnostic != "" { fmt.eprintln(checked.diagnostic)
+            return 1 }
+    }
     fmt.print(result.code)
     return 0
+}
+
+fun irHasCaptures(code string) bool {
+    marker := "\n  capture "
+    for i in 0..len(code) - len(marker) + 1 {
+        if code[i] == '\n' and code[i..i + len(marker)] == marker { return true }
+    }
+    return false
 }
 
 type IrInst struct {
@@ -124,6 +147,9 @@ type IrModule struct {
     globalSlots map[int]int
     current int
     fnIndex map[int]int
+    captureScopes map[string]int
+    captureSeen map[int]bool
+    captureHeader string
     breakBlock int
     continueBlock int
     defers map[int]DeferredCall
@@ -143,7 +169,7 @@ fun irNew(optimized bool) IrModule {
         functions: alloc([]IrFunction, 0), blocks: alloc(map[int]IrBlock), insts: alloc(map[int]IrInst),
         edges: alloc(map[int]int), constants: alloc(map[int]int), kinds: alloc(map[int]string),
         localSlots: alloc(map[int]int), localNames: alloc(map[string]bool), globalSlots: alloc(map[int]int),
-        fnIndex: alloc(map[int]int), defers: alloc(map[int]DeferredCall)}
+        fnIndex: alloc(map[int]int), captureScopes: alloc(map[string]int), captureSeen: alloc(map[int]bool), captureHeader: "", defers: alloc(map[int]DeferredCall)}
 }
 
 fun irBlock(m &IrModule) int {
@@ -292,9 +318,44 @@ fun irLookup(b &Backend, m &IrModule, id int) int {
         name := backendText(b, n.mainToken)
         index := lookupLocal(b, name)
         if index >= 0 { return m.localSlots[index] }
+        captured := irCaptureSlot(b, m, name)
+        if captured >= 0 { return captured }
         gid = backendGlobalId(b, id, name)
     } else if n.tag == "field_access" { gid = b.globals.byName[backendMember(b, id)] }
     if gid != 0 { return m.globalSlots[gid] }
+    return -1
+}
+
+// A closure captures by reference, so its body reads and writes the
+// enclosing function's slot. Record the slots visible where the closure
+// is created; those slots can change through any later call.
+fun irCaptureScope(b &Backend, m &IrModule, id int) {
+    for i in 0..b.localCount {
+        slot := m.localSlots[i]
+        m.captureScopes[fmt.sprintf("%d:%s", id, b.locals[i].name)] = slot + 1
+        s := m.slots[slot]
+        s.escaped = true
+        m.slots[slot] = s
+    }
+}
+
+fun irCaptureSlot(b &Backend, m &IrModule, name string) int {
+    var id = m.current
+    for id != 0 and b.nodes[id].tag == "closure" {
+        found := m.captureScopes[fmt.sprintf("%d:%s", id, name)]
+        if found != 0 {
+            slot := found - 1
+            s := m.slots[slot]
+            s.read = true
+            m.slots[slot] = s
+            if not m.captureSeen[slot] {
+                m.captureSeen[slot] = true
+                m.captureHeader = m.captureHeader + fmt.sprintf("\n  capture %d %s %s", slot, s.ty, s.name)
+            }
+            return slot
+        }
+        id = b.calls.enclosing[id]
+    }
     return -1
 }
 

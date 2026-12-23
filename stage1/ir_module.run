@@ -23,6 +23,7 @@ fun irGlobals(b &Backend, m &IrModule) {
 
 fun irFunction(b &Backend, m &IrModule, id int) {
     m.current = id
+    b.calls.currentClosure = if id != 0 and b.nodes[id].tag == "closure" :: id else 0
     m.block = irBlock(m)
     m.firstBlock = m.block
     m.depth = 1
@@ -31,6 +32,8 @@ fun irFunction(b &Backend, m &IrModule, id int) {
     m.deferCount = 0
     m.kinds = alloc(map[int]string)
     m.localNames = alloc(map[string]bool)
+    m.captureSeen = alloc(map[int]bool)
+    m.captureHeader = ""
     b.localCount = 0
     b.scopeStart = 0
     name := irTarget(b, id)
@@ -65,6 +68,7 @@ fun irFunction(b &Backend, m &IrModule, id int) {
             irSet(m, slot, r)
         }
         irStmt(b, m, n.rhs)
+        f.header = f.header + m.captureHeader
     }
     if not irTerminated(m) {
         irUnwind(m, 1, 0)

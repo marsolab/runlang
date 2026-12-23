@@ -354,7 +354,10 @@ fun irStmt(b &Backend, m &IrModule, id int) {
         "run_stmt" :: {
             node := irExpr(b, m, n.rhs)
             op := if n.rhs == 0 :: "spawn" else "spawn_on_node"
-            if b.nodes[n.lhs].tag == "closure" { irCall(m, op, irTarget(b, n.lhs), "void", "", false, n.lhs, node) }
+            if b.nodes[n.lhs].tag == "closure" {
+                irCaptureScope(b, m, n.lhs)
+                irCall(m, op, irTarget(b, n.lhs), "void", "", false, n.lhs, node)
+            }
             else { irCallExpr(b, m, n.lhs, op, node) }
         }
         _ :: { irExpr(b, m, id) }
