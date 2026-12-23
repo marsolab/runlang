@@ -1,0 +1,88 @@
+package main
+
+// A self-contained _start supplies its own thread-pointer setup. Unlike
+// hosted main, this entry needs neither an interpreter nor a libc stub.
+fun elfStaticLink(image &MachineImage, out &MachineBytes, entry int) string {
+    tls := &image.objects.tls
+    if image.symbols[entry].section != 1 {
+        return "InvalidStaticEntry"
+    }
+    if len(tls.dynamic) != 0 {
+        return "DynamicTlsInStaticExecutable"
+    }
+    intel := image.target[..6] == "x86_64"
+    page := if intel :: 4096 else 65536
+    base := 0x400000
+    programs := if tls.alignment > 0 :: 5 else 4
+    machineReserve(out, 64 + programs * 56)
+    machinePad(out, 16)
+    text := machineAppend(out, &image.text)
+    elfProgram(out, 0, 1, 5, 0, out.used, page)
+    machinePad(out, page)
+    constants := machineAppend(out, &image.constants)
+    machinePad(out, 8)
+    slots := machineAppend(out, &tls.got)
+    elfProgram(out, 1, 1, 4, constants, out.used - constants, page)
+    machinePad(out, page)
+    data := machineAppend(out, &image.data)
+    if tls.alignment > 0 {
+        machinePad(out, tls.alignment)
+        tls.base = machineAppend(out, &tls.data)
+        elfProgram(out, 4, 7, 4, tls.base, tls.data.used, tls.alignment)
+        machinePut64(out, 64 + 4 * 56 + 40, tls.bssStart + tls.bss)
+    }
+    elfProgram(out, 2, 1, 6, data, out.used - data, page)
+    elfProgram(out, 3, 0x6474e551, 6, 0, 0, 16)
+    for i in 0..programs {
+        at := 64 + i * 56
+        if i != 3 {
+            address := base + objectQuad(out.bytes, at + 8)
+            machinePut64(out, at + 16, address)
+            machinePut64(out, at + 24, address)
+        }
+    }
+    addresses := alloc([]int, len(image.symbols))
+    for sym in image.symbols {
+        if sym.section == 0 and sym.name != "__tls_get_addr" {
+            return "UndefinedStaticSymbol: " + sym.name
+        }
+        start := if sym.section == 1 :: text else if sym.section == 2 :: constants else if sym.section == 7 :: slots else data
+        addresses = append(addresses, start + sym.offset)
+    }
+    for ref in image.objects.pointers {
+        if image.symbols[ref.symbol].section == 0 {
+            return "UndefinedStaticSymbol: " + image.symbols[ref.symbol].name
+        }
+        at := if ref.section == 5 :: tls.base else data
+        machinePut64(out, at + ref.offset, base + addresses[ref.symbol] + ref.addend)
+    }
+    for i in 0..len(image.objects.patches) {
+        patch := image.objects.patches[i]
+        if patch.kind != 0 and image.symbols[patch.symbol].section == 0 {
+            return "UndefinedStaticSymbol: " + image.symbols[patch.symbol].name
+        }
+        if patch.kind == 258 {
+            image.objects.patches[i].addend = patch.addend + base
+        }
+    }
+    problem := objectApply(image, out, text, constants, data, addresses, addresses)
+    if problem != "" {
+        return problem
+    }
+    machinePad(out, 8)
+    var names MachineBytes
+    machineByte(&names, 0)
+    count := if tls.alignment > 0 :: 8 else 6
+    table := machineReserve(out, count * 64)
+    elfSection(out, table + 64, &names, ".text", 1, 6, base + text, text, image.text.used, 0, 0, 16, 0)
+    elfSection(out, table + 128, &names, ".rodata", 1, 2, base + constants, constants, image.constants.used, 0, 0, 8, 0)
+    elfSection(out, table + 192, &names, ".data", 1, 3, base + data, data, image.data.used, 0, 0, 16, 0)
+    elfSection(out, table + 256, &names, ".got", 1, 2, base + slots, slots, tls.got.used, 0, 0, 8, 8)
+    if tls.alignment > 0 {
+        elfTlsSections(out, table + 384, &names, tls, base)
+    }
+    elfSection(out, table + 320, &names, ".shstrtab", 3, 0, 0, out.used, names.used + 10, 0, 0, 1, 0)
+    machineAppend(out, &names)
+    elfHeader(out, intel, 2, base + addresses[entry], programs, table, count, 5)
+    return ""
+}
