@@ -17,13 +17,15 @@ Audit counts (functions and methods): contract-only 6.
 | Declaration | Location | Body (heuristic) | Native probe | Status | Problem / evidence |
 | --- | --- | --- | --- | --- | --- |
 | `validPath` | `stdlib/io/fs/fs.run:95` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `readFile` | `stdlib/io/fs/fs.run:143` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `readFile` | `stdlib/io/fs/fs.run:143` | implemented (—) | contract-only | **partial** | Reads into `alloc([]byte, 512)` (`fs.run:150`), length 0: returns empty contents. |
 | `walkDir` | `stdlib/io/fs/fs.run:170` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(@SubFS).open` | `stdlib/io/fs/fs.run:215` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `sub` | `stdlib/io/fs/fs.run:227` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `glob` | `stdlib/io/fs/fs.run:240` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 
 ## What to implement
+
+**First fix the zero-length buffers.** `alloc([]T, n)` sets capacity only; every site listed in the table must either `append` or create a length-`n` slice (for example by appending `n` zero bytes, as `crypto/rand.bytes` does). Add a native fixture that reads a 10 000-byte source through each affected function.
 
 - `validPath`: Go `fs.ValidPath` (unrooted, slash-separated, no `.`/`..` elements except the root `.`, no empty elements, no backslashes rule as in Go).
 - `readFile`, `walkDir` (lexical order, `skipDir` handling if declared, errors passed to the callback), `sub` (`SubFS.open` rejects invalid paths), `glob` (uses `path.match`; malformed pattern error): Go `io/fs` semantics.
