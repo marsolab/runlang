@@ -44,6 +44,7 @@ typedef void (*stage1_fn)(void);
 #define f_runCurrentM run_current_m
 #define f_runPreemptionWorker run_preemption_worker
 #define f_runSignalDispatch run_signal_dispatch
+#define f_runBootThread run_boot_thread
 #define f_runContextSwitch run_context_switch
 #define f_runHandleStackFault run_handle_stack_fault
 #define f_pipe pipe
@@ -61,6 +62,7 @@ typedef struct { int32_t elements[2]; } compound__91_2_93_i32;
 #define f_runHostMask run_host_mask
 #define f_runHostInterrupt run_host_interrupt
 #define f_runHostTimerStart run_host_timer_start
+#define f_runHostJoinBoot run_host_join_boot
 #define f_runHostTimerStop run_host_timer_stop
 #define f_runHostSignalNumber run_host_signal_number
 #define f_runHostSignalAction run_host_signal_action
@@ -86,6 +88,7 @@ static void f_interrupt(int32_t p0, s_CInfo * p1, s_CPtr p2);
 void run_host_mask(bool p0);
 void run_host_interrupt(s_CMachine * p0);
 bool run_host_timer_start(uint32_t p0);
+bool run_host_join_boot(s_CPtr p0);
 void run_host_timer_stop(void);
 int32_t run_host_signal_number(int32_t p0);
 static void f_relay(int32_t p0);
@@ -454,253 +457,278 @@ return false;
 }
 }
 
+bool run_host_join_boot(s_CPtr p0) {
+{
+s_CThread t180 = {0};
+s_CThread * t181 = &(t180);
+int64_t t182 = (int64_t)(uintptr_t)((stage1_fn)f_runBootThread);
+s_CStart t183 = (s_CStart)(uintptr_t)(t182);
+s_CPtr t184 = p0;
+int32_t t185 = f_runThreadCreate(t181, t183, t184);
+bool t186 = t185 != INT64_C(0);
+if (t186)
+{
+return false;
+}
+s_CThread t187 = t180;
+s_CPtr t188 = (s_CPtr)(uintptr_t)(INT64_C(0));
+int32_t t189 = f_pthreadJoin(t187, t188);
+bool t190 = t189 != INT64_C(0);
+if (t190)
+{
+f_abort();
+}
+return true;
+}
+}
+
 void run_host_timer_stop(void) {
 {
-s_CThread t180 = g_timer;
-s_CPtr t181 = (s_CPtr)(uintptr_t)(INT64_C(0));
-int32_t t182 = f_pthreadJoin(t180, t181);
-(void)(t182);
-int64_t t183 = (int64_t)(SIGURG);
-int32_t t184 = (int32_t)(t183);
-s_CAction const * t185 = &(g_previous);
-s_CAction * t186 = (s_CAction *)(uintptr_t)(INT64_C(0));
-int32_t t187 = f_sigaction(t184, t185, t186);
-(void)(t187);
+s_CThread t191 = g_timer;
+s_CPtr t192 = (s_CPtr)(uintptr_t)(INT64_C(0));
+int32_t t193 = f_pthreadJoin(t191, t192);
+(void)(t193);
+int64_t t194 = (int64_t)(SIGURG);
+int32_t t195 = (int32_t)(t194);
+s_CAction const * t196 = &(g_previous);
+s_CAction * t197 = (s_CAction *)(uintptr_t)(INT64_C(0));
+int32_t t198 = f_sigaction(t195, t196, t197);
+(void)(t198);
 }
 }
 
 int32_t run_host_signal_number(int32_t p0) {
 {
-int32_t t188 = p0;
-int64_t t189 = (int64_t)(RUN_SIG_INTERRUPT);
-bool t190 = t188 == t189;
-if (t190)
+int32_t t199 = p0;
+int64_t t200 = (int64_t)(RUN_SIG_INTERRUPT);
+bool t201 = t199 == t200;
+if (t201)
 {
-int64_t t191 = (int64_t)(SIGINT);
-int32_t t192 = (int32_t)(t191);
-return t192;
+int64_t t202 = (int64_t)(SIGINT);
+int32_t t203 = (int32_t)(t202);
+return t203;
 }
-int32_t t193 = p0;
-int64_t t194 = (int64_t)(RUN_SIG_TERMINATE);
-bool t195 = t193 == t194;
-if (t195)
+int32_t t204 = p0;
+int64_t t205 = (int64_t)(RUN_SIG_TERMINATE);
+bool t206 = t204 == t205;
+if (t206)
 {
-int64_t t196 = (int64_t)(SIGTERM);
-int32_t t197 = (int32_t)(t196);
-return t197;
+int64_t t207 = (int64_t)(SIGTERM);
+int32_t t208 = (int32_t)(t207);
+return t208;
 }
-int32_t t198 = p0;
-int64_t t199 = (int64_t)(RUN_SIG_HANGUP);
-bool t200 = t198 == t199;
-if (t200)
+int32_t t209 = p0;
+int64_t t210 = (int64_t)(RUN_SIG_HANGUP);
+bool t211 = t209 == t210;
+if (t211)
 {
-int64_t t201 = (int64_t)(SIGHUP);
-int32_t t202 = (int32_t)(t201);
-return t202;
+int64_t t212 = (int64_t)(SIGHUP);
+int32_t t213 = (int32_t)(t212);
+return t213;
 }
-int32_t t203 = p0;
-int64_t t204 = (int64_t)(RUN_SIG_USR1);
-bool t205 = t203 == t204;
-if (t205)
+int32_t t214 = p0;
+int64_t t215 = (int64_t)(RUN_SIG_USR1);
+bool t216 = t214 == t215;
+if (t216)
 {
-int64_t t206 = (int64_t)(SIGUSR1);
-int32_t t207 = (int32_t)(t206);
-return t207;
+int64_t t217 = (int64_t)(SIGUSR1);
+int32_t t218 = (int32_t)(t217);
+return t218;
 }
-int32_t t208 = p0;
-int64_t t209 = (int64_t)(RUN_SIG_USR2);
-bool t210 = t208 == t209;
-if (t210)
+int32_t t219 = p0;
+int64_t t220 = (int64_t)(RUN_SIG_USR2);
+bool t221 = t219 == t220;
+if (t221)
 {
-int64_t t211 = (int64_t)(SIGUSR2);
-int32_t t212 = (int32_t)(t211);
-return t212;
+int64_t t222 = (int64_t)(SIGUSR2);
+int32_t t223 = (int32_t)(t222);
+return t223;
 }
-int32_t t213 = p0;
-int64_t t214 = (int64_t)(RUN_SIG_PIPE);
-bool t215 = t213 == t214;
-if (t215)
+int32_t t224 = p0;
+int64_t t225 = (int64_t)(RUN_SIG_PIPE);
+bool t226 = t224 == t225;
+if (t226)
 {
-int64_t t216 = (int64_t)(SIGPIPE);
-int32_t t217 = (int32_t)(t216);
-return t217;
+int64_t t227 = (int64_t)(SIGPIPE);
+int32_t t228 = (int32_t)(t227);
+return t228;
 }
-int32_t t218 = p0;
-int64_t t219 = (int64_t)(RUN_SIG_ALARM);
-bool t220 = t218 == t219;
-if (t220)
+int32_t t229 = p0;
+int64_t t230 = (int64_t)(RUN_SIG_ALARM);
+bool t231 = t229 == t230;
+if (t231)
 {
-int64_t t221 = (int64_t)(SIGALRM);
-int32_t t222 = (int32_t)(t221);
-return t222;
+int64_t t232 = (int64_t)(SIGALRM);
+int32_t t233 = (int32_t)(t232);
+return t233;
 }
-int32_t t223 = p0;
-int64_t t224 = (int64_t)(RUN_SIG_CHILD);
-bool t225 = t223 == t224;
-if (t225)
+int32_t t234 = p0;
+int64_t t235 = (int64_t)(RUN_SIG_CHILD);
+bool t236 = t234 == t235;
+if (t236)
 {
-int64_t t226 = (int64_t)(SIGCHLD);
-int32_t t227 = (int32_t)(t226);
-return t227;
+int64_t t237 = (int64_t)(SIGCHLD);
+int32_t t238 = (int32_t)(t237);
+return t238;
 }
-int32_t t228 = p0;
-int64_t t229 = (int64_t)(RUN_SIG_CONT);
-bool t230 = t228 == t229;
-if (t230)
+int32_t t239 = p0;
+int64_t t240 = (int64_t)(RUN_SIG_CONT);
+bool t241 = t239 == t240;
+if (t241)
 {
-int64_t t231 = (int64_t)(SIGCONT);
-int32_t t232 = (int32_t)(t231);
-return t232;
-}
-int32_t t233 = p0;
-int64_t t234 = (int64_t)(RUN_SIG_STOP);
-bool t235 = t233 == t234;
-if (t235)
-{
-int64_t t236 = (int64_t)(SIGTSTP);
-int32_t t237 = (int32_t)(t236);
-return t237;
-}
-int32_t t238 = p0;
-int64_t t239 = (int64_t)(RUN_SIG_QUIT);
-bool t240 = t238 == t239;
-if (t240)
-{
-int64_t t241 = (int64_t)(SIGQUIT);
-int32_t t242 = (int32_t)(t241);
-return t242;
-}
-int32_t t243 = (int32_t)(INT64_C(-1));
+int64_t t242 = (int64_t)(SIGCONT);
+int32_t t243 = (int32_t)(t242);
 return t243;
+}
+int32_t t244 = p0;
+int64_t t245 = (int64_t)(RUN_SIG_STOP);
+bool t246 = t244 == t245;
+if (t246)
+{
+int64_t t247 = (int64_t)(SIGTSTP);
+int32_t t248 = (int32_t)(t247);
+return t248;
+}
+int32_t t249 = p0;
+int64_t t250 = (int64_t)(RUN_SIG_QUIT);
+bool t251 = t249 == t250;
+if (t251)
+{
+int64_t t252 = (int64_t)(SIGQUIT);
+int32_t t253 = (int32_t)(t252);
+return t253;
+}
+int32_t t254 = (int32_t)(INT64_C(-1));
+return t254;
 }
 }
 
 static void f_relay(int32_t p0) {
 {
-int32_t t244 = f_abiError();
-int32_t t245 = t244;
-int32_t t246 = p0;
-uint8_t t247 = (uint8_t)(t246);
-uint8_t t248 = t247;
-int32_t t249 = g_writer;
-uint8_t const * t250 = &(t248);
-s_CSize t251 = (s_CSize)(uintptr_t)(INT64_C(1));
-int64_t t252 = f_write(t249, t250, t251);
-(void)(t252);
-int32_t t253 = t245;
-f_abiRestore(t253);
+int32_t t255 = f_abiError();
+int32_t t256 = t255;
+int32_t t257 = p0;
+uint8_t t258 = (uint8_t)(t257);
+uint8_t t259 = t258;
+int32_t t260 = g_writer;
+uint8_t const * t261 = &(t259);
+s_CSize t262 = (s_CSize)(uintptr_t)(INT64_C(1));
+int64_t t263 = f_write(t260, t261, t262);
+(void)(t263);
+int32_t t264 = t256;
+f_abiRestore(t264);
 }
 }
 
 void run_host_signal_action(int32_t p0, int32_t p1) {
 {
-s_CAction t254 = {0};
-int32_t t255 = p1;
-bool t256 = t255 == INT64_C(0);
-s_CHandler t258 = {0};
-if (t256) {
-s_CHandler t257 = f_abiDefault();
-t258 = t257; } else {
-int32_t t259 = p1;
-bool t260 = t259 == INT64_C(1);
-s_CHandler t262 = {0};
-if (t260) {
-s_CHandler t261 = f_abiIgnore();
-t262 = t261; } else {
-int64_t t263 = (int64_t)(uintptr_t)((stage1_fn)f_relay);
-s_CHandler t264 = (s_CHandler)(uintptr_t)(t263);
-t262 = t264; }
-t258 = t262; }
-(t254).sa_handler = t258;
-int64_t t265 = (int64_t)(SA_RESTART);
-int32_t t266 = (int32_t)(t265);
-(t254).sa_flags = t266;
-s_CSet * t267 = &((t254).sa_mask);
-int32_t t268 = f_sigemptyset(t267);
-(void)(t268);
-int32_t t269 = p0;
-int32_t t270 = f_runHostSignalNumber(t269);
-s_CAction const * t271 = &(t254);
-s_CAction * t272 = (s_CAction *)(uintptr_t)(INT64_C(0));
-int32_t t273 = f_sigaction(t270, t271, t272);
-(void)(t273);
+s_CAction t265 = {0};
+int32_t t266 = p1;
+bool t267 = t266 == INT64_C(0);
+s_CHandler t269 = {0};
+if (t267) {
+s_CHandler t268 = f_abiDefault();
+t269 = t268; } else {
+int32_t t270 = p1;
+bool t271 = t270 == INT64_C(1);
+s_CHandler t273 = {0};
+if (t271) {
+s_CHandler t272 = f_abiIgnore();
+t273 = t272; } else {
+int64_t t274 = (int64_t)(uintptr_t)((stage1_fn)f_relay);
+s_CHandler t275 = (s_CHandler)(uintptr_t)(t274);
+t273 = t275; }
+t269 = t273; }
+(t265).sa_handler = t269;
+int64_t t276 = (int64_t)(SA_RESTART);
+int32_t t277 = (int32_t)(t276);
+(t265).sa_flags = t277;
+s_CSet * t278 = &((t265).sa_mask);
+int32_t t279 = f_sigemptyset(t278);
+(void)(t279);
+int32_t t280 = p0;
+int32_t t281 = f_runHostSignalNumber(t280);
+s_CAction const * t282 = &(t265);
+s_CAction * t283 = (s_CAction *)(uintptr_t)(INT64_C(0));
+int32_t t284 = f_sigaction(t281, t282, t283);
+(void)(t284);
 }
 }
 
 bool run_host_signal_start(void) {
 {
-s_CThread t274 = {0};
-compound__91_2_93_i32 t275 = {0};
+s_CThread t285 = {0};
+compound__91_2_93_i32 t286 = {0};
 if ((uint64_t)(INT64_C(0)) >= 2) { fputs("run: array index out of bounds\n", stderr); abort(); }
-int32_t * t276 = &((t275).elements[INT64_C(0)]);
-int32_t t277 = f_pipe(t276);
-bool t278 = t277 != INT64_C(0);
-if (t278)
+int32_t * t287 = &((t286).elements[INT64_C(0)]);
+int32_t t288 = f_pipe(t287);
+bool t289 = t288 != INT64_C(0);
+if (t289)
 {
 return false;
 }
 if ((uint64_t)(INT64_C(0)) >= 2) { fputs("run: array index out of bounds\n", stderr); abort(); }
-int32_t t279 = (t275).elements[INT64_C(0)];
-g_reader = t279;
+int32_t t290 = (t286).elements[INT64_C(0)];
+g_reader = t290;
 if ((uint64_t)(INT64_C(1)) >= 2) { fputs("run: array index out of bounds\n", stderr); abort(); }
-int32_t t280 = (t275).elements[INT64_C(1)];
-g_writer = t280;
-int32_t t281 = g_reader;
-int32_t t282 = f_abiPrivate(t281);
-bool t283 = t282 < INT64_C(0);
-bool t284 = t283;
-if (!t284) {
-int32_t t285 = g_writer;
-int32_t t286 = f_abiPrivate(t285);
-bool t287 = t286 < INT64_C(0);
-t284 = t287; }
-bool t288 = t284;
-if (!t288) {
-int32_t t289 = g_writer;
-int32_t t290 = f_abiNonblock(t289);
-bool t291 = t290 < INT64_C(0);
-t288 = t291; }
-bool t292 = t288;
-if (!t292) {
-s_CThread * t293 = &(t274);
-int64_t t294 = (int64_t)(uintptr_t)((stage1_fn)f_runSignalDispatch);
-s_CStart t295 = (s_CStart)(uintptr_t)(t294);
-s_CPtr t296 = (s_CPtr)(uintptr_t)(INT64_C(0));
-int32_t t297 = f_runThreadCreate(t293, t295, t296);
-bool t298 = t297 != INT64_C(0);
-t292 = t298; }
-if (t292)
+int32_t t291 = (t286).elements[INT64_C(1)];
+g_writer = t291;
+int32_t t292 = g_reader;
+int32_t t293 = f_abiPrivate(t292);
+bool t294 = t293 < INT64_C(0);
+bool t295 = t294;
+if (!t295) {
+int32_t t296 = g_writer;
+int32_t t297 = f_abiPrivate(t296);
+bool t298 = t297 < INT64_C(0);
+t295 = t298; }
+bool t299 = t295;
+if (!t299) {
+int32_t t300 = g_writer;
+int32_t t301 = f_abiNonblock(t300);
+bool t302 = t301 < INT64_C(0);
+t299 = t302; }
+bool t303 = t299;
+if (!t303) {
+s_CThread * t304 = &(t285);
+int64_t t305 = (int64_t)(uintptr_t)((stage1_fn)f_runSignalDispatch);
+s_CStart t306 = (s_CStart)(uintptr_t)(t305);
+s_CPtr t307 = (s_CPtr)(uintptr_t)(INT64_C(0));
+int32_t t308 = f_runThreadCreate(t304, t306, t307);
+bool t309 = t308 != INT64_C(0);
+t303 = t309; }
+if (t303)
 {
-int32_t t299 = g_reader;
-int32_t t300 = f_close(t299);
-(void)(t300);
-int32_t t301 = g_writer;
-int32_t t302 = f_close(t301);
-(void)(t302);
+int32_t t310 = g_reader;
+int32_t t311 = f_close(t310);
+(void)(t311);
+int32_t t312 = g_writer;
+int32_t t313 = f_close(t312);
+(void)(t313);
 return false;
 }
-s_CThread t303 = t274;
-f_runThreadDetach(t303);
+s_CThread t314 = t285;
+f_runThreadDetach(t314);
 return true;
 }
 }
 
 int32_t run_host_signal_read(void) {
 {
-uint8_t t304 = {0};
-int32_t t305 = g_reader;
-uint8_t * t306 = &(t304);
-s_CSize t307 = (s_CSize)(uintptr_t)(INT64_C(1));
-int64_t t308 = f_read(t305, t306, t307);
-bool t309 = t308 != INT64_C(1);
-if (t309)
+uint8_t t315 = {0};
+int32_t t316 = g_reader;
+uint8_t * t317 = &(t315);
+s_CSize t318 = (s_CSize)(uintptr_t)(INT64_C(1));
+int64_t t319 = f_read(t316, t317, t318);
+bool t320 = t319 != INT64_C(1);
+if (t320)
 {
-int32_t t310 = (int32_t)(INT64_C(-1));
-return t310;
+int32_t t321 = (int32_t)(INT64_C(-1));
+return t321;
 }
-uint8_t t311 = t304;
-int32_t t312 = (int32_t)(t311);
-return t312;
+uint8_t t322 = t315;
+int32_t t323 = (int32_t)(t322);
+return t323;
 }
 }
 
@@ -708,43 +736,43 @@ static int32_t f_abiSetClock(s_CCondAttr * p0) {
 {
 #if defined(__linux__)
 {
-s_CCondAttr * t313 = p0;
-int64_t t314 = (int64_t)(CLOCK_MONOTONIC);
-int32_t t315 = f__pthread_condattr_setclock(t313, t314);
-return t315;
+s_CCondAttr * t324 = p0;
+int64_t t325 = (int64_t)(CLOCK_MONOTONIC);
+int32_t t326 = f__pthread_condattr_setclock(t324, t325);
+return t326;
 }
 #endif
-int32_t t316 = (int32_t)(INT64_C(0));
-return t316;
+int32_t t327 = (int32_t)(INT64_C(0));
+return t327;
 }
 }
 
 void run_host_timer_init(s_CCond * p0) {
 {
-s_CCondAttr t317 = {0};
-s_CCondAttr * t318 = &(t317);
-int32_t t319 = f_pthreadCondattrInit(t318);
-bool t320 = t319 != INT64_C(0);
-bool t321 = t320;
-if (!t321) {
-s_CCondAttr * t322 = &(t317);
-int32_t t323 = f_abiSetClock(t322);
-bool t324 = t323 != INT64_C(0);
-t321 = t324; }
-bool t325 = t321;
-if (!t325) {
-s_CCond * t326 = p0;
-s_CCondAttr const * t327 = &(t317);
-int32_t t328 = f_pthreadCondInit(t326, t327);
-bool t329 = t328 != INT64_C(0);
-t325 = t329; }
-if (t325)
+s_CCondAttr t328 = {0};
+s_CCondAttr * t329 = &(t328);
+int32_t t330 = f_pthreadCondattrInit(t329);
+bool t331 = t330 != INT64_C(0);
+bool t332 = t331;
+if (!t332) {
+s_CCondAttr * t333 = &(t328);
+int32_t t334 = f_abiSetClock(t333);
+bool t335 = t334 != INT64_C(0);
+t332 = t335; }
+bool t336 = t332;
+if (!t336) {
+s_CCond * t337 = p0;
+s_CCondAttr const * t338 = &(t328);
+int32_t t339 = f_pthreadCondInit(t337, t338);
+bool t340 = t339 != INT64_C(0);
+t336 = t340; }
+if (t336)
 {
 f_abort();
 }
-s_CCondAttr * t330 = &(t317);
-int32_t t331 = f_pthreadCondattrDestroy(t330);
-(void)(t331);
+s_CCondAttr * t341 = &(t328);
+int32_t t342 = f_pthreadCondattrDestroy(t341);
+(void)(t342);
 }
 }
 
@@ -774,6 +802,7 @@ f___Exit((int32_t)(INT64_C(1)));
 #undef f_runCurrentM
 #undef f_runPreemptionWorker
 #undef f_runSignalDispatch
+#undef f_runBootThread
 #undef f_runContextSwitch
 #undef f_runHandleStackFault
 #undef f_pipe
@@ -784,6 +813,7 @@ f___Exit((int32_t)(INT64_C(1)));
 #undef f_runHostMask
 #undef f_runHostInterrupt
 #undef f_runHostTimerStart
+#undef f_runHostJoinBoot
 #undef f_runHostTimerStop
 #undef f_runHostSignalNumber
 #undef f_runHostSignalAction
