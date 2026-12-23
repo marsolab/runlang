@@ -96,28 +96,29 @@ pub fun new(hashFn fun() crypto.Hash, key []byte) crypto.Hash {
 
 // write adds data to the HMAC computation.
 pub fun (d &Digest) write(data []byte) !int {
-    return d.inner.write(data)
+    // Method dispatch on a field loads an interface value. Store the
+    // updated digest back so a subsequent write sees the same state.
+    inner := d.inner
+    n := try inner.write(data)
+    d.inner = inner
+    return n
 }
 
 // sum appends the current HMAC to buf and returns the resulting slice.
 // HMAC = H(opad || H(ipad || message))
 pub fun (d &Digest) sum(buf []byte) []byte {
-    // Finalize inner hash.
-    var innerSum = d.inner.sum(alloc([]byte, 0))
-
-    // Write inner hash result to outer hash.
-    d.outer.write(innerSum)
-
-    // Finalize outer hash and append to buf.
-    return d.outer.sum(buf)
+    inner := d.inner
+    outer := d.outer
+    outer.write(inner.sum(alloc([]byte, 0)))
+    return outer.sum(buf)
 }
 
 // reset resets the HMAC to its initial state.
 pub fun (d &Digest) reset() {
-    d.inner.reset()
-    d.inner.write(d.ipad)
-    d.outer.reset()
-    d.outer.write(d.opad)
+    inner := d.inner
+    inner.reset()
+    inner.write(d.ipad)
+    d.inner = inner
 }
 
 // size returns the number of bytes sum will produce.
