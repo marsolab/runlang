@@ -66,8 +66,8 @@ fun elfTlsSlot(image &MachineImage, slots map[int]int, id int, model int, shared
     return slot
 }
 
-// Only rewrite recognized instruction sequences. In particular a GOT
-// operand may be used by an instruction other than MOV.
+// Only rewrite recognized instruction sequences. Other IE accesses
+// retain their own GOT entry even if the symbol binds locally.
 fun elfTlsRelaxX86(image &MachineImage, i int, value int) bool {
     p := image.objects.patches[i]
     if p.section != 1 or p.addend != -4 or value < -2147483648 or value > 2147483647 {
@@ -78,9 +78,10 @@ fun elfTlsRelaxX86(image &MachineImage, i int, value int) bool {
     if p.kind == 22 and at >= 3 {
         rex := int(code.bytes[at - 3])
         modrm := int(code.bytes[at - 1])
-        if (rex == 72 or rex == 76) and code.bytes[at - 2] == 139 and unsafe.bitAnd(modrm, 199) == 5 {
+        opcode := int(code.bytes[at - 2])
+        if (rex == 72 or rex == 76) and (opcode == 139 or opcode == 3) and unsafe.bitAnd(modrm, 199) == 5 {
             code.bytes[at - 3] = byte(if rex == 76 :: 73 else 72)
-            code.bytes[at - 2] = byte(199)
+            code.bytes[at - 2] = byte(if opcode == 139 :: 199 else 129)
             code.bytes[at - 1] = byte(192 + modrm / 8)
             machinePut32(code, at, value)
             return true
@@ -145,7 +146,25 @@ fun elfTlsRelaxX86(image &MachineImage, i int, value int) bool {
 
 fun elfTlsRelaxArm(image &MachineImage, i int, value int) bool {
     p := image.objects.patches[i]
-    if p.kind != 562 or p.section != 1 or i + 3 >= len(image.objects.patches) or value < 0 or value > 4294967295 {
+    if p.section != 1 or p.offset % 4 != 0 or value < 0 or value > 4294967295 {
+        return false
+    }
+    if p.kind == 541 and i + 1 < len(image.objects.patches) {
+        next := image.objects.patches[i + 1]
+        if next.kind != 542 or next.symbol != p.symbol or next.section != 1 or next.offset != p.offset + 4 or p.addend != 0 or next.addend != 0 {
+            return false
+        }
+        adrp := objectWord(image.text.bytes, p.offset)
+        reg := adrp % 32
+        if adrp != 0x90000000 + reg or reg == 31 or objectWord(image.text.bytes, next.offset) != 0xf9400000 + reg * 33 {
+            return false
+        }
+        machinePut32(&image.text, p.offset, 0xd2a00000 + value / 65536 * 32 + reg)
+        machinePut32(&image.text, next.offset, 0xf2800000 + value % 65536 * 32 + reg)
+        image.objects.patches[i + 1].kind = 0
+        return true
+    }
+    if p.kind != 562 or i + 3 >= len(image.objects.patches) {
         return false
     }
     kinds := []int{562, 563, 564, 569}
@@ -301,7 +320,7 @@ fun objectTlsApply(out &MachineBytes, at int, kind int, value int) string {
         machinePut64(out, at, value)
         return ""
     }
-    if at % 4 != 0 or value < 0 {
+    if at % 4 != 0 {
         return "InvalidTlsInstructionOffset"
     }
     word := objectWord(out.bytes, at)
@@ -314,12 +333,27 @@ fun objectTlsApply(out &MachineBytes, at int, kind int, value int) string {
         return ""
     }
     if kind >= 544 and kind <= 548 {
-        part := if kind == 544 :: value / 4294967296 else if kind <= 546 :: value / 65536 else value
-        if part > 65535 and kind != 546 and kind != 548 {
+        bits := value
+        checked := kind != 546 and kind != 548
+        if checked {
+            // Select MOVZ for non-negative values, MOVN for negative ones.
+            word = unsafe.bitAnd(word, 0x9fffffff)
+            if value < 0 {
+                bits = unsafe.bitXor(value, -1)
+            } else {
+                word = word + 0x40000000
+            }
+        }
+        shift := if kind == 544 :: 32 else if kind <= 546 :: 16 else 0
+        part := unsafe.shiftRight(bits, shift)
+        if checked and part > 65535 {
             return "TlsRelocationOverflow"
         }
-        machinePut32(out, at, unsafe.bitAnd(word, 0xffe0001f) + part % 65536 * 32)
+        machinePut32(out, at, unsafe.bitAnd(word, 0xffe0001f) + unsafe.bitAnd(part, 65535) * 32)
         return ""
+    }
+    if value < 0 {
+        return "TlsRelocationOverflow"
     }
     imm := value % 4096
     if kind == 549 or kind == 10 {

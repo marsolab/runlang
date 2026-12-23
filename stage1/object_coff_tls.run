@@ -33,6 +33,11 @@ fun coffTlsRebase(parts []CoffTlsPart, patches []ObjectPatch) {
 // Keep .CRT$XL callbacks in ordinary data, not in each thread's copy.
 fun coffTlsPrepare(image &MachineImage) string {
     tls := &image.objects.tls
+    for patch in image.objects.patches {
+        if patch.kind >= 8 and patch.kind <= 11 and image.symbols[patch.symbol].section == 0 {
+            return "UndefinedSectionRelativeSymbol: " + image.symbols[patch.symbol].name
+        }
+    }
     if len(tls.parts) == 0 {
         return ""
     }
