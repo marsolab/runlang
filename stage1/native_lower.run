@@ -96,9 +96,13 @@ fun nativeBindSlot(b &Backend,m &NativeLower,id int,name string,ty string,slot i
 
 
 fun nativeSymbol(b &Backend,m &NativeLower,id int) string {
-    if b.nodes[id].tag == "closure" or receiverId(b,id) != 0 { return fmt.sprintf("run_local_%d",id) }
-    name := backendText(b,b.nodes[id].mainToken+1)
-    if not m.adapters[id] and len(b.globals.order)==0 and backendPackage(b,id) == 0 and b.exports[name] == 1 { return m.exportPrefix + name }
+    if b.nodes[id].tag != "closure" and receiverId(b,id) == 0 {
+        name := backendText(b,b.nodes[id].mainToken+1)
+        if not m.adapters[id] and len(b.globals.order)==0 and backendPackage(b,id) == 0 and b.exports[name] == 1 { return m.exportPrefix + name }
+    }
+    // The core, scalar policy and application modules share one image.
+    // Their independently assigned AST indices can overlap.
+    if m.freestanding { return fmt.sprintf("run_local_%s%d", m.exportPrefix, id) }
     return fmt.sprintf("run_local_%d",id)
 }
 
