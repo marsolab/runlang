@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -39,7 +40,7 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     cli crypto/chacha20poly1305 crypto/hkdf crypto/hmac crypto/pbkdf2
     fmt hash/fnv log metrics os crypto/tls
     crypto crypto/argon2 crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/rsa
-    crypto/scrypt crypto/x25519
+    crypto/scrypt crypto/x25519 crypto/internal/b2core crypto/internal/field25519
     crypto/internal/bigmod crypto/internal/nistec
 """.split())
 
@@ -51,7 +52,7 @@ def shipped_sources():
 
 FIXTURES = ROOT / "tests/e2e/stdlib"
 # Drivers that import the SDK packages instead of joining one.
-MAIN_FIXTURES = {"crypto_vectors", "hashes", "ciphers"}
+MAIN_FIXTURES = {"crypto_vectors", "crypto_client", "hashes", "ciphers"}
 
 
 def crypto_case(name, fixture=None):
@@ -80,6 +81,9 @@ def crypto_case(name, fixture=None):
 
 
 class StdlibChecks(unittest.TestCase):
+    def test_crypto_conformance(self):
+        subprocess.run([sys.executable, ROOT / "tests/e2e/crypto_findings.py", "--required"], check=True)
+
     def test_native_crypto_vectors(self):
         # The streaming driver prints a single write, then a multi-write sum
         # with a prefix after reset. Some APIs also expose a fixed-array sum.
