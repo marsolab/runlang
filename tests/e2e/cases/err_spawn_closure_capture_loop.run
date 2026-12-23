@@ -1,3 +1,4 @@
+// c-export-error: closures that capture variables are not supported by the C export path
 // compile-error: closure passed to run captures 'total', which is assigned after the capture
 package main
 

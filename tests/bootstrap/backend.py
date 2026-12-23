@@ -130,7 +130,12 @@ def differential(stage0, compiler, source, temp, prefix, flags=()):
         result = build(compiler, prefix, source, binary, check=False, flags=flags)
         if not result.returncode:
             code.write_bytes(b"")
+        # The comparison driver compiles through C and rejects the program
+        # the same way; the checker below still decides whether it is valid.
+        c_rejected = (result.returncode == 1 and not binary.exists()
+                      and all(reason in result.stderr for reason in c_export))
     else:
+        c_rejected = False
         result = build(compiler, prefix, source, binary, code, check=False, flags=flags)
     checked = invoke([compiler, "check", "--no-color", "--runtime-prefix", prefix, source],
                      temp, check=False)
@@ -138,6 +143,8 @@ def differential(stage0, compiler, source, temp, prefix, flags=()):
             or errors and (source.name.encode() not in checked.stderr
                            or not all(reason in checked.stderr for reason in errors))):
         raise AssertionError(f"{source.name}: check expected {errors}, got {observation(checked)}")
+    if c_rejected:
+        return "rejected by C export"
     if errors:
         if (result.returncode != 1 or source.name.encode() not in result.stderr
                 or not all(reason in result.stderr for reason in errors)
