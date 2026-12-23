@@ -1,0 +1,294 @@
+package nistec
+
+// Internal NIST P-256 and P-384 group arithmetic for crypto/ecdsa and
+// crypto/ecdh. This package is not part of the public standard library API.
+//
+// Points use projective coordinates (X:Y:Z) with every coordinate in
+// Montgomery form modulo p. Addition and doubling use the complete formulas
+// for a = -3 from Renes, Costello and Batina, "Complete addition formulas for
+// prime order elliptic curves" (2016), Algorithms 4 and 6, so they need no
+// branches for the identity or for equal inputs. Scalar multiplication uses
+// fixed 4-bit windows with a full table scan.
+
+use "errors"
+use "unsafe"
+use "crypto/internal/bigmod"
+
+// Curve holds the field modulus, the curve coefficient b and the generator.
+pub Curve struct {
+    p    bigmod.Modulus
+    b    []int
+    gx   []int
+    gy   []int
+    size int
+    bits int
+}
+
+// Point is a projective point with Montgomery-form coordinates.
+pub Point struct {
+    x []int
+    y []int
+    z []int
+}
+
+fun digit(ch byte) int {
+    if ch <= 57 { return ch - 48 }
+    return ch - 87
+}
+
+// hexBytes decodes a lowercase hexadecimal constant.
+fun hexBytes(s string) []byte {
+    var data = alloc([]byte, len(s) / 2)
+    for i in 0..len(s) / 2 { data = append(data, digit(s[i * 2]) * 16 + digit(s[i * 2 + 1])) }
+    return data
+}
+
+fun paramP(bits int) string {
+    if bits == 384 { return "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff" }
+    return "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"
+}
+
+fun paramN(bits int) string {
+    if bits == 384 { return "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973" }
+    return "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+}
+
+fun paramB(bits int) string {
+    if bits == 384 { return "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef" }
+    return "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"
+}
+
+fun paramGx(bits int) string {
+    if bits == 384 { return "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7" }
+    return "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+}
+
+fun paramGy(bits int) string {
+    if bits == 384 { return "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f" }
+    return "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+}
+
+// orderBytes returns the big-endian group order n of P-256 (bits 256) or
+// P-384 (bits 384).
+pub fun orderBytes(bits int) []byte { return hexBytes(paramN(bits)) }
+
+// fieldBytes returns the big-endian field prime p.
+pub fun fieldBytes(bits int) []byte { return hexBytes(paramP(bits)) }
+
+// newCurve returns P-384 for bits 384 and P-256 otherwise.
+pub fun newCurve(bits int) !Curve {
+    var size = 32
+    var actual = 256
+    if bits == 384 {
+        size = 48
+        actual = 384
+    }
+    p := try bigmod.newModulus(hexBytes(paramP(actual)))
+    b := bigmod.toMont(try bigmod.fromBytes(hexBytes(paramB(actual)), &p), &p)
+    gx := bigmod.toMont(try bigmod.fromBytes(hexBytes(paramGx(actual)), &p), &p)
+    gy := bigmod.toMont(try bigmod.fromBytes(hexBytes(paramGy(actual)), &p), &p)
+    return Curve{ p: p, b: b, gx: gx, gy: gy, size: size, bits: actual }
+}
+
+// byteSize returns the length of a field element or scalar in bytes.
+pub fun (c @Curve) byteSize() int { return c.size }
+
+// --- Field helpers (constant-time) ---
+
+fun fmul(c @Curve, a []int, b []int) []int { return bigmod.montMul(a, b, @c.p) }
+fun fadd(c @Curve, a []int, b []int) []int { return bigmod.add(a, b, @c.p) }
+fun fsub(c @Curve, a []int, b []int) []int { return bigmod.sub(a, b, @c.p) }
+
+// identity returns the point at infinity (0:1:0).
+pub fun identity(c @Curve) Point {
+    return Point{ x: bigmod.zeros(c.p.limbCount()), y: bigmod.montOne(@c.p), z: bigmod.zeros(c.p.limbCount()) }
+}
+
+// generator returns the base point G.
+pub fun generator(c @Curve) Point {
+    return Point{ x: bigmod.copyLimbs(c.gx), y: bigmod.copyLimbs(c.gy), z: bigmod.montOne(@c.p) }
+}
+
+// add returns p1 + p2 (RCB Algorithm 4, a = -3).
+pub fun add(c @Curve, p1 @Point, p2 @Point) Point {
+    var t0 = fmul(c, p1.x, p2.x)
+    var t1 = fmul(c, p1.y, p2.y)
+    var t2 = fmul(c, p1.z, p2.z)
+    var t3 = fadd(c, p1.x, p1.y)
+    var t4 = fadd(c, p2.x, p2.y)
+    t3 = fmul(c, t3, t4)
+    t4 = fadd(c, t0, t1)
+    t3 = fsub(c, t3, t4)
+    t4 = fadd(c, p1.y, p1.z)
+    var x3 = fadd(c, p2.y, p2.z)
+    t4 = fmul(c, t4, x3)
+    x3 = fadd(c, t1, t2)
+    t4 = fsub(c, t4, x3)
+    x3 = fadd(c, p1.x, p1.z)
+    var y3 = fadd(c, p2.x, p2.z)
+    x3 = fmul(c, x3, y3)
+    y3 = fadd(c, t0, t2)
+    y3 = fsub(c, x3, y3)
+    var z3 = fmul(c, c.b, t2)
+    x3 = fsub(c, y3, z3)
+    z3 = fadd(c, x3, x3)
+    x3 = fadd(c, x3, z3)
+    z3 = fsub(c, t1, x3)
+    x3 = fadd(c, t1, x3)
+    y3 = fmul(c, c.b, y3)
+    t1 = fadd(c, t2, t2)
+    t2 = fadd(c, t1, t2)
+    y3 = fsub(c, y3, t2)
+    y3 = fsub(c, y3, t0)
+    t1 = fadd(c, y3, y3)
+    y3 = fadd(c, t1, y3)
+    t1 = fadd(c, t0, t0)
+    t0 = fadd(c, t1, t0)
+    t0 = fsub(c, t0, t2)
+    t1 = fmul(c, t4, y3)
+    t2 = fmul(c, t0, y3)
+    y3 = fmul(c, x3, z3)
+    y3 = fadd(c, y3, t2)
+    x3 = fmul(c, t3, x3)
+    x3 = fsub(c, x3, t1)
+    z3 = fmul(c, t4, z3)
+    t1 = fmul(c, t3, t0)
+    z3 = fadd(c, z3, t1)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// double returns 2p (RCB Algorithm 6, a = -3).
+pub fun double(c @Curve, p @Point) Point {
+    var t0 = fmul(c, p.x, p.x)
+    var t1 = fmul(c, p.y, p.y)
+    var t2 = fmul(c, p.z, p.z)
+    var t3 = fmul(c, p.x, p.y)
+    t3 = fadd(c, t3, t3)
+    var z3 = fmul(c, p.x, p.z)
+    z3 = fadd(c, z3, z3)
+    var y3 = fmul(c, c.b, t2)
+    y3 = fsub(c, y3, z3)
+    var x3 = fadd(c, y3, y3)
+    y3 = fadd(c, x3, y3)
+    x3 = fsub(c, t1, y3)
+    y3 = fadd(c, t1, y3)
+    y3 = fmul(c, x3, y3)
+    x3 = fmul(c, x3, t3)
+    t3 = fadd(c, t2, t2)
+    t2 = fadd(c, t2, t3)
+    z3 = fmul(c, c.b, z3)
+    z3 = fsub(c, z3, t2)
+    z3 = fsub(c, z3, t0)
+    t3 = fadd(c, z3, z3)
+    z3 = fadd(c, z3, t3)
+    t3 = fadd(c, t0, t0)
+    t0 = fadd(c, t3, t0)
+    t0 = fsub(c, t0, t2)
+    t0 = fmul(c, t0, z3)
+    y3 = fadd(c, y3, t0)
+    t0 = fmul(c, p.y, p.z)
+    t0 = fadd(c, t0, t0)
+    z3 = fmul(c, t0, z3)
+    x3 = fsub(c, x3, z3)
+    z3 = fmul(c, t0, t1)
+    z3 = fadd(c, z3, z3)
+    z3 = fadd(c, z3, z3)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// lookupPoint returns table[index] for a secret index by scanning all rows.
+fun lookupPoint(c @Curve, table []Point, index int) Point {
+    limbs := c.p.limbCount()
+    var x = bigmod.zeros(limbs)
+    var y = bigmod.zeros(limbs)
+    var z = bigmod.zeros(limbs)
+    for k in 0..len(table) {
+        mask := bigmod.eqMask(k, index)
+        row := table[k]
+        for j in 0..limbs {
+            x[j] = unsafe.bitOr(x[j], unsafe.bitAnd(row.x[j], mask))
+            y[j] = unsafe.bitOr(y[j], unsafe.bitAnd(row.y[j], mask))
+            z[j] = unsafe.bitOr(z[j], unsafe.bitAnd(row.z[j], mask))
+        }
+    }
+    return Point{ x: x, y: y, z: z }
+}
+
+// scalarMult returns k * p for a big-endian scalar. The running time depends
+// only on len(scalar).
+pub fun scalarMult(c @Curve, p @Point, scalar []byte) Point {
+    var table = alloc([]Point, 16)
+    table = append(table, identity(c))
+    table = append(table, Point{ x: bigmod.copyLimbs(p.x), y: bigmod.copyLimbs(p.y), z: bigmod.copyLimbs(p.z) })
+    for k in 2..16 {
+        prev := table[k - 1]
+        table = append(table, add(c, &prev, p))
+    }
+    var acc = identity(c)
+    for b in scalar {
+        for half in 0..2 {
+            acc = double(c, &acc)
+            acc = double(c, &acc)
+            acc = double(c, &acc)
+            acc = double(c, &acc)
+            selected := lookupPoint(c, table, unsafe.bitAnd(unsafe.shiftRight(int(b), 4 - 4 * half), 15))
+            acc = add(c, &acc, &selected)
+        }
+    }
+    return acc
+}
+
+// scalarBaseMult returns k * G.
+pub fun scalarBaseMult(c @Curve, scalar []byte) Point {
+    g := generator(c)
+    return scalarMult(c, &g, scalar)
+}
+
+// isIdentityMask returns -1 for the point at infinity and 0 otherwise.
+pub fun isIdentityMask(p @Point) int { return bigmod.isZeroMask(p.z) }
+
+// affine returns the affine coordinates of p as fixed-length big-endian
+// bytes x || y, or an error for the point at infinity.
+pub fun affine(c @Curve, p @Point) ![]byte {
+    if bigmod.isZeroMask(p.z) != 0 { return errors.new("nistec: point at infinity") }
+    z := bigmod.fromMont(p.z, @c.p)
+    zinv := bigmod.toMont(bigmod.inversePrime(z, @c.p), @c.p)
+    x := bigmod.fromMont(fmul(c, p.x, zinv), @c.p)
+    y := bigmod.fromMont(fmul(c, p.y, zinv), @c.p)
+    var out = alloc([]byte, 2 * c.size)
+    for v in bigmod.toBytes(x, c.size) { out = append(out, v) }
+    for v in bigmod.toBytes(y, c.size) { out = append(out, v) }
+    return out
+}
+
+// encodeUncompressed returns the SEC 1 uncompressed encoding 0x04 || x || y.
+pub fun encodeUncompressed(c @Curve, p @Point) ![]byte {
+    xy := try affine(c, p)
+    var out = alloc([]byte, 1 + len(xy))
+    out = append(out, 4)
+    for v in xy { out = append(out, v) }
+    return out
+}
+
+// fromAffine validates big-endian affine coordinates: each must be below p
+// and the point must satisfy y^2 = x^3 - 3x + b. The identity has no affine
+// encoding and is rejected.
+pub fun fromAffine(c @Curve, xb []byte, yb []byte) !Point {
+    if len(xb) != c.size or len(yb) != c.size { return errors.new("nistec: invalid coordinate length") }
+    x := bigmod.toMont(try bigmod.fromBytes(xb, @c.p), @c.p)
+    y := bigmod.toMont(try bigmod.fromBytes(yb, @c.p), @c.p)
+    // rhs = x^3 - 3x + b
+    x2 := fmul(c, x, x)
+    x3 := fmul(c, x2, x)
+    threeX := fadd(c, fadd(c, x, x), x)
+    rhs := fadd(c, fsub(c, x3, threeX), c.b)
+    lhs := fmul(c, y, y)
+    if bigmod.equalMask(lhs, rhs) == 0 { return errors.new("nistec: point not on curve") }
+    return Point{ x: x, y: y, z: bigmod.montOne(@c.p) }
+}
+
+// decodeUncompressed parses and validates a SEC 1 uncompressed point.
+pub fun decodeUncompressed(c @Curve, data []byte) !Point {
+    if len(data) != 1 + 2 * c.size or data[0] != 4 { return errors.new("nistec: invalid point encoding") }
+    return fromAffine(c, data[1..1 + c.size], data[1 + c.size..])
+}

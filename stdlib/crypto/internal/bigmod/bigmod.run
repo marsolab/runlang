@@ -1,0 +1,669 @@
+package bigmod
+
+// Internal multi-precision arithmetic for crypto/ecdsa, crypto/ecdh and
+// crypto/rsa. This package is not part of the public standard library API.
+//
+// Numbers are little-endian []int slices of 64-bit limbs whose length is fixed
+// by the modulus. Functions documented as constant-time contain no branches,
+// loop bounds or memory indices that depend on the limb values, only on the
+// public limb counts. The nat* helpers at the end are variable-time and are
+// meant for public values or for key generation (see SECURITY.md).
+
+use "errors"
+use "unsafe"
+
+// Modulus is an odd modulus prepared for Montgomery multiplication with
+// R = 2^(64 * limbs).
+pub Modulus struct {
+    n      []int
+    limbs  int
+    bits   int
+    m0inv  int
+    rr     []int
+}
+
+// --- Word primitives (branch-free) ---
+
+// carry returns the carry out of s = a + b.
+inline fun carry(a int, b int, s int) int {
+    return unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(a, b), unsafe.bitAnd(unsafe.bitOr(a, b), unsafe.bitXor(s, -1))), 63)
+}
+
+// borrow returns the borrow out of d = a - b.
+inline fun borrow(a int, b int, d int) int {
+    na := unsafe.bitXor(a, -1)
+    return unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(na, b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(a, b), -1), d)), 63)
+}
+
+// eqMask returns -1 when a == b and 0 otherwise.
+pub fun eqMask(a int, b int) int {
+    x := unsafe.bitXor(a, b)
+    return unsafe.shiftRight(unsafe.bitOr(x, 0 - x), 63) - 1
+}
+
+// zeros returns a slice of count zero limbs.
+pub fun zeros(count int) []int {
+    var out = alloc([]int, count)
+    for i in 0..count { out = append(out, 0) }
+    return out
+}
+
+// copyLimbs returns a copy of x.
+pub fun copyLimbs(x []int) []int {
+    var out = alloc([]int, len(x))
+    for v in x { out = append(out, v) }
+    return out
+}
+
+// condSub subtracts n from the first limbs of t when hi is 1 or t >= n.
+// The caller guarantees hi * 2^(64 * limbs) + t < 2n. Constant-time.
+fun condSub(t []int, hi int, n []int, limbs int) {
+    var b = 0
+    for j in 0..limbs {
+        a := t[j]
+        d0 := a - n[j]
+        b1 := borrow(a, n[j], d0)
+        d := d0 - b
+        b = unsafe.bitOr(b1, borrow(d0, b, d))
+    }
+    mask := 0 - unsafe.bitOr(hi, unsafe.bitXor(b, 1))
+    b = 0
+    for j in 0..limbs {
+        a := t[j]
+        nj := unsafe.bitAnd(n[j], mask)
+        d0 := a - nj
+        b1 := borrow(a, nj, d0)
+        d := d0 - b
+        b = unsafe.bitOr(b1, borrow(d0, b, d))
+        t[j] = d
+    }
+}
+
+// --- Modulus construction ---
+
+// newModulus prepares an odd modulus greater than one from big-endian bytes.
+// Leading zero bytes are ignored. The modulus itself is treated as public
+// only in its bit length.
+pub fun newModulus(be []byte) !Modulus {
+    var start = 0
+    for start < len(be) and be[start] == 0 { start = start + 1 }
+    if start == len(be) { return errors.new("bigmod: zero modulus") }
+    limbs := (len(be) - start + 7) / 8
+    n := fromBytesLimbs(be, limbs)
+    if unsafe.bitAnd(n[0], 1) == 0 { return errors.new("bigmod: even modulus") }
+    if limbs == 1 and n[0] == 1 { return errors.new("bigmod: modulus one") }
+    var bits = limbs * 64
+    var top = n[limbs - 1]
+    bits = bits - unsafe.leadingZeros(top)
+    // Newton iteration for n0^-1 mod 2^64; each step doubles the valid bits.
+    n0 := n[0]
+    var inv = n0
+    for i in 0..5 { inv = inv * (2 - n0 * inv) }
+    // R^2 mod n: start from 2^(bits-1) < n and double up to 2^(64L + L) mod n,
+    // the Montgomery form of 2^L. Six Montgomery squarings then give the
+    // Montgomery form of 2^(64L) = R, which is R^2 mod n.
+    var r = zeros(limbs)
+    r[(bits - 1) / 64] = unsafe.shiftLeft(1, (bits - 1) % 64)
+    for i in 0..64 * limbs - bits + 1 + limbs { shiftInBit(r, 0, n, limbs) }
+    var m = Modulus{ n: n, limbs: limbs, bits: bits, m0inv: 0 - inv, rr: zeros(limbs) }
+    for i in 0..6 { r = montMul(r, r, &m) }
+    return Modulus{ n: n, limbs: limbs, bits: bits, m0inv: 0 - inv, rr: r }
+}
+
+// shiftInBit sets r = (2r + bit) mod n for r < n. Constant-time.
+fun shiftInBit(r []int, bit int, n []int, limbs int) {
+    hi := unsafe.shiftRight(r[limbs - 1], 63)
+    var j = limbs - 1
+    for j > 0 {
+        r[j] = unsafe.bitOr(unsafe.shiftLeft(r[j], 1), unsafe.shiftRight(r[j - 1], 63))
+        j = j - 1
+    }
+    r[0] = unsafe.bitOr(unsafe.shiftLeft(r[0], 1), bit)
+    condSub(r, hi, n, limbs)
+}
+
+// limbCount returns the number of limbs in the modulus.
+pub fun (m @Modulus) limbCount() int { return m.limbs }
+
+// bitLen returns the bit length of the modulus.
+pub fun (m @Modulus) bitLen() int { return m.bits }
+
+// size returns the byte length of the modulus.
+pub fun (m @Modulus) size() int { return (m.bits + 7) / 8 }
+
+// value returns the modulus limbs.
+pub fun (m @Modulus) value() []int { return m.n }
+
+// --- Encoding ---
+
+// fromBytesLimbs decodes big-endian bytes into exactly limbs limbs, dropping
+// bytes that do not fit. Constant-time in the byte values.
+pub fun fromBytesLimbs(be []byte, limbs int) []int {
+    var out = zeros(limbs)
+    var k = 0
+    var i = len(be) - 1
+    for i >= 0 and k < limbs * 8 {
+        out[k / 8] = unsafe.bitOr(out[k / 8], unsafe.shiftLeft(int(be[i]), 8 * (k % 8)))
+        k = k + 1
+        i = i - 1
+    }
+    return out
+}
+
+// toBytes encodes x as exactly length big-endian bytes, dropping high bytes
+// that do not fit. Constant-time in the limb values.
+pub fun toBytes(x []int, length int) []byte {
+    var out = alloc([]byte, length)
+    var k = length - 1
+    for k >= 0 {
+        var v = 0
+        if k / 8 < len(x) { v = unsafe.shiftRight(x[k / 8], 8 * (k % 8)) }
+        out = append(out, byte(unsafe.bitAnd(v, 255)))
+        k = k - 1
+    }
+    return out
+}
+
+// lessThanMask returns -1 if x < y and 0 otherwise for equal-length x and y.
+// Constant-time.
+pub fun lessThanMask(x []int, y []int) int {
+    var b = 0
+    for j in 0..len(x) {
+        d0 := x[j] - y[j]
+        b1 := borrow(x[j], y[j], d0)
+        d := d0 - b
+        b = unsafe.bitOr(b1, borrow(d0, b, d))
+    }
+    return 0 - b
+}
+
+// isZeroMask returns -1 if every limb of x is zero and 0 otherwise.
+// Constant-time.
+pub fun isZeroMask(x []int) int {
+    var acc = 0
+    for v in x { acc = unsafe.bitOr(acc, v) }
+    return eqMask(acc, 0)
+}
+
+// equalMask returns -1 if x == y and 0 otherwise. Constant-time.
+pub fun equalMask(x []int, y []int) int {
+    var acc = 0
+    for j in 0..len(x) { acc = unsafe.bitOr(acc, unsafe.bitXor(x[j], y[j])) }
+    return eqMask(acc, 0)
+}
+
+// selectLimbs returns x where mask is -1 and y where mask is 0. Constant-time.
+pub fun selectLimbs(mask int, x []int, y []int) []int {
+    var out = alloc([]int, len(x))
+    for j in 0..len(x) { out = append(out, unsafe.bitXor(y[j], unsafe.bitAnd(mask, unsafe.bitXor(x[j], y[j])))) }
+    return out
+}
+
+// fromBytes decodes big-endian bytes that must encode a value below m. The
+// encoding may be shorter than the modulus but not longer.
+pub fun fromBytes(be []byte, m @Modulus) ![]int {
+    if len(be) > m.limbs * 8 { return errors.new("bigmod: value too long") }
+    x := fromBytesLimbs(be, m.limbs)
+    if lessThanMask(x, m.n) == 0 { return errors.new("bigmod: value out of range") }
+    return x
+}
+
+// reduceBytes reduces arbitrary big-endian bytes modulo m. Constant-time in
+// the byte values; the running time depends on the input length.
+pub fun reduceBytes(be []byte, m @Modulus) []int {
+    var r = zeros(m.limbs)
+    for b in be {
+        var bit = 7
+        for bit >= 0 {
+            shiftInBit(r, unsafe.bitAnd(unsafe.shiftRight(int(b), bit), 1), m.n, m.limbs)
+            bit = bit - 1
+        }
+    }
+    return r
+}
+
+// reduceOnce returns x mod m for x < 2m of the same limb count. Constant-time.
+pub fun reduceOnce(x []int, m @Modulus) []int {
+    var out = copyLimbs(x)
+    condSub(out, 0, m.n, m.limbs)
+    return out
+}
+
+// --- Modular arithmetic (inputs below m, constant-time) ---
+
+// add returns x + y mod m.
+pub fun add(x []int, y []int, m @Modulus) []int {
+    limbs := m.limbs
+    var out = alloc([]int, limbs)
+    var c = 0
+    for j in 0..limbs {
+        s0 := x[j] + y[j]
+        c1 := carry(x[j], y[j], s0)
+        s := s0 + c
+        c = unsafe.bitOr(c1, carry(s0, c, s))
+        out = append(out, s)
+    }
+    condSub(out, c, m.n, limbs)
+    return out
+}
+
+// sub returns x - y mod m.
+pub fun sub(x []int, y []int, m @Modulus) []int {
+    limbs := m.limbs
+    var out = alloc([]int, limbs)
+    var b = 0
+    for j in 0..limbs {
+        d0 := x[j] - y[j]
+        b1 := borrow(x[j], y[j], d0)
+        d := d0 - b
+        b = unsafe.bitOr(b1, borrow(d0, b, d))
+        out = append(out, d)
+    }
+    mask := 0 - b
+    var c = 0
+    for j in 0..limbs {
+        nj := unsafe.bitAnd(m.n[j], mask)
+        s0 := out[j] + nj
+        c1 := carry(out[j], nj, s0)
+        s := s0 + c
+        c = unsafe.bitOr(c1, carry(s0, c, s))
+        out[j] = s
+    }
+    return out
+}
+
+// montMul returns x * y * R^-1 mod m. Moduli of four and six limbs use
+// unrolled code. Other sizes use product scanning (Koc's FIPS method), which
+// keeps the column sum in three local words: native slice stores cost about
+// twice as much as loads, and helper calls are not inlined, so carries are
+// written out. Constant-time.
+pub fun montMul(x []int, y []int, m @Modulus) []int {
+    limbs := m.limbs
+    if limbs == 4 { return montMul4(x, y, m.n, m.m0inv) }
+    if limbs == 6 { return montMul6(x, y, m.n, m.m0inv) }
+    n := m.n
+    m0inv := m.m0inv
+    var q = zeros(limbs)
+    var out = alloc([]int, limbs)
+    var t0 = 0
+    var t1 = 0
+    var t2 = 0
+    var lo = 0
+    var hi = 0
+    var s0 = 0
+    var s1 = 0
+    var s2 = 0
+    var c0 = 0
+    var c1 = 0
+    for k in 0..limbs {
+        for i in 0..k {
+            a := x[i]
+            b := y[k - i]
+            lo = a * b
+            hi = unsafe.mulHigh(a, b)
+            s0 = t0 + lo
+            c0 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t0, lo), unsafe.bitAnd(unsafe.bitOr(t0, lo), unsafe.bitXor(s0, -1))), 63)
+            t0 = s0
+            s1 = t1 + hi
+            c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t1, hi), unsafe.bitAnd(unsafe.bitOr(t1, hi), unsafe.bitXor(s1, -1))), 63)
+            s2 = s1 + c0
+            t2 = t2 + c1 + unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s1, c0), unsafe.bitAnd(unsafe.bitOr(s1, c0), unsafe.bitXor(s2, -1))), 63)
+            t1 = s2
+            qa := q[i]
+            nb := n[k - i]
+            lo = qa * nb
+            hi = unsafe.mulHigh(qa, nb)
+            s0 = t0 + lo
+            c0 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t0, lo), unsafe.bitAnd(unsafe.bitOr(t0, lo), unsafe.bitXor(s0, -1))), 63)
+            t0 = s0
+            s1 = t1 + hi
+            c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t1, hi), unsafe.bitAnd(unsafe.bitOr(t1, hi), unsafe.bitXor(s1, -1))), 63)
+            s2 = s1 + c0
+            t2 = t2 + c1 + unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s1, c0), unsafe.bitAnd(unsafe.bitOr(s1, c0), unsafe.bitXor(s2, -1))), 63)
+            t1 = s2
+        }
+        xk := x[k]
+        y0 := y[0]
+        lo = xk * y0
+        hi = unsafe.mulHigh(xk, y0)
+        s0 = t0 + lo
+        c0 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t0, lo), unsafe.bitAnd(unsafe.bitOr(t0, lo), unsafe.bitXor(s0, -1))), 63)
+        t0 = s0
+        s1 = t1 + hi
+        c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t1, hi), unsafe.bitAnd(unsafe.bitOr(t1, hi), unsafe.bitXor(s1, -1))), 63)
+        s2 = s1 + c0
+        t2 = t2 + c1 + unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s1, c0), unsafe.bitAnd(unsafe.bitOr(s1, c0), unsafe.bitXor(s2, -1))), 63)
+        t1 = s2
+        qk := t0 * m0inv
+        q[k] = qk
+        n0 := n[0]
+        lo = qk * n0
+        hi = unsafe.mulHigh(qk, n0)
+        s0 = t0 + lo
+        c0 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t0, lo), unsafe.bitAnd(unsafe.bitOr(t0, lo), unsafe.bitXor(s0, -1))), 63)
+        t0 = s0
+        s1 = t1 + hi
+        c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t1, hi), unsafe.bitAnd(unsafe.bitOr(t1, hi), unsafe.bitXor(s1, -1))), 63)
+        s2 = s1 + c0
+        t2 = t2 + c1 + unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s1, c0), unsafe.bitAnd(unsafe.bitOr(s1, c0), unsafe.bitXor(s2, -1))), 63)
+        t1 = s2
+        t0 = t1
+        t1 = t2
+        t2 = 0
+    }
+    for k in limbs..2 * limbs - 1 {
+        for i in k - limbs + 1..limbs {
+            a := x[i]
+            b := y[k - i]
+            lo = a * b
+            hi = unsafe.mulHigh(a, b)
+            s0 = t0 + lo
+            c0 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t0, lo), unsafe.bitAnd(unsafe.bitOr(t0, lo), unsafe.bitXor(s0, -1))), 63)
+            t0 = s0
+            s1 = t1 + hi
+            c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t1, hi), unsafe.bitAnd(unsafe.bitOr(t1, hi), unsafe.bitXor(s1, -1))), 63)
+            s2 = s1 + c0
+            t2 = t2 + c1 + unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s1, c0), unsafe.bitAnd(unsafe.bitOr(s1, c0), unsafe.bitXor(s2, -1))), 63)
+            t1 = s2
+            qa := q[i]
+            nb := n[k - i]
+            lo = qa * nb
+            hi = unsafe.mulHigh(qa, nb)
+            s0 = t0 + lo
+            c0 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t0, lo), unsafe.bitAnd(unsafe.bitOr(t0, lo), unsafe.bitXor(s0, -1))), 63)
+            t0 = s0
+            s1 = t1 + hi
+            c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(t1, hi), unsafe.bitAnd(unsafe.bitOr(t1, hi), unsafe.bitXor(s1, -1))), 63)
+            s2 = s1 + c0
+            t2 = t2 + c1 + unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s1, c0), unsafe.bitAnd(unsafe.bitOr(s1, c0), unsafe.bitXor(s2, -1))), 63)
+            t1 = s2
+        }
+        out = append(out, t0)
+        t0 = t1
+        t1 = t2
+        t2 = 0
+    }
+    out = append(out, t0)
+    condSub(out, t1, n, limbs)
+    return out
+}
+
+// toMont returns x * R mod m.
+pub fun toMont(x []int, m @Modulus) []int { return montMul(x, m.rr, m) }
+
+// fromMont returns x * R^-1 mod m.
+pub fun fromMont(x []int, m @Modulus) []int {
+    var one = zeros(m.limbs)
+    one[0] = 1
+    return montMul(x, one, m)
+}
+
+// montOne returns R mod m, the Montgomery form of one.
+pub fun montOne(m @Modulus) []int {
+    var one = zeros(m.limbs)
+    one[0] = 1
+    return montMul(one, m.rr, m)
+}
+
+// mul returns x * y mod m.
+pub fun mul(x []int, y []int, m @Modulus) []int {
+    return montMul(montMul(x, y, m), m.rr, m)
+}
+
+// lookup returns table[index] for a secret index by scanning every entry.
+pub fun lookup(table [][]int, index int) []int {
+    limbs := len(table[0])
+    var out = zeros(limbs)
+    for k in 0..len(table) {
+        mask := eqMask(k, index)
+        row := table[k]
+        for j in 0..limbs { out[j] = unsafe.bitOr(out[j], unsafe.bitAnd(row[j], mask)) }
+    }
+    return out
+}
+
+// expMont returns xm^e in Montgomery form for Montgomery-form xm and a
+// big-endian exponent. Fixed 4-bit windows and table scans make it
+// constant-time in xm and in the exponent value; the exponent length is public.
+pub fun expMont(xm []int, e []byte, m @Modulus) []int {
+    var table = alloc([][]int, 16)
+    table = append(table, montOne(m))
+    table = append(table, xm)
+    for k in 2..16 { table = append(table, montMul(table[k - 1], xm, m)) }
+    var acc = copyLimbs(table[0])
+    for b in e {
+        for half in 0..2 {
+            acc = montMul(acc, acc, m)
+            acc = montMul(acc, acc, m)
+            acc = montMul(acc, acc, m)
+            acc = montMul(acc, acc, m)
+            window := unsafe.bitAnd(unsafe.shiftRight(int(b), 4 - 4 * half), 15)
+            acc = montMul(acc, lookup(table, window), m)
+        }
+    }
+    return acc
+}
+
+// exp returns x^e mod m for x below m. Constant-time as expMont.
+pub fun exp(x []int, e []byte, m @Modulus) []int {
+    return fromMont(expMont(toMont(x, m), e, m), m)
+}
+
+// expPublic returns x^e mod m for a public nonnegative exponent. Variable-time
+// in e only.
+pub fun expPublic(x []int, e int, m @Modulus) []int {
+    xm := toMont(x, m)
+    var acc = montOne(m)
+    var bit = 63 - unsafe.leadingZeros(e)
+    for bit >= 0 {
+        acc = montMul(acc, acc, m)
+        if unsafe.bitAnd(unsafe.shiftRight(e, bit), 1) == 1 { acc = montMul(acc, xm, m) }
+        bit = bit - 1
+    }
+    return fromMont(acc, m)
+}
+
+// inversePrime returns x^-1 mod m for a prime modulus m (Fermat), or zero for
+// zero. Constant-time in x and m.
+pub fun inversePrime(x []int, m @Modulus) []int {
+    var e = copyLimbs(m.n)
+    e[0] = e[0] - 2
+    return exp(x, toBytes(e, m.limbs * 8), m)
+}
+
+// --- Variable-time natural number helpers (public values, key generation) ---
+
+// natBitLen returns the bit length of x.
+pub fun natBitLen(x []int) int {
+    var i = len(x) - 1
+    for i >= 0 {
+        if x[i] != 0 { return i * 64 + 64 - unsafe.leadingZeros(x[i]) }
+        i = i - 1
+    }
+    return 0
+}
+
+// natIsZero reports whether x is zero.
+pub fun natIsZero(x []int) bool { return natBitLen(x) == 0 }
+
+// natCmp compares x and y of any lengths, returning -1, 0 or 1.
+pub fun natCmp(x []int, y []int) int {
+    var count = len(x)
+    if len(y) > count { count = len(y) }
+    var i = count - 1
+    for i >= 0 {
+        a := if i < len(x) :: x[i] else 0
+        b := if i < len(y) :: y[i] else 0
+        if a != b {
+            // Unsigned comparison of the differing limbs.
+            return if borrow(a, b, a - b) == 1 :: -1 else 1
+        }
+        i = i - 1
+    }
+    return 0
+}
+
+// natSub returns x - y for x >= y, with the limb count of x.
+pub fun natSub(x []int, y []int) []int {
+    var out = alloc([]int, len(x))
+    var b = 0
+    for j in 0..len(x) {
+        yj := if j < len(y) :: y[j] else 0
+        d0 := x[j] - yj
+        b1 := borrow(x[j], yj, d0)
+        d := d0 - b
+        b = unsafe.bitOr(b1, borrow(d0, b, d))
+        out = append(out, d)
+    }
+    return out
+}
+
+// natAddWord returns x + w for a nonnegative word, with one extra limb.
+pub fun natAddWord(x []int, w int) []int {
+    var out = alloc([]int, len(x) + 1)
+    var c = w
+    for v in x {
+        s := v + c
+        c = carry(v, c, s)
+        out = append(out, s)
+    }
+    out = append(out, c)
+    return out
+}
+
+// natSubWord returns x - w for x >= w.
+pub fun natSubWord(x []int, w int) []int {
+    var single = zeros(1)
+    single[0] = w
+    return natSub(x, single)
+}
+
+// natMul returns the full product of x and y.
+pub fun natMul(x []int, y []int) []int {
+    var out = zeros(len(x) + len(y))
+    for i in 0..len(y) {
+        yi := y[i]
+        var c = 0
+        for j in 0..len(x) {
+            a := x[j]
+            lo := a * yi
+            hi := unsafe.mulHigh(a, yi)
+            tj := out[i + j]
+            s1 := tj + lo
+            c1 := carry(tj, lo, s1)
+            s2 := s1 + c
+            c2 := carry(s1, c, s2)
+            out[i + j] = s2
+            c = hi + c1 + c2
+        }
+        out[i + len(x)] = c
+    }
+    return out
+}
+
+// natMulWord returns x * w for a nonnegative word, with one extra limb.
+pub fun natMulWord(x []int, w int) []int {
+    var single = zeros(1)
+    single[0] = w
+    return natMul(x, single)
+}
+
+// natModWord returns x mod w for 0 < w < 2^31.
+pub fun natModWord(x []int, w int) int {
+    var r = 0
+    var i = len(x) - 1
+    for i >= 0 {
+        r = unsafe.bitOr(unsafe.shiftLeft(r, 32), unsafe.shiftRight(x[i], 32)) % w
+        r = unsafe.bitOr(unsafe.shiftLeft(r, 32), unsafe.bitAnd(x[i], 0xffffffff)) % w
+        i = i - 1
+    }
+    return r
+}
+
+// natDivWord returns x / w for 0 < w < 2^31, with the limb count of x.
+pub fun natDivWord(x []int, w int) []int {
+    var out = zeros(len(x))
+    var r = 0
+    var i = len(x) - 1
+    for i >= 0 {
+        a := unsafe.bitOr(unsafe.shiftLeft(r, 32), unsafe.shiftRight(x[i], 32))
+        qh := a / w
+        r = a % w
+        b := unsafe.bitOr(unsafe.shiftLeft(r, 32), unsafe.bitAnd(x[i], 0xffffffff))
+        ql := b / w
+        r = b % w
+        out[i] = unsafe.bitOr(unsafe.shiftLeft(qh, 32), ql)
+        i = i - 1
+    }
+    return out
+}
+
+// natShiftRight returns x >> k for 0 <= k, with the limb count of x.
+pub fun natShiftRight(x []int, k int) []int {
+    var out = zeros(len(x))
+    words := k / 64
+    bits := k % 64
+    for j in 0..len(x) {
+        src := j + words
+        if src < len(x) {
+            var v = unsafe.shiftRight(x[src], bits)
+            if bits > 0 and src + 1 < len(x) { v = unsafe.bitOr(v, unsafe.shiftLeft(x[src + 1], 64 - bits)) }
+            out[j] = v
+        }
+    }
+    return out
+}
+
+// natTrailingZeros returns the number of trailing zero bits of nonzero x.
+pub fun natTrailingZeros(x []int) int {
+    var j = 0
+    for j < len(x) and x[j] == 0 { j = j + 1 }
+    if j == len(x) { return 0 }
+    return j * 64 + unsafe.trailingZeros(x[j])
+}
+
+// natBit returns bit k of x.
+pub fun natBit(x []int, k int) int {
+    if k / 64 >= len(x) { return 0 }
+    return unsafe.bitAnd(unsafe.shiftRight(x[k / 64], k % 64), 1)
+}
+
+// natGcd returns gcd(x, y) by the binary algorithm, with the limb count of x.
+pub fun natGcd(x []int, y []int) []int {
+    var limbs = len(x)
+    if len(y) > limbs { limbs = len(y) }
+    var a = zeros(limbs)
+    var b = zeros(limbs)
+    for j in 0..len(x) { a[j] = x[j] }
+    for j in 0..len(y) { b[j] = y[j] }
+    if natIsZero(a) { return b }
+    if natIsZero(b) { return a }
+    za := natTrailingZeros(a)
+    zb := natTrailingZeros(b)
+    shift := if za < zb :: za else zb
+    a = natShiftRight(a, za)
+    for not natIsZero(b) {
+        b = natShiftRight(b, natTrailingZeros(b))
+        // Keep a <= b without aliasing the two owned slices.
+        if natCmp(a, b) > 0 {
+            smaller := natSub(b, zeros(1))
+            b = natSub(a, smaller)
+            a = smaller
+        } else {
+            b = natSub(b, a)
+        }
+    }
+    // Shift left by the common power of two.
+    var out = zeros(limbs + 1)
+    words := shift / 64
+    bits := shift % 64
+    for j in 0..limbs {
+        if j + words < limbs + 1 {
+            out[j + words] = unsafe.bitOr(out[j + words], unsafe.shiftLeft(a[j], bits))
+            if bits > 0 and j + words + 1 < limbs + 1 {
+                out[j + words + 1] = unsafe.bitOr(out[j + words + 1], unsafe.shiftRight(a[j], 64 - bits))
+            }
+        }
+    }
+    return out
+}
