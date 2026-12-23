@@ -1,6 +1,9 @@
 package template
 
+use "errors"
 use "io"
+use "os"
+use "path"
 
 // Helper functions for type conversions.
 fun toBytes(s string) []byte { return s }
@@ -78,13 +81,20 @@ pub fun parse(text string) !Template {
 
 // parseFiles reads and parses the named files as templates.
 pub fun parseFiles(filenames ...string) !Template {
-    // Stub: file reading requires os/io integration not yet available.
-    return Template{
-        name: "",
-        nodes: alloc([]Node, 0),
-        funcs: alloc(map[string]any, 0),
-        subs: alloc(map[string]Template, 0),
+    if len(filenames) == 0 { return errors.new("template: no files") }
+    var root = new(path.base(filenames[0]))
+    for filename in filenames {
+        let name = path.base(filename)
+        var text string = try os.readFile(filename)
+        if name == root.name {
+            root.nodes = parseNodes(text)
+        } else {
+            var sub = try parse(text)
+            sub.name = name
+            root.subs[name] = sub
+        }
     }
+    return root
 }
 
 // must is a helper that panics if err is non-null, otherwise returns t.

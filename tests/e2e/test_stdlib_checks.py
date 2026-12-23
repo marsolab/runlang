@@ -1,4 +1,5 @@
 """Check a source installation, including native-only and explicit C output."""
+import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
@@ -8,6 +9,8 @@ import socket
 import subprocess
 import tempfile
 import unittest
+import zipfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -254,7 +257,7 @@ class StdlibChecks(unittest.TestCase):
                                capture_output=True, timeout=90)
         self.assertEqual(build.returncode, 0, build.stderr)
         result = subprocess.run([binary, *args], capture_output=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
         self.assertEqual(result.stderr, b"")
         return result.stdout.decode().splitlines()
 
@@ -266,6 +269,46 @@ class StdlibChecks(unittest.TestCase):
                 "e934a84adb052768", "5014607643a9b4c3",
                 "9136a0dca57457ee", "8282dcc4994e35c8",
                 "c3bd6bf63deb6df0", "b641ae8cb691c174", "20cb8ab7ae10c14a",
+            ])
+
+    def test_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, dst = root / "python.zip", root / "run.zip"
+            date = (2024, 2, 29, 23, 59, 58)
+            expected = ["written by Python"]
+            with zipfile.ZipFile(src, "w") as z:
+                z.comment = b"written by Python"
+                for name, stamp, method, data in [
+                    ("sample.txt", date, zipfile.ZIP_STORED, b"123456789"),
+                    ("deflated", (2107, 12, 31, 23, 59, 58), zipfile.ZIP_DEFLATED, b"abcd" * 100),
+                    ("start", (1980, 1, 1, 0, 0, 0), zipfile.ZIP_STORED, b""),
+                ]:
+                    info = zipfile.ZipInfo(name, stamp)
+                    info.comment = b"note"
+                    z.writestr(info, data, compress_type=method)
+                    expected.append(f"{name} note {calendar.timegm(stamp)} {len(data)} {zlib.crc32(data):x}")
+            expected.extend(["4 5 123456789", "zip: unsupported compression or encryption",
+                             "zip: checksum mismatch", "4 5"])
+            self.assertEqual(self.run_fixture("zip", root, src, dst, package="archive/zip/zip.run"), expected)
+            with zipfile.ZipFile(dst) as z:
+                self.assertIsNone(z.testzip())
+                self.assertEqual(z.comment, b"written by Run")
+                self.assertEqual(z.namelist(), ["sample.txt", "empty"])
+                self.assertEqual(z.read("sample.txt"), b"123456789")
+                self.assertEqual(z.getinfo("sample.txt").CRC, 0xcbf43926)
+                self.assertEqual(z.getinfo("sample.txt").date_time, date)
+                self.assertEqual(z.getinfo("empty").date_time, (1980, 1, 1, 0, 0, 0))
+
+    def test_template_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = root / "first.txt", root / "second.txt"
+            first.write_text("Hello {{ .name }}!")
+            second.write_text("Second")
+            self.assertEqual(self.run_fixture("template", root, first, second, root / "missing",
+                                              package="text/template/template.run"), [
+                "first.txt 3 Hello ", "second.txt 1 Second", "read error", "template: no files",
             ])
 
     def test_jwk_lookup_and_errors(self):

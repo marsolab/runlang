@@ -1,5 +1,5 @@
 archive/tar
-archive/zip
++archive/zip
 +asm
 bufio
 +bytes
@@ -87,7 +87,7 @@ simd
 +sync
 syscall
 testing
-text/template
++text/template
 +time
 unicode
 +unicode/utf8

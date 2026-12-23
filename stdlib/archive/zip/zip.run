@@ -1,7 +1,10 @@
 package zip
 
 use "errors"
+use "hash/crc32"
 use "io"
+use "os"
+use "unsafe"
 use "time"
 
 // ZipError represents errors during zip operations.
@@ -37,54 +40,53 @@ let endOfCentralDirSig = 0x06054b50
 
 // Reader reads a zip archive.
 pub Reader struct {
+    data    []byte
+    offsets []int
     files   []File
     comment string
 }
 
 // openReader opens a zip file at the given path for reading.
 pub fun openReader(path string) !Reader {
-    return Reader{
-        files: alloc([]File, 0),
-        comment: "",
-    }
+    return parseArchive(try os.readFile(path))
+}
+
+fun zeroBytes(size int) []byte {
+    var buf = alloc([]byte, size)
+    for i in 0..size { buf = append(buf, 0) }
+    return buf
 }
 
 // newReader creates a Reader from an io.Reader and the archive size.
 // Parses the end-of-central-directory record and central directory
 // to populate the file list.
 pub fun newReader(r io.Reader, size int) !Reader {
-    var fileList = alloc([]File, 0)
-    var commentStr = ""
-
-    // Read the entire archive into a buffer for random access parsing.
-    var buf = alloc([]byte, size)
-    var totalRead = 0
-    for totalRead < size {
-        var n = try r.read(buf[totalRead..])
-        if n == 0 {
-            break
-        }
-        totalRead = totalRead + n
+    if size < 22 { return errors.new("zip: short archive") }
+    var buf = zeroBytes(size)
+    var pos = 0
+    for pos < size {
+        let n = try r.read(buf[pos..])
+        if n <= 0 or n > size - pos { return errors.new("zip: short read") }
+        pos = pos + n
     }
+    return parseArchive(buf)
+}
 
+fun parseArchive(buf []byte) !Reader {
+    var fileList = alloc([]File, 0)
+    var offsets = alloc([]int, 0)
+    var commentStr = ""
+    let totalRead = len(buf)
     // Search backwards for the end-of-central-directory signature.
     var eocdPos = totalRead - 22
-    var found = false
-    for eocdPos >= 0 {
-        if eocdPos + 3 < totalRead {
-            if buf[eocdPos] == 80 and buf[eocdPos + 1] == 75 and buf[eocdPos + 2] == 5 and buf[eocdPos + 3] == 6 {
-                found = true
-                break
-            }
+    for eocdPos >= 0 and eocdPos >= totalRead - 65557 {
+        if readU32Le(buf, eocdPos) == endOfCentralDirSig and eocdPos + 22 + readU16Le(buf, eocdPos + 20) == totalRead {
+            break
         }
         eocdPos = eocdPos - 1
     }
-
-    if not found {
-        return Reader{
-            files: fileList,
-            comment: commentStr,
-        }
+    if eocdPos < 0 or eocdPos < totalRead - 65557 {
+        return errors.new("zip: missing end record")
     }
 
     // Parse end-of-central-directory record.
@@ -107,15 +109,10 @@ pub fun newReader(r io.Reader, size int) !Reader {
     var pos = centralDirOffset
     var entryIdx = 0
     for entryIdx < numEntries {
-        if pos + 46 > totalRead {
-            break
+        if pos + 46 > eocdPos or readU32Le(buf, pos) != centralDirHeaderSig {
+            return errors.new("zip: invalid central directory")
         }
-
-        // Verify central directory signature (PK\x01\x02).
-        if buf[pos] != 80 or buf[pos + 1] != 75 or buf[pos + 2] != 1 or buf[pos + 3] != 2 {
-            break
-        }
-
+        offsets = append(offsets, readU32Le(buf, pos + 42))
         let compressionRaw = readU16Le(buf, pos + 10)
         let modTimeRaw = readU16Le(buf, pos + 12)
         let modDateRaw = readU16Le(buf, pos + 14)
@@ -126,6 +123,9 @@ pub fun newReader(r io.Reader, size int) !Reader {
         let extraLen = readU16Le(buf, pos + 30)
         let fileCommentLen = readU16Le(buf, pos + 32)
 
+        if pos + 46 + nameLen + extraLen + fileCommentLen > eocdPos {
+            return errors.new("zip: truncated directory entry")
+        }
         var fileName = ""
         if nameLen > 0 and pos + 46 + nameLen <= totalRead {
             fileName = bytesToString(buf[pos + 46..pos + 46 + nameLen])
@@ -139,6 +139,8 @@ pub fun newReader(r io.Reader, size int) !Reader {
         var method = CompressionMethod.store
         if compressionRaw == 8 {
             method = .deflate
+        } else if compressionRaw != 0 {
+            return errors.new("zip: unsupported compression")
         }
 
         // Determine if this entry is a directory.
@@ -168,6 +170,8 @@ pub fun newReader(r io.Reader, size int) !Reader {
     }
 
     return Reader{
+        data: buf,
+        offsets: offsets,
         files: fileList,
         comment: commentStr,
     }
@@ -178,9 +182,47 @@ pub fun (r @Reader) files() []File {
     return r.files
 }
 
-// open opens a specific file in the archive for reading.
+EntryReader struct {
+    implements { io.ReadCloser }
+    data []byte
+    pos int
+}
+
+pub fun (r &EntryReader) read(buf []byte) !int {
+    var n = len(r.data) - r.pos
+    if n > len(buf) { n = len(buf) }
+    for i in 0..n { buf[i] = r.data[r.pos + i] }
+    r.pos = r.pos + n
+    return n
+}
+
+pub fun (r &EntryReader) close() !void {
+    r.pos = len(r.data)
+}
+
+// open verifies stored entries before returning their contents. DEFLATE
+// entries can be listed, but the flate package does not yet inflate data.
 pub fun (r @Reader) open(name string) !io.ReadCloser {
-    return errors.new("archive/zip: open is not implemented")
+    for i in 0..len(r.files) {
+        let entry = r.files[i]
+        if entry.name != name { continue }
+        let at = r.offsets[i]
+        if at + 30 > len(r.data) or readU32Le(r.data, at) != localFileHeaderSig {
+            return errors.new("zip: invalid local header")
+        }
+        if readU16Le(r.data, at + 6) % 2 != 0 or readU16Le(r.data, at + 8) != 0 or entry.compressionMethod != CompressionMethod.store {
+            return errors.new("zip: unsupported compression or encryption")
+        }
+        let start = at + 30 + readU16Le(r.data, at + 26) + readU16Le(r.data, at + 28)
+        let end = start + entry.compressedSize
+        if end > len(r.data) or entry.compressedSize != entry.uncompressedSize {
+            return errors.new("zip: invalid entry size")
+        }
+        var data = r.data[start..end]
+        if crc32Update(0, data) != entry.crc32 { return errors.new("zip: checksum mismatch") }
+        return EntryReader{data: data, pos: 0}
+    }
+    return errors.new("zip: file not found")
 }
 
 // Writer writes a zip archive.
@@ -192,7 +234,6 @@ pub Writer struct {
     writer      io.Writer
     entries     []File
     offsets     []int
-    dataLens    []int
     closed      bool
     written     int
     comment     string
@@ -204,7 +245,6 @@ pub fun newWriter(w io.Writer) Writer {
         writer: w,
         entries: alloc([]File, 0),
         offsets: alloc([]int, 0),
-        dataLens: alloc([]int, 0),
         closed: false,
         written: 0,
         comment: "",
@@ -249,29 +289,24 @@ fun stringToBytes(s string) []byte {
 fun encodeDosTime(t time.Time) struct { dosTime int, dosDate int } {
     // DOS time: bits 15-11 = hours, 10-5 = minutes, 4-0 = seconds/2
     // DOS date: bits 15-9 = year-1980, 8-5 = month, 4-0 = day
-    // Simplified: return zero values (epoch).
-    return .{ dosTime: 0, dosDate: 0 }
+    // ZIP carries no zone. Interpret the calendar fields consistently in UTC.
+    if t.year() < 1980 { return .{ dosTime: 0, dosDate: 33 } }
+    if t.year() > 2107 { return .{ dosTime: 49021, dosDate: 65439 } }
+    let clock = t.hour() * 2048 + t.minute() * 32 + t.second() / 2
+    let date = (t.year() - 1980) * 512 + t.month() * 32 + t.day()
+    return .{ dosTime: clock, dosDate: date }
 }
 
-// decodeDosTime decodes DOS time and date fields into a time.Time.
 fun decodeDosTime(dosTime int, dosDate int) time.Time {
-    // Simplified: return zero time.
-    return time.unix(0, 0)
+    if dosDate == 0 { return time.unix(0, 0) }
+    return time.date(1980 + dosDate / 512, dosDate / 32 % 16, dosDate % 32,
+        dosTime / 2048, dosTime / 32 % 64, dosTime % 32 * 2, 0, @time.utc)
 }
 
-// crc32Update computes a simple checksum over the given data.
-// A full CRC-32 requires bitwise XOR which is not yet available in Run.
-// This uses an Adler-inspired rolling checksum as a placeholder.
+// crc32.update accepts the uncomplemented internal register.
 fun crc32Update(crc u32, data []byte) u32 {
-    var s1 = crc % 65536
-    var s2 = crc / 65536
-    var i = 0
-    for i < len(data) {
-        s1 = (s1 + data[i]) % 65521
-        s2 = (s2 + s1) % 65521
-        i = i + 1
-    }
-    return s2 * 65536 + s1
+    let state = crc32.update(unsafe.bitXor(crc, 0xffffffff), @crc32.ieeeTable, data)
+    return u32(unsafe.bitXor(state, 0xffffffff))
 }
 
 // create adds a file to the zip archive using the provided name.
@@ -298,6 +333,11 @@ pub fun (w &Writer) createHeader(fh @File) !io.Writer {
         return errors.new("zip: writer is closed")
     }
 
+    if fh.compressionMethod != CompressionMethod.store { return errors.new("zip: unsupported compression") }
+    if len(fh.name) > 65535 or len(fh.comment) > 65535 or len(w.entries) >= 65535 {
+        return errors.new("zip: ZIP64 required")
+    }
+    try w.finishEntry()
     var nameBytes = stringToBytes(fh.name)
     let nameLen = len(nameBytes)
 
@@ -313,15 +353,9 @@ pub fun (w &Writer) createHeader(fh @File) !io.Writer {
         crc32: 0,
         isDir: fh.isDir,
     })
-    w.dataLens = append(w.dataLens, 0)
 
     // Write local file header (30 bytes + name).
-    var header = alloc([]byte, 30 + nameLen)
-    var k = 0
-    for k < 30 + nameLen {
-        header[k] = 0
-        k = k + 1
-    }
+    var header = zeroBytes(30 + nameLen)
 
     // Local file header signature (PK\x03\x04).
     header[0] = 80
@@ -333,7 +367,7 @@ pub fun (w &Writer) createHeader(fh @File) !io.Writer {
     writeU16Le(header, 4, 20)
 
     // General purpose bit flag.
-    writeU16Le(header, 6, 0)
+    writeU16Le(header, 6, 8)
 
     // Compression method (0 = store).
     writeU16Le(header, 8, 0)
@@ -363,24 +397,48 @@ pub fun (w &Writer) createHeader(fh @File) !io.Writer {
     }
 
     // Write the header.
-    var headerWritten = 0
-    for headerWritten < 30 + nameLen {
-        var n = try w.writer.write(header[headerWritten..])
-        headerWritten = headerWritten + n
+    try w.send(header)
+    return EntryWriter{archive: w, index: len(w.entries) - 1}
+}
+
+fun (w &Writer) send(data []byte) !void {
+    if w.written + len(data) > 0xffffffff { return errors.new("zip: ZIP64 required") }
+    var pos = 0
+    for pos < len(data) {
+        let n = try w.writer.write(data[pos..])
+        if n <= 0 or n > len(data) - pos { return errors.new("zip: short write") }
+        pos = pos + n
+        w.written = w.written + n
     }
-    w.written = w.written + 30 + nameLen
-
-    return HeaderOnlyWriter{}
 }
 
-HeaderOnlyWriter struct {
+EntryWriter struct {
     implements { io.Writer }
+    archive &Writer
+    index int
 }
 
-// Header creation is supported. Entry payload encoding is still unavailable.
-pub fun (w @HeaderOnlyWriter) write(data []byte) !int {
-    if len(data) == 0 { return 0 }
-    return errors.new("zip: writing entry data is not implemented")
+pub fun (ew &EntryWriter) write(data []byte) !int {
+    var w = ew.archive
+    if w.closed or ew.index != len(w.entries) - 1 { return errors.new("zip: entry closed") }
+    try w.send(data)
+    let size = w.entries[ew.index].compressedSize + len(data)
+    w.entries[ew.index].crc32 = crc32Update(w.entries[ew.index].crc32, data)
+    w.entries[ew.index].compressedSize = size
+    w.entries[ew.index].uncompressedSize = size
+    return len(data)
+}
+
+// Bit 3 in both headers defers the CRC and sizes until the entry ends.
+fun (w &Writer) finishEntry() !void {
+    if len(w.entries) == 0 { return }
+    let entry = w.entries[len(w.entries) - 1]
+    var descriptor = zeroBytes(16)
+    writeU32Le(descriptor, 0, 0x08074b50)
+    writeU32Le(descriptor, 4, entry.crc32)
+    writeU32Le(descriptor, 8, entry.compressedSize)
+    writeU32Le(descriptor, 12, entry.uncompressedSize)
+    try w.send(descriptor)
 }
 
 // setComment sets the end-of-central-directory comment field.
@@ -395,6 +453,8 @@ pub fun (w &Writer) close() !void {
         return
     }
 
+    if len(w.comment) > 65535 { return errors.new("zip: comment too long") }
+    try w.finishEntry()
     let centralDirStart = w.written
 
     // Write central directory entries.
@@ -407,12 +467,7 @@ pub fun (w &Writer) close() !void {
         let commentLen = len(commentBytes)
 
         // Central directory header: 46 bytes + name + comment.
-        var rec = alloc([]byte, 46 + nameLen + commentLen)
-        var k = 0
-        for k < 46 + nameLen + commentLen {
-            rec[k] = 0
-            k = k + 1
-        }
+        var rec = zeroBytes(46 + nameLen + commentLen)
 
         // Central directory file header signature (PK\x01\x02).
         rec[0] = 80
@@ -427,7 +482,7 @@ pub fun (w &Writer) close() !void {
         writeU16Le(rec, 6, 20)
 
         // General purpose bit flag.
-        writeU16Le(rec, 8, 0)
+        writeU16Le(rec, 8, 8)
 
         // Compression method.
         writeU16Le(rec, 10, 0)
@@ -482,13 +537,7 @@ pub fun (w &Writer) close() !void {
         }
 
         // Write central directory record.
-        var recWritten = 0
-        for recWritten < 46 + nameLen + commentLen {
-            var n = try w.writer.write(rec[recWritten..])
-            recWritten = recWritten + n
-        }
-        w.written = w.written + 46 + nameLen + commentLen
-
+        try w.send(rec)
         i = i + 1
     }
 
@@ -498,12 +547,7 @@ pub fun (w &Writer) close() !void {
     var archiveCommentBytes = stringToBytes(w.comment)
     let archiveCommentLen = len(archiveCommentBytes)
 
-    var eocd = alloc([]byte, 22 + archiveCommentLen)
-    var k = 0
-    for k < 22 + archiveCommentLen {
-        eocd[k] = 0
-        k = k + 1
-    }
+    var eocd = zeroBytes(22 + archiveCommentLen)
 
     // End of central directory signature (PK\x05\x06).
     eocd[0] = 80
@@ -540,12 +584,6 @@ pub fun (w &Writer) close() !void {
     }
 
     // Write EOCD record.
-    var eocdWritten = 0
-    for eocdWritten < 22 + archiveCommentLen {
-        var n = try w.writer.write(eocd[eocdWritten..])
-        eocdWritten = eocdWritten + n
-    }
-    w.written = w.written + 22 + archiveCommentLen
-
+    try w.send(eocd)
     w.closed = true
 }
