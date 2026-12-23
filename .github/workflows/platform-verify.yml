@@ -26,9 +26,11 @@ on:
 permissions:
   contents: read
 
+# A push and a manual dispatch of the same ref must not cancel each other:
+# only a newer push replaces an older push run.
 concurrency:
-  group: platform-verify-${{ github.ref }}
-  cancel-in-progress: true
+  group: platform-verify-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   ZIG_VERSION: "0.16.0"
@@ -105,6 +107,9 @@ jobs:
   # An Arm64 runner cross-links x86-64 macOS output; an Intel runner runs it.
   # ---------------------------------------------------------------------------
   macos-x86_64-cross-build:
+    # Standard Arm64 macOS runners are capacity limited: a job can be cancelled
+    # with "The job was not acquired by Runner of type hosted" and no steps run.
+    # That is infrastructure, not a test result; re-run the failed jobs.
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -280,6 +285,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
+      # bootstrap/run.c is verified against a SHA-256 of its LF bytes.
+      # Git for Windows converts to CRLF by default, which fails that check.
+      - name: Check out with LF line endings
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -360,4 +370,11 @@ jobs:
           path: all-receipts
           merge-multiple: true
       - name: Tabulate receipts
-        run: python3 tests/platforms/summarize.py all-receipts | tee -a "$GITHUB_STEP_SUMMARY"
+        # A job that never got a runner (macOS Arm64 capacity) uploads no receipt;
+        # --expect reports it as missing instead of silently omitting it.
+        run: |
+          python3 tests/platforms/summarize.py all-receipts \
+            --expect macos-x86_64-native --expect macos-arm64-cross-build \
+            --expect macos-x86_64-run-crosslinked --expect ios-simulator-arm64 \
+            --expect ios-simulator-x86_64 --expect windows-x86_64 --expect windows-arm64 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
