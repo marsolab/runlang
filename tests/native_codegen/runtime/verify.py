@@ -28,6 +28,9 @@ def verify(compiler, prefix, cc, tmp, zig=None):
     if platform.system() == "Linux":
         flags.append("-D_GNU_SOURCE")
         libs.extend(["-rdynamic", "-ldl", "-lm"])
+    if os.name == "nt":
+        # The runtime's TCP support imports Winsock directly.
+        libs.append("-lws2_32")
     sources = sorted((RUNTIME / "tests").glob("test_*.c"))
     # Zig compiles for the host CPU by default. The test fixes expectations
     # (for instance run_simd_width) from the compiler's own feature macros, so
