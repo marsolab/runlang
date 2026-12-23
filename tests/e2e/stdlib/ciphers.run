@@ -1,0 +1,548 @@
+package main
+
+use "fmt"
+use "crypto"
+use "crypto/aes"
+use "crypto/cipher"
+
+fun hexDigit(ch byte) int {
+    if ch <= 57 { return ch - 48 }
+    if ch <= 70 { return ch - 55 }
+    return ch - 87
+}
+
+fun hexBytes(s string) []byte {
+    var data = alloc([]byte, len(s) / 2)
+    for i in 0..len(s) / 2 { data = append(data, hexDigit(s[i * 2]) * 16 + hexDigit(s[i * 2 + 1])) }
+    return data
+}
+
+fun hexOf(data []byte) string {
+    digits := "0123456789abcdef"
+    var out = alloc([]byte, 2 * len(data))
+    for x in data {
+        out = append(out, digits[x / 16])
+        out = append(out, digits[x % 16])
+    }
+    return string(out)
+}
+
+fun zeroed(n int) []byte {
+    var out = alloc([]byte, n)
+    for i in 0..n { out = append(out, 0) }
+    return out
+}
+
+fun same(a []byte, b []byte) bool {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+
+fun gcmFor(b aes.Block, n int) !crypto.AEAD {
+    if n == 12 { return try cipher.newGCM(b) }
+    return try cipher.newGCMWithNonceSize(b, n)
+}
+
+fun ecb(label string, key string, pt string, ct string) {
+    switch aes.newCipher(hexBytes(key)) {
+        .ok(b) :: {
+            var out = zeroed(16)
+            b.encrypt(out, hexBytes(pt))
+            fmt.println(label + " encrypt " + hexOf(out))
+            var back = zeroed(16)
+            b.decrypt(back, hexBytes(ct))
+            fmt.println(label + " decrypt " + hexOf(back))
+            var both = hexBytes(pt)
+            b.encrypt(both, both)
+            b.decrypt(both, both)
+            if not same(both, hexBytes(pt)) { fmt.println(label + " in-place mismatch") }
+        },
+        .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+    }
+}
+
+fun cbc(label string, key string, iv string, pt string, ct string) {
+    switch aes.newCipher(hexBytes(key)) {
+        .ok(b) :: {
+            var enc = cipher.newCBCEncrypter(b, hexBytes(iv))
+            var out = zeroed(len(pt) / 2)
+            enc.cryptBlocks(out, hexBytes(pt))
+            fmt.println(label + " encrypt " + hexOf(out))
+            var dec = cipher.newCBCDecrypter(b, hexBytes(iv))
+            var back = zeroed(len(ct) / 2)
+            dec.cryptBlocks(back, hexBytes(ct))
+            fmt.println(label + " decrypt " + hexOf(back))
+            var again = cipher.newCBCDecrypter(b, hexBytes(iv))
+            var buf = hexBytes(ct)
+            again.cryptBlocks(buf, buf)
+            fmt.println(label + " in-place " + hexOf(buf))
+        },
+        .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+    }
+}
+
+fun streamFor(mode string, b aes.Block, iv []byte, decrypting bool) cipher.Stream {
+    if mode == "ofb" { return cipher.newOFB(b, iv) }
+    if mode == "ctr" { return cipher.newCTR(b, iv) }
+    if decrypting { return cipher.newCFBDecrypter(b, iv) }
+    return cipher.newCFBEncrypter(b, iv)
+}
+
+// Encrypt in pieces of 5 and the rest; decrypt in one call.
+fun streamCase(label string, mode string, key string, iv string, pt string, ct string) {
+    switch aes.newCipher(hexBytes(key)) {
+        .ok(b) :: {
+            input := hexBytes(pt)
+            var s = streamFor(mode, b, hexBytes(iv), false)
+            var head = zeroed(5)
+            s.xorKeyStream(head, input[0..5])
+            var tail = zeroed(len(input) - 5)
+            s.xorKeyStream(tail, input[5..len(input)])
+            for x in tail { head = append(head, x) }
+            fmt.println(label + " encrypt " + hexOf(head))
+            var d = streamFor(mode, b, hexBytes(iv), true)
+            var back = zeroed(len(ct) / 2)
+            d.xorKeyStream(back, hexBytes(ct))
+            fmt.println(label + " decrypt " + hexOf(back))
+        },
+        .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+    }
+}
+
+fun opened(label string, aead crypto.AEAD, nonce []byte, sealed []byte, aad []byte) {
+    switch aead.open([]byte{}, nonce, sealed, aad) {
+        .ok(pt) :: { fmt.println(label + " " + hexOf(pt)) },
+        .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+    }
+}
+
+fun flipped(data []byte, i int) []byte {
+    var out = alloc([]byte, len(data))
+    for x in data { out = append(out, x) }
+    out[i] = byte(int(out[i]) + 1)
+    return out
+}
+
+// Seal must give C || T, open must return P, and changing the tag, the
+// ciphertext or the associated data must fail authentication.
+fun gcm(label string, key string, iv string, aad string, pt string) {
+    switch aes.newCipher(hexBytes(key)) {
+        .ok(b) :: {
+            nonce := hexBytes(iv)
+            switch gcmFor(b, len(nonce)) {
+                .ok(aead) :: {
+                    data := hexBytes(aad)
+                    sealed := aead.seal([]byte{}, nonce, hexBytes(pt), data)
+                    fmt.println(label + " seal " + hexOf(sealed))
+                    opened(label + " open", aead, nonce, sealed, data)
+                    opened(label + " tag tamper", aead, nonce, flipped(sealed, len(sealed) - 1), data)
+                    if len(pt) > 0 { opened(label + " ciphertext tamper", aead, nonce, flipped(sealed, 0), data) }
+                    var longer = hexBytes(aad)
+                    longer = append(longer, 0)
+                    opened(label + " aad tamper", aead, nonce, sealed, longer)
+                },
+                .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+            }
+        },
+        .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+    }
+}
+
+fun gcmOpen(label string, key string, iv string, aad string, sealed string) {
+    switch aes.newCipher(hexBytes(key)) {
+        .ok(b) :: {
+            nonce := hexBytes(iv)
+            switch gcmFor(b, len(nonce)) {
+                .ok(aead) :: { opened(label, aead, nonce, hexBytes(sealed), hexBytes(aad)) },
+                .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+            }
+        },
+        .err(e) :: { fmt.println(label + " " + fmt.sprint(e)) },
+    }
+}
+
+fun negatives() {
+    for n in []int{0, 1, 15, 17, 23, 25, 31, 33, 64} {
+        switch aes.newCipher(zeroed(n)) {
+            .ok(b) :: { fmt.println("aes key " + fmt.sprint(n) + " accepted") },
+            .err(e) :: { fmt.println("aes key " + fmt.sprint(n) + " " + fmt.sprint(e)) },
+        }
+    }
+    switch aes.newCipher(zeroed(16)) {
+        .ok(b) :: {
+            switch cipher.newGCMWithNonceSize(b, 0) {
+                .ok(a) :: { fmt.println("gcm nonce size 0 accepted") },
+                .err(e) :: { fmt.println("gcm nonce size 0 " + fmt.sprint(e)) },
+            }
+            switch cipher.newGCM(b) {
+                .ok(aead) :: {
+                    opened("gcm short ciphertext", aead, zeroed(12), zeroed(15), []byte{})
+                    opened("gcm wrong nonce length", aead, zeroed(8), zeroed(16), []byte{})
+                    fmt.println("gcm seal wrong nonce length " + fmt.sprint(len(aead.seal([]byte{}, zeroed(8), zeroed(4), []byte{}))))
+                    fmt.println("gcm sizes " + fmt.sprint(aead.nonceSize()) + " " + fmt.sprint(aead.overhead()))
+                    sealed := aead.seal([]byte{7}, zeroed(12), []byte{}, []byte{})
+                    fmt.println("gcm seal keeps prefix " + hexOf(sealed))
+                },
+                .err(e) :: { fmt.println("gcm " + fmt.sprint(e)) },
+            }
+        },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun part0() {
+    ecb("fips197 c.1", "000102030405060708090a0b0c0d0e0f", "00112233445566778899aabbccddeeff", "69c4e0d86a7b0430d8cdb78070b4c55a")
+    ecb("fips197 c.2", "000102030405060708090a0b0c0d0e0f1011121314151617", "00112233445566778899aabbccddeeff", "dda97ca4864cdfe06eaf70a0ec0d7191")
+    ecb("fips197 c.3", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "00112233445566778899aabbccddeeff", "8ea2b7ca516745bfeafc49904b496089")
+    ecb("cavp ECBGFSbox128 0", "00000000000000000000000000000000", "f34481ec3cc627bacd5dc3fb08f273e6", "0336763e966d92595a567cc9ce537f5e")
+    ecb("cavp ECBGFSbox128 1", "00000000000000000000000000000000", "9798c4640bad75c7c3227db910174e72", "a9a1631bf4996954ebc093957b234589")
+    ecb("cavp ECBGFSbox128 2", "00000000000000000000000000000000", "96ab5c2ff612d9dfaae8c31f30c42168", "ff4f8391a6a40ca5b25d23bedd44a597")
+    ecb("cavp ECBGFSbox128 3", "00000000000000000000000000000000", "6a118a874519e64e9963798a503f1d35", "dc43be40be0e53712f7e2bf5ca707209")
+    ecb("cavp ECBGFSbox128 4", "00000000000000000000000000000000", "cb9fceec81286ca3e989bd979b0cb284", "92beedab1895a94faa69b632e5cc47ce")
+    ecb("cavp ECBGFSbox128 5", "00000000000000000000000000000000", "b26aeb1874e47ca8358ff22378f09144", "459264f4798f6a78bacb89c15ed3d601")
+    ecb("cavp ECBGFSbox128 6", "00000000000000000000000000000000", "58c8e00b2631686d54eab84b91f0aca1", "08a4e2efec8a8e3312ca7460b9040bbf")
+    ecb("cavp ECBGFSbox192 0", "000000000000000000000000000000000000000000000000", "1b077a6af4b7f98229de786d7516b639", "275cfc0413d8ccb70513c3859b1d0f72")
+    ecb("cavp ECBGFSbox192 1", "000000000000000000000000000000000000000000000000", "9c2d8842e5f48f57648205d39a239af1", "c9b8135ff1b5adc413dfd053b21bd96d")
+}
+
+fun part1() {
+    ecb("cavp ECBGFSbox192 2", "000000000000000000000000000000000000000000000000", "bff52510095f518ecca60af4205444bb", "4a3650c3371ce2eb35e389a171427440")
+    ecb("cavp ECBGFSbox192 3", "000000000000000000000000000000000000000000000000", "51719783d3185a535bd75adc65071ce1", "4f354592ff7c8847d2d0870ca9481b7c")
+    ecb("cavp ECBGFSbox192 4", "000000000000000000000000000000000000000000000000", "26aa49dcfe7629a8901a69a9914e6dfd", "d5e08bf9a182e857cf40b3a36ee248cc")
+    ecb("cavp ECBGFSbox192 5", "000000000000000000000000000000000000000000000000", "941a4773058224e1ef66d10e0a6ee782", "067cd9d3749207791841562507fa9626")
+    ecb("cavp ECBGFSbox256 0", "0000000000000000000000000000000000000000000000000000000000000000", "014730f80ac625fe84f026c60bfd547d", "5c9d844ed46f9885085e5d6a4f94c7d7")
+    ecb("cavp ECBGFSbox256 1", "0000000000000000000000000000000000000000000000000000000000000000", "0b24af36193ce4665f2825d7b4749c98", "a9ff75bd7cf6613d3731c77c3b6d0c04")
+    ecb("cavp ECBGFSbox256 2", "0000000000000000000000000000000000000000000000000000000000000000", "761c1fe41a18acf20d241650611d90f1", "623a52fcea5d443e48d9181ab32c7421")
+    ecb("cavp ECBGFSbox256 3", "0000000000000000000000000000000000000000000000000000000000000000", "8a560769d605868ad80d819bdba03771", "38f2c7ae10612415d27ca190d27da8b4")
+    ecb("cavp ECBGFSbox256 4", "0000000000000000000000000000000000000000000000000000000000000000", "91fbef2d15a97816060bee1feaa49afe", "1bc704f1bce135ceb810341b216d7abe")
+    ecb("cavp ECBKeySbox128 0", "10a58869d74be5a374cf867cfb473859", "00000000000000000000000000000000", "6d251e6944b051e04eaa6fb4dbf78465")
+    ecb("cavp ECBKeySbox128 1", "caea65cdbb75e9169ecd22ebe6e54675", "00000000000000000000000000000000", "6e29201190152df4ee058139def610bb")
+    ecb("cavp ECBKeySbox128 2", "a2e2fa9baf7d20822ca9f0542f764a41", "00000000000000000000000000000000", "c3b44b95d9d2f25670eee9a0de099fa3")
+}
+
+fun part2() {
+    ecb("cavp ECBKeySbox128 3", "b6364ac4e1de1e285eaf144a2415f7a0", "00000000000000000000000000000000", "5d9b05578fc944b3cf1ccf0e746cd581")
+    ecb("cavp ECBKeySbox128 4", "64cf9c7abc50b888af65f49d521944b2", "00000000000000000000000000000000", "f7efc89d5dba578104016ce5ad659c05")
+    ecb("cavp ECBKeySbox128 5", "47d6742eefcc0465dc96355e851b64d9", "00000000000000000000000000000000", "0306194f666d183624aa230a8b264ae7")
+    ecb("cavp ECBKeySbox128 6", "3eb39790678c56bee34bbcdeccf6cdb5", "00000000000000000000000000000000", "858075d536d79ccee571f7d7204b1f67")
+    ecb("cavp ECBKeySbox128 7", "64110a924f0743d500ccadae72c13427", "00000000000000000000000000000000", "35870c6a57e9e92314bcb8087cde72ce")
+    ecb("cavp ECBKeySbox128 8", "18d8126516f8a12ab1a36d9f04d68e51", "00000000000000000000000000000000", "6c68e9be5ec41e22c825b7c7affb4363")
+    ecb("cavp ECBKeySbox128 9", "f530357968578480b398a3c251cd1093", "00000000000000000000000000000000", "f5df39990fc688f1b07224cc03e86cea")
+    ecb("cavp ECBKeySbox128 10", "da84367f325d42d601b4326964802e8e", "00000000000000000000000000000000", "bba071bcb470f8f6586e5d3add18bc66")
+    ecb("cavp ECBKeySbox128 11", "e37b1c6aa2846f6fdb413f238b089f23", "00000000000000000000000000000000", "43c9f7e62f5d288bb27aa40ef8fe1ea8")
+    ecb("cavp ECBKeySbox128 12", "6c002b682483e0cabcc731c253be5674", "00000000000000000000000000000000", "3580d19cff44f1014a7c966a69059de5")
+    ecb("cavp ECBKeySbox128 13", "143ae8ed6555aba96110ab58893a8ae1", "00000000000000000000000000000000", "806da864dd29d48deafbe764f8202aef")
+    ecb("cavp ECBKeySbox128 14", "b69418a85332240dc82492353956ae0c", "00000000000000000000000000000000", "a303d940ded8f0baff6f75414cac5243")
+}
+
+fun part3() {
+    ecb("cavp ECBKeySbox128 15", "71b5c08a1993e1362e4d0ce9b22b78d5", "00000000000000000000000000000000", "c2dabd117f8a3ecabfbb11d12194d9d0")
+    ecb("cavp ECBKeySbox128 16", "e234cdca2606b81f29408d5f6da21206", "00000000000000000000000000000000", "fff60a4740086b3b9c56195b98d91a7b")
+    ecb("cavp ECBKeySbox128 17", "13237c49074a3da078dc1d828bb78c6f", "00000000000000000000000000000000", "8146a08e2357f0caa30ca8c94d1a0544")
+    ecb("cavp ECBKeySbox128 18", "3071a2a48fe6cbd04f1a129098e308f8", "00000000000000000000000000000000", "4b98e06d356deb07ebb824e5713f7be3")
+    ecb("cavp ECBKeySbox128 19", "90f42ec0f68385f2ffc5dfc03a654dce", "00000000000000000000000000000000", "7a20a53d460fc9ce0423a7a0764c6cf2")
+    ecb("cavp ECBKeySbox128 20", "febd9a24d8b65c1c787d50a4ed3619a9", "00000000000000000000000000000000", "f4a70d8af877f9b02b4c40df57d45b17")
+    ecb("cavp ECBKeySbox192 0", "e9f065d7c13573587f7875357dfbb16c53489f6a4bd0f7cd", "00000000000000000000000000000000", "0956259c9cd5cfd0181cca53380cde06")
+    ecb("cavp ECBKeySbox192 1", "15d20f6ebc7e649fd95b76b107e6daba967c8a9484797f29", "00000000000000000000000000000000", "8e4e18424e591a3d5b6f0876f16f8594")
+    ecb("cavp ECBKeySbox192 2", "a8a282ee31c03fae4f8e9b8930d5473c2ed695a347e88b7c", "00000000000000000000000000000000", "93f3270cfc877ef17e106ce938979cb0")
+    ecb("cavp ECBKeySbox192 3", "cd62376d5ebb414917f0c78f05266433dc9192a1ec943300", "00000000000000000000000000000000", "7f6c25ff41858561bb62f36492e93c29")
+    ecb("cavp ECBKeySbox192 4", "502a6ab36984af268bf423c7f509205207fc1552af4a91e5", "00000000000000000000000000000000", "8e06556dcbb00b809a025047cff2a940")
+    ecb("cavp ECBKeySbox192 5", "25a39dbfd8034f71a81f9ceb55026e4037f8f6aa30ab44ce", "00000000000000000000000000000000", "3608c344868e94555d23a120f8a5502d")
+}
+
+fun part4() {
+    ecb("cavp ECBKeySbox192 6", "e08c15411774ec4a908b64eadc6ac4199c7cd453f3aaef53", "00000000000000000000000000000000", "77da2021935b840b7f5dcc39132da9e5")
+    ecb("cavp ECBKeySbox192 7", "3b375a1ff7e8d44409696e6326ec9dec86138e2ae010b980", "00000000000000000000000000000000", "3b7c24f825e3bf9873c9f14d39a0e6f4")
+    ecb("cavp ECBKeySbox192 8", "950bb9f22cc35be6fe79f52c320af93dec5bc9c0c2f9cd53", "00000000000000000000000000000000", "64ebf95686b353508c90ecd8b6134316")
+    ecb("cavp ECBKeySbox192 9", "7001c487cc3e572cfc92f4d0e697d982e8856fdcc957da40", "00000000000000000000000000000000", "ff558c5d27210b7929b73fc708eb4cf1")
+    ecb("cavp ECBKeySbox192 10", "f029ce61d4e5a405b41ead0a883cc6a737da2cf50a6c92ae", "00000000000000000000000000000000", "a2c3b2a818075490a7b4c14380f02702")
+    ecb("cavp ECBKeySbox192 11", "61257134a518a0d57d9d244d45f6498cbc32f2bafc522d79", "00000000000000000000000000000000", "cfe4d74002696ccf7d87b14a2f9cafc9")
+    ecb("cavp ECBKeySbox192 12", "b0ab0a6a818baef2d11fa33eac947284fb7d748cfb75e570", "00000000000000000000000000000000", "d2eafd86f63b109b91f5dbb3a3fb7e13")
+    ecb("cavp ECBKeySbox192 13", "ee053aa011c8b428cdcc3636313c54d6a03cac01c71579d6", "00000000000000000000000000000000", "9b9fdd1c5975655f539998b306a324af")
+    ecb("cavp ECBKeySbox192 14", "d2926527e0aa9f37b45e2ec2ade5853ef807576104c7ace3", "00000000000000000000000000000000", "dd619e1cf204446112e0af2b9afa8f8c")
+    ecb("cavp ECBKeySbox192 15", "982215f4e173dfa0fcffe5d3da41c4812c7bcc8ed3540f93", "00000000000000000000000000000000", "d4f0aae13c8fe9339fbf9e69ed0ad74d")
+    ecb("cavp ECBKeySbox192 16", "98c6b8e01e379fbd14e61af6af891596583565f2a27d59e9", "00000000000000000000000000000000", "19c80ec4a6deb7e5ed1033dda933498f")
+    ecb("cavp ECBKeySbox192 17", "b3ad5cea1dddc214ca969ac35f37dae1a9a9d1528f89bb35", "00000000000000000000000000000000", "3cf5e1d21a17956d1dffad6a7c41c659")
+}
+
+fun part5() {
+    ecb("cavp ECBKeySbox192 18", "45899367c3132849763073c435a9288a766c8b9ec2308516", "00000000000000000000000000000000", "69fd12e8505f8ded2fdcb197a121b362")
+    ecb("cavp ECBKeySbox192 19", "ec250e04c3903f602647b85a401a1ae7ca2f02f67fa4253e", "00000000000000000000000000000000", "8aa584e2cc4d17417a97cb9a28ba29c8")
+    ecb("cavp ECBKeySbox192 20", "d077a03bd8a38973928ccafe4a9d2f455130bd0af5ae46a9", "00000000000000000000000000000000", "abc786fb1edb504580c4d882ef29a0c7")
+    ecb("cavp ECBKeySbox192 21", "d184c36cf0dddfec39e654195006022237871a47c33d3198", "00000000000000000000000000000000", "2e19fb60a3e1de0166f483c97824a978")
+    ecb("cavp ECBKeySbox192 22", "4c6994ffa9dcdc805b60c2c0095334c42d95a8fc0ca5b080", "00000000000000000000000000000000", "7656709538dd5fec41e0ce6a0f8e207d")
+    ecb("cavp ECBKeySbox192 23", "c88f5b00a4ef9a6840e2acaf33f00a3bdc4e25895303fa72", "00000000000000000000000000000000", "a67cf333b314d411d3c0ae6e1cfcd8f5")
+    ecb("cavp ECBKeySbox256 0", "c47b0294dbbbee0fec4757f22ffeee3587ca4730c3d33b691df38bab076bc558", "00000000000000000000000000000000", "46f2fb342d6f0ab477476fc501242c5f")
+    ecb("cavp ECBKeySbox256 1", "28d46cffa158533194214a91e712fc2b45b518076675affd910edeca5f41ac64", "00000000000000000000000000000000", "4bf3b0a69aeb6657794f2901b1440ad4")
+    ecb("cavp ECBKeySbox256 2", "c1cc358b449909a19436cfbb3f852ef8bcb5ed12ac7058325f56e6099aab1a1c", "00000000000000000000000000000000", "352065272169abf9856843927d0674fd")
+    ecb("cavp ECBKeySbox256 3", "984ca75f4ee8d706f46c2d98c0bf4a45f5b00d791c2dfeb191b5ed8e420fd627", "00000000000000000000000000000000", "4307456a9e67813b452e15fa8fffe398")
+    ecb("cavp ECBKeySbox256 4", "b43d08a447ac8609baadae4ff12918b9f68fc1653f1269222f123981ded7a92f", "00000000000000000000000000000000", "4663446607354989477a5c6f0f007ef4")
+    ecb("cavp ECBKeySbox256 5", "1d85a181b54cde51f0e098095b2962fdc93b51fe9b88602b3f54130bf76a5bd9", "00000000000000000000000000000000", "531c2c38344578b84d50b3c917bbb6e1")
+}
+
+fun part6() {
+    ecb("cavp ECBKeySbox256 6", "dc0eba1f2232a7879ded34ed8428eeb8769b056bbaf8ad77cb65c3541430b4cf", "00000000000000000000000000000000", "fc6aec906323480005c58e7e1ab004ad")
+    ecb("cavp ECBKeySbox256 7", "f8be9ba615c5a952cabbca24f68f8593039624d524c816acda2c9183bd917cb9", "00000000000000000000000000000000", "a3944b95ca0b52043584ef02151926a8")
+    ecb("cavp ECBKeySbox256 8", "797f8b3d176dac5b7e34a2d539c4ef367a16f8635f6264737591c5c07bf57a3e", "00000000000000000000000000000000", "a74289fe73a4c123ca189ea1e1b49ad5")
+    ecb("cavp ECBKeySbox256 9", "6838d40caf927749c13f0329d331f448e202c73ef52c5f73a37ca635d4c47707", "00000000000000000000000000000000", "b91d4ea4488644b56cf0812fa7fcf5fc")
+    ecb("cavp ECBKeySbox256 10", "ccd1bc3c659cd3c59bc437484e3c5c724441da8d6e90ce556cd57d0752663bbc", "00000000000000000000000000000000", "304f81ab61a80c2e743b94d5002a126b")
+    ecb("cavp ECBKeySbox256 11", "13428b5e4c005e0636dd338405d173ab135dec2a25c22c5df0722d69dcc43887", "00000000000000000000000000000000", "649a71545378c783e368c9ade7114f6c")
+    ecb("cavp ECBKeySbox256 12", "07eb03a08d291d1b07408bf3512ab40c91097ac77461aad4bb859647f74f00ee", "00000000000000000000000000000000", "47cb030da2ab051dfc6c4bf6910d12bb")
+    ecb("cavp ECBKeySbox256 13", "90143ae20cd78c5d8ebdd6cb9dc1762427a96c78c639bccc41a61424564eafe1", "00000000000000000000000000000000", "798c7c005dee432b2c8ea5dfa381ecc3")
+    ecb("cavp ECBKeySbox256 14", "b7a5794d52737475d53d5a377200849be0260a67a2b22ced8bbef12882270d07", "00000000000000000000000000000000", "637c31dc2591a07636f646b72daabbe7")
+    ecb("cavp ECBKeySbox256 15", "fca02f3d5011cfc5c1e23165d413a049d4526a991827424d896fe3435e0bf68e", "00000000000000000000000000000000", "179a49c712154bbffbe6e7a84a18e220")
+    ecb("cavp ECBVarKey128 0", "80000000000000000000000000000000", "00000000000000000000000000000000", "0edd33d3c621e546455bd8ba1418bec8")
+    ecb("cavp ECBVarKey128 16", "ffff8000000000000000000000000000", "00000000000000000000000000000000", "c6a0b3e998d05068a5399778405200b4")
+}
+
+fun part7() {
+    ecb("cavp ECBVarKey128 32", "ffffffff800000000000000000000000", "00000000000000000000000000000000", "ed62e16363638360fdd6ad62112794f0")
+    ecb("cavp ECBVarKey128 48", "ffffffffffff80000000000000000000", "00000000000000000000000000000000", "b6768473ce9843ea66a81405dd50b345")
+    ecb("cavp ECBVarKey128 64", "ffffffffffffffff8000000000000000", "00000000000000000000000000000000", "32cd652842926aea4aa6137bb2be2b5e")
+    ecb("cavp ECBVarKey128 80", "ffffffffffffffffffff800000000000", "00000000000000000000000000000000", "545d50ebd919e4a6949d96ad47e46a80")
+    ecb("cavp ECBVarKey128 96", "ffffffffffffffffffffffff80000000", "00000000000000000000000000000000", "3e40c3901cd7effc22bffc35dee0b4d9")
+    ecb("cavp ECBVarKey128 112", "ffffffffffffffffffffffffffff8000", "00000000000000000000000000000000", "62d0662d6eaeddedebae7f7ea3a4f6b6")
+    ecb("cavp ECBVarKey192 0", "800000000000000000000000000000000000000000000000", "00000000000000000000000000000000", "de885dc87f5a92594082d02cc1e1b42c")
+    ecb("cavp ECBVarKey192 16", "ffff80000000000000000000000000000000000000000000", "00000000000000000000000000000000", "26706be06967884e847d137128ce47b3")
+    ecb("cavp ECBVarKey192 32", "ffffffff8000000000000000000000000000000000000000", "00000000000000000000000000000000", "4fad6efdff5975aee7692234bcd54488")
+    ecb("cavp ECBVarKey192 48", "ffffffffffff800000000000000000000000000000000000", "00000000000000000000000000000000", "105f0a25e84ac930d996281a5f954dd9")
+    ecb("cavp ECBVarKey192 64", "ffffffffffffffff80000000000000000000000000000000", "00000000000000000000000000000000", "7132d0c0e4a07593cf12ebb12be7688c")
+    ecb("cavp ECBVarKey192 80", "ffffffffffffffffffff8000000000000000000000000000", "00000000000000000000000000000000", "054b3bf4998aeb05afd87ec536533a36")
+}
+
+fun part8() {
+    ecb("cavp ECBVarKey192 96", "ffffffffffffffffffffffff800000000000000000000000", "00000000000000000000000000000000", "e34ec71d6128d4871865d617c30b37e3")
+    ecb("cavp ECBVarKey192 112", "ffffffffffffffffffffffffffff80000000000000000000", "00000000000000000000000000000000", "e03cb23d9e11c9d93f117e9c0a91b576")
+    ecb("cavp ECBVarKey192 128", "ffffffffffffffffffffffffffffffff8000000000000000", "00000000000000000000000000000000", "91549514605f38246c9b724ad839f01d")
+    ecb("cavp ECBVarKey192 144", "ffffffffffffffffffffffffffffffffffff800000000000", "00000000000000000000000000000000", "3bc0e3656a9e3ac7cd378a737f53b637")
+    ecb("cavp ECBVarKey192 160", "ffffffffffffffffffffffffffffffffffffffff80000000", "00000000000000000000000000000000", "fb9c4f16c621f4eab7e9ac1d7551dd57")
+    ecb("cavp ECBVarKey192 176", "ffffffffffffffffffffffffffffffffffffffffffff8000", "00000000000000000000000000000000", "a231692607169b4ecdead5cd3b10db3e")
+    ecb("cavp ECBVarKey256 0", "8000000000000000000000000000000000000000000000000000000000000000", "00000000000000000000000000000000", "e35a6dcb19b201a01ebcfa8aa22b5759")
+    ecb("cavp ECBVarKey256 16", "ffff800000000000000000000000000000000000000000000000000000000000", "00000000000000000000000000000000", "610b71dfc688e150d8152c5b35ebc14d")
+    ecb("cavp ECBVarKey256 32", "ffffffff80000000000000000000000000000000000000000000000000000000", "00000000000000000000000000000000", "33ac9eccc4cc75e2711618f80b1548e8")
+    ecb("cavp ECBVarKey256 48", "ffffffffffff8000000000000000000000000000000000000000000000000000", "00000000000000000000000000000000", "ae682c5ecd71898e08942ac9aa89875c")
+    ecb("cavp ECBVarKey256 64", "ffffffffffffffff800000000000000000000000000000000000000000000000", "00000000000000000000000000000000", "8f8fd822680a85974e53a5a8eb9d38de")
+    ecb("cavp ECBVarKey256 80", "ffffffffffffffffffff80000000000000000000000000000000000000000000", "00000000000000000000000000000000", "fdcfac0c02ca538343c68117e0a15938")
+}
+
+fun part9() {
+    ecb("cavp ECBVarKey256 96", "ffffffffffffffffffffffff8000000000000000000000000000000000000000", "00000000000000000000000000000000", "266581af0dcfbed1585e0a242c64b8df")
+    ecb("cavp ECBVarKey256 112", "ffffffffffffffffffffffffffff800000000000000000000000000000000000", "00000000000000000000000000000000", "3b6f46f40e0ac5fc0a9c1105f800f48d")
+    ecb("cavp ECBVarKey256 128", "ffffffffffffffffffffffffffffffff80000000000000000000000000000000", "00000000000000000000000000000000", "e3714e94a5778955cc0346358e94783a")
+    ecb("cavp ECBVarKey256 144", "ffffffffffffffffffffffffffffffffffff8000000000000000000000000000", "00000000000000000000000000000000", "45d089c36d5c5a4efc689e3b0de10dd5")
+    ecb("cavp ECBVarKey256 160", "ffffffffffffffffffffffffffffffffffffffff800000000000000000000000", "00000000000000000000000000000000", "4960757ec6ce68cf195e454cfd0f32ca")
+    ecb("cavp ECBVarKey256 176", "ffffffffffffffffffffffffffffffffffffffffffff80000000000000000000", "00000000000000000000000000000000", "bcc65b526f88d05b89ce8a52021fdb06")
+    ecb("cavp ECBVarKey256 192", "ffffffffffffffffffffffffffffffffffffffffffffffff8000000000000000", "00000000000000000000000000000000", "37232a4ed21ccc27c19c9610078cabac")
+    ecb("cavp ECBVarKey256 208", "ffffffffffffffffffffffffffffffffffffffffffffffffffff800000000000", "00000000000000000000000000000000", "a085d7c1a500873a20099c4caa3c3f5b")
+    ecb("cavp ECBVarKey256 224", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff80000000", "00000000000000000000000000000000", "234b148b8cb1d8c32b287e896903d150")
+    ecb("cavp ECBVarKey256 240", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8000", "00000000000000000000000000000000", "a8a39a0f5663f4c0fe5f2d3cafff421a")
+    ecb("cavp ECBVarTxt128 0", "00000000000000000000000000000000", "80000000000000000000000000000000", "3ad78e726c1ec02b7ebfe92b23d9ec34")
+    ecb("cavp ECBVarTxt128 16", "00000000000000000000000000000000", "ffff8000000000000000000000000000", "f3f72375264e167fca9de2c1527d9606")
+}
+
+fun part10() {
+    ecb("cavp ECBVarTxt128 32", "00000000000000000000000000000000", "ffffffff800000000000000000000000", "171a0e1b2dd424f0e089af2c4c10f32f")
+    ecb("cavp ECBVarTxt128 48", "00000000000000000000000000000000", "ffffffffffff80000000000000000000", "00c55bd75c7f9c881989d3ec1911c0d4")
+    ecb("cavp ECBVarTxt128 64", "00000000000000000000000000000000", "ffffffffffffffff8000000000000000", "41f992a856fb278b389a62f5d274d7e9")
+    ecb("cavp ECBVarTxt128 80", "00000000000000000000000000000000", "ffffffffffffffffffff800000000000", "b87c921b91829ef3b13ca541ee1130a6")
+    ecb("cavp ECBVarTxt128 96", "00000000000000000000000000000000", "ffffffffffffffffffffffff80000000", "1ffc626d30203dcdb0019fb80f726cf4")
+    ecb("cavp ECBVarTxt128 112", "00000000000000000000000000000000", "ffffffffffffffffffffffffffff8000", "4b706f7f92406352394037a6d4f4688d")
+    ecb("cavp ECBVarTxt192 0", "000000000000000000000000000000000000000000000000", "80000000000000000000000000000000", "6cd02513e8d4dc986b4afe087a60bd0c")
+    ecb("cavp ECBVarTxt192 16", "000000000000000000000000000000000000000000000000", "ffff8000000000000000000000000000", "f378f68c5dbf59e211b3a659a7317d94")
+    ecb("cavp ECBVarTxt192 32", "000000000000000000000000000000000000000000000000", "ffffffff800000000000000000000000", "0be2b18252e774dda30cdda02c6906e3")
+    ecb("cavp ECBVarTxt192 48", "000000000000000000000000000000000000000000000000", "ffffffffffff80000000000000000000", "245339319584b0a412412869d6c2eada")
+    ecb("cavp ECBVarTxt192 64", "000000000000000000000000000000000000000000000000", "ffffffffffffffff8000000000000000", "c8aa80a7850675bc007c46df06b49868")
+    ecb("cavp ECBVarTxt192 80", "000000000000000000000000000000000000000000000000", "ffffffffffffffffffff800000000000", "d3427be7e4d27cd54f5fe37b03cf0897")
+}
+
+fun part11() {
+    ecb("cavp ECBVarTxt192 96", "000000000000000000000000000000000000000000000000", "ffffffffffffffffffffffff80000000", "ee82e6ba488156f76496311da6941deb")
+    ecb("cavp ECBVarTxt192 112", "000000000000000000000000000000000000000000000000", "ffffffffffffffffffffffffffff8000", "022c4f6f5a017d292785627667ddef24")
+    ecb("cavp ECBVarTxt256 0", "0000000000000000000000000000000000000000000000000000000000000000", "80000000000000000000000000000000", "ddc6bf790c15760d8d9aeb6f9a75fd4e")
+    ecb("cavp ECBVarTxt256 16", "0000000000000000000000000000000000000000000000000000000000000000", "ffff8000000000000000000000000000", "1fe6cc3c05965dc08eb0590c95ac71d0")
+    ecb("cavp ECBVarTxt256 32", "0000000000000000000000000000000000000000000000000000000000000000", "ffffffff800000000000000000000000", "42a1136e5f8d8d21d3101998642d573b")
+    ecb("cavp ECBVarTxt256 48", "0000000000000000000000000000000000000000000000000000000000000000", "ffffffffffff80000000000000000000", "b1d4efe40242f83e93b6c8d7efb5eae9")
+    ecb("cavp ECBVarTxt256 64", "0000000000000000000000000000000000000000000000000000000000000000", "ffffffffffffffff8000000000000000", "77f392089042e478ac16c0c86a0b5db5")
+    ecb("cavp ECBVarTxt256 80", "0000000000000000000000000000000000000000000000000000000000000000", "ffffffffffffffffffff800000000000", "4cc42fc1407b008fe350907c092e80ac")
+    ecb("cavp ECBVarTxt256 96", "0000000000000000000000000000000000000000000000000000000000000000", "ffffffffffffffffffffffff80000000", "649f1cddc3792b4638635a392bc9bade")
+    ecb("cavp ECBVarTxt256 112", "0000000000000000000000000000000000000000000000000000000000000000", "ffffffffffffffffffffffffffff8000", "63fafabb72c07bfbd3ddc9b1203104b8")
+    cbc("sp800-38a CBC-AES128.Encrypt", "2b7e151628aed2a6abf7158809cf4f3c", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7")
+    cbc("sp800-38a CBC-AES192.Encrypt", "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a571b242012fb7ae07fa9baac3df102e008b0e27988598881d920a9e64f5615cd")
+}
+
+fun part12() {
+    cbc("sp800-38a CBC-AES256.Encrypt", "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b")
+    streamCase("sp800-38a CFB128-AES128.Encrypt", "cfb", "2b7e151628aed2a6abf7158809cf4f3c", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "3b3fd92eb72dad20333449f8e83cfb4ac8a64537a0b3a93fcde3cdad9f1ce58b26751f67a3cbb140b1808cf187a4f4dfc04b05357c5d1c0eeac4c66f9ff7f2e6")
+    streamCase("sp800-38a CFB128-AES192.Encrypt", "cfb", "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "cdc80d6fddf18cab34c25909c99a417467ce7f7f81173621961a2b70171d3d7a2e1e8a1dd59b88b1c8e60fed1efac4c9c05f9f9ca9834fa042ae8fba584b09ff")
+    streamCase("sp800-38a CFB128-AES256.Encrypt", "cfb", "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "dc7e84bfda79164b7ecd8486985d386039ffed143b28b1c832113c6331e5407bdf10132415e54b92a13ed0a8267ae2f975a385741ab9cef82031623d55b1e471")
+    streamCase("sp800-38a OFB-AES128.Encrypt", "ofb", "2b7e151628aed2a6abf7158809cf4f3c", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "3b3fd92eb72dad20333449f8e83cfb4a7789508d16918f03f53c52dac54ed8259740051e9c5fecf64344f7a82260edcc304c6528f659c77866a510d9c1d6ae5e")
+    streamCase("sp800-38a OFB-AES192.Encrypt", "ofb", "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "cdc80d6fddf18cab34c25909c99a4174fcc28b8d4c63837c09e81700c11004018d9a9aeac0f6596f559c6d4daf59a5f26d9f200857ca6c3e9cac524bd9acc92a")
+    streamCase("sp800-38a OFB-AES256.Encrypt", "ofb", "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "000102030405060708090a0b0c0d0e0f", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "dc7e84bfda79164b7ecd8486985d38604febdc6740d20b3ac88f6ad82a4fb08d71ab47a086e86eedf39d1c5bba97c4080126141d67f37be8538f5a8be740e484")
+    streamCase("sp800-38a CTR-AES128.Encrypt", "ctr", "2b7e151628aed2a6abf7158809cf4f3c", "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee")
+    streamCase("sp800-38a CTR-AES192.Encrypt", "ctr", "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "1abc932417521ca24f2b0459fe7e6e0b090339ec0aa6faefd5ccc2c6f4ce8e941e36b26bd1ebc670d1bd1d665620abf74f78a7f6d29809585a97daec58c6b050")
+    streamCase("sp800-38a CTR-AES256.Encrypt", "ctr", "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c52b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6")
+    gcm("gcm spec case 1", "00000000000000000000000000000000", "000000000000000000000000", "", "")
+    gcm("gcm spec case 2", "00000000000000000000000000000000", "000000000000000000000000", "", "00000000000000000000000000000000")
+}
+
+fun part13() {
+    gcm("gcm spec case 3", "feffe9928665731c6d6a8f9467308308", "cafebabefacedbaddecaf888", "", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+    gcm("gcm spec case 4", "feffe9928665731c6d6a8f9467308308", "cafebabefacedbaddecaf888", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 5", "feffe9928665731c6d6a8f9467308308", "cafebabefacedbad", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 6", "feffe9928665731c6d6a8f9467308308", "9313225df88406e555909c5aff5269aa6a7a9538534f7da1e4c303d2a318a728c3c0c95156809539fcf0e2429a6b525416aedbf5a0de6a57a637b39b", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 7", "000000000000000000000000000000000000000000000000", "000000000000000000000000", "", "")
+    gcm("gcm spec case 8", "000000000000000000000000000000000000000000000000", "000000000000000000000000", "", "00000000000000000000000000000000")
+    gcm("gcm spec case 9", "feffe9928665731c6d6a8f9467308308feffe9928665731c", "cafebabefacedbaddecaf888", "", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+    gcm("gcm spec case 10", "feffe9928665731c6d6a8f9467308308feffe9928665731c", "cafebabefacedbaddecaf888", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 11", "feffe9928665731c6d6a8f9467308308feffe9928665731c", "cafebabefacedbad", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 12", "feffe9928665731c6d6a8f9467308308feffe9928665731c", "9313225df88406e555909c5aff5269aa6a7a9538534f7da1e4c303d2a318a728c3c0c95156809539fcf0e2429a6b525416aedbf5a0de6a57a637b39b", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 13", "0000000000000000000000000000000000000000000000000000000000000000", "000000000000000000000000", "", "")
+    gcm("gcm spec case 14", "0000000000000000000000000000000000000000000000000000000000000000", "000000000000000000000000", "", "00000000000000000000000000000000")
+}
+
+fun part14() {
+    gcm("gcm spec case 15", "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308", "cafebabefacedbaddecaf888", "", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+    gcm("gcm spec case 16", "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308", "cafebabefacedbaddecaf888", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 17", "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308", "cafebabefacedbad", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcm("gcm spec case 18", "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308", "9313225df88406e555909c5aff5269aa6a7a9538534f7da1e4c303d2a318a728c3c0c95156809539fcf0e2429a6b525416aedbf5a0de6a57a637b39b", "feedfacedeadbeeffeedfacedeadbeefabaddad2", "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt0 aad0 0", "cf063a34d4a9a76c2c86787d3f96db71", "113b9785971864c83b01c787", "", "72ac8493e3a5228b5d130a69d2510e42")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt0 aad0 1", "a49a5e26a2f8cb63d05546c2a62f5343", "907763b19b9b4ab6bd4f0281", "", "a2be08210d8c470a8df6e8fbd79ec5cf")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt0 aad128 0", "d1f6af919cde85661208bdce0c27cb22", "898c6929b435017bf031c3c5", "7c5faa40e636bbc91107e68010c92b9f", "ae45f11777540a2caeb128be8092468a")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt0 aad128 1", "2370e320d4344208e0ff5683f243b213", "04dbb82f044d30831c441228", "d43a8e5089eea0d026c03a85178b27da", "2a049c049d25aa95969b451d93c31c6e")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt128 aad0 0", "e98b72a9881a84ca6b76e0f43e68647a", "8b23299fde174053f3d652ba", "", "5a3c1cf1985dbb8bed818036fdd5ab4223c7ab0f952b7091cd324835043b5eb5")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt128 aad0 2", "5164df856f1e9cac04a79b808dc5be39", "e76925d5355e0584ce871b2b", "", "0216c899c88d6e32c958c7e553daa5bca145319896329c96df291f64efbe0e3a")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt104 aad160 0", "c62dc36b9230e739179f3c58e7270ff9", "196a0572d8ff2fbd3522b6a5", "4d10536cbdbd6f1d38b2bd10ab8c1c29ae68138e", "958062b331f05b3acaa1836fc2dc65a20d9a9aec2e7699eaead47afb42")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt104 aad160 1", "0c966ae197bd94cdabcab5f9c4da02cb", "c5bcc7e7044169fa01519ab7", "5feaf91a64887463a0b3299da6c87cf2874ebf0b", "49c9a9b0c3980e443cd5195a169843f2181d3db30d1c7694c511a85440")
+}
+
+fun part15() {
+    gcmOpen("cavp gcmDecrypt128 iv96 pt408 aad720 0", "da2bb7d581493d692380c77105590201", "44aa3e7856ca279d2eb020c6", "4cd171b23bddb3a53cdf959d5c1710b481eb3785a90eb20a2345ee00d0bb7868c367ab12e6f4dd1dee72af4eee1d197777d1d6499cc541f34edbf45cda6ef90b3c024f9272d72ec1909fb8fba7db88a4d6f7d3d925980f9f9f72", "9290d430c9e89c37f0446dbd620c9a6b34b1274aeb6f911f75867efcf95b6feda69f1af4ee16c761b3c9aeac3da03aa9889c889e3ac938d3eb0cadd6f5c9e35d22ba38")
+    gcmOpen("cavp gcmDecrypt128 iv96 pt408 aad720 2", "1986310c725ac94ecfe6422e75fc3ee7", "93ec4214fa8e6dc4e3afc775", "e80b88e62c49c958b5e0b8b54f532d9ff6aa84c8a40132e93e55b59fc24e8decf28463139f155d1e8ce4ee76aaeefcd245baa0fc519f83a5fb9ad9aa40c4b21126013f576c4272c2cb136c8fd091cc4539877a5d1e72d607f960", "b178ec72f85a311ac4168f42a4b2c23113fbea4b85f4b9dabb74e143eb1b8b0a361e0243edfd365b90d5b325950df0ada058f98b347853f11d75e81e8a95010be81f17")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt0 aad0 0", "89073fe1cf46069f57eb687be3479f14", "6d", "", "d6b98208152e9f3f7033c9ecbe1c8410")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt0 aad0 2", "a37a3401be8b9f7987f7d70c262b5000", "f2", "", "aba6369342fc23017fa789ec2ff12f9f")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt0 aad128 0", "4d40d6f1c358c608229c3fb53cf16074", "31", "b33e82bab8f434556b66384891f7aa15", "a97077c9d28f4814ccc4f0cc15839701")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt0 aad128 2", "a4d5f63c3900c50387a8f72cfee4d698", "12", "3fd4d2167b919693c09299f6d28c34e9", "8194cdafdd0c1a2b4faba04e44596047")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt128 aad0 0", "475ad3a0ae4b9f5b475eede95cadc9a6", "f1", "", "1f9e03adc858959ab2259e3f44d88d583aa732fb202126c5f5ad56bf8bc59d38")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt128 aad0 2", "b83c2ed0021559716a563cdf70233486", "2b", "", "9ee017f647d3675d19315ba5eacd4fea7ac7b12870e8516dcf8727e1f6cf206c")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt104 aad160 0", "c90352c76b2d866fce51d209e441123f", "69", "2dd35bf7263390a86eddc0b1e693833bf49e835b", "99f01fb7f3f26dc2bfb838d715cc67d27f63b7e9f8aa86122a5b6a6b17")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt104 aad160 1", "593302c520bf71263cd8c14b288c4e9a", "9a", "b8dae0f244b799ce231310d4b2e3d07117cefc30", "7339082a97c2c9793e0a9a1d3e558ac93567be75df6f44de10e1bc48fe")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt408 aad720 0", "29a936ff10f6d54b006ada07d8e30b06", "d1", "2df994bb078980d1c39a017ec6d104aca891c50e5c2a314ef2476ed533f4859c7f3759461fcbd3a26199bd84f230657f766c4e4c1bf09c7c9be859164240d9ace0a134faeeff16a2f854df1594d7d9092d5d261548424a4bda40", "bb6856d5ed2819f00abbe0dc7c5a3c89f2c5646295357fd3f96d1fdc5a44506ba1adab7a26f1b023d57c91e585fd15cd0ee8c58136e7eb40b325c7d26ba27aba2bf570")
+    gcmOpen("cavp gcmDecrypt128 iv8 pt408 aad720 1", "198b373c2bcef1e68c03ad3df0011b3b", "aa", "a790fe5152a4f9e5d336a1d0c4658d598f23275736d4a8691ece4403f34a3596768eb60f3feab77e412117d04a71d26a12638df95733a05bc9c35bea2ab051447a39bb6d3c5c11a925d84dce355de0634f1959b3cccf92f1e8dc", "099ebe16bb2a2419c8eb59c557543d61457b70c1351d9adc226559540bba9f0dfae0b433f587fab6354aa5c408376a0769c8cbd0a578dfdd59e9f762502d0098f66387")
+}
+
+fun part16() {
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt0 aad0 0", "2698eba4fb3a0f82434707b357f6f101", "19557bdaed00a43b536340d1bf9fb8a47522a2bc4bc53b008c9cfc570fcca3d8282292c5b55c4a2ccb94058aa3685dca772fee74b6236b733cacb0772717ea07002a6a50ed6ad17678f8ff00fb172e14a717af278211f55345e49eb68b12175d4ad1ba74e44bc06272f14a27ae1b1f89fa8bfd4851a90250c762fc0343f87494", "", "abd6606a82f5ac876caab5150007aa49")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt0 aad0 2", "6e3a3b7b1cc98c1fa4754a7d63547427", "0c87956a3ed77f63a98a97b7e6fb58bf6a4426977c3a0a6409b79e1c536229e229bb69eb376563b168c1823dc2e3d9988a0f843b4d9b872f9119bbc00e3146605c4b1ca715b9e272e59298905ad1abd3b0981969028f94441223ff927419c17156d0110f165539a883ece07d6a81d00d5aa52fa443e97ee05e79a7183de46176", "", "8dcd0426704986f4fe7257288466f2b5")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt0 aad128 0", "6ba50a73e34cd5abf7296d9601eb2261", "5dd179869c35c5663c9c82ca3d1f3ad1956cef820ef2d0f107d39e549edfe9eaa3f9398014730fdeb58a7b02b041cc081b7db919241225437b14c3e0457f9649d6cae20f15955220cb15251b8832b215b58c1e353b7914b160e9f98d576ba9184e82c90d37fcbbb3eb9b64f491fd3eeaff3cb59d72965f081024d4e773fa4a51", "b9093014389d4358abe929f37627182c", "081f655a59c78336e22e3377ef710512")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt0 aad128 3", "8b26b729acc48fc0ef070fc1131dcd67", "5e402032cca5af52d61db8a7279d388d60b96948e96b1ac0dc64adef339900e5743bb7210edda51388b7bbe3af4f1c660027d6adf1327aac31c77c93fe697949428e2990f6fb1f274db87095127306674442afa902d00df8eeb23706c80ed815c287d0e6ae5013efceecc0492420b800e3f45ca96393d58896740eac7d594457", "59e64a9ed45e038352a894a8bb821bb4", "2eafb5e80ecf06014bbe8325d01e7d15")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt128 aad0 0", "cf8609cdd35a1bf0edaf47c178338ed4", "93a3353e94d04e5c2639a2f558315ce10bafcf2c512618f4f8c45b9f417fdb895f6c2c1ab646f2a124b7146a87c23ca1e5e5cf0b34ce4c5ed956e6933f9257f5d362a7155795c537bbe7436a639a0f6c797304519bfb47ec6f92953a6415ffc4d400cd4f226b4944c79c2c217fc5a140a3cdafd04dfc3e35a305e44984e73af0", "", "d5b9782539df8e6d428e672cc33ec0b89fa845455f16cf49e05dd86cc7dfcf1e")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt128 aad0 1", "22e428e942c98a1c4c890abda53b10a4", "10a8dd95ea3edd323b3b87b178476164b4ff80a64d626ac4a41b9d41d89bfd1115a07de81ac8f85148ab1eae55403a2a442dc4ed22ea243aa21ff531622ae5bd5eadc1a735460c1479b3207d764d1dd05402190a2779d915f9448ec345f1c05190597ccdc089c8628efdf044fab549e5f52ac80c09693d169c16980037dea084", "", "5cf3131fe70ced5e238bfea1a7c1f08c38f3d6f698a930c93e3f8ff71b778c8e")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt104 aad160 0", "1c49310998b3fc40caf148e851565d1f", "3775738a15794e2f06c999a8bd92d8a844c936af258e5b6ed5c8de0ce22d0bdbc437b423292f690986b05f09ee773e74fece24886c5bb4a6f2734ae4f1a5b2c4943892574159e9e59196d1acd6cc5dd0c487166d8fae9679f73060393832c53cfb6c11ebb8ff24458a130539578dec9534983b5b59be25cf563560a9168c024b", "2e1e585b4ab8b1bac9dfe6db2faf5b2b0c4ceec2", "fcbc52c05aec1b847a1e4c6668beb786796a134d0a988f6356955e5ffb")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt104 aad160 2", "303e7a63ae3fde52aff86d007206e4db", "14151e61608a68b723c5a1920103e043d7c7437ece4e64083a7c95d56f1c8bebd2aabecb263ccb53ca83ca01d72302d1099f4434b87d1bd66eca20e636f7a6545de3776b34901422de3d07839941fbc6c18fc7422d79f7013f144b17ca6ad30e6075b925f5a2ccde05f5aeb3ad5fc8013267314a91ec516739888819196cedad", "581a1ab719a6d27ec704679b5a7b5f74a285879c", "35e233476257044f7842c93df5df0d1028474b590a8bbc36a8226da883")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt408 aad720 0", "e9b0139be8b50b85dab4fc69186c520d", "047fa684f5e40b795d77aa204eba377ea6150165298252c953f48f010b7735691fcba74e7d9614f5d77741213300790303be2894d936b2a92cd3cc61b0e9d06cac3ef999e0aecad451fb7eb41a4cdcc757fb756fe8846598b699aed8aa067ba01c8d8dae91d4d8414f73ff8311a3e5255facba2f28a2fa2cf3a5340a2f1bd2b7", "7307226192d65dd58d17a000dfe6ed31a3c3463d444799e85569e6d0a8375f739e279c1f3e138a2eec64808a4beaa8e4cf6757a4091f34b6619fb4220c6d95770a21bb46ad9a32799453d36012b293d96ccb990fecff7bf5d326", "b31815639dc0f31436cd86434edb3fb38a831a5defc961279f3a423ab88908cced42c7e7231f79eafaadd8602aa6ba262dd6454912ca9aa5b64c28918a4873eafc4925")
+    gcmOpen("cavp gcmDecrypt128 iv1024 pt408 aad720 3", "fbfa99ad9aeeb3e5edf593a42acebabc", "b0fb8a76c33dd4361b091ea6470b22d77b7bc7ff9adbe5399896725f91fc34ff43609601b419429e02547fa1cb091ece5d12ca768431476a18907333bba3e8054474c942c33db420ac74e1ad362303e88708d983215031d7cb6bde2cc7ef9a44d9f7431dad0f8c69825b7ad955f2b1738aa227faf4e49ec46084550ef5b71ef1", "caa9b127d64326ec6001508aad7d06b9ffe0709a729ff474c05b42d9b9dcfe052c5b103304224b173d2433fb17d026a3e156f969b623d8224b23e444476d665fb0c27149ba09fdad84d0028376c6efcf0a5f6d3329b744ad68b6", "180ad08923602efcf18c1a15a6a9d0c8cf4c66932759754ea6ffeb9be2281a0db024973100f38e10416653d91501ad7db4a1bf6056a1782ab84dbcd19ca83d47e73233")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt0 aad0 0", "0e5d6e68f82f32bea3f0b69498c1a31ef6d955cd3d27a2a8", "caf72ee1e62e1001e8cfbc63", "", "db1a74ffb5f7de26f5742e0942b1b9cb")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt0 aad0 1", "f780e4089a6224b9db576b368149fc4f58e6c8f7061814e2", "ae84a7ac9f89a70c92d566ec", "", "cd65b48665146066b92b34b38ec3415e")
+}
+
+fun part17() {
+    gcmOpen("cavp gcmDecrypt192 iv96 pt0 aad128 0", "aa921cb5a243ab08911f3289266b39dab133f5c420a6c5cd", "8f73db68daeeed2d155fb1a0", "487443c7c14ce474cb3d291f257070a2", "b12674fbeac6889a24948f2792e30a50")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt0 aad128 1", "0778c653b8318c16cbe96af79e6fb57a628bb0a5eb65addc", "d901bc5babba7958af15c8b8", "303a3c3f74104252abcf89282521cb65", "d599c2b12f4afa1aeebbdee4c9e3ccf8")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt128 aad0 0", "7a7c5b6a8a9ab5acae34a9f6e41f19a971f9c330023c0f0c", "aa4c38bf587f94f99fee77d5", "", "132ae95bd359c44aaefa6348632cafbd19d7c7d5809ad6648110f22f272e7d72")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt128 aad0 3", "8a624a0db0df20a778211019353eca84329c2429d178db06", "4ac450ff1663da78e596fe6b", "", "921e7aa89ef39db6e9270721fb910a10698212c321075ebaab4c1bd2719ba5bb")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt104 aad160 0", "79d613f6dc73d7669b33700f55c09aa646c59a6fd7e5e044", "0d5562e98405fa7aa2b2018c", "60b9780c0c2fdc01977c59b766047136eb2c36a8", "2dfa1dca85e72de6dd62a851b011cb155e8df2fa6b63e0c5f4caa863a4")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt104 aad160 1", "c54d85d379c19b49cdced0cf2a8437c4e56975d073277615", "4ae75ee8657173799e8b9715", "7812848a96437490eef68d888c4efc8fb7a81096", "d1f018675e4b4e284b1e70527f5c2951e7d09d09c6fb8e86828b5b2659")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt408 aad720 0", "58b4c1ceb6e22434d86ff3ade5a654196318734612bb9bd7", "8928e4bb85f50941fec31453", "f99039c812d3522f81f8ec09ed79fa0dbdafeccaf0814cb8cea346d5928c245735285890b65c32e1591b811eae8cd261608da6cc8c3a0d1eb1b261f748fc0881f05dcc6b40f38711cbb084c0c30f7cb4ad4dbefe574b414b3454", "1d5ee768d791921000ebe0b9c3c85f1070fcc2c473c5ddf58a3e86aa2bff382f9d47d7f4023aa1017218e6fdd7dd6bb0a2ba7936e0bacc9ec6f6ea386f1fe997011347")
+    gcmOpen("cavp gcmDecrypt192 iv96 pt408 aad720 2", "bc8df0d3d35c078446ad079368a735f90a500454fe45f4f1", "321c8322bc60e29b03ca49fd", "5e2d8ab06482a8b1c273501d6310495f7cecf6cb512158f0b73da1601f17a42da3b53a745428ed0dde052be6aba7fb3d08d89bcbbdadf7f56626b9c92c0ee894187c1b295e54323aeadb02fb0f9753032a50dc5525462c9c2edb", "3a5928125f004ebfc9aa7aae93b5e4fbc85f9d55ef89271351262f4a9e151b4649e2999f13833fb22be0e05b6a9744e16151775504de49e0db6411f8eabec70ea6920b")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt0 aad0 0", "0e4e77951a9cd32f7dfcf8f02f7ccc86d513e93d66e470b2", "13", "", "93e427275175301ff069bbd04f3ea4ae")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt0 aad0 2", "52566161806a36fa65bb1fed7947c4da302d0cf94a2e4bbb", "38", "", "08fd104f63384d4b315f1bf6fc9f7dec")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt0 aad128 0", "7ed963e6e4cb1e51a7f873f82ec44340f95a05051630a4c2", "44", "31b35bf4eab135210ac47b3ea892c641", "3519c86b1ac6d215207ebeea9f2543fe")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt0 aad128 1", "feb2ab3d4f20f810830ab6700a955059d9667d7a32787ac6", "53", "229bb9d34894994c4255210640ad4d16", "87969064a7292dceb4b2e8d35031ec8f")
+}
+
+fun part18() {
+    gcmOpen("cavp gcmDecrypt192 iv8 pt128 aad0 0", "d81df540d2ab3aad0c676bef2dc44246a1658d73d7060829", "7e", "", "24e2cd3f9bce737add2667326c8841735ae2508b3f269eea124e0248f9a0f2fa")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt128 aad0 3", "918a4b3a0863e9d2765f439b4dfac053721dd8b30c4c36dc", "37", "", "d5f6186aacf77ce4f1ea17529e49fe8a3ed129cd8b7763ced877cc1181ab6f85")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt104 aad160 0", "9ef5f29246647bb8576bfce2ef9f79a4ac9cec41937d119e", "0b", "fb2c8792b79ab71c5032698ae39ad7434ece209d", "121aa0b1be4e6766c202e4581ad54184f59168322357152dba099b634c")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt104 aad160 1", "815764a65132ea32c09e5426690b724d6bba9ff126dcfe81", "7d", "eeaedd13531eaa43b21316c041901f33ef316132", "17e3000a3e380fbbf9b8fd7c421550427350600a88f9e30d58a6a404cd")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt408 aad720 0", "cc024e639ed0aceff4e258a064e937edad99c2247efb554b", "a0", "9cb4494ff8d38ffbac0196c9647e15f5b415b867bfee187bdb76cf39d29476d304ac1527df8247aa629d342b366d22ffc444810815f6a6f6e46f4a55dc87947de4b905f9bf5d8a4e3416cae36f6554fab220319f8b2eb1b7c5f4", "00442013dc56063e04005c631baa6d3e356613c027d4d9a2c585afa24bd64f887ce017af30c662ffc16e57f6235138e7065a9f38e8290400004087e0d48b5d3a118e71")
+    gcmOpen("cavp gcmDecrypt192 iv8 pt408 aad720 1", "83e0d8fcd97525262b391b40299df2dee744d403eb512d1d", "11", "2af58da378d6a1ee86d9117b1d23a85d9560a986e1887a55094fec7d59eb62bcd0ca0d5aa38d93809635259ad831d3eb8f78556dfab24482f3a9c7e7bdf10b432e0bac78ed444a52d003f11e2c54034adfd8a7e8e1ab7e362c4a", "71f321d506d17008d49ccc6a0504415a9068bbb68d696b147e7eb94ad7c5feace17c3d6e4eedae46c073c0758c8866c3d9956d0051dde53ce8d163df9b42d549202958")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt0 aad0 0", "89bb644ba7ef882d3f2bfa309e640c16cc378164c5a903f8", "1e8a0c46b3c581cb5d11e91b123af3a7878c9b9f6b8ff400c432bad8f1564f71dfe4caced06308d7967580cd930378aec11dcc641eda1ed37cb1129d65be141d30048c0347d634f4f142571f4a5bcd21db8dffd5b71f785adef344803def95bf0f8f6219e020d4f3b54783f3832ab3cc270412f7c5d00c8162c72dd3ebb60ad2", "", "c30769bde1a45b3ab0a2a4ab7267ecf6")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt0 aad0 2", "89709204c213c6f4ef7b37d11d7f3cdd0019404e6c5a3842", "a34ed4f540c5209ede487551967fb94e541d2bec438c2705458a8b42602bf61c06f7ef3695466adacf37eb74300060e8019e5dd2a69018c9a6455a3a503cbf17c359f316c91f8b699c287ee7d851c47a6001c72747c85f8ef14a01a13b74f6ae37e10f3f070206b4aa9cee8691d0a3bd4425b2919bb57b1920d5073cf3008099", "", "91cc5a78f3b96eaf18305972eba605a1")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt0 aad128 0", "b0b8c4550b24a356cc759c6f2f29424e0d4f931fd4be5eea", "9063b9489a98762c022dc09c473a60bd9a7c40c8ddb614b27c4b249dfd555c1bcb9f3ef3650e73e61a8d434d44d9284c3d30d1c2e4bbc282f53a416511dc206c15007fd7ba551f8b97ee8424c1eb38e334f16db5565dab5a60644d508f3b1f0a613867fae171215e8c3389543e35833d8027ac5bf34d7a079a090ccf04c1cf86", "83e0e2eff4edae1ff62054adeda85189", "573e85f1e3b339bfe40038dbe6369397")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt0 aad128 1", "e579f5a394ccc421f6bd906da6669dc8f2c3f7bb68dc30b4", "34a32565c7db59fcc9daf0df74102093eeecc3010b008376009a579326e737441185dee30f5c98f795f877a6c7e2a66992a0978a2d6bb71be04dd28142e9e686eb405f698106f2dc9a341bbefa52d956ee74aa770c664ea9022a53abe1ecfaf57b62d1672a17bf6b208793cce7803e6544617de165ce32ac4807ae310aa7877a", "e92c43da797de0f4e9a5ec533b94f722", "64e818896ffd723c886e9c58adbe55b9")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt128 aad0 0", "6168838d73ac85a90fb83d9e15a71eeddad4e0493a4747ec", "79e20d0a7c7828839a9854724af1233c15efc2eae1be61143d61b047f7748e0c88d8df2181038abb85662d4d5e099b19426d31adba8b60de4fea845bd69c45903bc47e7ad6d6a20ff2a7a40fd57924b14b993e20de37df65aa94d106c83c454ff2907fab2d5e1194375a6f9fc967f2803e3c0afb3ca1d55fc67b11349a0d8279", "", "9b98e47dd4733e02e64398b89f7cea7a3e0fa72e2e5f2e9407e8b4ee81cef31d")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt128 aad0 2", "a7b4b5d0989254993e8b4913e2d0ce789629554a9e52e27a", "6c308a2948f38e88893c2101630bbf312870abcdd8a95b5becd89f36dd6ae315c820c3ba470f6caff2aa0336e85236b695b43c244de20f7ee662e71a3a11507e754e822a883044f8eaa5dac63099212a3c3aff6d7d30fd955a3511a0e5fdc33177ab98f8c7a186f8d14bb69a179fb9c4fdd8a2a0bd9a86159e50d6a151cc3505", "", "39370988b60289f922a3f7e313632d6b0726a3e4a69dba0be16601df6c86bfd0")
+}
+
+fun part19() {
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt104 aad160 0", "28f526b6da797013599f30c5e7d4735d0cd5301a843ffe27", "23dab7a12b0bd6cd036db9ed455c45d5ee7f7834fe2aabaed3fbc1bc818a4010101c0e2d7349e72bc56beed4c66050320b7addad0ca4b0a4aab70df2df0954d9e20927acd4c45f4ab9c5500870f450f188b217a254f31f543c4457dd64ad92f97f73063f687388a3309be2575b0b4307f018fddf42f5545062034bb0335a3298", "a7b2cdc6396a4ca20d48573ad74e3790835091e4", "b45581edc706883b85dcd0f88d08d0843f8502e11f6962b1c828938bdb")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt104 aad160 1", "08808098b1a5b309bc5c62cec609649d158a39f113da9670", "bc9063020375eff7ead311e93f4c0596dc7d36d042dc758342b789c648c61c75c770b55a0c8bea75bc55a1cb3399e19b7a00853518371890da54c40141e2f99e729f426aff1224e5f6e36981672e258b8f8d774397131061c267411d42884e8759271844ffff338ca9213e4b9fdf8b4f0a69e5104a83c2fc551da425dd35a44e", "ef7414f9bc6b3efdb6eaec0029c50e12cc5fa12b", "5ba1b9cd0b14888727b0c4d82a4094f78be0ca23848480bfec3f2e7e1f")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt408 aad720 0", "74de63663fc428de3dfc1e90b121a4621bafe1c15fb78fe0", "3f83a4c5c163401d17c100b480524cdf1b9bbbdd35b2e9dae3b44daed778cc07cdc8c83147a9b73c5596d665f1e9b8045c5c1a450f3d3b1d98b359e256d294788bc5d14495871d939b9678a07c21f961922453e2751336b1e48873a1de9a4303e0febe08e046dd28615f7fcca069c99cdf652c52e26ff774605338e39bbc0ae7", "db90ef50ab01602f9594e023bc54e337c8d8b8d191f9fce05292e15877048b47de5be43b99c3408b9e7c8ea8a33c89192fd6be8506dd1ab06adc6e4c59f3de1f5449707a24ccba1004d2b9a0ce3197b0b52a5394b62caef06b84", "dc7f7fd95af9eadbc795d15a4cf577e9561a43be790730d5ab136eaae94575d7b62f665e0ba676aaf18b34084a4e07108d8edd0021d04e48b35732d89e10be08bd7aa4")
+    gcmOpen("cavp gcmDecrypt192 iv1024 pt408 aad720 5", "f7e31b028ff8a80f9667cef3103f8f358f3b140a8bfaeea0", "746b83b676dbd9799433ae202f735504714de78f094f8ec64bad9a46af700630468d0d9b0a560727f19c7e6de772d66325f84369cc22b8f98242d6bda1fa5cfac4a04eb78ccdcd859a26c80e03348b5d18e4cf5fcba289e8b0fdf11456b03849ad5b88b3f4987d2cea1ab90a22727da2264169031b35e347e21c30ff11bd5e64", "6f73e87df2f25e12065829edccba28aa9f64583025a52bb17251f358136776121365ba6fc490276535ba447cfbe74ff65ee6dc0ab7a7fd9cc1b2ddd0d8d9bbd77b06b92831df01961d6600e160c359aa18010c8878b4190c5209", "837bd47a199f47c840b958784c572ab9d874013b92745c5c88463829cd3b28c0a054fb25e9387a960d422c6577982435f4a3d5f178fb02e6c13a9e1edf8d56b2de31a7")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt0 aad0 0", "f5a2b27c74355872eb3ef6c5feafaa740e6ae990d9d48c3bd9bb8235e589f010", "58d2240f580a31c1d24948e9", "", "15e051a5e4a5f5da6cea92e2ebee5bac")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt0 aad0 1", "e5a8123f2e2e007d4e379ba114a2fb66e6613f57c72d4e4f024964053028a831", "51e43385bf533e168427e1ad", "", "38fe845c66e66bdd884c2aecafd280e6")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt0 aad128 0", "6dfdafd6703c285c01f14fd10a6012862b2af950d4733abb403b2e745b26945d", "3749d0b3d5bacb71be06ade6", "c0d249871992e70302ae008193d1e89f", "4aa4cc69f84ee6ac16d9bfb4e05de500")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt0 aad128 4", "2c392a5eb1a9c705371beda3a901c7c61dca4d93b4291de1dd0dd15ec11ffc45", "0723fb84a08f4ea09841f32a", "140be561b6171eab942c486a94d33d43", "aa0e1c9b57975bfc91aa137231977d2c")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt128 aad0 0", "4c8ebfe1444ec1b2d503c6986659af2c94fafe945f72c1e8486a5acfedb8a0f8", "473360e0ad24889959858995", "", "d2c78110ac7e8f107c0df0570bd7c90cc26a379b6d98ef2852ead8ce83a833a7")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt128 aad0 2", "c997768e2d14e3d38259667a6649079de77beb4543589771e5068e6cd7cd0b14", "835090aed9552dbdd45277e2", "", "9f6607d68e22ccf21928db0986be126ef32617f67c574fd9f44ef76ff880ab9f")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt104 aad160 0", "de1bb0d8acd23457c593c490e45858698d9acb887cf12c4a2931ea14a010a985", "a787cb34d6f88921f036b833", "6ffa289ec67aa3c1f8b4068af8d9acadc434cfc2", "ca0e93b01a47910918c18f1d7aef745fdf7d78d283b39a4597ca82f8cb")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt104 aad160 1", "6b879203e1a23c90bc4b92e4ee42001f8466b0a168a3b09df9b644182d8242ab", "3e05199e1d56ca0b120694c8", "b21100419dc0a8ea58ef372e5f07e841b2ee5568", "ef4cd1b06520043c369f8324480ac846204a3a5299cef82d7a9b1748a8")
+}
+
+fun part20() {
+    gcmOpen("cavp gcmDecrypt256 iv96 pt408 aad720 0", "e36aca93414b13f5313e76a7244588ee116551d1f34c32859166f2eb0ac1a9b7", "e9e701b1ccef6bddd03391d8", "6a08fe6e55a08f283cec4c4b37676e770f402af6102f548ad473ec6236da764f7076ffd41bbd9611b439362d899682b7b0f839fc5a68d9df54afd1e2b3c4e7d072454ee27111d52193d28b9c4f925d2a8b451675af39191a2cba", "5b059ac6733b6de0e8cf5b88b7301c02c993426f71bb12abf692e9deeacfac1ff1644c87d4df130028f515f0feda636309a24d43c7c9c93cc265fc8e192000e0417b5b")
+    gcmOpen("cavp gcmDecrypt256 iv96 pt408 aad720 4", "5f72046245d3f4a0877e50a86554bfd57d1c5e073d1ed3b5451f6d0fc2a8507a", "ea6f5b391e44b751b26bce6f", "9b3a68c941d42744673fb60fea49075eae77322e7e70e34502c115b6495ebfc796d6290807653c6b53cd84281bd0311656d0013f44619d2748177e99e8f8347c989a7b59f9d8dcf00f31db0684a4a83e037e8777bae55f799b0d", "0e6e0b2114c40769c15958d965a14dcf50b680e0185a4409d77d894ca15b1e698dd83b3536b18c05d8cd0873d1edce8150ecb5fdaaff86ceb937502cd9012d03585800")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt0 aad0 0", "12b8487b88bbadcb562b9b2b7bb0b0896b760c34ad142051c4850e49f5f0a653", "27", "", "fe1333e3a8731fa8fced4b9230affa57")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt0 aad0 2", "ce613d4c12d07aab4b7e6d5f5622ec9d478493474cc9afce6085c877c00b0263", "11", "", "7b8211b8949569f1826357b9e92db974")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt0 aad128 0", "eaad8e09e9aaa0ccd407553ad7ac459fcb51b81424a311a05fa3ef9287ce35f0", "6b", "49e147b144b625e5b449914e0a0c5a11", "64bd1505e1fff2541f8b16754b5dc765")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt0 aad128 1", "52fa2d088537849468576607393cbdea2979bce7576c3d09e941ffc7988c1398", "72", "dc22b3fc94726afc370ba26f4b3da602", "f38ed9097967ea0b403fb5e4e8ba8aa1")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt128 aad0 0", "c825ebe0188d645df9044b6e7ad0bd2e7d7979f66fe1079129bac89a3ef1e00c", "be", "", "f066b20f8f3112c22aaade13fa5d213034b862a08c53aa8938bc3fd5ddfd5ea0")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt128 aad0 1", "be676f4f9507e719d5489d36fb65ab7f3f73db18a7124ddfc4c82ac7af18e128", "74", "", "8ef69c8f7114eb49e17ec3cac4c7988f4b1385fffed281cc946ad075c9939514")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt104 aad160 0", "f8a131cf0544a39cc0c82b93ace7a09377619fe91d73b8eec79f6ebccd7b6b71", "f4", "1d582097e33cd54ee6b94be5af2b3d5d3ea354c8", "d84adac8b41906144899f360ac9aa549f16afdd3bf556ad26d44197a53")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt104 aad160 1", "c7260179792734b209fcf7a17df921d9c09d9ec80dc5141aff7865f2fb174a36", "6d", "c10ac2e50db6f027965c636c79cc94c5996b4068", "9d1427960aea1789139bb9bbc73deb7c2b813dc1470278ac30eb3c0596")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt408 aad720 0", "64079e4ab3c7d66f4e33821b3632e0f6efaffd6b608b49d27e15efd929acc795", "e1", "f218c6a9e7d0f388b75aa65a323370982113c445e71e72958c3dc5febf2743b88617ed57eb8c2c89c559a9096e72f4931799572ceedd43ee909b095600c40532d6ff3469fb4aa1325f12d51b10ff59b7313d4a543c9445b4d121", "76248ee12b0d93b6e44d066b62a931bb165aa89febae384b66013a64ed08a23996d1c9032e29788b8392ec87cd846a3ff52afe526deaacfa1aedc161d48019da742bee")
+    gcmOpen("cavp gcmDecrypt256 iv8 pt408 aad720 1", "ef1cf6f74fdb4f9249e5069162c889e1aae250b463b99dbe3b40ab5215164b96", "79", "17400b19216195e7325466f196658fa976a4ffd7bff0b5a95038c015f2608267ab8f666fc2e6c73ac22b1bd8f1dd74f41fcbbb07c7808798b6f7a9b04e176dbfe986d05268694152e67d394f2249d1c8cfda84bf0ee8921c6800", "727040612b2404c29254a8200fe13dc427ebe237ef85713a34b22890e0e8b605483dbc350d5d3a8842a694b6dd6d4c2c1b795fd9bf32662cb4e4779c79616746917c93")
+}
+
+fun part21() {
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt0 aad0 0", "d8889a3eb919d0d45d4c6b16a31957c2aa7c6c8c3aa704709b52e3552146cd90", "ee69050b106bb38dc2262ecdef82ac5954860de6d6e4086cd1f72e5a9964af5d06e21fdaeceab1cb0c404b1adbc01da583ac077cef03fc6488d7162f7d02c217265352f493a77d9637940fd0a694be8bd9322d76d301c2733c4ea23113a93722b97e5a554cc0bb30a94c09e5ebf8b46de2e8be52c81463dda7cac44385a3f73b", "", "53f9b45aade7fecbf759c740b4167d8e")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt0 aad0 1", "19c1058a587b6856aa897b226701eb3ce3fad5ae288a785e393274adc55fecc9", "8f6ebfb5e76f8c09222c2950e70eaa3324de28a6fbc5ba2ae49470665d9c665da5a98288cf442c5a05a2d932efec48b02304050ef306eda20f17442d67737c8774205906d40abcbde27af644ed3b1a080007a34516d28f50afebd156642eeb2187b4c044516d2e04264f3ea0fface9488d83e5123363245d7f4cf5cae0ecd95f", "", "76881360934e46c36e87eb40970a0776")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt0 aad128 0", "8625b64dfeef39217dd61304bccc921bcdf32acd96ca1743aa0d4f3fd59c50fc", "6fa94e944c02ba018ebf6e09e7f295a32a86fa6674995a1868daec7a9746c55520c297cf9214c0392c4b3d75d4eeaabaf943938137333cee7444ed174c5ca4c0d38341892f32c90982529c67c209354c10faea76e3eacfa4c9b8d17ed9805eeccb6c65ad91c52528151e6801b5f193f1dbc78914073010ac59436afb3b00fe0a", "176d10ccc2bafd8e94e453b55494ea80", "3bee4fd7a019635a6e979dfcc3f03976")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt0 aad128 2", "56a8a97c41b4be5916eaa7585758638a3d035d529d2cd1d0baf7a73076ed1b63", "24a08e4a380caea36529911dc85217875a6cbc516501b4db433e8423016adaad7d7dbe8f003a90951d28cf3a5817cae558bfcd9181c326ec0ffa74c26478da45cb81af1f183d76b41b1a082d865ec7bf61cedcf7e7db0e04df3cdb53edbfdc633754394458ad00a28c7d932c06ca4687809c85f5134e82be049f7a9ec6a1222f", "14153bd839a1a22e5f0a6e26c9287f44", "b5d7c625523e841ed0e708b5960f5ae7")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt128 aad0 0", "c3ea4507176f8c9dcfa4eab49197d8b18e30c2f8119fd395097d479234ecf110", "3b89ae126aa9ff4d128326e5b5b24972188d2d70aad8cb7f95189fdfa5c654b71264d2269e63a252b51a70515a58a933cb4a21261afe28f1f43a2bb3f64051e01faab54053ab627eca0c29385fddb77565967c7baa1270e66d6f0d89c8025159b259a22cb1c07e3ae5efd2f6fbc617edd5d7aa3c09480cc1ffb243a6e7d1e3d9", "", "03dffc9ba88ad825805181c64f2b5d92cb05a9908ae1baafc613b02918d0799f")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt128 aad0 1", "b58133f2aacafa6f70246302b5e4248035002e94be81674d9676f07b9ae7607c", "a8e832c7968b5514474eb570c6d05855fc2631094eff688f16614519ddd41211e695aa861e52b8e862425e42db8d3f5c72ade541a1ed73946a69ef99bd96245709fbed7d54fe64032460a58a31ba535284d5eacd8e53dc1c24cb720b7d039c7fd39c8289e11dde0a9ed47456288783f2ab1c7901fcca188cd7c7381a246aaab2", "", "5d8605e5ad0add257083198b3b3a36551e50e0c4bcd145737a390fe01942c2d1")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt104 aad160 0", "3dbfcdbe2d9d9ace59301e394f93e23bcaede1fc4377cc190ed2c6397282f879", "128411358297df3026d96411f8a8532aec001d72cb12f03de8153ecda17d3ec80c853b956b9f260260261124d8e9481fb311eb2f7441f62f7d85d4ee3ea32c90f82e60e257c3220bb06f7cab860524b0095a7339d173df3a40a248ea8eae66868d584098068542d82b821ff4e76e15e0d4c39ab77047d3a90b26c2086ba9f31d", "65849a2d89eb8ef7bfd9c2f2423bbbc07dc6377e", "14f57dfda416157012b76c01188b2ebb5525d014058211f0e1f30ea2bd")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt104 aad160 4", "8874e369ac3b10ddb3afd95c28d854b7d3640ecbeb8215323d47896fd6e7c761", "9e28809c6936812b6384e224e840fc7ca7e4e62bbe66bb318e93095ad9d6d3310e82fc4a8e70722d67aafb912ef7d38acae611234a15de88590ac714c523aa3260ff95c965343e5ed5593182f521890284876d222d2416cbabbd897370f529914b4f684464a130f0bb8b3185560f0ee951d7ab0032774f6fbfc9a5e8395edcca", "a77ab69d80d9af14cebeec7bca41195cb1f55bff", "69694326220c96ed4e171ff392a68d56da13b92988a16177f66c1c5a25")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt408 aad720 0", "871ad37eebc6847944f7e42fff5a65ae62c50854486f63c08f6080f83c08d66a", "f91b2d31617e9a52042044f57037b096477d90e6e9d6f40f6762ea48fac5a182502ef940d3d4c86a48f7e7c2c8d6ba55ddb32769dcc31010c044a80fa44f201cd8726270d6f70ed01378abe1d934d483536ba608e72381fd15234ad14c5c2cf083c0d070228342968ff5f66d6f23951c54c7f79c82e236e5517f264eaac093c5", "d5f7c1f68965d913abc6bb01b33d35a317a7fbe7ba2e53c73d6c44abe1c2160d545d2624f25450ad7513b2d32ffa8578c30e96d7ba49b3634d99a15ebfb37decd0f8efc32aab40a0594beba0dac6f8daa3ace91bd09549a1f5e1", "02101f8482052cb7706800e8310f5d444d672b6559de0b8792d7c64cb1bc587dedd631592ff6e9c8fa28895d36859b973a7224cc4d950b8c3330f048e3aa3e3cfbce21")
+    gcmOpen("cavp gcmDecrypt256 iv1024 pt408 aad720 2", "108961b3b8212c5d2b8ed8ed21f721484d2a09819ea675cc26ebf52b9d60df69", "75fdd6e662347d700f5d5fb8969301a41665cc9d98685b00656861b772c8861f0cbaf957e0e284ca2638cff48603a94c1ad5881be8ac82efa165854ac35c9a001293a02bb605a0e1f1659a8bce3ef8ba58b2f8f0805636a04ce5f9390e1fb06733ba32d218e05724085303e99036de3548eeb97c371eda360b46c5a8bc751d90", "9de78927bd2bb6f8b35d0e6ea8ec1bdd7a00f639057356fd20a6e95d7ef933a2d2036a9eb8e519989a3726273a49710cccea5bb0986cb436749a471c9fa4a88137d81b8e9a57f11cfa0acc49b3676fb3128af0a061d6a6921b30", "9e42febd60f0d1443f6337d4e4d73584187475ea7b339927bef1f2b964c6be303aef7e6c9c1ae7cb1eee5860f75de9ce3a23f05772c54a98843ff73e3094cda18690aa")
+    negatives()
+}
+
+pub fun main() {
+    part0()
+    part1()
+    part2()
+    part3()
+    part4()
+    part5()
+    part6()
+    part7()
+    part8()
+    part9()
+    part10()
+    part11()
+    part12()
+    part13()
+    part14()
+    part15()
+    part16()
+    part17()
+    part18()
+    part19()
+    part20()
+    part21()
+}

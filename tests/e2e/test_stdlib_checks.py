@@ -50,13 +50,15 @@ def shipped_sources():
 
 
 FIXTURES = ROOT / "tests/e2e/stdlib"
+# Drivers that import the SDK packages instead of joining one.
+MAIN_FIXTURES = {"crypto_vectors", "hashes", "ciphers"}
 
 
 def crypto_case(name, fixture=None):
     """Run either an SDK client or a driver alongside the actual package."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        package = "main" if name == "crypto_vectors" else name
+        package = "main" if name in MAIN_FIXTURES else name
         if package != "main":
             lib = ROOT / "stdlib/crypto"
             if package != "crypto":
@@ -123,6 +125,17 @@ class StdlibChecks(unittest.TestCase):
         expected = json.loads((FIXTURES / "nist_vectors.json").read_text())
         for name in ("ecdsa", "ecdh", "rsa"):
             with self.subTest(package=name):
+                self.assertEqual(crypto_case(name), expected[name])
+            print(f"Compared {len(expected[name])} native {name} results")
+
+    def test_native_symmetric_vectors(self):
+        # SHA-1, MD5, SHA-3, AES and the cipher modes against RFC, FIPS,
+        # SP 800-38A, GCM specification and NIST CAVP data, with negative
+        # cases. gen_symmetric_vectors.py writes the fixtures and
+        # symmetric_vectors.json; crypto_vectors.md lists the sources.
+        expected = json.loads((FIXTURES / "symmetric_vectors.json").read_text())
+        for name in ("hashes", "ciphers"):
+            with self.subTest(fixture=name):
                 self.assertEqual(crypto_case(name), expected[name])
             print(f"Compared {len(expected[name])} native {name} results")
 
