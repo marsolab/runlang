@@ -123,6 +123,20 @@ class StdlibChecks(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((result.stdout, result.stderr), (stdout, stderr))
 
+    def test_tls_export_arguments(self):
+        # These ABIs pass large records on the caller's stack, including
+        # generated conversions for nested TLS and certificate records.
+        for target in ("arm-linux-androideabi", "x86-linux-android", "x86_64-linux-gnu"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                obj = Path(tmp) / "tls.o"
+                result = subprocess.run(
+                    [RUN.resolve(), "build", "-c", "--no-dce", "--target", target,
+                     "-o", obj, ROOT / "stdlib/crypto/tls"],
+                    env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=90,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertGreater(obj.stat().st_size, 0)
+
     def test_os_and_tcp(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
