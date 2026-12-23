@@ -164,6 +164,7 @@ fun machineInit(image &MachineImage, target string) {
     if wasmTarget(target) {
         wasmInit(&image.wasm)
     }
+    image.objects.tls.external = alloc(map[int]bool)
     image.objects.dll = alloc(map[string]string)
     image.objects.importData = alloc(map[string]bool)
     image.symbols = alloc([]MachineSymbol, 256)

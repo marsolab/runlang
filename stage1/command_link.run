@@ -69,7 +69,8 @@ fun cliLinkCommand(args []string) int {
         return 1 }
     if cliAndroid(target) and not shared { fmt.eprintln("Android application libraries require --shared")
         return 1 }
-    if shared and not cliAndroid(target) and not cliIOS(target) { fmt.eprintln("--shared requires an Android or iOS target")
+    if shared and target == "" { target = os.hostTarget() }
+    if shared and not cliAndroid(target) and not cliIOS(target) and not cliEndsWith(target, "-linux-gnu") and not cliEndsWith(target, "-windows-gnu") { fmt.eprintln("--shared requires a Linux, Windows, Android or iOS target")
         return 1 }
     var issue DriverInputError
     prefix := driverRuntimePrefix(runtimePrefix, &issue)
@@ -79,9 +80,9 @@ fun cliLinkCommand(args []string) int {
     if root != "" and target == "" { target = os.hostTarget() }
     if output == "" {
         output = "a.out"
-        if shared and cliAndroid(target) { output = "libapp.so" }
+        if shared and (cliAndroid(target) or cliEndsWith(target, "-linux-gnu")) { output = "libapp.so" }
         if shared and cliIOS(target) { output = "libapp.dylib" }
-        if cliEndsWith(target, "-windows-gnu") or (target == "" and cliEndsWith(os.hostTarget(), "-windows-gnu")) { output = "a.exe" }
+        if cliEndsWith(target, "-windows-gnu") or (target == "" and cliEndsWith(os.hostTarget(), "-windows-gnu")) { output = if shared :: "app.dll" else "a.exe" }
         if target == "wasm32-wasi" or target == "wasm32-freestanding" { output = "a.wasm" }
     }
     problem := cliCheckDestination(output)

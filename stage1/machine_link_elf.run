@@ -139,7 +139,10 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
         libc = machineSymbol(image, "__libc_start_main")
     }
     page := if android :: 16384 else if intel :: 4096 else 65536
-    programs := 8
+    tls := &image.objects.tls
+    hasTls := tls.alignment > 0
+    tlsIndex := if versioned :: 13 else 11
+    programs := if hasTls :: 9 else 8
     machineReserve(out, 64 + programs * 56)
     elfProgram(out, 0, 6, 4, 64, programs * 56, 8)
     if not shared {
@@ -154,12 +157,13 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
     got := alloc([]int, total)
     indices := alloc([]int, total)
     imports := 0
-    for sym in image.symbols {
+    for i in 0..total {
+        sym := image.symbols[i]
         address := 0
         if sym.section == 1 {
             address = text + sym.offset
         }
-        if sym.section == 0 {
+        if sym.section == 0 and not tls.external[i] {
             if len(sym.name) >= 4 and sym.name[..4] == "run_" {
                 return "missing runtime definition: " + sym.name
             }
@@ -213,6 +217,17 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
         if sym.section == 2 {
             addresses[i] = constants + sym.offset
         }
+        if sym.section == 5 or sym.section == 6 or (sym.section == 0 and tls.external[i]) {
+            if sym.section == 0 or sym.exported {
+                indices[i] = (out.used - symbols) / 24
+                section := if sym.section == 0 :: 0 else tlsIndex + sym.section - 5
+                machineWord(out, elfString(&strings, sym.name))
+                machineWord(out, (if image.objects.weak[sym.name] :: 38 else 22) + section * 65536)
+                machineQuad(out, sym.offset)
+                machineQuad(out, tls.sizes[i])
+            }
+            continue
+        }
         if sym.section != 0 and sym.section != 1 {
             continue
         }
@@ -250,26 +265,30 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
     machinePut32(out, hash, buckets)
     machinePut32(out, hash + 4, symbolSize / 24)
     for i in 0..total {
-        if image.symbols[i].section == 1 and indices[i] != 0 {
+        if image.symbols[i].section != 0 and indices[i] != 0 {
             elfBucket(out, hash, buckets, image.symbols[i].name, indices[i])
         }
     }
     machinePad(out, 8)
-    relocSize := (imports + len(image.objects.pointers)) * 24
+    relocSize := (imports + len(image.objects.pointers) + len(tls.dynamic)) * 24
     relocs := machineReserve(out, relocSize)
     elfProgram(out, 3, 1, 4, constants, out.used - constants, page)
     machinePad(out, page)
     rw := out.used
     var rela MachineBytes
     for i in 0..total {
-        if image.symbols[i].section == 0 {
+        if image.symbols[i].section == 0 and not tls.external[i] {
             slot := machineReserve(out, 8)
             got[i] = slot
             elfRela(&rela, slot, indices[i], if intel :: 6 else 1025, 0)
             machineImportStub(out, addresses[i], slot, intel)
         }
     }
+    tlsGot := machineAppend(out, &tls.got)
     dynamic := out.used
+    if tls.initialExec {
+        elfDynamic(out, 30, 16)
+    }
     for lib in libraries {
         elfDynamic(out, 1, lib)
     }
@@ -296,17 +315,32 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
     elfDynamic(out, 0, 0)
     dynSize := out.used - dynamic
     machinePad(out, page)
+    if hasTls {
+        machinePad(out, tls.alignment)
+        tls.base = machineAppend(out, &tls.data)
+        elfProgram(out, 8, 7, 4, tls.base, tls.data.used, tls.alignment)
+        machinePut64(out, 64 + 8 * 56 + 40, tls.bssStart + tls.bss)
+        machinePad(out, page)
+    }
     data := machineAppend(out, &image.data)
+    for ref in tls.dynamic {
+        pos := if ref.section == 7 :: tlsGot else if ref.section == 5 :: tls.base else data
+        elfRela(&rela, pos + ref.offset, if ref.symbol < 0 :: 0 else indices[ref.symbol], ref.kind, ref.addend)
+    }
     for i in 0..total {
+        if image.symbols[i].section == 7 {
+            addresses[i] = tlsGot + image.symbols[i].offset
+        }
         if image.symbols[i].section == 3 {
             addresses[i] = data + image.symbols[i].offset
         }
     }
     for ref in image.objects.pointers {
+        at := (if ref.section == 5 :: tls.base else data) + ref.offset
         if image.symbols[ref.symbol].section == 0 {
-            elfRela(&rela, data + ref.offset, indices[ref.symbol], if intel :: 1 else 257, ref.addend)
+            elfRela(&rela, at, indices[ref.symbol], if intel :: 1 else 257, ref.addend)
         } else {
-            elfRela(&rela, data + ref.offset, 0, if intel :: 8 else 1027, addresses[ref.symbol] + ref.addend)
+            elfRela(&rela, at, 0, if intel :: 8 else 1027, addresses[ref.symbol] + ref.addend)
         }
     }
     for i in 0..rela.used {
@@ -327,7 +361,7 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
     var names MachineBytes
     machineByte(&names, 0)
     machinePad(out, 8)
-    count := if versioned :: 13 else 11
+    count := tlsIndex + (if hasTls :: 2 else 0)
     var debug Dwarf
     if len(image.debug.rows) != 0 {
         dwarfAppend(image, out, &debug, text)
@@ -342,11 +376,16 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
     elfSection(out, table + 320, &names, ".dynstr", 3, 2, strtab, strtab, strings.used, 0, 0, 1, 0)
     elfSection(out, table + 384, &names, ".hash", 5, 2, hash, hash, hashSize, 4, 0, 4, 4)
     elfSection(out, table + 448, &names, ".rela.dyn", 4, 2, relocs, relocs, relocSize, 4, 0, 8, 24)
-    elfSection(out, table + 512, &names, ".got", 1, 3, rw, rw, imports * 8, 0, 0, 8, 8)
+    elfSection(out, table + 512, &names, ".got", 1, 3, rw, rw, dynamic - rw, 0, 0, 8, 8)
     elfSection(out, table + 576, &names, ".dynamic", 6, 3, dynamic, dynamic, dynSize, 5, 0, 8, 16)
     if versioned {
         elfSection(out, table + 704, &names, ".gnu.version", 0x6fffffff, 2, versions, versions, symbolSize / 12, 4, 0, 2, 2)
         elfSection(out, table + 768, &names, ".gnu.version_r", 0x6ffffffe, 2, needs, needs, strtab - needs, 5, 2, 8, 0)
+    }
+    if hasTls {
+        pos := table + tlsIndex * 64
+        elfSection(out, pos, &names, ".tdata", 1, 0x403, tls.base, tls.base, tls.data.used, 0, 0, tls.alignment, 0)
+        elfSection(out, pos + 64, &names, ".tbss", 8, 0x403, tls.base + tls.bssStart, tls.base + tls.data.used, tls.bss, 0, 0, tls.bssAlign, 0)
     }
     if debug.info.used > 0 {
         dwarfElf(out, table + (count - 3) * 64, &names, &debug, false)

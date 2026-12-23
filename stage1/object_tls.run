@@ -1,0 +1,346 @@
+package main
+
+use "unsafe"
+use "fmt"
+
+// Sections 5 and 6 hold the TLS template and its zero-filled tail. Keep
+// offsets relative to the module, including in STT_TLS dynamic symbols.
+// Section 7 denotes slots in the RELRO part of the ELF GOT.
+type ObjectTls struct {
+    data MachineBytes
+    alignment int
+    bss int
+    bssAlign int
+    bssStart int
+    base int
+    tp int
+    sizes map[int]int
+    external map[int]bool
+    got MachineBytes
+    dynamic []ObjectPatch
+    initialExec bool
+    ldThunk int
+}
+
+fun elfTlsReloc(tls &ObjectTls, at int, symbol int, kind int, addend int) {
+    tls.dynamic = append(tls.dynamic, ObjectPatch{section: 7, offset: at, symbol: symbol, kind: kind, addend: addend, minus: -1, got: false})
+}
+
+// Allocate one GOT entry per (symbol, model). Local symbols have no
+// dynsym index. In that case the loader takes the module from the image
+// and the symbol offset from the addend.
+fun elfTlsSlot(image &MachineImage, slots map[int]int, id int, model int, shared bool) int {
+    tls := &image.objects.tls
+    key := if model == 20 :: 0 else id * 64 + model
+    if slots[key] != 0 {
+        return slots[key] - 1
+    }
+    sym := image.symbols[id]
+    index := if sym.exported or sym.section == 0 :: id else -1
+    offset := if index < 0 :: sym.offset else 0
+    at := machineReserve(&tls.got, if model == 22 :: 8 else 16)
+    intel := image.target[..6] == "x86_64"
+    if model == 22 {
+        if shared {
+            tls.initialExec = true
+            elfTlsReloc(tls, at, index, if intel :: 18 else 1030, offset)
+        } else {
+            machinePut64(&tls.got, at, tls.tp + sym.offset)
+        }
+    } else if model == 34 {
+        elfTlsReloc(tls, at, index, if intel :: 36 else 1031, offset)
+    } else if model == 20 {
+        elfTlsReloc(tls, at, -1, 16, 0)
+    } else {
+        elfTlsReloc(tls, at, index, 16, 0)
+        if index < 0 {
+            machinePut64(&tls.got, at + 8, offset)
+        } else {
+            elfTlsReloc(tls, at + 8, index, 17, 0)
+        }
+    }
+    slot := objectLocal(image, "", 7, at)
+    slots[key] = slot + 1
+    return slot
+}
+
+// Only rewrite recognized instruction sequences. In particular a GOT
+// operand may be used by an instruction other than MOV.
+fun elfTlsRelaxX86(image &MachineImage, i int, value int) bool {
+    p := image.objects.patches[i]
+    if p.section != 1 or p.addend != -4 or value < -2147483648 or value > 2147483647 {
+        return false
+    }
+    code := &image.text
+    at := p.offset
+    if p.kind == 22 and at >= 3 {
+        rex := int(code.bytes[at - 3])
+        modrm := int(code.bytes[at - 1])
+        if (rex == 72 or rex == 76) and code.bytes[at - 2] == 139 and unsafe.bitAnd(modrm, 199) == 5 {
+            code.bytes[at - 3] = byte(if rex == 76 :: 73 else 72)
+            code.bytes[at - 2] = byte(199)
+            code.bytes[at - 1] = byte(192 + modrm / 8)
+            machinePut32(code, at, value)
+            return true
+        }
+    }
+    if i + 1 >= len(image.objects.patches) or at < 3 {
+        return false
+    }
+    call := image.objects.patches[i + 1]
+    if call.section != 1 {
+        return false
+    }
+    if p.kind == 34 and call.kind == 35 and call.symbol == p.symbol and call.offset == at + 4 {
+        if objectHalf(code.bytes, at - 3) != 0x8d48 or code.bytes[at - 1] != 5 or objectHalf(code.bytes, at + 4) != 0x10ff {
+            return false
+        }
+        machinePut16(code, at - 3, 0xc748)
+        code.bytes[at - 1] = byte(192)
+        machinePut32(code, at, value)
+        machinePut16(code, at + 4, 0x9066)
+    } else {
+        if call.kind != 261 or call.addend != -4 or image.symbols[call.symbol].name != "__tls_get_addr" {
+            return false
+        }
+        if p.kind == 19 and at >= 4 and call.offset == at + 8 and objectWord(code.bytes, at - 4) == 0x3d8d4866 {
+            prefix := objectWord(code.bytes, at + 4)
+            if prefix != 0xe8486666 and prefix != 0x15ff4866 {
+                return false
+            }
+            // mov %fs:0,%rax; lea tpoff(%rax),%rax
+            machinePut32(code, at - 4, 0x048b4864)
+            machinePut32(code, at, 0x25)
+            machinePut32(code, at + 4, 0x808d4800)
+            machinePut32(code, at + 8, value)
+        } else if p.kind == 20 and call.offset == at + (if call.got :: 6 else 5) {
+            if objectHalf(code.bytes, at - 3) != 0x8d48 or code.bytes[at - 1] != 61 {
+                return false
+            }
+            if (call.got and objectHalf(code.bytes, at + 4) != 0x15ff) or (not call.got and code.bytes[at + 4] != 232) {
+                return false
+            }
+            // Return the actual module base. This preserves DTPOFF even
+            // for standalone references and mixed relaxed/unrelaxed code.
+            tls := &image.objects.tls
+            if tls.ldThunk == 0 {
+                tls.ldThunk = machineHex(code, "64488b042500000000488d80")
+                machineWord(code, tls.tp)
+                machineByte(code, 195)
+            }
+            for j in at - 3..call.offset - 1 {
+                code.bytes[j] = byte(144)
+            }
+            code.bytes[call.offset - 1] = byte(232)
+            machinePut32(code, call.offset, tls.ldThunk - call.offset - 4)
+        } else {
+            return false
+        }
+    }
+    image.objects.patches[i + 1].kind = 0
+    return true
+}
+
+fun elfTlsRelaxArm(image &MachineImage, i int, value int) bool {
+    p := image.objects.patches[i]
+    if p.kind != 562 or p.section != 1 or i + 3 >= len(image.objects.patches) or value < 0 or value > 4294967295 {
+        return false
+    }
+    kinds := []int{562, 563, 564, 569}
+    words := []int{0x90000000, 0xf9400001, 0x91000000, 0xd63f0020}
+    for j in 0..4 {
+        part := image.objects.patches[i + j]
+        if part.section != 1 or part.offset != p.offset + 4 * j or part.kind != kinds[j] or part.symbol != p.symbol or part.addend != p.addend {
+            return false
+        }
+        if objectWord(image.text.bytes, part.offset) != words[j] {
+            return false
+        }
+    }
+    // movz x0, #hi, lsl 16; movk x0, #lo; nop; nop
+    machinePut32(&image.text, p.offset, 0xd2a00000 + value / 65536 * 32)
+    machinePut32(&image.text, p.offset + 4, 0xf2800000 + value % 65536 * 32)
+    machinePut32(&image.text, p.offset + 8, 0xd503201f)
+    machinePut32(&image.text, p.offset + 12, 0xd503201f)
+    for j in 1..4 {
+        image.objects.patches[i + j].kind = 0
+    }
+    return true
+}
+
+fun elfTlsPrepare(image &MachineImage, shared bool) string {
+    tls := &image.objects.tls
+    intel := image.target[..6] == "x86_64"
+    if tls.alignment != 0 {
+        if cliAndroid(image.target) and tls.alignment < 64 {
+            tls.alignment = 64
+        }
+        if tls.bssAlign == 0 {
+            tls.bssAlign = 1
+        }
+        tls.bssStart = machineAlign(tls.data.used, tls.bssAlign)
+        tls.tp = if intel :: -machineAlign(tls.bssStart + tls.bss, tls.alignment) else machineAlign(16, tls.alignment)
+        for i in 0..len(image.symbols) {
+            if image.symbols[i].section == 6 {
+                image.symbols[i].offset = image.symbols[i].offset + tls.bssStart
+            }
+        }
+    }
+    for ref in image.objects.pointers {
+        sym := image.symbols[ref.symbol]
+        if sym.section == 5 or sym.section == 6 or (sym.section == 0 and tls.external[ref.symbol]) {
+            return "NonTlsPointer: " + sym.name
+        }
+    }
+    tls.dynamic = alloc([]ObjectPatch, 8)
+    slots := alloc(map[int]int)
+    for i in 0..len(image.objects.patches) {
+        p := image.objects.patches[i]
+        k := p.kind
+        sym := image.symbols[p.symbol]
+        if p.section == 6 {
+            return "RelocationInTlsBss"
+        }
+        if k == 0 {
+            continue
+        }
+        thread := sym.section == 5 or sym.section == 6 or (sym.section == 0 and tls.external[p.symbol])
+        if k >= 257 and k < 512 {
+            if thread {
+                return "NonTlsRelocation: " + sym.name
+            }
+            continue
+        }
+        if not thread or (sym.section == 0 and not shared) {
+            return "ExpectedTlsDefinition: " + sym.name
+        }
+        value := tls.tp + sym.offset
+        if intel and not shared and elfTlsRelaxX86(image, i, value) {
+            image.objects.patches[i].kind = 0
+            continue
+        }
+        if not intel and not shared and elfTlsRelaxArm(image, i, value + p.addend) {
+            image.objects.patches[i].kind = 0
+            continue
+        }
+        model := 0
+        op := 261
+        switch k {
+            16, 17, 18, 21, 23 :: {
+                if shared and k == 23 {
+                    return "LocalExecTlsInSharedObject: " + sym.name
+                }
+                if sym.section == 0 and k == 21 {
+                    return "ExpectedLocalTls: " + sym.name
+                }
+                if shared and (k == 16 or k == 18 or (k == 17 and (sym.exported or sym.section == 0))) {
+                    if p.section != 3 and p.section != 5 {
+                        return "DynamicTlsRelocationOutsideData"
+                    }
+                    if k == 18 {
+                        tls.initialExec = true
+                    }
+                    if not sym.exported and sym.section != 0 {
+                        p.symbol = -1
+                        if k != 16 {
+                            p.addend = p.addend + sym.offset
+                        }
+                    }
+                    tls.dynamic = append(tls.dynamic, p)
+                    image.objects.patches[i].kind = 0
+                }
+                continue
+            }
+            19, 20, 22, 34 :: { model = k }
+            44, 50 :: { model = 22 }
+            45 :: { model = 34 }
+            35, 569 :: {
+                image.objects.patches[i].kind = 0
+                continue
+            }
+            541, 542, 543, 562, 563, 564 :: {
+                if p.addend != 0 {
+                    return "UnsupportedTlsGotAddend"
+                }
+                model = if k < 562 :: 22 else 34
+                op = if k == 541 or k == 562 :: 275 else if k == 564 :: 277 else if k == 543 :: 543 else 286
+            }
+            _ :: {
+                if (k >= 544 and k <= 559) or k == 570 or k == 571 {
+                    if shared {
+                        return "LocalExecTlsInSharedObject: " + sym.name
+                    }
+                    continue
+                }
+                return "UnsupportedArmTlsRelocation: " + fmt.sprint(k)
+            }
+        }
+        slot := elfTlsSlot(image, slots, p.symbol, model, shared)
+        image.objects.patches[i].symbol = slot
+        image.objects.patches[i].kind = op
+    }
+    return ""
+}
+
+// LE and COFF SECREL use the same split add/load fields. Only the
+// starting address differs (TP-relative vs template-relative).
+fun objectTlsApply(out &MachineBytes, at int, kind int, value int) string {
+    if kind == 8 or kind == 21 or kind == 23 {
+        if value < -2147483648 or value > 2147483647 {
+            return "TlsRelocationOverflow"
+        }
+        machinePut32(out, at, value)
+        return ""
+    }
+    if kind >= 16 and kind <= 18 {
+        machinePut64(out, at, value)
+        return ""
+    }
+    if at % 4 != 0 or value < 0 {
+        return "InvalidTlsInstructionOffset"
+    }
+    word := objectWord(out.bytes, at)
+    if kind == 543 {
+        delta := value - at
+        if delta % 4 != 0 or delta < -1048576 or delta >= 1048576 {
+            return "TlsRelocationOverflow"
+        }
+        machinePut32(out, at, unsafe.bitAnd(word, 0xff00001f) + unsafe.bitAnd(delta / 4, 524287) * 32)
+        return ""
+    }
+    if kind >= 544 and kind <= 548 {
+        part := if kind == 544 :: value / 4294967296 else if kind <= 546 :: value / 65536 else value
+        if part > 65535 and kind != 546 and kind != 548 {
+            return "TlsRelocationOverflow"
+        }
+        machinePut32(out, at, unsafe.bitAnd(word, 0xffe0001f) + part % 65536 * 32)
+        return ""
+    }
+    imm := value % 4096
+    if kind == 549 or kind == 10 {
+        imm = value / 4096
+        if imm > 4095 {
+            return "TlsRelocationOverflow"
+        }
+    } else {
+        scale := 1
+        if kind == 11 {
+            op := objectMachPage(word)
+            if op < 278 {
+                return "InvalidTlsLoad"
+            }
+            scale = if op == 299 :: 16 else if op >= 284 :: unsafe.shiftLeft(1, op - 283) else 1
+        } else if kind >= 552 {
+            scale = if kind >= 570 :: 16 else unsafe.shiftLeft(1, (kind - 552) / 2)
+        }
+        if kind >= 550 and kind % 2 == 0 and value >= 4096 {
+            return "TlsRelocationOverflow"
+        }
+        if imm % scale != 0 {
+            return "MisalignedTlsOffset"
+        }
+        imm = imm / scale
+    }
+    machinePut32(out, at, unsafe.bitAnd(word, 0xffc003ff) + imm * 1024)
+    return ""
+}
