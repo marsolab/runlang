@@ -1,6 +1,7 @@
 package sha512
 
 use "crypto"
+use "unsafe"
 
 // The size of a SHA-512 checksum in bytes.
 pub let size = 64
@@ -17,68 +18,30 @@ pub let size224 = 28
 // The block size of SHA-512 and SHA-384 in bytes.
 pub let blockSize = 128
 
-// SHA-512 initial hash values.
-let initH0 u64 = 7640891576956012808
-let initH1 u64 = 13503953896175478587
-let initH2 u64 = 4354685564936845355
-let initH3 u64 = 11912009170470909681
-let initH4 u64 = 5840696475078001361
-let initH5 u64 = 11170449401992604703
-let initH6 u64 = 2270897969802886507
-let initH7 u64 = 6620516959819538809
-
-// Variant constants for SHA-512 family.
-let variant512 = 0
-let variant384 = 1
-let variant256 = 2
-let variant224 = 3
-
-// SHA-384 initial hash values.
-let init384h0 u64 = 14680500436340154072
-let init384h1 u64 = 7105036623409894663
-let init384h2 u64 = 10473403895298186519
-let init384h3 u64 = 1526699215303891257
-let init384h4 u64 = 7436329637833083697
-let init384h5 u64 = 10282925794625328401
-let init384h6 u64 = 15784041429090275239
-let init384h7 u64 = 5167115440072839076
-
-// FNV-64 mixing prime for simplified compression.
-let mixPrime = 1099511628211
-
-// --- Bitwise helper functions (arithmetic-based) ---
-
-fun xor64(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 64 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
+// FIPS 180-4, sections 4.2 and 5.3. Words use the low 64 bits.
+let roundConstants = []int{
+    0x428a2f98d728ae22, 0x7137449123ef65cd, -0x4a3f043013b2c4d1, -0x164a245a7e762444,
+    0x3956c25bf348b538, 0x59f111f1b605d019, -0x6dc07d5b50e6b065, -0x54e3a12a25927ee8,
+    -0x27f855675cfcfdbe, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, -0x7f214e01c4e9694f, -0x6423f958da38edcb, -0x3e640e8b3096d96c,
+    -0x1b64963e610eb52e, -0x1041b879c7b0da1d, 0xfc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    -0x67c1aead11992055, -0x57ce3992d24bcdf0, -0x4ffcd8376704dec1, -0x40a680384110f11c,
+    -0x391ff40cc257703e, -0x2a586eb86cf558db, 0x6ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, -0x7e3d36d1b812511a, -0x6d8dd37aeb7dcac5,
+    -0x5d40175eb30efc9c, -0x57e599b443bdcfff, -0x3db4748f2f07686f, -0x3893ae5cf9ab41d0,
+    -0x2e6d17e62910ade8, -0x2966f9dbaa9a56f0, -0xbf1ca7aa88edfd6, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, -0x7b3787eb5e0f548e, -0x7338fdf7e59bc614,
+    -0x6f410005dc9ce1d8, -0x5baf9314217d4217, -0x41065c084d3986eb, -0x398e870d1c8dacd5,
+    -0x35d8c13115d99e64, -0x2e794738de3f3df9, -0x15258229321f14e2, -0xa82b08011912e88,
+    0x6f067aa72176fba, 0xa637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 }
 
-fun shr64(a int, n int) int {
-    var v = a
-    var i = 0
-    for i < n {
-        v = v / 2
-        i = i + 1
-    }
-    return v
-}
-
-// Digest represents the partial evaluation of a SHA-512 family checksum.
 pub Digest struct {
     implements {
         crypto.Hash
@@ -97,237 +60,208 @@ pub Digest struct {
     variant int
 }
 
-// new returns a new crypto.Hash computing the SHA-512 checksum.
 pub fun new() crypto.Hash {
-    var d = Digest{
-        h0: initH0,
-        h1: initH1,
-        h2: initH2,
-        h3: initH3,
-        h4: initH4,
-        h5: initH5,
-        h6: initH6,
-        h7: initH7,
-        buf: alloc([]byte, 0),
-        totalLen: 0,
-        variant: variant512,
-    }
+    var d Digest
+    d.variant = 0
+    d.reset()
     return d
 }
 
-// new384 returns a new crypto.Hash computing the SHA-384 checksum.
 pub fun new384() crypto.Hash {
-    var d = Digest{
-        h0: init384h0,
-        h1: init384h1,
-        h2: init384h2,
-        h3: init384h3,
-        h4: init384h4,
-        h5: init384h5,
-        h6: init384h6,
-        h7: init384h7,
-        buf: alloc([]byte, 0),
-        totalLen: 0,
-        variant: variant384,
-    }
+    var d Digest
+    d.variant = 1
+    d.reset()
     return d
 }
 
-// new512256 returns a new crypto.Hash computing the SHA-512/256 checksum.
 pub fun new512256() crypto.Hash {
-    var d = Digest{
-        h0: initH0,
-        h1: initH1,
-        h2: initH2,
-        h3: initH3,
-        h4: initH4,
-        h5: initH5,
-        h6: initH6,
-        h7: initH7,
-        buf: alloc([]byte, 0),
-        totalLen: 0,
-        variant: variant256,
-    }
+    var d Digest
+    d.variant = 2
+    d.reset()
     return d
 }
 
-// new512224 returns a new crypto.Hash computing the SHA-512/224 checksum.
 pub fun new512224() crypto.Hash {
-    var d = Digest{
-        h0: initH0,
-        h1: initH1,
-        h2: initH2,
-        h3: initH3,
-        h4: initH4,
-        h5: initH5,
-        h6: initH6,
-        h7: initH7,
-        buf: alloc([]byte, 0),
-        totalLen: 0,
-        variant: variant224,
-    }
+    var d Digest
+    d.variant = 3
+    d.reset()
     return d
 }
 
-// write adds data to the running hash.
-pub fun (d &Digest) write(data []byte) !int {
-    var n = len(data)
-    d.totalLen = d.totalLen + n
-    var i = 0
-    for i < n {
-        d.buf = append(d.buf, data[i])
-        if len(d.buf) == blockSize {
-            d.processBlock()
-            d.buf = alloc([]byte, 0)
-        }
-        i = i + 1
-    }
-    return n
-}
-
-// sum appends the current hash to buf and returns the resulting slice.
-pub fun (d &Digest) sum(buf []byte) []byte {
-    var result = buf
-
-    // Determine output size based on variant.
-    var outputSize = size
-    if d.variant == variant384 {
-        outputSize = size384
-    }
-    if d.variant == variant256 {
-        outputSize = size256
-    }
-    if d.variant == variant224 {
-        outputSize = size224
-    }
-
-    // Append hash bytes in big-endian order, truncated to outputSize.
-    // Each hash word is 8 bytes. Write enough words.
-    var words = alloc([]byte, 0)
-    words = appendInt64BE(words, d.h0)
-    words = appendInt64BE(words, d.h1)
-    words = appendInt64BE(words, d.h2)
-    words = appendInt64BE(words, d.h3)
-    words = appendInt64BE(words, d.h4)
-    words = appendInt64BE(words, d.h5)
-    words = appendInt64BE(words, d.h6)
-    words = appendInt64BE(words, d.h7)
-
-    var i = 0
-    for i < outputSize {
-        if i < len(words) {
-            result = append(result, words[i])
-        }
-        i = i + 1
-    }
-
-    return result
-}
-
-// reset resets the hash to its initial state.
 pub fun (d &Digest) reset() {
-    if d.variant == variant384 {
-        d.h0 = init384h0
-        d.h1 = init384h1
-        d.h2 = init384h2
-        d.h3 = init384h3
-        d.h4 = init384h4
-        d.h5 = init384h5
-        d.h6 = init384h6
-        d.h7 = init384h7
-    } else {
-        d.h0 = initH0
-        d.h1 = initH1
-        d.h2 = initH2
-        d.h3 = initH3
-        d.h4 = initH4
-        d.h5 = initH5
-        d.h6 = initH6
-        d.h7 = initH7
-    }
-    d.buf = alloc([]byte, 0)
+    d.buf = alloc([]byte, blockSize)
     d.totalLen = 0
+    d.h0 = 0x6a09e667f3bcc908
+    d.h1 = -0x4498517a7b3558c5
+    d.h2 = 0x3c6ef372fe94f82b
+    d.h3 = -0x5ab00ac5a0e2c90f
+    d.h4 = 0x510e527fade682d1
+    d.h5 = -0x64fa9773d4c193e1
+    d.h6 = 0x1f83d9abfb41bd6b
+    d.h7 = 0x5be0cd19137e2179
+    if d.variant == 1 {
+        d.h0 = -0x344462a23efa6128
+        d.h1 = 0x629a292a367cd507
+        d.h2 = -0x6ea6fea5cf8f22e9
+        d.h3 = 0x152fecd8f70e5939
+        d.h4 = 0x67332667ffc00b31
+        d.h5 = -0x714bb57897a7eaef
+        d.h6 = -0x24f3d1f29b067059
+        d.h7 = 0x47b5481dbefa4fa4
+    }
+    if d.variant == 2 {
+        d.h0 = 0x22312194fc2bf72c
+        d.h1 = -0x60aaa05c37b39b3e
+        d.h2 = 0x2393b86b6f53b151
+        d.h3 = -0x69c788e6a6bf1543
+        d.h4 = -0x69d7c11d5771001d
+        d.h5 = -0x41a1e1daac79c66e
+        d.h6 = 0x2b0199fc2c85b8aa
+        d.h7 = 0xeb72ddc81c52ca2
+    }
+    if d.variant == 3 {
+        d.h0 = -0x73c2c837e6abb25e
+        d.h1 = 0x73e1996689dcd4d6
+        d.h2 = 0x1dfab7ae32ff9c82
+        d.h3 = 0x679dd514582f9fcf
+        d.h4 = 0xf6d2b697bd44da8
+        d.h5 = 0x77e36f7304c48942
+        d.h6 = 0x3f9d85a86a1d36c8
+        d.h7 = 0x1112e6ad91d692a1
+    }
 }
 
-// size returns the number of bytes sum will produce.
 pub fun (d @Digest) size() int {
-    if d.variant == variant384 {
-        return size384
-    }
-    if d.variant == variant256 {
-        return size256
-    }
-    if d.variant == variant224 {
-        return size224
-    }
+    if d.variant == 1 { return size384 }
+    if d.variant == 2 { return size256 }
+    if d.variant == 3 { return size224 }
     return size
 }
 
-// blockSize returns the hash's underlying block size.
-pub fun (d @Digest) blockSize() int {
-    return blockSize
-}
+pub fun (d @Digest) blockSize() int { return blockSize }
 
-// processBlock processes a single 128-byte block using simplified compression.
-fun (d &Digest) processBlock() {
-    var i = 0
-    for i < blockSize {
-        var b = int(d.buf[i])
-        var idx = i % 8
-        if idx == 0 { d.h0 = xor64(d.h0, b * mixPrime) }
-        if idx == 1 { d.h1 = xor64(d.h1, b * mixPrime) }
-        if idx == 2 { d.h2 = xor64(d.h2, b * mixPrime) }
-        if idx == 3 { d.h3 = xor64(d.h3, b * mixPrime) }
-        if idx == 4 { d.h4 = xor64(d.h4, b * mixPrime) }
-        if idx == 5 { d.h5 = xor64(d.h5, b * mixPrime) }
-        if idx == 6 { d.h6 = xor64(d.h6, b * mixPrime) }
-        if idx == 7 { d.h7 = xor64(d.h7, b * mixPrime) }
-        i = i + 1
-    }
-}
-
-// appendInt64BE appends a 64-bit integer in big-endian byte order.
-fun appendInt64BE(buf []byte, v int) []byte {
-    var result = buf
-    result = append(result, byte(shr64(v, 56) % 256))
-    result = append(result, byte(shr64(v, 48) % 256))
-    result = append(result, byte(shr64(v, 40) % 256))
-    result = append(result, byte(shr64(v, 32) % 256))
-    result = append(result, byte(shr64(v, 24) % 256))
-    result = append(result, byte(shr64(v, 16) % 256))
-    result = append(result, byte(shr64(v, 8) % 256))
-    result = append(result, byte(v % 256))
-    return result
-}
-
-// sum512 returns the SHA-512 checksum of the data.
-pub fun sum512(data []byte) [64]byte {
-    var h = new()
-    h.write(data)
-    var result = h.sum(alloc([]byte, 0))
-    var out = [64]byte{}
-    var i = 0
-    for i < 64 {
-        if i < len(result) {
-            out[i] = result[i]
+// Complete a buffered block first, then read whole blocks directly.
+pub fun (d &Digest) write(data []byte) !int {
+    h := []int{d.h0, d.h1, d.h2, d.h3, d.h4, d.h5, d.h6, d.h7}
+    var tail = d.buf
+    var pos = 0
+    if len(tail) != 0 {
+        for pos < len(data) and len(tail) < blockSize {
+            tail = append(tail, data[pos])
+            pos = pos + 1
         }
-        i = i + 1
+        if len(tail) == blockSize {
+            compress(h, tail, 0)
+            tail = alloc([]byte, blockSize)
+        }
+    }
+    for len(data) - pos >= blockSize {
+        compress(h, data, pos)
+        pos = pos + blockSize
+    }
+    for i in pos..len(data) { tail = append(tail, data[i]) }
+    d.buf = tail
+    d.totalLen = d.totalLen + len(data)
+    d.h0 = h[0]
+    d.h1 = h[1]
+    d.h2 = h[2]
+    d.h3 = h[3]
+    d.h4 = h[4]
+    d.h5 = h[5]
+    d.h6 = h[6]
+    d.h7 = h[7]
+    return len(data)
+}
+
+// Finalization uses a private tail so another write can follow sum.
+pub fun (d &Digest) sum(buf []byte) []byte {
+    h := []int{d.h0, d.h1, d.h2, d.h3, d.h4, d.h5, d.h6, d.h7}
+    var tail = alloc([]byte, blockSize * 2)
+    for b in d.buf { tail = append(tail, b) }
+    tail = append(tail, 128)
+    for len(tail) % blockSize != blockSize - 16 { tail = append(tail, 0) }
+    for i in 0..8 { tail = append(tail, byte(unsafe.shiftRight(unsafe.shiftRight(d.totalLen, 61), 56 - i * 8))) }
+    for i in 0..8 { tail = append(tail, byte(unsafe.shiftRight(d.totalLen * 8, 56 - i * 8))) }
+    compress(h, tail, 0)
+    if len(tail) > blockSize { compress(h, tail, blockSize) }
+    var out = buf
+    for i in 0..d.size() {
+        out = append(out, byte(unsafe.shiftRight(h[i / 8], (7 - i % 8) * 8)))
     }
     return out
 }
 
-// sum384 returns the SHA-384 checksum of the data.
-pub fun sum384(data []byte) [48]byte {
-    var h = new384()
-    h.write(data)
-    var result = h.sum(alloc([]byte, 0))
-    var out = [48]byte{}
-    var i = 0
-    for i < 48 {
-        if i < len(result) {
-            out[i] = result[i]
+inline fun rotate(x int, n int) int {
+    return unsafe.bitOr(unsafe.shiftRight(x, n), unsafe.shiftLeft(x, 64 - n))
+}
+
+inline fun xor3(a int, b int, c int) int {
+    return unsafe.bitXor(unsafe.bitXor(a, b), c)
+}
+
+fun compress(state []int, data []byte, offset int) {
+    var w = alloc([]int, 80)
+    for i in 0..16 {
+        var word = 0
+        for j in 0..8 {
+            word = unsafe.shiftLeft(word, 8) + data[offset + i * 8 + j]
         }
-        i = i + 1
+        w = append(w, word)
     }
+    for i in 16..80 {
+        x := w[i - 15]
+        y := w[i - 2]
+        s0 := xor3(rotate(x, 1), rotate(x, 8), unsafe.shiftRight(x, 7))
+        s1 := xor3(rotate(y, 19), rotate(y, 61), unsafe.shiftRight(y, 6))
+        w = append(w, w[i - 16] + s0 + w[i - 7] + s1)
+    }
+    a := state[0]
+    b := state[1]
+    c := state[2]
+    d := state[3]
+    e := state[4]
+    f := state[5]
+    g := state[6]
+    h := state[7]
+    for i in 0..80 {
+        sigma1 := xor3(rotate(e, 14), rotate(e, 18), rotate(e, 41))
+        choose := unsafe.bitXor(g, unsafe.bitAnd(e, unsafe.bitXor(f, g)))
+        t1 := h + sigma1 + choose + roundConstants[i] + w[i]
+        sigma0 := xor3(rotate(a, 28), rotate(a, 34), rotate(a, 39))
+        majority := unsafe.bitXor(unsafe.bitAnd(a, b), unsafe.bitAnd(c, unsafe.bitXor(a, b)))
+        h = g
+        g = f
+        f = e
+        e = d + t1
+        d = c
+        c = b
+        b = a
+        a = t1 + sigma0 + majority
+    }
+    state[0] = state[0] + a
+    state[1] = state[1] + b
+    state[2] = state[2] + c
+    state[3] = state[3] + d
+    state[4] = state[4] + e
+    state[5] = state[5] + f
+    state[6] = state[6] + g
+    state[7] = state[7] + h
+}
+
+pub fun sum512(data []byte) [64]byte {
+    h := new()
+    h.write(data)
+    result := h.sum(alloc([]byte, 0))
+    var out = [64]byte{}
+    for i in 0..64 { out[i] = result[i] }
+    return out
+}
+
+pub fun sum384(data []byte) [48]byte {
+    h := new384()
+    h.write(data)
+    result := h.sum(alloc([]byte, 0))
+    var out = [48]byte{}
+    for i in 0..48 { out[i] = result[i] }
     return out
 }

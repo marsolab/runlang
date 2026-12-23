@@ -129,6 +129,10 @@ fun backendCall(b &Backend, id int) CValue {
             return backendStringLiteral(b, b.extra[n.rhs], symbol)
         }
     }
+    if name == "panic" and count == 1 and b.kernelPrefix == "" and not b.unsafeAbi {
+        formatCall(b, id, "eprintln", n.rhs, count)
+        return tempValue(b, "void", "abort()")
+    }
     if callScalar(name) { return callConversion(b, id, name, n.rhs, count) }
     if b.calls.aliases[symbol] != 0 { return callConversion(b, id, symbol, n.rhs, count) }
     runtimeSig := runtimeSignature(b, id, name)
