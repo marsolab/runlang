@@ -64,6 +64,8 @@ fun nativeContractBody(b &Backend,fid int) bool {
     // ECDH delegates X25519, so bind that package where ECDH is compiled.
     if pkg == b.targets["crypto/ecdsa"] or pkg == b.targets["crypto/ecdh"] or pkg == b.targets["crypto/rsa"] { return true }
     if pkg == b.targets["crypto/x25519"] and (b.rootName == "ecdh" or b.targets["crypto/ecdh"] > 0) { return true }
+    if pkg == b.targets["crypto/sha1"] or pkg == b.targets["crypto/md5"] or pkg == b.targets["crypto/sha3"] { return true }
+    if pkg == b.targets["crypto/aes"] or pkg == b.targets["crypto/cipher"] { return true }
     if pkg == b.targets["os"] { return true }
     if pkg == b.targets["net"] {
         recv := receiverId(b,fid)
