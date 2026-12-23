@@ -26,7 +26,8 @@ GROUPS = {
                  "host_executable host_find_executable host_process_close",
     "host_os": "host_dir_ host_stat host_entropy host_temp host_publish",
     "host_sched": "host_bind host_yield host_start_worker host_timer_ host_signal_ host_release_stack host_mask host_interrupt "
-                  "handle_stack_fault m_thread_entry preempt_tick preemption_worker signal_dispatch",
+                  "handle_stack_fault m_thread_entry preempt_tick preemption_worker signal_dispatch "
+                  "host_join_boot boot_thread",
     "host_trace": "trace_",
     "map": "map_ hash_ eq_",
     "memory": "mem native_mem",
