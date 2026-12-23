@@ -130,6 +130,9 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
         main = image.names["main"] - 1
     }
     if not shared {
+        if main < 0 and objectDefined(image, "_start") {
+            return elfStaticLink(image, out, image.names["_start"] - 1)
+        }
         if main < 0 or image.symbols[main].section != 1 {
             return "MissingMain"
         }
@@ -383,9 +386,7 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
         elfSection(out, table + 768, &names, ".gnu.version_r", 0x6ffffffe, 2, needs, needs, strtab - needs, 5, 2, 8, 0)
     }
     if hasTls {
-        pos := table + tlsIndex * 64
-        elfSection(out, pos, &names, ".tdata", 1, 0x403, tls.base, tls.base, tls.data.used, 0, 0, tls.alignment, 0)
-        elfSection(out, pos + 64, &names, ".tbss", 8, 0x403, tls.base + tls.bssStart, tls.base + tls.data.used, tls.bss, 0, 0, tls.bssAlign, 0)
+        elfTlsSections(out, table + tlsIndex * 64, &names, tls, 0)
     }
     if debug.info.used > 0 {
         dwarfElf(out, table + (count - 3) * 64, &names, &debug, false)
@@ -394,4 +395,9 @@ fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) 
     machineAppend(out, &names)
     elfHeader(out, intel, 3, entry, programs, table, count, 10)
     return ""
+}
+
+fun elfTlsSections(out &MachineBytes, pos int, names &MachineBytes, tls &ObjectTls, base int) {
+    elfSection(out, pos, names, ".tdata", 1, 0x403, base + tls.base, tls.base, tls.data.used, 0, 0, tls.alignment, 0)
+    elfSection(out, pos + 64, names, ".tbss", 8, 0x403, base + tls.base + tls.bssStart, tls.base + tls.data.used, tls.bss, 0, 0, tls.bssAlign, 0)
 }
