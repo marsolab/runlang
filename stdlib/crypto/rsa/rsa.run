@@ -1,13 +1,20 @@
 package rsa
 
+// RSA per RFC 8017 (PKCS #1 v2.2) with key generation per FIPS 186-5
+// Appendix A.1.3 and B.3. Private operations use the Chinese remainder
+// theorem when both primes are present and check the result with the public
+// exponent before releasing it. Modular arithmetic is in the internal
+// crypto/internal/bigmod package.
+
 use "crypto"
 use "errors"
+use "unsafe"
 use "crypto/rand"
-use "crypto/sha256"
-use "crypto/sha512"
+use "crypto/internal/bigmod"
 
 // Standard RSA key sizes in bits.
 let minKeyBits = 1024
+let maxKeyBits = 16384
 let defaultExponent = 65537
 
 // PublicKey represents an RSA public key.
@@ -33,6 +40,7 @@ pub PrivateKey struct {
 }
 
 // PSSOptions contains options for PSS signing and verification.
+// A saltLength of zero selects the digest length.
 pub PSSOptions struct {
     saltLength int
 }
@@ -44,662 +52,606 @@ fun byteSizeFromBits(bits int) int {
     return (bits + 7) / 8
 }
 
-// generatePrime generates a random byte sequence of the given size that
-// is likely prime. This is a structural placeholder; a real implementation
-// would use Miller-Rabin primality testing.
-fun generatePrime(byteSize int) ![]byte {
-    var data = try rand.bytes(byteSize)
-
-    // Set the highest bit to ensure the number is large enough.
-    data[0] = (data[0] % 128) + 128
-
-    // Set the lowest bit to ensure the number is odd.
-    data[byteSize - 1] = data[byteSize - 1] - (data[byteSize - 1] % 2) + 1
-
-    return data
+fun zeroBytes(count int) []byte {
+    var out = alloc([]byte, count)
+    for i in 0..count { out = append(out, 0) }
+    return out
 }
 
-// mgf1 implements MGF1 (Mask Generation Function 1) used in OAEP and PSS.
-// Generates a mask of the given length using the provided hash function.
-fun mgf1(hashFn crypto.Hash, seed []byte, maskLen int) []byte {
-    var mask = alloc([]byte, 0)
-    var counter = 0
-    var hashSize = hashFn.size()
+fun copyBytes(data []byte) []byte {
+    var out = alloc([]byte, len(data))
+    for v in data { out = append(out, v) }
+    return out
+}
 
+// mgf1 implements MGF1 (RFC 8017 appendix B.2.1) with the given hash.
+fun mgf1(hashFn crypto.Hash, seed []byte, maskLen int) []byte {
+    var mask = alloc([]byte, maskLen)
+    var counter = 0
     for len(mask) < maskLen {
-        // Hash(seed || counter_bytes).
         hashFn.reset()
         hashFn.write(seed)
-
-        // Encode counter as 4 big-endian bytes.
-        var counterBytes = alloc([]byte, 0)
+        var counterBytes = alloc([]byte, 4)
         counterBytes = append(counterBytes, byte((counter / 16777216) % 256))
         counterBytes = append(counterBytes, byte((counter / 65536) % 256))
         counterBytes = append(counterBytes, byte((counter / 256) % 256))
         counterBytes = append(counterBytes, byte(counter % 256))
         hashFn.write(counterBytes)
-
         var digest = hashFn.sum(alloc([]byte, 0))
-        var i = 0
-        for i < hashSize {
+        for b in digest {
             if len(mask) < maskLen {
-                mask = append(mask, digest[i])
+                mask = append(mask, b)
             }
-            i = i + 1
         }
-
         counter = counter + 1
     }
-
     return mask
 }
 
-// xorByte performs XOR on two byte values using arithmetic.
-fun xorByte(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var x = a
-    var y = b
-    var j = 0
-    for j < 8 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        j = j + 1
-    }
-    return result
+// digestOf returns Hash(data) after resetting the hash.
+fun digestOf(hashFn crypto.Hash, data []byte) []byte {
+    hashFn.reset()
+    hashFn.write(data)
+    return hashFn.sum(alloc([]byte, 0))
 }
 
-// xorBytes XORs two byte slices of equal length.
+// xorBytes XORs two byte slices up to the shorter length.
 fun xorBytes(a []byte, b []byte) []byte {
-    var result = alloc([]byte, 0)
     var minLen = len(a)
     if len(b) < minLen {
         minLen = len(b)
     }
-
-    var i = 0
-    for i < minLen {
-        result = append(result, byte(xorByte(int(a[i]), int(b[i]))))
-        i = i + 1
+    var result = alloc([]byte, minLen)
+    for i in 0..minLen {
+        result = append(result, byte(unsafe.bitXor(int(a[i]), int(b[i]))))
     }
     return result
 }
 
-// pkcs1v15Pad creates the PKCS#1 v1.5 signature padding:
+// digestInfoPrefix returns the DER DigestInfo prefix (RFC 8017 section 9.2
+// note 1) for the hash identified by its output and block sizes, or an
+// empty slice for an unsupported hash.
+fun digestInfoPrefix(size int, blockSize int) []byte {
+    var oidLast = -1
+    if blockSize == 64 and size == 32 { oidLast = 1 }
+    if blockSize == 128 and size == 48 { oidLast = 2 }
+    if blockSize == 128 and size == 64 { oidLast = 3 }
+    if blockSize == 64 and size == 28 { oidLast = 4 }
+    if blockSize == 128 and size == 28 { oidLast = 5 }
+    if blockSize == 128 and size == 32 { oidLast = 6 }
+    if blockSize == 144 and size == 28 { oidLast = 7 }
+    if blockSize == 136 and size == 32 { oidLast = 8 }
+    if blockSize == 104 and size == 48 { oidLast = 9 }
+    if blockSize == 72 and size == 64 { oidLast = 10 }
+    var prefix = alloc([]byte, 19)
+    if blockSize == 64 and size == 20 {
+        // SHA-1: 1.3.14.3.2.26
+        for b in []byte{0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14} {
+            prefix = append(prefix, b)
+        }
+        return prefix
+    }
+    if oidLast < 0 {
+        return prefix
+    }
+    // 2.16.840.1.101.3.4.2.x
+    for b in []byte{0x30, byte(size + 17), 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02} {
+        prefix = append(prefix, b)
+    }
+    prefix = append(prefix, byte(oidLast))
+    prefix = append(prefix, 0x05)
+    prefix = append(prefix, 0x00)
+    prefix = append(prefix, 0x04)
+    prefix = append(prefix, byte(size))
+    return prefix
+}
+
+// pkcs1v15Pad creates the EMSA-PKCS1-v1_5 encoding
 // 0x00 || 0x01 || PS (0xff bytes) || 0x00 || DigestInfo || hash.
-fun pkcs1v15Pad(hash []byte, keyBytes int) []byte {
-    // DigestInfo prefix for SHA-256 (structural placeholder).
-    var digestPrefix = alloc([]byte, 0)
-    digestPrefix = append(digestPrefix, 0x30)
-    digestPrefix = append(digestPrefix, 0x31)
-    digestPrefix = append(digestPrefix, 0x30)
-    digestPrefix = append(digestPrefix, 0x0d)
-    digestPrefix = append(digestPrefix, 0x06)
-    digestPrefix = append(digestPrefix, 0x09)
-    digestPrefix = append(digestPrefix, 0x60)
-    digestPrefix = append(digestPrefix, 0x86)
-    digestPrefix = append(digestPrefix, 0x48)
-    digestPrefix = append(digestPrefix, 0x01)
-    digestPrefix = append(digestPrefix, 0x65)
-    digestPrefix = append(digestPrefix, 0x03)
-    digestPrefix = append(digestPrefix, 0x04)
-    digestPrefix = append(digestPrefix, 0x02)
-    digestPrefix = append(digestPrefix, 0x01)
-    digestPrefix = append(digestPrefix, 0x05)
-    digestPrefix = append(digestPrefix, 0x00)
-    digestPrefix = append(digestPrefix, 0x04)
-    digestPrefix = append(digestPrefix, 0x20)
-
-    var tLen = len(digestPrefix) + len(hash)
-    var psLen = keyBytes - tLen - 3
-
-    var result = alloc([]byte, 0)
+fun pkcs1v15Pad(prefix []byte, hash []byte, keyBytes int) ![]byte {
+    var tLen = len(prefix) + len(hash)
+    if keyBytes < tLen + 11 {
+        return errors.new("rsa: key too short for digest")
+    }
+    var result = alloc([]byte, keyBytes)
     result = append(result, 0x00)
     result = append(result, 0x01)
-
-    // Padding string (PS) of 0xff bytes.
-    var i = 0
-    for i < psLen {
+    for i in 0..keyBytes - tLen - 3 {
         result = append(result, 0xff)
-        i = i + 1
     }
-
     result = append(result, 0x00)
-
-    // DigestInfo prefix.
-    i = 0
-    for i < len(digestPrefix) {
-        result = append(result, digestPrefix[i])
-        i = i + 1
-    }
-
-    // Hash value.
-    i = 0
-    for i < len(hash) {
-        result = append(result, hash[i])
-        i = i + 1
-    }
-
+    for b in prefix { result = append(result, b) }
+    for b in hash { result = append(result, b) }
     return result
 }
 
-// rsaOperation performs a simplified RSA modular exponentiation.
-// In a real implementation, this computes m^e mod n (encrypt) or c^d mod n (decrypt).
-// This structural version derives the output deterministically from inputs.
+// publicModulus validates the public key and prepares its modulus.
+fun publicModulus(pub @PublicKey) !bigmod.Modulus {
+    m := try bigmod.newModulus(pub.n)
+    if m.bitLen() < 512 or m.bitLen() > maxKeyBits {
+        return crypto.CryptoError.invalidKey
+    }
+    if pub.e < 3 or pub.e % 2 == 0 {
+        return crypto.CryptoError.invalidKey
+    }
+    return m
+}
+
+// encryptRaw returns m^e mod n as k bytes for m given as k bytes. The input
+// must be below n.
+fun encryptRaw(pub @PublicKey, m @bigmod.Modulus, input []byte) ![]byte {
+    x := try bigmod.fromBytes(input, m)
+    return bigmod.toBytes(bigmod.expPublic(x, pub.e, m), m.size())
+}
+
+// rsaOperation computes base^exponent mod modulus as modulus-sized bytes,
+// in constant time for the base and exponent values. It returns an empty
+// slice for an invalid modulus or a base not below it.
 fun rsaOperation(base []byte, exponent []byte, modulus []byte) []byte {
-    var h = sha512.new()
-    h.write(modulus)
-    h.write(base)
-    h.write(exponent)
-    var digest = h.sum(alloc([]byte, 0))
+    switch bigmod.newModulus(modulus) {
+        .ok(m) :: {
+            switch bigmod.fromBytes(base, &m) {
+                .ok(x) :: { return bigmod.toBytes(bigmod.exp(x, exponent, &m), m.size()) },
+                .err(e) :: { return alloc([]byte, 0) },
+            }
+        },
+        .err(e) :: { return alloc([]byte, 0) },
+    }
+}
 
-    // Output size matches the modulus size.
+// decryptRaw returns c^d mod n as k bytes. With two primes it uses CRT and
+// Garner recombination. Every path is checked by re-encrypting with e, which
+// guards against faults and inconsistent keys.
+fun decryptRaw(priv @PrivateKey, input []byte) ![]byte {
+    var n = try publicModulus(@priv.publicKey)
+    k := n.size()
+    if len(input) != k {
+        return crypto.CryptoError.invalidCiphertext
+    }
+    c := try bigmod.fromBytes(input, &n)
     var result = alloc([]byte, 0)
-    var i = 0
-    for i < len(modulus) {
-        if i < len(digest) {
-            result = append(result, digest[i])
-        } else {
-            result = append(result, 0)
-        }
-        i = i + 1
+    if len(priv.primes) == 2 {
+        var mp = try bigmod.newModulus(priv.primes[0])
+        var mq = try bigmod.newModulus(priv.primes[1])
+        pLimbs := bigmod.fromBytesLimbs(priv.primes[0], mp.limbCount())
+        qLimbs := bigmod.fromBytesLimbs(priv.primes[1], mq.limbCount())
+        // dP = d mod (p - 1), dQ = d mod (q - 1).
+        dp := bigmod.reduceBytesBy(priv.d, bigmod.natSubWord(pLimbs, 1))
+        dq := bigmod.reduceBytesBy(priv.d, bigmod.natSubWord(qLimbs, 1))
+        cBytes := bigmod.toBytes(c, k)
+        m1 := bigmod.exp(bigmod.reduceBytes(cBytes, &mp), bigmod.toBytes(dp, mp.size()), &mp)
+        m2 := bigmod.exp(bigmod.reduceBytes(cBytes, &mq), bigmod.toBytes(dq, mq.size()), &mq)
+        // h = (m1 - m2) * qInv mod p, m = m2 + q * h.
+        qInv := bigmod.inversePrime(bigmod.reduceBytes(priv.primes[1], &mp), &mp)
+        m2p := bigmod.reduceBytes(bigmod.toBytes(m2, mq.size()), &mp)
+        h := bigmod.mul(bigmod.sub(m1, m2p, &mp), qInv, &mp)
+        sum := bigmod.natAdd(bigmod.natMul(qLimbs, h), m2)
+        result = bigmod.toBytes(sum, k)
+    } else {
+        result = bigmod.toBytes(bigmod.exp(c, priv.d, &n), k)
+    }
+    check := try encryptRaw(@priv.publicKey, &n, result)
+    if bigmod.equalMask(bigmod.fromBytesLimbs(check, n.limbCount()), c) == 0 {
+        return errors.new("rsa: private key operation failed its consistency check")
     }
     return result
 }
 
-// intToBytes converts an integer to a 4-byte big-endian representation.
-fun intToBytes(v int) []byte {
-    var result = alloc([]byte, 0)
-    result = append(result, byte((v / 16777216) % 256))
-    result = append(result, byte((v / 65536) % 256))
-    result = append(result, byte((v / 256) % 256))
-    result = append(result, byte(v % 256))
-    return result
+// --- Key generation (FIPS 186-5 Appendix A.1.3 and B.3.3) ---
+
+// smallPrimes returns the odd primes below limit.
+fun smallPrimes(limit int) []int {
+    var composite = alloc([]bool, limit)
+    for i in 0..limit { composite = append(composite, false) }
+    var out = alloc([]int, limit / 4)
+    for i in 3..limit {
+        if not composite[i] and i % 2 == 1 {
+            out = append(out, i)
+            var j = i * i
+            for j < limit {
+                composite[j] = true
+                j = j + i
+            }
+        }
+    }
+    return out
 }
 
-// generateKey generates a new RSA private key of the given bit size.
-// The bit size must be at least 1024.
+// millerRabinRounds follows FIPS 186-5 Table B.1 (M-R only) at the higher
+// listed security: 5 rounds for 1024-bit primes (error 2^-112) and 4 for
+// 1536 and 2048-bit primes (2^-128, 2^-144). Smaller primes, outside the
+// table, get 8 rounds.
+fun millerRabinRounds(bits int) int {
+    if bits >= 1536 { return 4 }
+    if bits >= 1024 { return 5 }
+    return 8
+}
+
+// randomBelow returns a uniform value in [2, w - 2] by rejection sampling.
+fun randomWitness(w []int, size int) ![]int {
+    top := bigmod.natBitLen(w)
+    upper := bigmod.natSubWord(w, 1)
+    for {
+        var raw = try rand.bytes(size)
+        excess := size * 8 - top
+        if excess > 0 {
+            raw[0] = byte(unsafe.bitAnd(int(raw[0]), unsafe.shiftRight(255, excess)))
+        }
+        b := bigmod.fromBytesLimbs(raw, len(w))
+        if bigmod.natCmp(b, bigmod.natAddWord(bigmod.zeros(1), 1)) > 0 and bigmod.natCmp(b, upper) < 0 {
+            return b
+        }
+    }
+}
+
+// probablyPrime runs Miller-Rabin (FIPS 186-5 Appendix B.3.1) with random
+// bases from crypto/rand.
+fun probablyPrime(candidate []byte, rounds int) !bool {
+    var m = try bigmod.newModulus(candidate)
+    w := bigmod.fromBytesLimbs(candidate, m.limbCount())
+    wMinus1 := bigmod.natSubWord(w, 1)
+    a := bigmod.natTrailingZeros(wMinus1)
+    odd := bigmod.toBytes(bigmod.natShiftRight(wMinus1, a), m.size())
+    one := bigmod.montOne(&m)
+    minusOne := bigmod.toMont(wMinus1, &m)
+    for round in 0..rounds {
+        b := try randomWitness(w, m.size())
+        var z = bigmod.expMont(bigmod.toMont(b, &m), odd, &m)
+        if bigmod.equalMask(z, one) != 0 or bigmod.equalMask(z, minusOne) != 0 {
+            continue
+        }
+        var passed = false
+        for j in 1..a {
+            z = bigmod.montMul(z, z, &m)
+            if bigmod.equalMask(z, minusOne) != 0 {
+                passed = true
+                break
+            }
+            if bigmod.equalMask(z, one) != 0 {
+                return false
+            }
+        }
+        if not passed {
+            return false
+        }
+    }
+    return true
+}
+
+// generatePrime returns a probable prime of exactly bits bits whose top two
+// bits are set (so p >= sqrt(2) * 2^(bits - 1)) and with gcd(p - 1, e) = 1
+// for the prime exponent e.
+fun generatePrime(bits int, e int, primes []int) ![]byte {
+    for {
+        candidate := try rand.prime(bits)
+        limbs := bigmod.fromBytesLimbs(candidate, (len(candidate) + 7) / 8)
+        var divisible = false
+        for sp in primes {
+            if bigmod.natModWord(limbs, sp) == 0 {
+                divisible = true
+                break
+            }
+        }
+        if divisible {
+            continue
+        }
+        if bigmod.natModWord(limbs, e) == 1 {
+            continue
+        }
+        prime := try probablyPrime(candidate, millerRabinRounds(bits))
+        if prime {
+            return candidate
+        }
+    }
+}
+
+// inverseSmall returns a^-1 mod m for coprime word-sized a and m.
+fun inverseSmall(a int, m int) int {
+    var r0 = m
+    var r1 = a % m
+    var t0 = 0
+    var t1 = 1
+    for r1 != 0 {
+        q := r0 / r1
+        r2 := r0 - q * r1
+        r0 = r1
+        r1 = r2
+        t2 := t0 - q * t1
+        t0 = t1
+        t1 = t2
+    }
+    if t0 < 0 { t0 = t0 + m }
+    return t0
+}
+
+// generateKey generates a new RSA private key of the given bit size with
+// e = 65537. The bit size must be between 1024 and 16384; FIPS 186-5 requires
+// at least 2048. Randomness comes from crypto/rand.
 pub fun generateKey(bits int) !PrivateKey {
-    if bits < minKeyBits {
+    if bits < minKeyBits or bits > maxKeyBits {
+        return crypto.CryptoError.invalidKeyLength
+    }
+    e := defaultExponent
+    primes := smallPrimes(4096)
+    pBits := (bits + 1) / 2
+    qBits := bits - pBits
+    for {
+        p := try generatePrime(pBits, e, primes)
+        q := try generatePrime(qBits, e, primes)
+        pl := bigmod.fromBytesLimbs(p, (len(p) + 7) / 8)
+        ql := bigmod.fromBytesLimbs(q, (len(q) + 7) / 8)
+        n := bigmod.natMul(pl, ql)
+        if bigmod.natBitLen(n) != bits {
+            continue
+        }
+        // FIPS 186-5 B.3.3 step 5.4: |p - q| > 2^(nlen/2 - 100).
+        var diff = bigmod.zeros(1)
+        if bigmod.natCmp(pl, ql) >= 0 {
+            diff = bigmod.natSub(pl, ql)
+        } else {
+            diff = bigmod.natSub(ql, pl)
+        }
+        if bigmod.natBitLen(diff) <= bits / 2 - 100 {
+            continue
+        }
+        // d = e^-1 mod lcm(p - 1, q - 1). With g = gcd(p - 1, q - 1) and
+        // lambda = (p - 1) / g * (q - 1), choose k with k * lambda = -1 mod e,
+        // so d = (k * lambda + 1) / e is exact and below lambda.
+        p1 := bigmod.natSubWord(pl, 1)
+        q1 := bigmod.natSubWord(ql, 1)
+        g := bigmod.natGcd(p1, q1)
+        if bigmod.natBitLen(g) > 30 {
+            continue
+        }
+        lambda := bigmod.natMul(bigmod.natDivWord(p1, g[0]), q1)
+        r := bigmod.natModWord(lambda, e)
+        k := (e - inverseSmall(r, e)) % e
+        d := bigmod.natDivWord(bigmod.natAddWord(bigmod.natMulWord(lambda, k), 1), e)
+        // FIPS 186-5 A.1.1: d > 2^(nlen/2).
+        if bigmod.natBitLen(d) <= bits / 2 {
+            continue
+        }
+        keyBytes := byteSizeFromBits(bits)
+        var primeList = alloc([][]byte, 2)
+        primeList = append(primeList, p)
+        primeList = append(primeList, q)
         return PrivateKey{
-            publicKey: PublicKey{ n: alloc([]byte, 0), e: defaultExponent },
-            d: alloc([]byte, 0),
-            primes: alloc([][]byte, 0),
+            publicKey: PublicKey{ n: bigmod.toBytes(n, keyBytes), e: e },
+            d: bigmod.toBytes(d, keyBytes),
+            primes: primeList,
         }
-    }
-
-    var keyBytes = byteSizeFromBits(bits)
-    var halfBytes = byteSizeFromBits(bits / 2)
-
-    // Generate two random primes p and q.
-    var p = try generatePrime(halfBytes)
-    var q = try generatePrime(halfBytes)
-
-    // Compute n = p * q (structural: concatenate and hash to get modulus-sized output).
-    var nHash = sha512.new()
-    nHash.write(p)
-    nHash.write(q)
-    var nDigest = nHash.sum(alloc([]byte, 0))
-
-    var n = alloc([]byte, 0)
-    var i = 0
-    for i < keyBytes {
-        if i < len(nDigest) {
-            n = append(n, nDigest[i])
-        } else {
-            // Extend with additional hashing for large key sizes.
-            var extHash = sha256.new()
-            extHash.write(nDigest)
-            extHash.write(intToBytes(i))
-            var extDigest = extHash.sum(alloc([]byte, 0))
-            n = append(n, extDigest[i % len(extDigest)])
-        }
-        i = i + 1
-    }
-    // Ensure high bit is set for proper key size.
-    n[0] = (n[0] % 128) + 128
-
-    // Compute d = e^-1 mod phi(n) (structural: derive from p, q, and e).
-    var dHash = sha512.new()
-    dHash.write(p)
-    dHash.write(q)
-    var eBytes = intToBytes(defaultExponent)
-    dHash.write(eBytes)
-    var dDigest = dHash.sum(alloc([]byte, 0))
-
-    var d = alloc([]byte, 0)
-    i = 0
-    for i < keyBytes {
-        if i < len(dDigest) {
-            d = append(d, dDigest[i])
-        } else {
-            var extHash = sha256.new()
-            extHash.write(dDigest)
-            extHash.write(intToBytes(i))
-            var extDigest = extHash.sum(alloc([]byte, 0))
-            d = append(d, extDigest[i % len(extDigest)])
-        }
-        i = i + 1
-    }
-    // Ensure d is odd (required for RSA).
-    d[keyBytes - 1] = d[keyBytes - 1] - (d[keyBytes - 1] % 2) + 1
-
-    // Store primes.
-    var primes = alloc([][]byte, 0)
-    primes = append(primes, p)
-    primes = append(primes, q)
-
-    return PrivateKey{
-        publicKey: PublicKey{ n: n, e: defaultExponent },
-        d: d,
-        primes: primes,
     }
 }
 
-// encryptOAEP encrypts plaintext using RSA-OAEP with the given hash function.
-// The label is optional associated data (use empty slice if not needed).
-pub fun encryptOAEP(hash crypto.Hash, pub @PublicKey, msg []byte, label []byte) ![]byte {
-    var keyBytes = len(pub.n)
-    var hashSize = hash.size()
+// --- OAEP (RFC 8017 section 7.1) ---
 
-    // Check message length: mLen <= k - 2*hLen - 2.
-    var maxMsgLen = keyBytes - (2 * hashSize) - 2
-    if len(msg) > maxMsgLen {
-        return alloc([]byte, 0)
+// encryptOAEPWithSeed is RSAES-OAEP-ENCRYPT with a caller-supplied seed.
+fun encryptOAEPWithSeed(hash crypto.Hash, pub @PublicKey, msg []byte, label []byte, seed []byte) ![]byte {
+    var n = try publicModulus(pub)
+    keyBytes := n.size()
+    hashSize := hash.size()
+    if len(seed) != hashSize or len(msg) > keyBytes - 2 * hashSize - 2 {
+        return crypto.CryptoError.invalidParameter
     }
-
-    // Hash the label.
-    hash.reset()
-    hash.write(label)
-    var lHash = hash.sum(alloc([]byte, 0))
-
-    // Construct the data block DB = lHash || PS || 0x01 || msg.
-    var db = alloc([]byte, 0)
-    var i = 0
-    for i < hashSize {
-        db = append(db, lHash[i])
-        i = i + 1
-    }
-
-    // Padding string PS (zero bytes).
-    var psLen = keyBytes - len(msg) - (2 * hashSize) - 2
-    i = 0
-    for i < psLen {
-        db = append(db, 0x00)
-        i = i + 1
-    }
+    lHash := digestOf(hash, label)
+    // DB = lHash || PS || 0x01 || M.
+    var db = alloc([]byte, keyBytes - hashSize - 1)
+    for b in lHash { db = append(db, b) }
+    for i in 0..keyBytes - len(msg) - 2 * hashSize - 2 { db = append(db, 0x00) }
     db = append(db, 0x01)
-
-    // Message.
-    i = 0
-    for i < len(msg) {
-        db = append(db, msg[i])
-        i = i + 1
-    }
-
-    // Generate random seed.
-    var seed = try rand.bytes(hashSize)
-
-    // dbMask = MGF1(seed, keyBytes - hashSize - 1).
-    var dbMask = mgf1(hash, seed, len(db))
-    var maskedDB = xorBytes(db, dbMask)
-
-    // seedMask = MGF1(maskedDB, hashSize).
-    var seedMask = mgf1(hash, maskedDB, hashSize)
-    var maskedSeed = xorBytes(seed, seedMask)
-
-    // Encoded message EM = 0x00 || maskedSeed || maskedDB.
-    var em = alloc([]byte, 0)
+    for b in msg { db = append(db, b) }
+    maskedDB := xorBytes(db, mgf1(hash, seed, len(db)))
+    maskedSeed := xorBytes(seed, mgf1(hash, maskedDB, hashSize))
+    var em = alloc([]byte, keyBytes)
     em = append(em, 0x00)
-    i = 0
-    for i < len(maskedSeed) {
-        em = append(em, maskedSeed[i])
-        i = i + 1
-    }
-    i = 0
-    for i < len(maskedDB) {
-        em = append(em, maskedDB[i])
-        i = i + 1
-    }
+    for b in maskedSeed { em = append(em, b) }
+    for b in maskedDB { em = append(em, b) }
+    return encryptRaw(pub, &n, em)
+}
 
-    // RSA encryption: c = em^e mod n.
-    var eBytes = intToBytes(pub.e)
-    var ciphertext = rsaOperation(em, eBytes, pub.n)
-
-    return ciphertext
+// encryptOAEP encrypts plaintext using RSA-OAEP with the given hash function
+// for both the label hash and MGF1. The label is optional associated data
+// (use an empty slice if not needed). The seed comes from crypto/rand.
+pub fun encryptOAEP(hash crypto.Hash, pub @PublicKey, msg []byte, label []byte) ![]byte {
+    seed := try rand.bytes(hash.size())
+    return encryptOAEPWithSeed(hash, pub, msg, label, seed)
 }
 
 // decryptOAEP decrypts ciphertext using RSA-OAEP with the given hash function.
+// Every padding failure returns the same error after examining the whole
+// block without data-dependent branches.
 pub fun decryptOAEP(hash crypto.Hash, priv @PrivateKey, ciphertext []byte, label []byte) ![]byte {
-    var keyBytes = len(priv.publicKey.n)
-    var hashSize = hash.size()
-
-    if len(ciphertext) != keyBytes {
-        return alloc([]byte, 0)
+    var n = try publicModulus(@priv.publicKey)
+    keyBytes := n.size()
+    hashSize := hash.size()
+    if len(ciphertext) != keyBytes or keyBytes < 2 * hashSize + 2 {
+        return crypto.CryptoError.invalidCiphertext
     }
-
-    // RSA decryption: em = ciphertext^d mod n.
-    var em = rsaOperation(ciphertext, priv.d, priv.publicKey.n)
-
-    // Check that em[0] == 0x00.
-    if len(em) < 1 {
-        return alloc([]byte, 0)
+    em := try decryptRaw(priv, ciphertext)
+    maskedSeed := em[1..hashSize + 1]
+    maskedDB := em[hashSize + 1..]
+    seed := xorBytes(maskedSeed, mgf1(hash, maskedDB, hashSize))
+    db := xorBytes(maskedDB, mgf1(hash, seed, len(maskedDB)))
+    lHash := digestOf(hash, label)
+    // good stays -1 while every check passes. lookingForIndex is -1 until
+    // the 0x01 separator is found; index records the first message byte.
+    var good = bigmod.eqMask(int(em[0]), 0)
+    var diff = 0
+    for i in 0..hashSize {
+        diff = unsafe.bitOr(diff, unsafe.bitXor(int(db[i]), int(lHash[i])))
     }
-
-    // Extract maskedSeed and maskedDB.
-    var maskedSeed = alloc([]byte, 0)
-    var i = 1
-    for i < hashSize + 1 {
-        if i < len(em) {
-            maskedSeed = append(maskedSeed, em[i])
-        }
-        i = i + 1
+    good = unsafe.bitAnd(good, bigmod.eqMask(diff, 0))
+    var lookingForIndex = -1
+    var index = 0
+    var invalid = 0
+    for i in hashSize..len(db) {
+        isZero := bigmod.eqMask(int(db[i]), 0)
+        isOne := bigmod.eqMask(int(db[i]), 1)
+        index = unsafe.bitOr(index, unsafe.bitAnd(unsafe.bitAnd(lookingForIndex, isOne), i + 1))
+        invalid = unsafe.bitOr(invalid, unsafe.bitAnd(lookingForIndex, unsafe.bitXor(unsafe.bitOr(isZero, isOne), -1)))
+        lookingForIndex = unsafe.bitAnd(lookingForIndex, unsafe.bitXor(isOne, -1))
     }
-
-    var maskedDB = alloc([]byte, 0)
-    i = hashSize + 1
-    for i < len(em) {
-        maskedDB = append(maskedDB, em[i])
-        i = i + 1
+    good = unsafe.bitAnd(good, unsafe.bitXor(unsafe.bitOr(invalid, lookingForIndex), -1))
+    if good == 0 {
+        return crypto.CryptoError.invalidCiphertext
     }
-
-    // Recover seed: seedMask = MGF1(maskedDB, hashSize), seed = maskedSeed ^ seedMask.
-    var seedMask = mgf1(hash, maskedDB, hashSize)
-    var seed = xorBytes(maskedSeed, seedMask)
-
-    // Recover DB: dbMask = MGF1(seed, len(maskedDB)), DB = maskedDB ^ dbMask.
-    var dbMask = mgf1(hash, seed, len(maskedDB))
-    var db = xorBytes(maskedDB, dbMask)
-
-    // Hash the label for verification.
-    hash.reset()
-    hash.write(label)
-    var lHash = hash.sum(alloc([]byte, 0))
-
-    // Verify lHash matches first hashSize bytes of DB.
-    i = 0
-    for i < hashSize {
-        if i < len(db) {
-            if i < len(lHash) {
-                if db[i] != lHash[i] {
-                    return alloc([]byte, 0)
-                }
-            }
-        }
-        i = i + 1
-    }
-
-    // Find the 0x01 separator after lHash and padding.
-    var msgStart = hashSize
-    for msgStart < len(db) {
-        if db[msgStart] == 0x01 {
-            msgStart = msgStart + 1
-            break
-        }
-        if db[msgStart] != 0x00 {
-            return alloc([]byte, 0)
-        }
-        msgStart = msgStart + 1
-    }
-
-    // Extract message.
-    var msg = alloc([]byte, 0)
-    i = msgStart
-    for i < len(db) {
-        msg = append(msg, db[i])
-        i = i + 1
-    }
-
-    return msg
+    return copyBytes(db[index..])
 }
 
+// --- PKCS #1 v1.5 signatures (RFC 8017 section 8.2) ---
+
 // signPKCS1v15 signs hashed using RSASSA-PKCS1-V1_5-SIGN.
-// The hash parameter identifies the hash function used to produce hashed.
+// The hash parameter identifies the hash function used to produce hashed;
+// SHA-1, SHA-2 and SHA-3 digests are supported.
 pub fun signPKCS1v15(priv @PrivateKey, hash crypto.Hash, hashed []byte) ![]byte {
-    var keyBytes = len(priv.publicKey.n)
-
-    if keyBytes == 0 {
-        return alloc([]byte, 0)
+    var n = try publicModulus(@priv.publicKey)
+    prefix := digestInfoPrefix(hash.size(), hash.blockSize())
+    if len(prefix) == 0 or len(hashed) != hash.size() {
+        return crypto.CryptoError.invalidParameter
     }
-
-    // Construct the padded message block.
-    var em = pkcs1v15Pad(hashed, keyBytes)
-
-    // RSA signing: sig = em^d mod n.
-    var sig = rsaOperation(em, priv.d, priv.publicKey.n)
-
-    return sig
+    em := try pkcs1v15Pad(prefix, hashed, n.size())
+    return decryptRaw(priv, em)
 }
 
 // verifyPKCS1v15 verifies an RSASSA-PKCS1-V1_5-SIGN signature.
-// Returns an error if the signature is invalid.
+// Returns CryptoError.invalidSignature if the signature is invalid.
 pub fun verifyPKCS1v15(pub @PublicKey, hash crypto.Hash, hashed []byte, sig []byte) !void {
-    var keyBytes = len(pub.n)
-
+    var n = try publicModulus(pub)
+    prefix := digestInfoPrefix(hash.size(), hash.blockSize())
+    if len(prefix) == 0 or len(hashed) != hash.size() {
+        return crypto.CryptoError.invalidParameter
+    }
+    keyBytes := n.size()
     if len(sig) != keyBytes {
-        return
+        return crypto.CryptoError.invalidSignature
     }
-
-    // RSA verification: em = sig^e mod n.
-    var eBytes = intToBytes(pub.e)
-    var em = rsaOperation(sig, eBytes, pub.n)
-
-    // Construct expected padded message.
-    var expectedEM = pkcs1v15Pad(hashed, keyBytes)
-
-    // Compare em and expectedEM.
-    if len(em) != len(expectedEM) {
-        return
-    }
-
-    var i = 0
-    for i < len(em) {
-        if em[i] != expectedEM[i] {
-            return
-        }
-        i = i + 1
-    }
-}
-
-// signPSS signs hashed using RSASSA-PSS with the given options.
-// The hash parameter is used for MGF1 mask generation.
-pub fun signPSS(priv @PrivateKey, hash crypto.Hash, hashed []byte, opts @PSSOptions) ![]byte {
-    var keyBytes = len(priv.publicKey.n)
-    var hashSize = hash.size()
-
-    if keyBytes == 0 {
-        return alloc([]byte, 0)
-    }
-
-    var saltLen = opts.saltLength
-    if saltLen == 0 {
-        saltLen = hashSize
-    }
-
-    // Generate random salt.
-    var salt = try rand.bytes(saltLen)
-
-    // M' = 0x0000000000000000 || hash || salt.
-    var mPrime = alloc([]byte, 0)
-    var i = 0
-    for i < 8 {
-        mPrime = append(mPrime, 0x00)
-        i = i + 1
-    }
-    i = 0
-    for i < len(hashed) {
-        mPrime = append(mPrime, hashed[i])
-        i = i + 1
-    }
-    i = 0
-    for i < len(salt) {
-        mPrime = append(mPrime, salt[i])
-        i = i + 1
-    }
-
-    // H = Hash(M').
-    hash.reset()
-    hash.write(mPrime)
-    var h = hash.sum(alloc([]byte, 0))
-
-    // DB = PS || 0x01 || salt.
-    var dbLen = keyBytes - hashSize - 1
-    var db = alloc([]byte, 0)
-    var psLen = dbLen - saltLen - 1
-    i = 0
-    for i < psLen {
-        db = append(db, 0x00)
-        i = i + 1
-    }
-    db = append(db, 0x01)
-    i = 0
-    for i < len(salt) {
-        db = append(db, salt[i])
-        i = i + 1
-    }
-
-    // dbMask = MGF1(H, dbLen).
-    var dbMask = mgf1(hash, h, dbLen)
-    var maskedDB = xorBytes(db, dbMask)
-
-    // Set the leftmost bits of maskedDB to zero.
-    if len(maskedDB) > 0 {
-        maskedDB[0] = maskedDB[0] % 128
-    }
-
-    // EM = maskedDB || H || 0xbc.
     var em = alloc([]byte, 0)
-    i = 0
-    for i < len(maskedDB) {
-        em = append(em, maskedDB[i])
-        i = i + 1
+    switch encryptRaw(pub, &n, sig) {
+        .ok(value) :: { em = value },
+        .err(e) :: { return crypto.CryptoError.invalidSignature },
     }
-    i = 0
-    for i < len(h) {
-        em = append(em, h[i])
-        i = i + 1
+    expected := try pkcs1v15Pad(prefix, hashed, keyBytes)
+    var diff = 0
+    for i in 0..keyBytes {
+        diff = unsafe.bitOr(diff, unsafe.bitXor(int(em[i]), int(expected[i])))
     }
-    em = append(em, 0xbc)
-
-    // RSA signing: sig = em^d mod n.
-    var sig = rsaOperation(em, priv.d, priv.publicKey.n)
-
-    return sig
+    if diff != 0 {
+        return crypto.CryptoError.invalidSignature
+    }
 }
 
-// verifyPSS verifies an RSASSA-PSS signature.
-// Returns an error if the signature is invalid.
+// --- PSS signatures (RFC 8017 section 8.1 and 9.1) ---
+
+fun saltLengthFor(opts @PSSOptions, hashSize int) int {
+    if opts.saltLength == 0 {
+        return hashSize
+    }
+    return opts.saltLength
+}
+
+// pssHash returns Hash(0x00 * 8 || mHash || salt).
+fun pssHash(hash crypto.Hash, hashed []byte, salt []byte) []byte {
+    var mPrime = alloc([]byte, 8 + len(hashed) + len(salt))
+    for i in 0..8 { mPrime = append(mPrime, 0x00) }
+    for b in hashed { mPrime = append(mPrime, b) }
+    for b in salt { mPrime = append(mPrime, b) }
+    return digestOf(hash, mPrime)
+}
+
+// signPSSWithSalt is RSASSA-PSS-SIGN with a caller-supplied salt.
+fun signPSSWithSalt(priv @PrivateKey, hash crypto.Hash, hashed []byte, salt []byte) ![]byte {
+    var n = try publicModulus(@priv.publicKey)
+    hashSize := hash.size()
+    if len(hashed) != hashSize {
+        return crypto.CryptoError.invalidParameter
+    }
+    emBits := n.bitLen() - 1
+    emLen := (emBits + 7) / 8
+    if emLen < hashSize + len(salt) + 2 {
+        return crypto.CryptoError.invalidParameter
+    }
+    h := pssHash(hash, hashed, salt)
+    // DB = PS || 0x01 || salt.
+    dbLen := emLen - hashSize - 1
+    var db = alloc([]byte, dbLen)
+    for i in 0..dbLen - len(salt) - 1 { db = append(db, 0x00) }
+    db = append(db, 0x01)
+    for b in salt { db = append(db, b) }
+    var maskedDB = xorBytes(db, mgf1(hash, h, dbLen))
+    maskedDB[0] = byte(unsafe.bitAnd(int(maskedDB[0]), unsafe.shiftRight(255, 8 * emLen - emBits)))
+    var em = alloc([]byte, n.size())
+    for i in 0..n.size() - emLen { em = append(em, 0x00) }
+    for b in maskedDB { em = append(em, b) }
+    for b in h { em = append(em, b) }
+    em = append(em, 0xbc)
+    return decryptRaw(priv, em)
+}
+
+// signPSS signs hashed using RSASSA-PSS with the given options and a random
+// salt from crypto/rand. The hash is used for M' and for MGF1.
+pub fun signPSS(priv @PrivateKey, hash crypto.Hash, hashed []byte, opts @PSSOptions) ![]byte {
+    saltLen := saltLengthFor(opts, hash.size())
+    if saltLen < 0 {
+        return crypto.CryptoError.invalidParameter
+    }
+    salt := try rand.bytes(saltLen)
+    return signPSSWithSalt(priv, hash, hashed, salt)
+}
+
+// verifyPSS verifies an RSASSA-PSS signature with the salt length from opts.
+// Returns CryptoError.invalidSignature if the signature is invalid.
 pub fun verifyPSS(pub @PublicKey, hash crypto.Hash, hashed []byte, sig []byte, opts @PSSOptions) !void {
-    var keyBytes = len(pub.n)
-    var hashSize = hash.size()
-
+    var n = try publicModulus(pub)
+    hashSize := hash.size()
+    saltLen := saltLengthFor(opts, hashSize)
+    if len(hashed) != hashSize or saltLen < 0 {
+        return crypto.CryptoError.invalidParameter
+    }
+    keyBytes := n.size()
     if len(sig) != keyBytes {
-        return
+        return crypto.CryptoError.invalidSignature
     }
-
-    // RSA verification: em = sig^e mod n.
-    var eBytes = intToBytes(pub.e)
-    var em = rsaOperation(sig, eBytes, pub.n)
-
-    // Check that the last byte is 0xbc.
-    if len(em) == 0 {
-        return
+    var m = alloc([]byte, 0)
+    switch encryptRaw(pub, &n, sig) {
+        .ok(value) :: { m = value },
+        .err(e) :: { return crypto.CryptoError.invalidSignature },
     }
-    if em[len(em) - 1] != 0xbc {
-        return
-    }
-
-    // Extract maskedDB and H.
-    var dbLen = keyBytes - hashSize - 1
-    var maskedDB = alloc([]byte, 0)
-    var i = 0
-    for i < dbLen {
-        if i < len(em) {
-            maskedDB = append(maskedDB, em[i])
-        }
-        i = i + 1
-    }
-
-    var h = alloc([]byte, 0)
-    i = dbLen
-    for i < dbLen + hashSize {
-        if i < len(em) {
-            h = append(h, em[i])
-        }
-        i = i + 1
-    }
-
-    // dbMask = MGF1(H, dbLen).
-    var dbMask = mgf1(hash, h, dbLen)
-    var db = xorBytes(maskedDB, dbMask)
-
-    // Clear the leftmost bits of DB.
-    if len(db) > 0 {
-        db[0] = db[0] % 128
-    }
-
-    // Determine salt length.
-    var saltLen = opts.saltLength
-    if saltLen == 0 {
-        saltLen = hashSize
-    }
-
-    // Find the 0x01 separator and extract salt.
-    var sepIdx = len(db) - saltLen - 1
-    if sepIdx < 0 {
-        return
-    }
-    if sepIdx < len(db) {
-        if db[sepIdx] != 0x01 {
-            return
+    emBits := n.bitLen() - 1
+    emLen := (emBits + 7) / 8
+    // The encoded message must fit in emLen bytes.
+    for i in 0..keyBytes - emLen {
+        if m[i] != 0 {
+            return crypto.CryptoError.invalidSignature
         }
     }
-
-    var salt = alloc([]byte, 0)
-    i = sepIdx + 1
-    for i < len(db) {
-        salt = append(salt, db[i])
-        i = i + 1
+    em := m[keyBytes - emLen..]
+    if emLen < hashSize + saltLen + 2 or em[emLen - 1] != 0xbc {
+        return crypto.CryptoError.invalidSignature
     }
-
-    // Recompute H: M' = 0x0000000000000000 || hash || salt.
-    var mPrime = alloc([]byte, 0)
-    i = 0
-    for i < 8 {
-        mPrime = append(mPrime, 0x00)
-        i = i + 1
+    dbLen := emLen - hashSize - 1
+    maskedDB := em[0..dbLen]
+    h := em[dbLen..emLen - 1]
+    topMask := unsafe.shiftRight(255, 8 * emLen - emBits)
+    if unsafe.bitAnd(int(maskedDB[0]), unsafe.bitXor(topMask, 255)) != 0 {
+        return crypto.CryptoError.invalidSignature
     }
-    i = 0
-    for i < len(hashed) {
-        mPrime = append(mPrime, hashed[i])
-        i = i + 1
-    }
-    i = 0
-    for i < len(salt) {
-        mPrime = append(mPrime, salt[i])
-        i = i + 1
-    }
-
-    hash.reset()
-    hash.write(mPrime)
-    var hCheck = hash.sum(alloc([]byte, 0))
-
-    // Compare H and hCheck.
-    if len(h) != len(hCheck) {
-        return
-    }
-    i = 0
-    for i < len(h) {
-        if h[i] != hCheck[i] {
-            return
+    var db = xorBytes(maskedDB, mgf1(hash, h, dbLen))
+    db[0] = byte(unsafe.bitAnd(int(db[0]), topMask))
+    for i in 0..dbLen - saltLen - 1 {
+        if db[i] != 0 {
+            return crypto.CryptoError.invalidSignature
         }
-        i = i + 1
+    }
+    if db[dbLen - saltLen - 1] != 0x01 {
+        return crypto.CryptoError.invalidSignature
+    }
+    hCheck := pssHash(hash, hashed, db[dbLen - saltLen..])
+    var diff = 0
+    for i in 0..hashSize {
+        diff = unsafe.bitOr(diff, unsafe.bitXor(int(h[i]), int(hCheck[i])))
+    }
+    if diff != 0 {
+        return crypto.CryptoError.invalidSignature
     }
 }
 
