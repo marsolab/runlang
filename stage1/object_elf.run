@@ -119,11 +119,8 @@ fun objectElf64Reloc(image &MachineImage, s ObjectSection, offset int, symbol in
             10, 11 :: {
                 return objectPatch(image, s, offset, symbol, 258, addend, -1, false)
             }
-            16, 17, 18, 19, 20, 21, 22, 23, 34, 35, 44, 45, 50 :: {
+            16, 17, 18, 19, 20, 21, 22, 23, 34, 35, 36, 44, 45, 50 :: {
                 return objectPatch(image, s, offset, symbol, kind, addend, -1, false)
-            }
-            36 :: {
-                return "UnsupportedX86TlsRelocation"
             }
             24 :: {
                 return objectPatch(image, s, offset, symbol, 260, addend, -1, false)
@@ -139,7 +136,11 @@ fun objectElf64Reloc(image &MachineImage, s ObjectSection, offset int, symbol in
             return objectPatch(image, s, offset, symbol, if kind == 311 :: 275 else 286, addend, -1, true)
         }
     }
-    if (kind >= 512 and kind < 640) or (kind >= 1028 and kind <= 1031) {
+    // Normalize explicit ELF64 TLS data fields to their x86-64 codes.
+    if kind >= 1028 and kind <= 1031 {
+        return objectPatch(image, s, offset, symbol, if kind == 1031 :: 36 else kind - 1012, addend, -1, false)
+    }
+    if kind >= 512 and kind < 640 {
         return objectPatch(image, s, offset, symbol, kind, addend, -1, false)
     }
     return "UnsupportedArmRelocation"
