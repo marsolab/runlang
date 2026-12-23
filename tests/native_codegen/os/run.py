@@ -145,13 +145,21 @@ pub fun main() {
             observe("metadata", stdout=b"true\nfile not found\ninvalid file path\nnot a directory\n0\n35\n")
             print("OS: native stat/lstat/readDir, symlinks and directory growth passed")
 
+        # chown now lowers to the source runtime. The comparison archive
+        # predates that entry point, so test the object boundary here.
+        chown = work / "chown.run"
+        chown.write_text('package main\nuse "os"\npub fun main() { os.chown("file", 1, 1) }\n')
+        build(chown, True, target="x86_64-linux-gnu")
+        if not exe.stat().st_size:
+            raise AssertionError("empty chown object")
+
         invalid = work / "invalid.run"
         for stmt, error in [
             ('exec.addArgsCmd(exec.command("x"), "a", 1)', b"argument 3 expects string"),
             ('exec.waitCmd(0)', b"argument 1 expects exec.Cmd"),
             ('os.writeFile("file", 3)', b"argument 2 expects []byte"),
             ('os.readFile()', b"expects 1 argument"),
-            ('os.chown("file", 1, 1)', b"unsupported native call os.chown"),
+            ('os.chown("file", 1)', b"expects 3 argument"),
         ]:
             invalid.write_text(f'package main\nuse "os"\nuse "os/exec"\npub fun main() {{ {stmt} }}\n')
             build(invalid, True, error=error)
