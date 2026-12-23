@@ -1,0 +1,35 @@
+package main
+
+use "fmt"
+use "hash"
+use "unsafe"
+
+fun check(data []byte, seed u64) {
+    var h = hash.xxhash64(seed)
+    h.write(data)
+    fmt.printf("%x\n", h.sum64())
+    let expected = h.sum64()
+    for split in 0..len(data)+1 {
+        h.reset()
+        h.write(data[..split])
+        let prefix = h.sum64()
+        if h.sum64() != prefix { fmt.println("unstable prefix") }
+        h.write(data[split..])
+        if h.sum64() != expected { fmt.println("split mismatch", split) }
+    }
+}
+
+pub fun main() {
+    // XXH64 sanity input from xxHash v0.8.2 cli/xsum_sanity_check.c
+    var generator u64 = 2654435761
+    let factor u64 = 11400714785074694797
+    var data = alloc([]byte, 222)
+    for i in 0..222 {
+        data = append(data, byte(unsafe.shiftRight(int(generator), 56)))
+        generator = generator * factor
+    }
+    for n in []int{0, 1, 4, 14, 222} {
+        check(data[..n], 0)
+        if n != 4 { check(data[..n], 2654435761) }
+    }
+}

@@ -1,5 +1,8 @@
 package hash
 
+use "math/bits"
+use "unsafe"
+
 // Hash32 is the interface for 32-bit hash functions.
 pub type Hash32 interface {
     // write adds data to the running hash.
@@ -59,27 +62,8 @@ fun xor32(a int, b int) int {
     return result
 }
 
-// xor64 returns the bitwise XOR of a and b for 64-bit values.
-fun xor64(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    // FNV's offset basis has its high bit set. Divide unsigned words so
-    // each remainder is a bit even when the signed input is negative.
-    var x u64 = a
-    var y u64 = b
-    for i < 64 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
+fun xor64(a u64, b u64) u64 {
+    return u64(unsafe.bitXor(int(a), int(b)))
 }
 
 // and32 returns the bitwise AND of a and b for 32-bit values.
@@ -107,17 +91,6 @@ pub fun and32(a int, b int) int {
 
 // shr32 returns a >> n for 32-bit values.
 fun shr32(a int, n int) int {
-    var v = a
-    var i = 0
-    for i < n {
-        v = v / 2
-        i = i + 1
-    }
-    return v
-}
-
-// shr64 returns a >> n for 64-bit values.
-fun shr64(a int, n int) int {
     var v = a
     var i = 0
     for i < n {
@@ -227,11 +200,11 @@ pub fun (h &Fnv64) write(data []byte) !int {
     var i = 0
     for i < len(data) {
         if h.isA {
-            h.state = xor64(h.state, data[i])
+            h.state = xor64(h.state, u64(data[i]))
             h.state = h.state * fnv64Prime
         } else {
             h.state = h.state * fnv64Prime
-            h.state = xor64(h.state, data[i])
+            h.state = xor64(h.state, u64(data[i]))
         }
         i = i + 1
     }
@@ -271,45 +244,82 @@ pub Xxhash64 struct {
         Hash64
     }
 
-    state    u64
+    lanes    [4]u64
+    tail     [4]u64
     seed     u64
     totalLen int
 }
 
-// xxhash64 returns a new Xxhash64 hash with the given seed.
 pub fun xxhash64(seed u64) Xxhash64 {
-    return Xxhash64{ state: seed + xxh64Prime5, seed: seed, totalLen: 0 }
+    var h Xxhash64
+    h.seed = seed
+    h.reset()
+    return h
 }
 
-// write adds data to the running hash.
-// Simplified xxHash64: accumulates each byte into state.
+fun rotate(x u64, n int) u64 {
+    return u64(bits.rotateLeft(int(x), n))
+}
+
+fun xxRound(acc u64, word u64) u64 {
+    return rotate(acc + word * xxh64Prime2, 31) * xxh64Prime1
+}
+
+// Pack each 32-byte stripe little-endian. The incomplete stripe stays
+// in the digest so sum64 can inspect it without consuming the stream.
 pub fun (h &Xxhash64) write(data []byte) !int {
-    var i = 0
-    for i < len(data) {
-        h.state = h.state + data[i] * xxh64Prime5
-        h.state = h.state * xxh64Prime2
-        h.state = xor64(h.state, shr64(h.state, 33))
-        i = i + 1
+    var pos = h.totalLen % 32
+    for b in data {
+        let lane = pos / 8
+        if pos % 8 == 0 { h.tail[lane] = 0 }
+        h.tail[lane] = h.tail[lane] + u64(unsafe.shiftLeft(int(b), 8 * (pos % 8)))
+        pos = pos + 1
+        if pos == 32 {
+            for i in 0..4 {
+                h.lanes[i] = xxRound(h.lanes[i], h.tail[i])
+            }
+            pos = 0
+        }
     }
     h.totalLen = h.totalLen + len(data)
     return len(data)
 }
 
-// sum64 returns the current 64-bit hash value.
-// Applies the xxHash64 avalanche finalization.
 pub fun (h @Xxhash64) sum64() u64 {
-    var v = h.state
-    v = xor64(v, shr64(v, 33))
-    v = v * xxh64Prime2
-    v = xor64(v, shr64(v, 29))
-    v = v * xxh64Prime3
-    v = xor64(v, shr64(v, 32))
-    return v
+    var v = h.seed + xxh64Prime5
+    if h.totalLen >= 32 {
+        v = rotate(h.lanes[0], 1) + rotate(h.lanes[1], 7) + rotate(h.lanes[2], 12) + rotate(h.lanes[3], 18)
+        for i in 0..4 {
+            v = xor64(v, xxRound(0, h.lanes[i])) * xxh64Prime1 + xxh64Prime4
+        }
+    }
+    v = v + u64(h.totalLen)
+    let words = h.totalLen % 32 / 8
+    for i in 0..words {
+        v = rotate(xor64(v, xxRound(0, h.tail[i])), 27) * xxh64Prime1 + xxh64Prime4
+    }
+    var rest = h.totalLen % 8
+    var last = int(h.tail[words])
+    if rest >= 4 {
+        v = xor64(v, u64(unsafe.bitAnd(last, 0xffffffff)) * xxh64Prime1)
+        v = rotate(v, 23) * xxh64Prime2 + xxh64Prime3
+        last = unsafe.shiftRight(last, 32)
+        rest = rest - 4
+    }
+    for i in 0..rest {
+        v = rotate(xor64(v, u64(unsafe.bitAnd(last, 255)) * xxh64Prime5), 11) * xxh64Prime1
+        last = unsafe.shiftRight(last, 8)
+    }
+    v = xor64(v, u64(unsafe.shiftRight(int(v), 33))) * xxh64Prime2
+    v = xor64(v, u64(unsafe.shiftRight(int(v), 29))) * xxh64Prime3
+    return xor64(v, u64(unsafe.shiftRight(int(v), 32)))
 }
 
-// reset resets the hash to its initial state.
 pub fun (h &Xxhash64) reset() {
-    h.state = h.seed + xxh64Prime5
+    h.lanes[0] = h.seed + xxh64Prime1 + xxh64Prime2
+    h.lanes[1] = h.seed + xxh64Prime2
+    h.lanes[2] = h.seed
+    h.lanes[3] = h.seed - xxh64Prime1
     h.totalLen = 0
 }
 

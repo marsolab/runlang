@@ -53,8 +53,8 @@ exec
 flag
 fmt
 fs
-hash
-hash/crc32
++hash
++hash/crc32
 hash/fnv
 html
 io

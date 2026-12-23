@@ -243,6 +243,31 @@ class StdlibChecks(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(message, result.stderr)
 
+    def run_fixture(self, name, root, *args, package=None):
+        source = ROOT / "tests/e2e/stdlib" / (name + ".run")
+        if package:
+            shutil.copy(ROOT / "stdlib" / package, root / "package.run")
+            shutil.copy(source, root / "main.run")
+            source = root
+        binary = root / name
+        build = subprocess.run([RUN, "build", "-o", binary, source],
+                               capture_output=True, timeout=90)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        result = subprocess.run([binary, *args], capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        return result.stdout.decode().splitlines()
+
+    def test_xxhash64(self):
+        # https://github.com/Cyan4973/xxHash/blob/v0.8.2/cli/xsum_sanity_check.c
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_fixture("xxhash64", Path(tmp)), [
+                "ef46db3751d8e999", "ac75fda2929b17ef",
+                "e934a84adb052768", "5014607643a9b4c3",
+                "9136a0dca57457ee", "8282dcc4994e35c8",
+                "c3bd6bf63deb6df0", "b641ae8cb691c174", "20cb8ab7ae10c14a",
+            ])
+
     def test_jwk_lookup_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
