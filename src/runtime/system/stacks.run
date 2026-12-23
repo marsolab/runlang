@@ -114,7 +114,7 @@ pub fun runHandleStackFault(ptr CPtr) bool {
     return false
 }
 
-// Dispatch filters stacks that have never grown before calling.
+// Dispatch filters stacks that cannot shrink before calling.
 fun trimStack(task &CGoroutine, used int) {
     current := task.stackCommitted
     floor := initialStackCommit()

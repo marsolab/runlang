@@ -85,7 +85,7 @@ inline fun moveTail(dst int, src int, n int) {
 // only for disjoint ranges or when src is at least 32 bytes ahead of dst.
 inline fun copyForward(dst int, src int, count int) {
     unsafe.moveBlock32(dst, src)
-    pos := 32 - int(u64(dst) % 32)
+    pos := 32 - unsafe.bitAnd(dst, 31)
     if count >= 16384 {
         for count - pos >= 256 {
             unsafe.streamBlock(dst + pos, src + pos)
@@ -94,6 +94,15 @@ inline fun copyForward(dst int, src int, count int) {
             unsafe.streamBlock(dst + pos + 192, src + pos + 192)
             pos = pos + 256
         }
+    }
+    // Amortize the loop branch on cache-resident copies. Preserve the
+    // forward order for partially overlapping moves.
+    for count - pos > 256 {
+        unsafe.moveBlock(dst + pos, src + pos)
+        unsafe.moveBlock(dst + pos + 64, src + pos + 64)
+        unsafe.moveBlock(dst + pos + 128, src + pos + 128)
+        unsafe.moveBlock(dst + pos + 192, src + pos + 192)
+        pos = pos + 256
     }
     for count - pos > 64 {
         unsafe.moveBlock(dst + pos, src + pos)

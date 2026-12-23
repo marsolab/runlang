@@ -88,7 +88,12 @@ fun dispatch(worker &CMachine, processor &CProcessor, first &CGoroutine) bool {
             finishTask(task)
             break
         }
-        if task.stackCommitted > initialCommit { trimStack(task, used) }
+        // On hosts with large pages even a fresh stack can exceed
+        // initialCommit. Reset its watermark without trying to trim it.
+        if task.stackCommitted > initialCommit {
+            if task.stackCommitted <= pageSize { task.stackWatermark = used }
+            else { trimStack(task, used) }
+        }
         if status == yielding {
             if task.preempt or worker.interrupted.len != 0 or unsafe.address(worker.currentP) != unsafe.address(processor) {
                 storeStatus(task, runnable)
