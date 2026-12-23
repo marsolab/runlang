@@ -15,7 +15,7 @@ no branches, loop bounds or slice indices that depend on limb or scalar
 values. Only the public limb count and input lengths affect them.
 
 - bigmod: `montMul` (CIOS unrolled for 4 and 6 limbs, product scanning
-  otherwise), `add`, `sub`, the conditional final subtraction, `reduceBytes`,
+  otherwise), `add` and `sub` (unrolled for 4 and 6 limbs), the conditional final subtraction, `reduceBytes`,
   `reduceBytesBy`, `lookup` (scans the whole table), `expMont` and `exp`
   (fixed 4-bit windows), `inversePrime` (Fermat), and the masks
   (`eqMask`, `isZeroMask`, `equalMask`, `lessThanMask`).
@@ -29,8 +29,9 @@ values. Only the public limb count and input lengths affect them.
   single error for every failure.
 
 **Checked in the generated machine code (macOS arm64, this compiler).** The
-unrolled 4- and 6-limb `montMul`, `carry` and `borrow` contain no conditional
-branch except the stack probe in the prologue. `condSub` and `lookup` branch
+unrolled 4- and 6-limb `montMul` contains no conditional branch except the
+stack probe in the prologue. The unrolled 4- and 6-limb `add` and `sub`,
+`carry` and `borrow` contain none at all. `condSub` and `lookup` branch
 only on loop counters compared with the public limb or table count. The
 ECDSA/ECDH/RSA vectors were run with this code; see
 `tests/e2e/stdlib/crypto_vectors.md`.

@@ -234,6 +234,8 @@ pub fun reduceOnce(x []int, m @Modulus) []int {
 // add returns x + y mod m.
 pub fun add(x []int, y []int, m @Modulus) []int {
     limbs := m.limbs
+    if limbs == 4 { return add4(x, y, m.n) }
+    if limbs == 6 { return add6(x, y, m.n) }
     var out = alloc([]int, limbs)
     var c = 0
     for j in 0..limbs {
@@ -250,6 +252,8 @@ pub fun add(x []int, y []int, m @Modulus) []int {
 // sub returns x - y mod m.
 pub fun sub(x []int, y []int, m @Modulus) []int {
     limbs := m.limbs
+    if limbs == 4 { return sub4(x, y, m.n) }
+    if limbs == 6 { return sub6(x, y, m.n) }
     var out = alloc([]int, limbs)
     var b = 0
     for j in 0..limbs {
@@ -1709,5 +1713,311 @@ fun montMul6(x []int, y []int, n []int, m0inv int) []int {
     out = append(out, unsafe.bitXor(t3, unsafe.bitAnd(mask, unsafe.bitXor(t3, d3v))))
     out = append(out, unsafe.bitXor(t4, unsafe.bitAnd(mask, unsafe.bitXor(t4, d4v))))
     out = append(out, unsafe.bitXor(t5, unsafe.bitAnd(mask, unsafe.bitXor(t5, d5v))))
+    return out
+}
+
+// add4 is add unrolled for 4 limbs. Generated; straight-line code.
+fun add4(x []int, y []int, n []int) []int {
+    x0 := x[0]
+    x1 := x[1]
+    x2 := x[2]
+    x3 := x[3]
+    y0 := y[0]
+    y1 := y[1]
+    y2 := y[2]
+    y3 := y[3]
+    n0 := n[0]
+    n1 := n[1]
+    n2 := n[2]
+    n3 := n[3]
+    var c = 0
+    var s0 = 0
+    var c1 = 0
+    var b = 0
+    var d0 = 0
+    var b1 = 0
+    s0 = x0 + y0
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x0, y0), unsafe.bitAnd(unsafe.bitOr(x0, y0), unsafe.bitXor(s0, -1))), 63)
+    s0v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s0v, -1))), 63))
+    s0 = x1 + y1
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x1, y1), unsafe.bitAnd(unsafe.bitOr(x1, y1), unsafe.bitXor(s0, -1))), 63)
+    s1v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1v, -1))), 63))
+    s0 = x2 + y2
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x2, y2), unsafe.bitAnd(unsafe.bitOr(x2, y2), unsafe.bitXor(s0, -1))), 63)
+    s2v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s2v, -1))), 63))
+    s0 = x3 + y3
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x3, y3), unsafe.bitAnd(unsafe.bitOr(x3, y3), unsafe.bitXor(s0, -1))), 63)
+    s3v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s3v, -1))), 63))
+    d0 = s0v - n0
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s0v, -1), n0), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s0v, n0), -1), d0)), 63)
+    d0v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d0v)), 63))
+    d0 = s1v - n1
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s1v, -1), n1), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s1v, n1), -1), d0)), 63)
+    d1v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d1v)), 63))
+    d0 = s2v - n2
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s2v, -1), n2), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s2v, n2), -1), d0)), 63)
+    d2v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d2v)), 63))
+    d0 = s3v - n3
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s3v, -1), n3), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s3v, n3), -1), d0)), 63)
+    d3v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d3v)), 63))
+    mask := 0 - unsafe.bitOr(c, unsafe.bitXor(b, 1))
+    var out = alloc([]int, 4)
+    out = append(out, unsafe.bitXor(s0v, unsafe.bitAnd(mask, unsafe.bitXor(s0v, d0v))))
+    out = append(out, unsafe.bitXor(s1v, unsafe.bitAnd(mask, unsafe.bitXor(s1v, d1v))))
+    out = append(out, unsafe.bitXor(s2v, unsafe.bitAnd(mask, unsafe.bitXor(s2v, d2v))))
+    out = append(out, unsafe.bitXor(s3v, unsafe.bitAnd(mask, unsafe.bitXor(s3v, d3v))))
+    return out
+}
+
+// add6 is add unrolled for 6 limbs. Generated; straight-line code.
+fun add6(x []int, y []int, n []int) []int {
+    x0 := x[0]
+    x1 := x[1]
+    x2 := x[2]
+    x3 := x[3]
+    x4 := x[4]
+    x5 := x[5]
+    y0 := y[0]
+    y1 := y[1]
+    y2 := y[2]
+    y3 := y[3]
+    y4 := y[4]
+    y5 := y[5]
+    n0 := n[0]
+    n1 := n[1]
+    n2 := n[2]
+    n3 := n[3]
+    n4 := n[4]
+    n5 := n[5]
+    var c = 0
+    var s0 = 0
+    var c1 = 0
+    var b = 0
+    var d0 = 0
+    var b1 = 0
+    s0 = x0 + y0
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x0, y0), unsafe.bitAnd(unsafe.bitOr(x0, y0), unsafe.bitXor(s0, -1))), 63)
+    s0v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s0v, -1))), 63))
+    s0 = x1 + y1
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x1, y1), unsafe.bitAnd(unsafe.bitOr(x1, y1), unsafe.bitXor(s0, -1))), 63)
+    s1v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1v, -1))), 63))
+    s0 = x2 + y2
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x2, y2), unsafe.bitAnd(unsafe.bitOr(x2, y2), unsafe.bitXor(s0, -1))), 63)
+    s2v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s2v, -1))), 63))
+    s0 = x3 + y3
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x3, y3), unsafe.bitAnd(unsafe.bitOr(x3, y3), unsafe.bitXor(s0, -1))), 63)
+    s3v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s3v, -1))), 63))
+    s0 = x4 + y4
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x4, y4), unsafe.bitAnd(unsafe.bitOr(x4, y4), unsafe.bitXor(s0, -1))), 63)
+    s4v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s4v, -1))), 63))
+    s0 = x5 + y5
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(x5, y5), unsafe.bitAnd(unsafe.bitOr(x5, y5), unsafe.bitXor(s0, -1))), 63)
+    s5v := s0 + c
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s5v, -1))), 63))
+    d0 = s0v - n0
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s0v, -1), n0), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s0v, n0), -1), d0)), 63)
+    d0v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d0v)), 63))
+    d0 = s1v - n1
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s1v, -1), n1), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s1v, n1), -1), d0)), 63)
+    d1v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d1v)), 63))
+    d0 = s2v - n2
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s2v, -1), n2), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s2v, n2), -1), d0)), 63)
+    d2v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d2v)), 63))
+    d0 = s3v - n3
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s3v, -1), n3), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s3v, n3), -1), d0)), 63)
+    d3v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d3v)), 63))
+    d0 = s4v - n4
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s4v, -1), n4), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s4v, n4), -1), d0)), 63)
+    d4v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d4v)), 63))
+    d0 = s5v - n5
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(s5v, -1), n5), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(s5v, n5), -1), d0)), 63)
+    d5v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d5v)), 63))
+    mask := 0 - unsafe.bitOr(c, unsafe.bitXor(b, 1))
+    var out = alloc([]int, 6)
+    out = append(out, unsafe.bitXor(s0v, unsafe.bitAnd(mask, unsafe.bitXor(s0v, d0v))))
+    out = append(out, unsafe.bitXor(s1v, unsafe.bitAnd(mask, unsafe.bitXor(s1v, d1v))))
+    out = append(out, unsafe.bitXor(s2v, unsafe.bitAnd(mask, unsafe.bitXor(s2v, d2v))))
+    out = append(out, unsafe.bitXor(s3v, unsafe.bitAnd(mask, unsafe.bitXor(s3v, d3v))))
+    out = append(out, unsafe.bitXor(s4v, unsafe.bitAnd(mask, unsafe.bitXor(s4v, d4v))))
+    out = append(out, unsafe.bitXor(s5v, unsafe.bitAnd(mask, unsafe.bitXor(s5v, d5v))))
+    return out
+}
+
+// sub4 is sub unrolled for 4 limbs. Generated; straight-line code.
+fun sub4(x []int, y []int, n []int) []int {
+    x0 := x[0]
+    x1 := x[1]
+    x2 := x[2]
+    x3 := x[3]
+    y0 := y[0]
+    y1 := y[1]
+    y2 := y[2]
+    y3 := y[3]
+    n0 := n[0]
+    n1 := n[1]
+    n2 := n[2]
+    n3 := n[3]
+    var b = 0
+    var d0 = 0
+    var b1 = 0
+    var c = 0
+    var s0 = 0
+    var s1 = 0
+    var c1 = 0
+    var nj = 0
+    d0 = x0 - y0
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x0, -1), y0), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x0, y0), -1), d0)), 63)
+    d0v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d0v)), 63))
+    d0 = x1 - y1
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x1, -1), y1), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x1, y1), -1), d0)), 63)
+    d1v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d1v)), 63))
+    d0 = x2 - y2
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x2, -1), y2), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x2, y2), -1), d0)), 63)
+    d2v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d2v)), 63))
+    d0 = x3 - y3
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x3, -1), y3), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x3, y3), -1), d0)), 63)
+    d3v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d3v)), 63))
+    mask := 0 - b
+    var out = alloc([]int, 4)
+    nj = unsafe.bitAnd(n0, mask)
+    s0 = d0v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d0v, nj), unsafe.bitAnd(unsafe.bitOr(d0v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n1, mask)
+    s0 = d1v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d1v, nj), unsafe.bitAnd(unsafe.bitOr(d1v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n2, mask)
+    s0 = d2v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d2v, nj), unsafe.bitAnd(unsafe.bitOr(d2v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n3, mask)
+    s0 = d3v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d3v, nj), unsafe.bitAnd(unsafe.bitOr(d3v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    return out
+}
+
+// sub6 is sub unrolled for 6 limbs. Generated; straight-line code.
+fun sub6(x []int, y []int, n []int) []int {
+    x0 := x[0]
+    x1 := x[1]
+    x2 := x[2]
+    x3 := x[3]
+    x4 := x[4]
+    x5 := x[5]
+    y0 := y[0]
+    y1 := y[1]
+    y2 := y[2]
+    y3 := y[3]
+    y4 := y[4]
+    y5 := y[5]
+    n0 := n[0]
+    n1 := n[1]
+    n2 := n[2]
+    n3 := n[3]
+    n4 := n[4]
+    n5 := n[5]
+    var b = 0
+    var d0 = 0
+    var b1 = 0
+    var c = 0
+    var s0 = 0
+    var s1 = 0
+    var c1 = 0
+    var nj = 0
+    d0 = x0 - y0
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x0, -1), y0), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x0, y0), -1), d0)), 63)
+    d0v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d0v)), 63))
+    d0 = x1 - y1
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x1, -1), y1), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x1, y1), -1), d0)), 63)
+    d1v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d1v)), 63))
+    d0 = x2 - y2
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x2, -1), y2), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x2, y2), -1), d0)), 63)
+    d2v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d2v)), 63))
+    d0 = x3 - y3
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x3, -1), y3), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x3, y3), -1), d0)), 63)
+    d3v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d3v)), 63))
+    d0 = x4 - y4
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x4, -1), y4), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x4, y4), -1), d0)), 63)
+    d4v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d4v)), 63))
+    d0 = x5 - y5
+    b1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(x5, -1), y5), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(x5, y5), -1), d0)), 63)
+    d5v := d0 - b
+    b = unsafe.bitOr(b1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(unsafe.bitXor(d0, -1), b), unsafe.bitAnd(unsafe.bitXor(unsafe.bitXor(d0, b), -1), d5v)), 63))
+    mask := 0 - b
+    var out = alloc([]int, 6)
+    nj = unsafe.bitAnd(n0, mask)
+    s0 = d0v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d0v, nj), unsafe.bitAnd(unsafe.bitOr(d0v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n1, mask)
+    s0 = d1v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d1v, nj), unsafe.bitAnd(unsafe.bitOr(d1v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n2, mask)
+    s0 = d2v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d2v, nj), unsafe.bitAnd(unsafe.bitOr(d2v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n3, mask)
+    s0 = d3v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d3v, nj), unsafe.bitAnd(unsafe.bitOr(d3v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n4, mask)
+    s0 = d4v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d4v, nj), unsafe.bitAnd(unsafe.bitOr(d4v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
+    nj = unsafe.bitAnd(n5, mask)
+    s0 = d5v + nj
+    c1 = unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(d5v, nj), unsafe.bitAnd(unsafe.bitOr(d5v, nj), unsafe.bitXor(s0, -1))), 63)
+    s1 = s0 + c
+    out = append(out, s1)
+    c = unsafe.bitOr(c1, unsafe.shiftRight(unsafe.bitOr(unsafe.bitAnd(s0, c), unsafe.bitAnd(unsafe.bitOr(s0, c), unsafe.bitXor(s1, -1))), 63))
     return out
 }
