@@ -1,6 +1,7 @@
 package md5
 
 use "crypto"
+use "unsafe"
 
 // DEPRECATED: MD5 is cryptographically broken and should not be used
 // for security purposes. Collision attacks are trivial. Use crypto/sha256
@@ -14,40 +15,34 @@ pub let size = 16
 // The block size of MD5 in bytes.
 pub let blockSize = 64
 
-// MD5 initial hash values.
-let initH0 = 1732584193
-let initH1 = 4023233417
-let initH2 = 2562383102
-let initH3 = 271733878
+// RFC 1321, section 3.3. Words use the low 32 bits.
+let initH0 = 0x67452301
+let initH1 = 0xefcdab89
+let initH2 = 0x98badcfe
+let initH3 = 0x10325476
 
-// FNV-style mixing prime for simplified compression.
-let mixPrime = 16777619
-
-// --- Bitwise helper functions (arithmetic-based) ---
-
-fun xor32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
+// RFC 1321, section 3.4: T[i] = floor(2^32 * abs(sin(i + 1))).
+let sineTable = []int{
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+    0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+    0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+    0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+    0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+    0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+    0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+    0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+    0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
 }
 
-fun mask32(v int) int {
-    return v % 4294967296
-}
+// Per-round left rotation amounts, four per round.
+let shifts = []int{7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21}
 
 // Digest represents the partial evaluation of an MD5 checksum.
 pub Digest struct {
@@ -66,44 +61,56 @@ pub Digest struct {
 // new returns a new crypto.Hash computing the MD5 checksum.
 // DEPRECATED: Use crypto/sha256.new() instead.
 pub fun new() crypto.Hash {
-    var d = Digest{
-        h0: initH0,
-        h1: initH1,
-        h2: initH2,
-        h3: initH3,
-        buf: alloc([]byte, 0),
-        totalLen: 0,
-    }
+    var d Digest
+    d.reset()
     return d
 }
 
-// write adds data to the running hash.
+// write adds data to the running hash. It completes a buffered block first,
+// then reads whole blocks directly from data.
 pub fun (d &Digest) write(data []byte) !int {
-    var n = len(data)
-    d.totalLen = d.totalLen + n
-    var i = 0
-    for i < n {
-        d.buf = append(d.buf, data[i])
-        if len(d.buf) == blockSize {
-            d.processBlock()
-            d.buf = alloc([]byte, 0)
+    h := []int{d.h0, d.h1, d.h2, d.h3}
+    var tail = d.buf
+    var pos = 0
+    if len(tail) != 0 {
+        for pos < len(data) and len(tail) < blockSize {
+            tail = append(tail, data[pos])
+            pos = pos + 1
         }
-        i = i + 1
+        if len(tail) == blockSize {
+            compress(h, tail, 0)
+            tail = alloc([]byte, blockSize)
+        }
     }
-    return n
+    for len(data) - pos >= blockSize {
+        compress(h, data, pos)
+        pos = pos + blockSize
+    }
+    for i in pos..len(data) { tail = append(tail, data[i]) }
+    d.buf = tail
+    d.totalLen = d.totalLen + len(data)
+    d.h0 = h[0]
+    d.h1 = h[1]
+    d.h2 = h[2]
+    d.h3 = h[3]
+    return len(data)
 }
 
 // sum appends the current hash to buf and returns the resulting slice.
+// It pads a private copy of the pending block, so writing can continue.
 pub fun (d &Digest) sum(buf []byte) []byte {
-    var result = buf
-
-    // MD5 uses little-endian byte order for output.
-    result = appendInt32LE(result, d.h0)
-    result = appendInt32LE(result, d.h1)
-    result = appendInt32LE(result, d.h2)
-    result = appendInt32LE(result, d.h3)
-
-    return result
+    h := []int{d.h0, d.h1, d.h2, d.h3}
+    var tail = alloc([]byte, blockSize * 2)
+    for b in d.buf { tail = append(tail, b) }
+    tail = append(tail, 128)
+    for len(tail) % blockSize != blockSize - 8 { tail = append(tail, 0) }
+    // The bit length is appended in little-endian order.
+    for i in 0..8 { tail = append(tail, byte(unsafe.shiftRight(d.totalLen * 8, i * 8))) }
+    compress(h, tail, 0)
+    if len(tail) > blockSize { compress(h, tail, blockSize) }
+    var out = buf
+    for i in 0..size { out = append(out, byte(unsafe.shiftRight(h[i / 4], (i % 4) * 8))) }
+    return out
 }
 
 // reset resets the hash to its initial state.
@@ -112,7 +119,7 @@ pub fun (d &Digest) reset() {
     d.h1 = initH1
     d.h2 = initH2
     d.h3 = initH3
-    d.buf = alloc([]byte, 0)
+    d.buf = alloc([]byte, blockSize)
     d.totalLen = 0
 }
 
@@ -126,43 +133,61 @@ pub fun (d @Digest) blockSize() int {
     return blockSize
 }
 
-// processBlock processes a single 64-byte block using simplified compression.
-fun (d &Digest) processBlock() {
-    var i = 0
-    for i < blockSize {
-        var b = int(d.buf[i])
-        var idx = i % 4
-        if idx == 0 { d.h0 = mask32(xor32(d.h0, mask32(b * mixPrime))) }
-        if idx == 1 { d.h1 = mask32(xor32(d.h1, mask32(b * mixPrime))) }
-        if idx == 2 { d.h2 = mask32(xor32(d.h2, mask32(b * mixPrime))) }
-        if idx == 3 { d.h3 = mask32(xor32(d.h3, mask32(b * mixPrime))) }
-        i = i + 1
-    }
+inline fun low32(x int) int { return unsafe.bitAnd(x, 0xffffffff) }
+
+inline fun rotate(x int, n int) int {
+    return low32(unsafe.bitOr(unsafe.shiftLeft(x, n), unsafe.shiftRight(x, 32 - n)))
 }
 
-// appendInt32LE appends a 32-bit integer in little-endian byte order.
-fun appendInt32LE(buf []byte, v int) []byte {
-    var result = buf
-    result = append(result, byte(v % 256))
-    result = append(result, byte((v / 256) % 256))
-    result = append(result, byte((v / 65536) % 256))
-    result = append(result, byte((v / 16777216) % 256))
-    return result
+// compress applies the four RFC 1321 rounds to one block.
+fun compress(state []int, data []byte, offset int) {
+    var x = alloc([]int, 16)
+    for i in 0..16 {
+        var word = 0
+        for j in 0..4 {
+            word = unsafe.shiftLeft(word, 8) + data[offset + i * 4 + 3 - j]
+        }
+        x = append(x, word)
+    }
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    for i in 0..64 {
+        var f = 0
+        var g = 0
+        if i < 16 {
+            f = unsafe.bitXor(d, unsafe.bitAnd(b, unsafe.bitXor(c, d)))
+            g = i
+        } else if i < 32 {
+            f = unsafe.bitXor(c, unsafe.bitAnd(d, unsafe.bitXor(b, c)))
+            g = (5 * i + 1) % 16
+        } else if i < 48 {
+            f = unsafe.bitXor(unsafe.bitXor(b, c), d)
+            g = (3 * i + 5) % 16
+        } else {
+            f = unsafe.bitXor(c, unsafe.bitOr(b, unsafe.bitXor(d, 0xffffffff)))
+            g = (7 * i) % 16
+        }
+        t := d
+        d = c
+        c = b
+        b = low32(b + rotate(low32(a + f + sineTable[i] + x[g]), shifts[(i / 16) * 4 + i % 4]))
+        a = t
+    }
+    state[0] = low32(state[0] + a)
+    state[1] = low32(state[1] + b)
+    state[2] = low32(state[2] + c)
+    state[3] = low32(state[3] + d)
 }
 
 // sum returns the MD5 checksum of the data.
 // DEPRECATED: Use crypto/sha256.sum256() instead.
 pub fun sum(data []byte) [16]byte {
-    var h = new()
+    h := new()
     h.write(data)
-    var result = h.sum(alloc([]byte, 0))
+    result := h.sum(alloc([]byte, 0))
     var out = [16]byte{}
-    var i = 0
-    for i < 16 {
-        if i < len(result) {
-            out[i] = result[i]
-        }
-        i = i + 1
-    }
+    for i in 0..16 { out[i] = result[i] }
     return out
 }
