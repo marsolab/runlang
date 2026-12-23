@@ -1,0 +1,24 @@
+package template
+
+use "fmt"
+use "os"
+
+pub fun main() {
+    let args = os.args()
+    switch parseFiles(args[1], args[2]) {
+        .ok(t) :: {
+            fmt.println(t.getName(), len(t.nodes), t.nodes[0].text)
+            let sub = t.subs["second.txt"]
+            fmt.println(sub.getName(), len(sub.nodes), sub.nodes[0].text)
+        },
+        .err(e) :: fmt.println(e),
+    }
+    switch parseFiles(args[1], args[3]) {
+        .ok(_) :: fmt.println("unexpected success"),
+        .err(_) :: fmt.println("read error"),
+    }
+    switch parseFiles() {
+        .ok(_) :: fmt.println("unexpected success"),
+        .err(e) :: fmt.println(e),
+    }
+}

@@ -1,0 +1,52 @@
+package zip
+
+use "bytes"
+use "fmt"
+use "os"
+use "time"
+
+fun exercise(src string, dst string) !void {
+    let reader = try openReader(src)
+    fmt.println(reader.comment)
+    for f in reader.files {
+        fmt.printf("%s %s %d %d %x\n", f.name, f.comment, f.modificationTime.unixSeconds(), f.uncompressedSize, f.crc32)
+    }
+    var input = try reader.open("sample.txt")
+    var data = zeroBytes(9)
+    fmt.println(try input.read(data[..4]), try input.read(data[4..]), bytesToString(data))
+    try input.close()
+    switch reader.open("deflated") {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected deflate support"),
+    }
+
+    var damaged = try os.readFile(src)
+    damaged[30 + len(reader.files[0].name)] = 0
+    var source bytes.Buffer
+    try source.write(damaged)
+    let corrupt = try newReader(&source, len(damaged))
+    switch corrupt.open("sample.txt") {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("unexpected checksum success"),
+    }
+
+    var sink bytes.Buffer
+    var archive = newWriter(&sink)
+    archive.setComment("written by Run")
+    var header = reader.files[0]
+    header.modificationTime = time.unix(1709251199, 0)
+    var first = try archive.createHeader(@header)
+    fmt.println(try first.write(data[..4]), try first.write(data[4..]))
+    try archive.create("empty")
+    try archive.close()
+    try os.writeFile(dst, sink.bytes())
+}
+
+pub fun main() {
+    let args = os.args()
+    switch exercise(args[1], args[2]) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e)
+            os.exit(1) },
+    }
+}
