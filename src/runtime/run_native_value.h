@@ -65,6 +65,12 @@ int64_t run_native_ref_field_load(int64_t p_value, int64_t p_index);
 void run_native_ref_set(int64_t p_frame, int64_t p_ref, int64_t p_kind, int64_t p_value);
 void run_native_ref_move(int64_t p_frame, int64_t p_ref, int64_t p_source);
 void run_native_require_some(int64_t p_tag);
+int64_t run_native_ref_capture_load(int64_t p_value);
+int64_t run_native_ref_capture_get(int64_t p_value);
+void run_native_ref_capture_set(int64_t p_frame, int64_t p_value, int64_t p_kind, int64_t p_item);
+
+/// The address of a captured variable is an ordinary borrow of its cell.
+int64_t run_native_ref_capture_borrow(int64_t p_value, int64_t p_readOnly);
 int64_t run_native_object_new(int64_t p_count);
 void run_native_object_drop(int64_t p_value);
 int64_t run_native_object_resource(void * p_ptr, void (*p_destroy)(void *));
@@ -85,5 +91,12 @@ void run_native_object_init(int64_t p_value, int64_t p_index, int64_t p_kind, in
 int64_t run_native_object_get(int64_t p_value, int64_t p_index);
 void run_native_object_put(int64_t p_frame, int64_t p_obj, int64_t p_index, int64_t p_kind, int64_t p_value, int64_t p_depth);
 void run_native_object_set(int64_t p_obj, int64_t p_index, int64_t p_kind, int64_t p_value);
+
+/// Intern the immortal closure object of a function without captures. code
+/// takes the hidden closure argument; raw is the C-callable entry or zero.
+int64_t run_native_object_function(int64_t p_code, int64_t p_raw);
+
+/// The C function pointer for a Run function value crossing the public ABI.
+int64_t run_native_object_foreign(int64_t p_value, int64_t p_adapted);
 
 #endif
