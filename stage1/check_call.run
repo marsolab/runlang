@@ -213,6 +213,10 @@ fun checkIntrinsic(name string) string {
         "__builtin_numa_free" :: { return "&byte int void" }
         "__builtin_numa_local_alloc", "__builtin_numa_interleave_alloc" :: { return "int ?&byte" }
         "__builtin_to_bytes" :: { return "string []byte" }
+        "__builtin_fmt_sprintf" :: { return "string []any string" }
+        "__builtin_fmt_printf" :: { return "string []any void" }
+        "__builtin_fmt_sprint", "__builtin_fmt_sprintln" :: { return "[]any string" }
+        "__builtin_fmt_print", "__builtin_fmt_println", "__builtin_fmt_eprintln" :: { return "[]any void" }
         "__builtin_to_string" :: { return "[]byte string" }
         "__builtin_simd_load_aligned", "__builtin_simd_load_unaligned" :: { return "@v4f32 v4f32" }
         "__builtin_simd_store_aligned" :: { return "&v4f32 v4f32 void" }

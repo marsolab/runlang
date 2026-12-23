@@ -2,6 +2,10 @@ package main
 
 use "fmt"
 
+fun formatBuiltin(name string) bool {
+    return len(name) > 14 and name[..14] == "__builtin_fmt_" and checkIntrinsic(name) != ""
+}
+
 fun formatCall(b &Backend, id int, name string, start int, count int) CValue {
     formatted := name == "printf" or name == "sprintf"
     if name != "print" and name != "println" and name != "eprintln" and name != "sprint" and name != "sprintln" and not formatted {
@@ -142,6 +146,7 @@ fun backendCall(b &Backend, id int) CValue {
         if b.kernelPrefix != "" or name == "__builtin_is_arm" or name == "__builtin_is_x86" { return kernelArchitecture(b, name) }
         return tempValue(b, "bool", "run_" + name[10..] + "()")
     }
+    if formatBuiltin(name) { return formatCall(b, id, name[14..], n.rhs, count) }
     if name == "__builtin_unwrap" or name == "__builtin_to_string" or name == "__builtin_to_bytes" {
         if count != 1 { return badValue(b, id, "expected one argument for " + name) }
         arg := backendExpr(b, b.extra[n.rhs])

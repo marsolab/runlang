@@ -3,6 +3,8 @@ import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
+import random
+import struct
 from pathlib import Path
 import shutil
 import socket
@@ -19,7 +21,7 @@ RUN = Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run"))
 # Optional C exports have a separate coverage floor. Do not let a C export
 # error hide regressions in the native build.
 EXPORT_PACKAGES = set("""
-    archive/zip bufio bytes cmp compress/flate compress/zlib compress/zstd
+    archive/zip bufio bytes cmp fmt compress/flate compress/zlib compress/zstd
     crypto/blake2b crypto/blake3 crypto/md5 crypto/sha1 crypto/sha256 crypto/sha3 crypto/sha512
     crypto/x509 flag net
     crypto/jwk crypto/rand crypto/subtle debug encoding/base64 encoding/csv
@@ -310,6 +312,27 @@ class StdlibChecks(unittest.TestCase):
                                               package="text/template/template.run"), [
                 "first.txt 3 Hello ", "second.txt 1 Second", "read error", "template: no files",
             ])
+
+    def test_float_format(self):
+        rng = random.Random(0xF10A7)
+        values = [0., -0., float("inf"), -float("inf"), float("nan"),
+                  5e-324, -5e-324, 2.2250738585072014e-308, 1e-308, 1e308,
+                  1.7976931348623157e308, 2.5, 3.5, -1.125, 9.5, 99.5,
+                  999999.5, 0.00009999999999999999, 1e-4, 1e-5, 1e6]
+        for _ in range(4096):
+            word = rng.getrandbits(64)
+            values.append(struct.unpack("=d", struct.pack("=Q", word))[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "values.bin"
+            path.write_bytes(b"".join(struct.pack("=d", x) for x in values))
+            lines = self.run_fixture("float_format", root, path)
+        self.assertEqual(len(lines), len(values))
+        # Native %v uses the runtime's default %g. NaN sign varies by host.
+        specs = "%e %E %.0e %.2E %.17e %g %G %.0g %.3G %.17g %g".split()
+        for x, line in zip(values, lines):
+            expected = "|".join(spec % x for spec in specs)
+            self.assertEqual(line.replace("-nan", "nan").replace("-NAN", "NAN"), expected, x.hex())
 
     def test_jwk_lookup_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -117,7 +117,9 @@ fun loadPackageImport(g &PackageGraph, path string, location string) {
     target := g.nextPackage
     g.nextPackage = target + 1
     g.targets[path] = target
-    g.contracts[target] = g.checking and kind < 0
+    // Native fmt has a source Writer adapter alongside its direct intrinsics.
+    // C export still lowers direct fmt calls through the runtime contract.
+    g.contracts[target] = g.checking and kind < 0 and path != "fmt"
     g.names[target] = packageBase(path)
     g.active[path] = 1
     loadPackageFiles(g, target, paths)

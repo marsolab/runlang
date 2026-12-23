@@ -233,12 +233,21 @@ fun formatArgument(buf &FormatBuffer, value @CAny, verb int, start int, length i
             else if value.tag == boolTag and verb == 'd' { bits = u64(flag(value.val.b)) }
             appendInteger(buf, bits, verb == 'd' and value.tag != uintTag, verb, start, length)
         },
-        'f', 'g', 'e' :: {
+        'f', 'g', 'e', 'G', 'E' :: {
             var number f64
             if value.tag == floatTag { number = value.val.f }
             else if value.tag == uintTag { number = f64(value.val.u) }
             else if value.tag == intTag { number = f64(value.val.i) }
-            appendFloat(buf, number, verb, start, length)
+            first := buf.len
+            upper := verb == 'G' or verb == 'E'
+            appendFloat(buf, number, if upper :: verb + 32 else verb, start, length)
+            if upper {
+                // Uppercase the exponent marker and non-finite spellings.
+                for i in first..buf.len {
+                    c := unsafe.loadByte(buf.data + i)
+                    if c >= 'a' and c <= 'z' { unsafe.storeByte(buf.data + i, c - 32) }
+                }
+            }
         },
         't' :: {
             enabled := (value.tag == boolTag and value.val.b) or (value.tag == uintTag and value.val.u != 0) or (value.tag == intTag and value.val.i != 0)
@@ -328,7 +337,7 @@ pub fun runFmtSprintlnArgs(args @CAny, count CSize) CString {
     return finishText(&buf)
 }
 
-/// The formatted print routine accepts %d, %s, %f, %v, %t, %x, %o, %b, %e, %g verbs.
+/// The formatted print routine accepts %d, %s, %f, %v, %t, %x, %o, %b, %e, %E, %g, %G verbs.
 /// Mismatched arg count produces %!(MISSING) or %!(EXTRA ...) markers.
 pub fun runFmtPrintfArgs(format CString, args @CAny, count CSize) {
     var buf FormatBuffer
