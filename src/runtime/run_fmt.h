@@ -17,7 +17,7 @@ run_string_t run_fmt_sprint_args(run_any_t const * p_args, size_t p_count);
 /// Separate the arguments with spaces and append a newline.
 run_string_t run_fmt_sprintln_args(run_any_t const * p_args, size_t p_count);
 
-/// The formatted print routine accepts %d, %s, %f, %v, %t, %x, %o, %b, %e, %g verbs.
+/// The formatted print routine accepts %d, %s, %f, %v, %t, %x, %o, %b, %e, %E, %g, %G verbs.
 /// Mismatched arg count produces %!(MISSING) or %!(EXTRA ...) markers.
 void run_fmt_printf_args(run_string_t p_format, run_any_t const * p_args, size_t p_count);
 
