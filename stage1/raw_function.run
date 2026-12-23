@@ -138,8 +138,27 @@ fun rawParameter(rt &RawTarget, shape RawShape, at int) int {
     return if indirect :: -slot else slot
 }
 
+// Include hidden return storage exactly as rawInvoke does. ILP32 and
+// System V can pass an entire aggregate in the outgoing stack area.
+fun rawAdapterArguments(b &Backend, rt &RawTarget, id int) int {
+    var state RawAbi
+    if rawIndirect(rt, rawLayout(b, rt, functionResult(b, id))) {
+        if rt.narrow { state.stack = 4 }
+        else if rt.intel { state.words = 1 }
+    }
+    start := b.nodes[id].lhs
+    for i in 0..listCount(b, start) {
+        param := b.nodes[b.extra[start + i]]
+        shape := rawLayout(b, rt, backendType(b, param.lhs))
+        rawArgumentLocation(rt, &state, shape, false)
+    }
+    return state.stack
+}
+
 fun rawCallArea(rt &RawTarget) int {
-    return if rt.narrow or (rt.intel and not rt.windows) :: 512 else 128
+    minimum := if rt.narrow or (rt.intel and not rt.windows) :: 512 else 128
+    if rt.unit == "adapters" and rt.adapterCallArea > minimum { return rt.adapterCallArea }
+    return minimum
 }
 
 fun rawFunction(b &Backend, rt &RawTarget, id int) {

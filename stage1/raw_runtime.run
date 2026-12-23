@@ -29,6 +29,7 @@ type RawTarget struct {
     output string
     generated string
     adapters string
+    adapterCallArea int
     standaloneEvents bool
     shapes map[string]RawShape
     offsets map[string]int
@@ -396,6 +397,20 @@ fun rawUnit(b &Backend, rt &RawTarget) {
         }
     }
     if rt.unit == "adapters" {
+        // The generated conversion helpers call one another with public
+        // records by value. Size their shared frame convention after the
+        // target layouts are known and before allocating any local slots.
+        rt.adapterCallArea = 0
+        if not rt.wasm {
+            for i in 0..root.rhs {
+                id := checkDecl(b, b.extra[root.lhs + i])
+                n := b.nodes[id]
+                if n.tag != "fn_decl" or b.paths[backendFile(b, b.tokens[n.mainToken].start)] != "<native exports>" { continue }
+                size := rawAdapterArguments(b, rt, id)
+                if b.diagnostic != "" { return }
+                if size > rt.adapterCallArea { rt.adapterCallArea = machineAlign(size, 16) }
+            }
+        }
         // Reuse the declarations of the actual runtime, including target
         // layout overrides. The library does not define a second runtime.
         for id in b.globals.order {
