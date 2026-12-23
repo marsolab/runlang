@@ -2,6 +2,13 @@ package jwt
 
 use "crypto"
 use "time"
+use "crypto/sha256"
+use "crypto/sha512"
+use "crypto/hmac"
+use "crypto/subtle"
+use "unicode/utf8"
+use "strconv"
+use "unsafe"
 
 // SigningMethod identifies the algorithm used to sign the token.
 pub type SigningMethod = .hs256
@@ -50,51 +57,439 @@ pub type JwtError = .malformedToken
     | .unsupportedAlgorithm
     | .invalidKey
 
-// sign creates a signed JWT string from the given claims and signing method.
+// The byte-key API accepts HMAC only. The asymmetric API accepts
+// Ed25519 only. Never treat a public key as an HMAC secret.
+fun algorithm(method SigningMethod) !string {
+    if method == SigningMethod.hs256 { return "HS256" }
+    if method == SigningMethod.hs384 { return "HS384" }
+    if method == SigningMethod.hs512 { return "HS512" }
+    return JwtError.unsupportedAlgorithm
+}
+
+fun mac(alg string, key []byte, input string) ![]byte {
+    var hashFn = sha256.new
+    if alg == "HS384" { hashFn = sha512.new384 }
+    else if alg == "HS512" { hashFn = sha512.new }
+    else if alg != "HS256" { return JwtError.unsupportedAlgorithm }
+    h := hashFn()
+    if len(key) < h.size() { return JwtError.invalidKey }
+    digest := hmac.new(hashFn, key)
+    try digest.write(input)
+    return digest.sum([]byte{})
+}
+
 pub fun sign(claims RegisteredClaims, method SigningMethod, key []byte) !string {
-    return ""
+    alg := try algorithm(method)
+    input := try signingInput(claims, alg)
+    sig := try mac(alg, key, input)
+    return input + "." + encode(sig)
 }
 
-// signWithKey creates a signed JWT string using a crypto.PrivateKey.
 pub fun signWithKey(claims RegisteredClaims, method SigningMethod, key crypto.PrivateKey) !string {
-    return ""
+    if method != SigningMethod.edDSA { return JwtError.unsupportedAlgorithm }
+    input := try signingInput(claims, "EdDSA")
+    sig := try crypto.sign(key, input)
+    return input + "." + encode(sig)
 }
 
-// parse parses a JWT string and validates its signature using the provided key.
+type Compact struct {
+    input string
+    token Token
+}
+
+fun split(raw string) !Compact {
+    var first = -1
+    var last = -1
+    for i in 0..len(raw) {
+        if raw[i] == 46 {
+            if first < 0 { first = i }
+            else if last < 0 { last = i }
+            else { return JwtError.malformedToken }
+        }
+    }
+    if first < 1 or last <= first + 1 or last + 1 >= len(raw) { return JwtError.malformedToken }
+    head := try decode(raw[0..first])
+    body := try decode(raw[first + 1..last])
+    sig := try decode(raw[last + 1..])
+    fields := try document(string(head))
+    if hasKey(fields, "crit") or hasKey(fields, "b64") { return JwtError.unsupportedAlgorithm }
+    alg := try text(fields["alg"])
+    if alg == "" or alg == "none" { return JwtError.unsupportedAlgorithm }
+    header := Header{alg: alg, typ: try text(fields["typ"]), kid: try text(fields["kid"])}
+    claims := try readClaims(string(body))
+    token := Token{header: header, claims: claims, raw: raw, signature: sig, valid: false}
+    return Compact{input: raw[0..last], token: token}
+}
+
 pub fun parse(tokenString string, key []byte) !Token {
-    return Token{
-        header: Header{ alg: "", typ: "JWT", kid: "" },
-        claims: RegisteredClaims{
-            issuer: "",
-            subject: "",
-            audience: alloc([]string, 0),
-            expiresAt: time.Time{},
-            notBefore: time.Time{},
-            issuedAt: time.Time{},
-            id: "",
-        },
-        raw: "",
-        signature: alloc([]byte, 0),
-        valid: false,
+    parts := try split(tokenString)
+    t := parts.token
+    expected := try mac(t.header.alg, key, parts.input)
+    if not subtle.constantTimeCompare(expected, t.signature) { return JwtError.invalidSignature }
+    try t.validate()
+    t.valid = true
+    return t
+}
+
+pub fun parseWithKey(tokenString string, key crypto.PublicKey) !Token {
+    parts := try split(tokenString)
+    t := parts.token
+    if t.header.alg != "EdDSA" { return JwtError.unsupportedAlgorithm }
+    ok := try crypto.verify(key, parts.input, t.signature)
+    if not ok { return JwtError.invalidSignature }
+    try t.validate()
+    t.valid = true
+    return t
+}
+
+// This only decodes compact JWS syntax. It never sets valid.
+pub fun parseUnverified(tokenString string) !Token {
+    parts := try split(tokenString)
+    return parts.token
+}
+
+pub fun (t @Token) validate() !void {
+    if t.isExpired() { return JwtError.expiredToken }
+    now := time.now()
+    if now.before(t.claims.notBefore) { return JwtError.tokenNotYetValid }
+}
+
+pub fun (t @Token) isExpired() bool {
+    expires := t.claims.expiresAt
+    if not expires.isZero() { return not time.now().before(expires) }
+    // The public zero Time also represents NumericDate 0. Look up
+    // presence in the original payload so exp:0 cannot evade expiry.
+    var first = -1
+    for i in 0..len(t.raw) {
+        if t.raw[i] == 46 {
+            if first < 0 { first = i }
+            else {
+                switch hasExpiry(t.raw[first + 1..i]) {
+                    .ok(found) :: { return found },
+                    .err(_) :: { return true },
+                }
+            }
+        }
+    }
+    return false
+}
+
+fun hasExpiry(payload string) !bool {
+    data := try decode(payload)
+    fields := try document(string(data))
+    return hasKey(fields, "exp")
+}
+
+// RFC 7515 Appendix C. Compact segments omit padding and must have
+// zero unused bits in their last character.
+let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+fun encode(data []byte) string {
+    var out = alloc([]byte, 0)
+    var bits = 0
+    var acc = 0
+    for b in data {
+        acc = acc * 256 + b
+        bits = bits + 8
+        for bits >= 6 {
+            bits = bits - 6
+            out = append(out, alphabet[unsafe.shiftRight(acc, bits)])
+            acc = unsafe.bitAnd(acc, unsafe.shiftLeft(1, bits) - 1)
+        }
+    }
+    if bits > 0 { out = append(out, alphabet[unsafe.shiftLeft(acc, 6 - bits)]) }
+    return string(out)
+}
+
+fun decode(s string) ![]byte {
+    var out = alloc([]byte, len(s))
+    var bits = 0
+    var acc = 0
+    for i in 0..len(s) {
+        c := s[i]
+        var value = 0
+        if c >= 65 and c <= 90 { value = c - 65 }
+        else if c >= 97 and c <= 122 { value = c - 71 }
+        else if c >= 48 and c <= 57 { value = c + 4 }
+        else if c == 45 { value = 62 }
+        else if c == 95 { value = 63 }
+        else { return JwtError.malformedToken }
+        acc = acc * 64 + value
+        bits = bits + 6
+        if bits >= 8 {
+            bits = bits - 8
+            out = append(out, unsafe.shiftRight(acc, bits))
+            acc = unsafe.bitAnd(acc, unsafe.shiftLeft(1, bits) - 1)
+        }
+    }
+    if bits >= 6 or acc != 0 { return JwtError.malformedToken }
+    return out
+}
+
+fun quote(s string) string {
+    digits := "0123456789abcdef"
+    var out = []byte{34}
+    for i in 0..len(s) {
+        c := s[i]
+        if c < 32 {
+            out = append(out, 92)
+            out = append(out, 117)
+            out = append(out, 48)
+            out = append(out, 48)
+            out = append(out, digits[c / 16])
+            out = append(out, digits[c % 16])
+        } else {
+            if c == 34 or c == 92 { out = append(out, 92) }
+            out = append(out, c)
+        }
+    }
+    return string(append(out, 34))
+}
+
+fun member(data string, name string, value string) string {
+    if value == "" { return data }
+    sep := if data == "{" :: "" else ","
+    return data + sep + quote(name) + ":" + value
+}
+
+fun dateText(t time.Time) string {
+    if t.isZero() { return "" }
+    sec := t.unixSeconds()
+    ns := t.unixNano() - sec * 1000000000
+    if ns == 0 { return strconv.itoa(sec) }
+    var prefix = strconv.itoa(sec)
+    if sec < 0 {
+        prefix = "-" + strconv.itoa(-(sec + 1))
+        ns = 1000000000 - ns
+    }
+    digits := strconv.itoa(ns + 1000000000)
+    return prefix + "." + digits[1..]
+}
+
+fun signingInput(c RegisteredClaims, alg string) !string {
+    header := "{\"alg\":" + quote(alg) + ",\"typ\":\"JWT\"}"
+    var data = "{"
+    if c.issuer != "" { data = member(data, "iss", quote(c.issuer)) }
+    if c.subject != "" { data = member(data, "sub", quote(c.subject)) }
+    if len(c.audience) > 0 {
+        var aud = "["
+        for s in c.audience {
+            if aud != "[" { aud = aud + "," }
+            aud = aud + quote(s)
+        }
+        data = member(data, "aud", aud + "]")
+    }
+    data = member(data, "exp", dateText(c.expiresAt))
+    data = member(data, "nbf", dateText(c.notBefore))
+    data = member(data, "iat", dateText(c.issuedAt))
+    if c.id != "" { data = member(data, "jti", quote(c.id)) }
+    data = data + "}"
+    if not utf8.validString(data) { return JwtError.invalidClaims }
+    return encode(header) + "." + encode(data)
+}
+
+// Read one complete JSON object. Reject duplicate decoded names,
+// trailing tokens and excessive nesting even in unrecognized claims.
+type Cursor struct {
+    s string
+    pos int
+}
+
+fun (p @Cursor) peek() int {
+    if p.pos >= len(p.s) { return -1 }
+    return p.s[p.pos]
+}
+
+fun (p &Cursor) eat(c int) bool {
+    if p.peek() != c { return false }
+    p.pos = p.pos + 1
+    return true
+}
+
+fun (p &Cursor) space() {
+    for {
+        c := p.peek()
+        if c != 32 and c != 10 and c != 13 and c != 9 { break }
+        p.pos = p.pos + 1
     }
 }
 
-// parseWithKey parses a JWT and validates using a crypto.PublicKey.
-pub fun parseWithKey(tokenString string, key crypto.PublicKey) !Token {
-    return parse(tokenString, alloc([]byte, 0))
+fun (p &Cursor) hex4() !int {
+    var value = 0
+    for i in 0..4 {
+        c := p.peek()
+        p.pos = p.pos + 1
+        value = value * 16
+        if c >= 48 and c <= 57 { value = value + c - 48 }
+        else if c >= 65 and c <= 70 { value = value + c - 55 }
+        else if c >= 97 and c <= 102 { value = value + c - 87 }
+        else { return JwtError.malformedToken }
+    }
+    return value
 }
 
-// parseUnverified parses a JWT without validating the signature.
-// Useful for reading the header (e.g., to find the kid) before verification.
-pub fun parseUnverified(tokenString string) !Token {
-    return parse(tokenString, alloc([]byte, 0))
+fun (p &Cursor) readString() !string {
+    if not p.eat(34) { return JwtError.malformedToken }
+    var data = alloc([]byte, 0)
+    for not p.eat(34) {
+        c := p.peek()
+        if c < 32 { return JwtError.malformedToken }
+        p.pos = p.pos + 1
+        if c != 92 { data = append(data, c) }
+        else {
+            esc := p.peek()
+            p.pos = p.pos + 1
+            if esc == 34 or esc == 47 or esc == 92 { data = append(data, esc) }
+            else if esc == 98 { data = append(data, 8) }
+            else if esc == 102 { data = append(data, 12) }
+            else if esc == 110 { data = append(data, 10) }
+            else if esc == 114 { data = append(data, 13) }
+            else if esc == 116 { data = append(data, 9) }
+            else if esc == 117 {
+                cp := try p.hex4()
+                if cp >= 0xd800 and cp <= 0xdbff {
+                    if not p.eat(92) or not p.eat(117) { return JwtError.malformedToken }
+                    lo := try p.hex4()
+                    if lo < 0xdc00 or lo > 0xdfff { return JwtError.malformedToken }
+                    cp = 65536 + (cp - 0xd800) * 1024 + lo - 0xdc00
+                }
+                bytes := []byte{0, 0, 0, 0}
+                n := utf8.encode(bytes, cp)
+                if n == 0 { return JwtError.malformedToken }
+                for j in 0..n { data = append(data, bytes[j]) }
+            } else { return JwtError.malformedToken }
+        }
+    }
+    return string(data)
 }
 
-// validate checks whether the token claims are valid (expiry, nbf, etc.).
-pub fun (t @Token) validate() !void {
+fun (p &Cursor) digits() bool {
+    start := p.pos
+    for p.peek() >= 48 and p.peek() <= 57 { p.pos = p.pos + 1 }
+    return p.pos > start
 }
 
-// isExpired reports whether the token has expired.
-pub fun (t @Token) isExpired() bool {
-    return false
+fun (p &Cursor) value(depth int) !void {
+    if depth > 32 { return JwtError.malformedToken }
+    c := p.peek()
+    if c == 34 { try p.readString() }
+    else if c == 123 { try p.object(depth + 1) }
+    else if p.eat(91) {
+        p.space()
+        if p.eat(93) { return }
+        for {
+            try p.value(depth + 1)
+            p.space()
+            if p.eat(93) { break }
+            if not p.eat(44) { return JwtError.malformedToken }
+            p.space()
+        }
+    } else if c == 116 or c == 102 or c == 110 {
+        var word = "null"
+        if c == 116 { word = "true" }
+        if c == 102 { word = "false" }
+        for i in 0..len(word) {
+            if not p.eat(word[i]) { return JwtError.malformedToken }
+        }
+    } else {
+        p.eat(45)
+        if not p.eat(48) and not p.digits() { return JwtError.malformedToken }
+        if p.eat(46) and not p.digits() { return JwtError.malformedToken }
+        if p.eat(69) or p.eat(101) {
+            if not p.eat(45) { p.eat(43) }
+            if not p.digits() { return JwtError.malformedToken }
+        }
+    }
+}
+
+fun (p &Cursor) object(depth int) !map[string]string {
+    if not p.eat(123) { return JwtError.malformedToken }
+    fields := alloc(map[string]string)
+    p.space()
+    if p.eat(125) { return fields }
+    for {
+        name := try p.readString()
+        if hasKey(fields, name) { return JwtError.malformedToken }
+        p.space()
+        if not p.eat(58) { return JwtError.malformedToken }
+        p.space()
+        start := p.pos
+        try p.value(depth)
+        fields[name] = p.s[start..p.pos]
+        p.space()
+        if p.eat(125) { break }
+        if not p.eat(44) { return JwtError.malformedToken }
+        p.space()
+    }
+    return fields
+}
+
+fun document(s string) !map[string]string {
+    if not utf8.validString(s) { return JwtError.malformedToken }
+    p := Cursor{s: s, pos: 0}
+    p.space()
+    fields := try p.object(1)
+    p.space()
+    if p.pos != len(s) { return JwtError.malformedToken }
+    return fields
+}
+
+fun text(raw string) !string {
+    if raw == "" { return "" }
+    p := Cursor{s: raw, pos: 0}
+    return try p.readString()
+}
+
+fun audience(raw string) ![]string {
+    var out = alloc([]string, 0)
+    if raw == "" { return out }
+    p := Cursor{s: raw, pos: 0}
+    if not p.eat(91) {
+        name := try p.readString()
+        return append(out, name)
+    }
+    p.space()
+    if p.eat(93) { return out }
+    for {
+        name := try p.readString()
+        out = append(out, name)
+        p.space()
+        if p.eat(93) { break }
+        if not p.eat(44) { return JwtError.invalidClaims }
+        p.space()
+    }
+    return out
+}
+
+// NumericDate in seconds, with up to nanosecond precision.
+fun numericDate(raw string) !time.Time {
+    if raw == "" { return time.Time{} }
+    p := Cursor{s: raw, pos: 0}
+    negative := p.eat(45)
+    start := p.pos
+    if not p.digits() or p.pos - start > 18 { return JwtError.invalidClaims }
+    sec := try strconv.atoi(raw[start..p.pos])
+    var ns = 0
+    if p.eat(46) {
+        begin := p.pos
+        if not p.digits() or p.pos - begin > 9 { return JwtError.invalidClaims }
+        ns = try strconv.atoi(raw[begin..p.pos])
+        for i in p.pos - begin..9 { ns = ns * 10 }
+    }
+    if p.pos != len(raw) { return JwtError.invalidClaims }
+    if negative { return time.unix(-sec, -ns) }
+    return time.unix(sec, ns)
+}
+
+fun readClaims(s string) !RegisteredClaims {
+    fields := try document(s)
+    return RegisteredClaims{
+        issuer: try text(fields["iss"]),
+        subject: try text(fields["sub"]),
+        audience: try audience(fields["aud"]),
+        expiresAt: try numericDate(fields["exp"]),
+        notBefore: try numericDate(fields["nbf"]),
+        issuedAt: try numericDate(fields["iat"]),
+        id: try text(fields["jti"]),
+    }
 }
