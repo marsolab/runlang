@@ -13,4 +13,6 @@ fun derive(password []byte, salt []byte, n int, r int, p int) {
 pub fun main() {
     derive("", "", 16, 1, 1)
     derive("password", "NaCl", 1024, 8, 16)
+    derive("pleaseletmein", "SodiumChloride", 16384, 8, 1)
+    derive("", "", 3, 1, 1)
 }

@@ -56,9 +56,7 @@ pub fun (r &HkdfReader) read(buf []byte) !int {
             // Write info.
             h.write(r.info)
             // Write counter byte.
-            var counterBuf = alloc([]byte, 1)
-            counterBuf[0] = r.ctr
-            h.write(counterBuf)
+            h.write([]byte{byte(r.ctr)})
             r.buf = h.sum(alloc([]byte, 0))
             r.prev = r.buf
             r.offset = 0
@@ -129,9 +127,7 @@ pub fun expand(hashFn fun() crypto.Hash, pseudoRandomKey []byte, info []byte, ke
             mac.write(prev)
         }
         mac.write(info)
-        var counterBuf = alloc([]byte, 1)
-        counterBuf[0] = i
-        mac.write(counterBuf)
+        mac.write([]byte{byte(i)})
         prev = mac.sum(alloc([]byte, 0))
 
         // Append to output, but only up to keyLen total.

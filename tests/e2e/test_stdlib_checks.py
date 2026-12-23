@@ -96,15 +96,23 @@ class StdlibChecks(unittest.TestCase):
         print(f"Compared {len(actual)} native hash and PBKDF2 results")
 
     def test_native_crypto_wrappers(self):
+        # BLAKE3 empty input and RFC 5869 Appendix A.1.
+        okm = ("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+               "34007208d5b887185865")
         self.assertEqual(crypto_case("crypto"), [
             "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+            "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
+            okm, okm,
         ])
-        # RFC 7914 section 12, first two scrypt vectors.
+        # RFC 7914 section 12, first three scrypt vectors and invalid N.
         self.assertEqual(crypto_case("scrypt"), [
             "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442"
             "fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906",
             "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b373162"
             "2eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640",
+            "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2"
+            "d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887",
+            "CryptoError.invalidParameter",
         ])
 
     def test_shipped_sources(self):
