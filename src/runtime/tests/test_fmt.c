@@ -4,6 +4,7 @@
 #include <fenv.h>
 #include <inttypes.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 // Original policy object ABI, used before the packed decoder was added.
@@ -112,6 +113,11 @@ static void test_integer_formats_match_libc(void) {
                     snprintf(expected, sizeof(expected), spec, (int64_t)cases[i]);
                 }
                 run_string_t out = run_fmt_sprintf_args(run_string_from_cstr(input), &arg, 1);
+                if (!run_string_eq(out, run_string_from_cstr(expected))) {
+                    // Name the case: a libc may differ from Run on flag combinations.
+                    fprintf(stderr, "\n    format mismatch: input \"%s\" value %" PRIu64 " libc \"%s\" run \"%.*s\"\n", input,
+                            cases[i], expected, (int)out.len, out.ptr);
+                }
                 RUN_ASSERT(run_string_eq(out, run_string_from_cstr(expected)));
                 free((void *)out.ptr);
             }

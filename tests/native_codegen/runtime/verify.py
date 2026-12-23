@@ -29,7 +29,10 @@ def verify(compiler, prefix, cc, tmp, zig=None):
         flags.append("-D_GNU_SOURCE")
         libs.extend(["-rdynamic", "-ldl", "-lm"])
     sources = sorted((RUNTIME / "tests").glob("test_*.c"))
-    driver = [zig, "cc", "-fno-sanitize=undefined"] if zig else [cc]
+    # Zig compiles for the host CPU by default. The test fixes expectations
+    # (for instance run_simd_width) from the compiler's own feature macros, so
+    # it must see the same baseline CPU that Run's runtime was built for.
+    driver = [zig, "cc", "-fno-sanitize=undefined", "-mcpu=baseline"] if zig else [cc]
     # Freestanding kernels use no runtime, including for inline calls and
     # register spills. Link the same independent oracles as the C path.
     words = ROOT / "tests/runtime_policy"
