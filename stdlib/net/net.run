@@ -51,7 +51,26 @@ pub fun (ip @Ip) network() string {
 
 // string returns the string form of the IP address.
 pub fun (ip @Ip) string() string {
-    return ""
+    var text = ""
+    if len(ip.data) == 4 {
+        for i in 0..4 {
+            if i > 0 { text = text + "." }
+            text = text + digits(int(ip.data[i]), 10)
+        }
+    } else if len(ip.data) == 16 {
+        for i in 0..8 {
+            if i > 0 { text = text + ":" }
+            text = text + digits(256 * int(ip.data[i * 2]) + int(ip.data[i * 2 + 1]), 16)
+        }
+    }
+    return text
+}
+
+fun digits(value int, base int) string {
+    let alphabet = "0123456789abcdef"
+    let digit = value % base
+    if value < base { return alphabet[digit..digit + 1] }
+    return digits(value / base, base) + alphabet[digit..digit + 1]
 }
 
 // isV4 reports whether ip is an IPv4 address.
@@ -221,7 +240,7 @@ pub fun (a @TcpAddr) network() string {
 
 // string returns the address in "host:port" format.
 pub fun (a @TcpAddr) string() string {
-    return ""
+    return joinHostPort(a.ip.string(), digits(a.port, 10))
 }
 
 // UdpAddr represents a UDP endpoint address.
@@ -325,16 +344,22 @@ pub TcpConn struct {
 
 // read reads data from the connection.
 pub fun (c &TcpConn) read(buf []byte) !int {
-    return 0
+    if c.fd < 0 { return NetError.connectionClosed }
+    return try __builtin_native_tcp_read(c.fd, buf)
 }
 
 // write writes data to the connection.
 pub fun (c &TcpConn) write(buf []byte) !int {
-    return 0
+    if c.fd < 0 { return NetError.connectionClosed }
+    return try __builtin_native_tcp_write(c.fd, buf)
 }
 
 // close closes the connection.
 pub fun (c &TcpConn) close() !void {
+    if c.fd < 0 { return NetError.connectionClosed }
+    let fd = c.fd
+    c.fd = -1
+    try __builtin_native_tcp_close(fd)
 }
 
 // localAddr returns the local network address.
@@ -349,14 +374,17 @@ pub fun (c @TcpConn) remoteAddr() Addr {
 
 // setDeadline sets the read and write deadlines associated with the connection.
 pub fun (c &TcpConn) setDeadline(t time.Time) !void {
+    return errors.new("net: socket deadlines are not supported")
 }
 
 // setReadDeadline sets the deadline for future read calls.
 pub fun (c &TcpConn) setReadDeadline(t time.Time) !void {
+    return errors.new("net: socket deadlines are not supported")
 }
 
 // setWriteDeadline sets the deadline for future write calls.
 pub fun (c &TcpConn) setWriteDeadline(t time.Time) !void {
+    return errors.new("net: socket deadlines are not supported")
 }
 
 // setKeepalive sets whether the operating system should send keep-alive
@@ -620,7 +648,10 @@ pub Dialer struct {
 
 // dial connects to the address on the named network.
 pub fun (d @Dialer) dial(network string, address string) !Conn {
-    return errors.new("net: dial is not implemented")
+    if d.localAddr != null or not d.deadline.isZero() or int(d.keepAlive) != 0 {
+        return errors.new("net: custom dialer options are not supported")
+    }
+    return try dialTimeout(network, address, d.timeout)
 }
 
 // defaultDialer is the default Dialer used by the top-level dial functions.
@@ -722,12 +753,33 @@ pub fun listenUnix(network string, addr @UnixAddr) !UnixListener {
 
 // dial connects to the address on the named network.
 pub fun dial(network string, address string) !Conn {
-    return errors.new("net: dial is not implemented")
+    return try dialTimeout(network, address, time.Duration(0))
 }
 
 // dialTimeout acts like dial but takes a timeout.
 pub fun dialTimeout(network string, address string, timeout time.Duration) !Conn {
-    return errors.new("net: dialTimeout is not implemented")
+    var family = 0
+    if network == "tcp4" { family = 4 }
+    else if network == "tcp6" { family = 6 }
+    else if network != "tcp" { return errors.new("net: expected tcp, tcp4 or tcp6") }
+    let parts = try splitHostPort(address)
+    if len(parts.host) == 0 { return NetError.invalidAddress }
+    // Each endpoint is a length, a big-endian port and up to 16 IP bytes.
+    var endpoints = alloc([]byte, 38)
+    for i in 0..38 { endpoints = append(endpoints, 0) }
+    let fd = try __builtin_native_tcp_open(parts.host, parts.port, family, int(timeout), endpoints)
+    let conn = TcpConn{
+        fd: fd,
+        local: tcpEndpoint(endpoints, 0),
+        remote: tcpEndpoint(endpoints, 19),
+    }
+    return conn
+}
+
+fun tcpEndpoint(data []byte, start int) TcpAddr {
+    let width = int(data[start])
+    let port = int(data[start + 1]) * 256 + int(data[start + 2])
+    return TcpAddr{ ip: Ip{ data: data[start + 3..start + 3 + width] }, port: port, zone: "" }
 }
 
 // dialTcp connects to the remote TCP address.
@@ -831,10 +883,32 @@ pub fun lookupSrv(service string, proto string, name string) !struct { cname str
 // joinHostPort combines host and port into a network address "host:port".
 // If host contains a colon (IPv6), it is enclosed in square brackets.
 pub fun joinHostPort(host string, port string) string {
-    return ""
+    for i in 0..len(host) {
+        if host[i] == 58 { return "[" + host + "]:" + port }
+    }
+    return host + ":" + port
 }
 
 // splitHostPort splits a network address "host:port" into host and port.
 pub fun splitHostPort(hostport string) !struct { host string, port string } {
-    return .{ host: "", port: "" }
+    var colon = len(hostport) - 1
+    for colon >= 0 and hostport[colon] != 58 { colon = colon - 1 }
+    if colon < 0 or colon + 1 == len(hostport) { return NetError.invalidAddress }
+    var host = hostport[0..colon]
+    if colon > 0 and host[0] == 91 {
+        if colon < 3 or host[colon - 1] != 93 { return NetError.invalidAddress }
+        host = host[1..colon - 1]
+    } else {
+        for i in 0..colon {
+            if host[i] == 58 or host[i] == 91 or host[i] == 93 { return NetError.invalidAddress }
+        }
+    }
+    let port = hostport[colon + 1..]
+    var number = 0
+    for i in 0..len(port) {
+        if port[i] < 48 or port[i] > 57 { return NetError.invalidAddress }
+        number = number * 10 + int(port[i]) - 48
+        if number > 65535 { return NetError.invalidAddress }
+    }
+    return .{ host: host, port: port }
 }

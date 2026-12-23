@@ -48,6 +48,13 @@ pub File struct {
     path string
 }
 
+// alloc reserves capacity. Reads need addressable elements.
+fun buffer(n int) []byte {
+    var data = alloc([]byte, n)
+    for i in 0..n { data = append(data, 0) }
+    return data
+}
+
 // open opens a file for reading.
 pub fun open(path string) !File {
     fd := try syscall.open(path, 0, 0)
@@ -78,7 +85,9 @@ pub fun (f &File) write(buf []byte) !int {
 
 // close closes the file.
 pub fun (f &File) close() !void {
-    try syscall.close(f.fd)
+    let fd = f.fd
+    f.fd = -1
+    try syscall.close(fd)
 }
 
 // seek sets the offset for the next read or write on the file.
@@ -139,7 +148,7 @@ pub fun getpid() int {
 
 // hostname returns the hostname of the machine.
 pub fun hostname() !string {
-    var buf = alloc([]byte, 256)
+    var buf = buffer(256)
     let n = try syscall.gethostname(buf, 256)
     return string(buf[0..n])
 }
@@ -149,7 +158,12 @@ pub fun userHomeDir() !string {
     let home = getenv("HOME")
     switch home {
         .some(val) :: { return val },
-        null :: { return FileError.notFound },
+        null :: {
+            switch getenv("USERPROFILE") {
+                .some(profile) :: { return profile },
+                null :: { return FileError.notFound },
+            }
+        },
     }
 }
 
@@ -171,7 +185,13 @@ pub fun mkdirAll(path string) !void {
     if len(parent) > 0 and parent != cleaned {
         try mkdirAll(parent)
     }
-    try syscall.mkdir(cleaned, 493)
+    switch stat(cleaned) {
+        .ok(info) :: {
+            if info.isDir { return }
+            return FileError.notDirectory
+        },
+        .err(_) :: { try syscall.mkdir(cleaned, 493) },
+    }
 }
 
 // remove removes the named file or empty directory.
@@ -186,7 +206,7 @@ pub fun remove(path string) !void {
 
 // removeAll removes the path and any children it contains.
 pub fun removeAll(path string) !void {
-    let info = try stat(path)
+    let info = try lstat(path)
     if info.isDir {
         let entries = try readDir(path)
         for entry in entries {
@@ -211,8 +231,8 @@ pub fun symlink(target string, link string) !void {
 
 // readLink returns the destination of the named symbolic link.
 pub fun readLink(path string) !string {
-    var buf = alloc([]byte, 1024)
-    let n = try syscall.readlink(path, buf, 1024)
+    var buf = buffer(4096)
+    let n = try syscall.readlink(path, buf, 4096)
     return string(buf[0..n])
 }
 
@@ -254,14 +274,12 @@ pub fun lstat(path string) !FileInfo {
 pub fun readDir(path string) ![]DirEntry {
     let rawEntries = try syscall.readdir(path)
     var entries = alloc([]DirEntry, len(rawEntries))
-    var i = 0
     for raw in rawEntries {
-        entries[i] = DirEntry{
+        entries = append(entries, DirEntry{
             name: raw.name,
             isDir: raw.type == 1,
             fileType: modeFromRaw(raw.type),
-        }
-        i = i + 1
+        })
     }
     return entries
 }
@@ -271,7 +289,12 @@ pub fun tempDir() string {
     let tmp = getenv("TMPDIR")
     switch tmp {
         .some(val) :: { return val },
-        null :: { return "/tmp" },
+        null :: {
+            switch getenv("TEMP") {
+                .some(dir) :: { return dir },
+                null :: { return "/tmp" },
+            }
+        },
     }
 }
 
@@ -280,8 +303,9 @@ pub fun tempDir() string {
 // removing the file.
 pub fun createTemp(prefix string) !File {
     let template = joinPath([tempDir(), prefix + "XXXXXX"])
-    let fd = try syscall.mkstemp(template)
-    return File{ fd: fd, path: template }
+    var name []byte = template
+    let fd = try __builtin_native_temp(name)
+    return File{ fd: fd, path: string(name) }
 }
 
 // tempFile is a backward-compatible alias for createTemp.
@@ -308,7 +332,7 @@ pub fun chdir(path string) !void {
 // endpoints returned by os/exec. With a positive limit, an empty result
 // means end of file. The caller retains ownership of the descriptor.
 pub fun readFd(fd int, limit int) ![]byte {
-    var data = alloc([]byte, limit)
+    var data = buffer(limit)
     n := try syscall.read(fd, data, limit)
     return data[0..n]
 }
@@ -335,7 +359,7 @@ pub fun readFile(path string) ![]byte {
     if info.size <= 0 {
         return alloc([]byte, 0)
     }
-    var buf = alloc([]byte, info.size)
+    var buf = buffer(info.size)
     var total = 0
     for total < info.size {
         let n = try f.read(buf[total..])
@@ -560,7 +584,7 @@ fun globMatch(pattern string, name string) bool {
                 pi = pi + 1
                 ni = ni + 1
             } else {
-                if starPi >= 0 {
+                if starPi >= 0 and starNi < len(name) {
                     pi = starPi + 1
                     starNi = starNi + 1
                     ni = starNi

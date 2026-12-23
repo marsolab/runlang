@@ -9,6 +9,10 @@ fun runtimeTimer(name string) bool {
 fun runtimeSignature(b &Backend, id int, name string) string {
     if len(name) < 11 or name[0] != '_' { return "" }
     switch name {
+        "__builtin_native_tcp_open" :: { return "string string int int []byte !int" }
+        "__builtin_native_tcp_read", "__builtin_native_tcp_write" :: { return "int []byte !int" }
+        "__builtin_native_tcp_close" :: { return "int !int" }
+        "__builtin_native_temp" :: { return "[]byte !int" }
         "__builtin_runtime_num_cpu", "__builtin_runtime_num_goroutine",
         "__builtin_alloc_get_count", "__builtin_alloc_get_free_count",
         "__builtin_alloc_get_bytes_allocated", "__builtin_alloc_get_bytes_freed",

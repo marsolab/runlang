@@ -128,6 +128,12 @@ fun backendCall(b &Backend, id int) CValue {
     if b.calls.aliases[symbol] != 0 { return callConversion(b, id, symbol, n.rhs, count) }
     runtimeSig := runtimeSignature(b, id, name)
     if runtimeSig != "" {
+        // The comparison SDK has no socket runtime. Preserve argument
+        // evaluation and propagate an explicit error in exported C.
+        if len(name) >= 17 and name[..17] == "__builtin_native_" {
+            for i in 0..count { backendExpr(b,b.extra[n.rhs+i]) }
+            return tempValue(b,"!int","(result_int){.is_error=true,.error_msg=run_string_from_cstr(\"native runtime required\")}")
+        }
         return hostedIntrinsic(b, id, name, "run_" + name[10..], runtimeSig, n.rhs, count)
     }
     if isArchitectureQuery(name) {

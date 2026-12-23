@@ -46,7 +46,7 @@ def verify(compiler, prefix, zig, target, out):
         run(out, compiler, "build-runtime", *flags, *options, "-o", name, runtime)
     machine = MACHINES[target.split("-")[0]]
     dll = PE(out / DLL, machine)
-    assert set(dll.imports()) == {"kernel32.dll", "ucrtbase.dll"}
+    assert set(dll.imports()) == {"kernel32.dll", "ucrtbase.dll", "ws2_32.dll"}
     exports = dll.exports()
     assert {"run_os_host_target", "run_start_program", "run_xev_init", "run_native_boot"} <= exports
     (out / "noinit.c").write_text("void run_main__main(void) {}\n")
@@ -69,7 +69,7 @@ def verify(compiler, prefix, zig, target, out):
         for suffix, provider in [("", None), ("-run", library)] + ([("-dll", DLL)] if dynamic else []):
             binary = out / (name + suffix + ".exe")
             if provider is None:
-                subprocess.run([*cc, obj, library, "-o", binary], cwd=out, check=True)
+                subprocess.run([*cc, obj, library, "-lws2_32", "-o", binary], cwd=out, check=True)
             else:
                 # A supplied library must suffice with no runtime source tree.
                 run(out, compiler, "link", *flags, "--runtime-source", "absent",

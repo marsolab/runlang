@@ -218,6 +218,8 @@ fun rawCompilePackage(rt &RawTarget, path string, prefix string, bare bool) stri
     graph := loadGraphForMode(path, prefix, bare)
     if (rt.unit == "system" or rt.unit == "adapters") and graph.diagnostic == "" {
         loadPackageFiles(&graph, 0, []string{driverJoin(driverDir(path), "native/exports.run"),
+        driverJoin(driverDir(path), "native/syscalls.run"),
+        driverJoin(driverDir(path), if rt.wasm :: "native/wasi_tcp.run" else "native/tcp.run"),
         driverJoin(driverDir(path), "native/processor.run")})
         if rt.unit == "adapters" {
             graph.files[graph.fileCount] = PackageFile{path: "<native exports>", source: rt.adapters, packageId: 0}
