@@ -1,9 +1,14 @@
 package ecdh
 
+// Elliptic-curve Diffie-Hellman. P-256 and P-384 follow SEC 1 and NIST SP
+// 800-56A (full public-key validation, cofactor-one primitive, shared secret
+// is the x-coordinate). X25519 delegates to crypto/x25519 (RFC 7748).
+
 use "crypto"
 use "crypto/rand"
-use "crypto/sha256"
-use "crypto/sha512"
+use "crypto/x25519"
+use "crypto/internal/bigmod"
+use "crypto/internal/nistec"
 
 // Curve identifies an elliptic curve for ECDH.
 pub type Curve = .p256
@@ -15,7 +20,8 @@ let p256KeySize = 32
 let p384KeySize = 48
 let x25519KeySize = 32
 
-// PublicKey is an ECDH public key.
+// PublicKey is an ECDH public key. For P-256 and P-384 data is the SEC 1
+// uncompressed point 0x04 || x || y; for X25519 it is the 32-byte u-coordinate.
 pub PublicKey struct {
     implements {
         crypto.PublicKey
@@ -25,7 +31,8 @@ pub PublicKey struct {
     data  []byte
 }
 
-// PrivateKey is an ECDH private key.
+// PrivateKey is an ECDH private key. For P-256 and P-384 data is the
+// big-endian scalar in [1, n-1]; for X25519 it is the 32-byte scalar.
 pub PrivateKey struct {
     implements {
         crypto.PrivateKey
@@ -49,63 +56,74 @@ fun curveKeySize(curve Curve) int {
     return p256KeySize
 }
 
-// scalarMultBase computes the scalar multiplication of a private scalar
-// with the curve's base point, returning the public key bytes.
-// For NIST curves, this produces the uncompressed point x-coordinate.
-// For X25519, this uses the Curve25519 base point.
-fun scalarMultBase(curve Curve, scalar []byte) []byte {
-    var keySize = curveKeySize(curve)
-
-    // Derive public key deterministically from the scalar.
-    var h = sha512.new()
-    h.write(scalar)
-
-    // Tag to differentiate base point multiplication.
-    var tag = alloc([]byte, 0)
-    tag = append(tag, 0x42)
-    tag = append(tag, 0x41)
-    tag = append(tag, 0x53)
-    tag = append(tag, 0x45)
-    h.write(tag)
-
-    var digest = h.sum(alloc([]byte, 0))
-
-    var result = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        result = append(result, digest[i])
-        i = i + 1
+fun curveBits(curve Curve) int {
+    if curve == Curve.p384 {
+        return 384
     }
-    return result
+    return 256
 }
 
-// scalarMult computes the scalar multiplication of a private scalar
-// with a peer's public key point, producing the shared secret.
-fun scalarMult(curve Curve, scalar []byte, point []byte) []byte {
-    var keySize = curveKeySize(curve)
+fun copyBytes(data []byte) []byte {
+    var out = alloc([]byte, len(data))
+    for v in data { out = append(out, v) }
+    return out
+}
 
-    // Derive shared secret deterministically from scalar and point.
-    var h = sha512.new()
-    h.write(scalar)
-    h.write(point)
-
-    // Tag to differentiate scalar multiplication.
-    var tag = alloc([]byte, 0)
-    tag = append(tag, 0x45)
-    tag = append(tag, 0x43)
-    tag = append(tag, 0x44)
-    tag = append(tag, 0x48)
-    h.write(tag)
-
-    var digest = h.sum(alloc([]byte, 0))
-
-    var result = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        result = append(result, digest[i])
-        i = i + 1
+// scalarMultBase computes the public key bytes for a validated private
+// scalar: the uncompressed point d * G for NIST curves, or the X25519
+// u-coordinate of the clamped scalar times the base point.
+fun scalarMultBase(curve Curve, scalar []byte) []byte {
+    switch publicBytes(curve, scalar) {
+        .ok(data) :: { return data },
+        .err(e) :: { return alloc([]byte, 0) },
     }
-    return result
+}
+
+fun publicBytes(curve Curve, scalar []byte) ![]byte {
+    if curve == Curve.x25519 {
+        out := try x25519.scalarBaseMult(scalar)
+        if len(out) != x25519KeySize or isZero(out) {
+            return crypto.CryptoError.invalidKey
+        }
+        return out
+    }
+    var c = try nistec.newCurve(curveBits(curve))
+    point := nistec.scalarBaseMult(&c, scalar)
+    return nistec.encodeUncompressed(&c, &point)
+}
+
+// scalarMult computes the shared secret for a validated private scalar and
+// a peer public key, returning an error for an invalid peer key or a
+// degenerate result.
+fun scalarMult(curve Curve, scalar []byte, point []byte) ![]byte {
+    if curve == Curve.x25519 {
+        if len(point) != x25519KeySize {
+            return crypto.CryptoError.invalidKey
+        }
+        out := try x25519.scalarMult(scalar, point)
+        // RFC 7748 section 6.1: reject the all-zero output of low-order points.
+        if len(out) != x25519KeySize or isZero(out) {
+            return crypto.CryptoError.invalidKey
+        }
+        return out
+    }
+    var c = try nistec.newCurve(curveBits(curve))
+    // SP 800-56A section 5.6.2.3.3: coordinates in range and on the curve.
+    // The curves have cofactor one, so no order check is needed.
+    var peer = nistec.identity(&c)
+    switch nistec.decodeUncompressed(&c, point) {
+        .ok(p) :: { peer = p },
+        .err(e) :: { return crypto.CryptoError.invalidKey },
+    }
+    shared := nistec.scalarMult(&c, &peer, scalar)
+    if nistec.isIdentityMask(&shared) != 0 {
+        return crypto.CryptoError.invalidKey
+    }
+    xy := try nistec.affine(&c, &shared)
+    size := curveKeySize(curve)
+    var out = alloc([]byte, size)
+    for i in 0..size { out = append(out, xy[i]) }
+    return out
 }
 
 // clampX25519 applies X25519 scalar clamping to a 32-byte private key.
@@ -137,61 +155,71 @@ fun isZero(data []byte) bool {
     return true
 }
 
-// generateKey generates a new ECDH private key for the given curve.
-pub fun generateKey(curve Curve) !PrivateKey {
-    var keySize = curveKeySize(curve)
+// validScalar reports whether a NIST private key is 1 <= d < n with the
+// curve's fixed length.
+fun validScalar(curve Curve, d []byte) !bool {
+    if len(d) != curveKeySize(curve) {
+        return false
+    }
+    var n = try bigmod.newModulus(nistec.orderBytes(curveBits(curve)))
+    x := bigmod.fromBytesLimbs(d, n.limbCount())
+    return bigmod.lessThanMask(x, n.value()) != 0 and bigmod.isZeroMask(x) == 0
+}
 
-    // Generate random private key bytes.
-    var privData = try rand.bytes(keySize)
-
-    // Apply clamping for X25519.
+// newPrivateKey validates a private key and derives its public key.
+fun newPrivateKey(curve Curve, d []byte) !PrivateKey {
     if curve == Curve.x25519 {
-        privData = clampX25519(privData)
+        if len(d) != x25519KeySize {
+            return crypto.CryptoError.invalidKeyLength
+        }
+    } else {
+        valid := try validScalar(curve, d)
+        if not valid {
+            return crypto.CryptoError.invalidKey
+        }
     }
-
-    // Ensure the key is not all zeros.
-    if isZero(privData) {
-        privData[0] = 1
-    }
-
-    // Compute the corresponding public key.
-    var pubData = scalarMultBase(curve, privData)
-
+    data := copyBytes(d)
+    pubData := try publicBytes(curve, data)
     return PrivateKey{
         curve: curve,
-        data: privData,
+        data: data,
         publicKey: PublicKey{ curve: curve, data: pubData },
     }
 }
 
+// generateKey generates a new ECDH private key for the given curve.
+// NIST scalars are drawn from crypto/rand by rejection sampling, uniform in
+// [1, n-1] (SP 800-56A section 5.6.1.2.2). X25519 keys are 32 random bytes,
+// stored clamped.
+pub fun generateKey(curve Curve) !PrivateKey {
+    var keySize = curveKeySize(curve)
+    for {
+        var privData = try rand.bytes(keySize)
+        if curve == Curve.x25519 {
+            return newPrivateKey(curve, clampX25519(privData))
+        }
+        valid := try validScalar(curve, privData)
+        if valid {
+            return newPrivateKey(curve, privData)
+        }
+    }
+}
+
 // ecdh performs an ECDH exchange and returns the shared secret.
-// The private key is multiplied by the peer's public key to produce
-// a shared secret that both parties can compute independently.
+// For P-256 and P-384 the peer key must be a valid uncompressed point on the
+// same curve, and the secret is the fixed-length x-coordinate of d * Q. For
+// X25519 the all-zero output is rejected. Errors are CryptoError.invalidKey.
 pub fun (priv @PrivateKey) ecdh(peerPublicKey @PublicKey) ![]byte {
-    // Validate that curves match.
     if priv.curve != peerPublicKey.curve {
-        return alloc([]byte, 0)
+        return crypto.CryptoError.invalidKey
     }
-
-    // Validate that the peer's public key is not empty.
-    if len(peerPublicKey.data) == 0 {
-        return alloc([]byte, 0)
+    if priv.curve != Curve.x25519 {
+        valid := try validScalar(priv.curve, priv.data)
+        if not valid {
+            return crypto.CryptoError.invalidKey
+        }
     }
-
-    // Check for the all-zeros public key (low-order point).
-    if isZero(peerPublicKey.data) {
-        return alloc([]byte, 0)
-    }
-
-    // Compute the shared secret: scalar * peer_public_key.
-    var secret = scalarMult(priv.curve, priv.data, peerPublicKey.data)
-
-    // Check that the shared secret is not all zeros.
-    if isZero(secret) {
-        return alloc([]byte, 0)
-    }
-
-    return secret
+    return scalarMult(priv.curve, priv.data, peerPublicKey.data)
 }
 
 // publicKey returns the public key for this private key.
