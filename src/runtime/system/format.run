@@ -174,7 +174,11 @@ fun appendInteger(buf &FormatBuffer, bits u64, signed bool, verb int, prefix int
         zeroes = 1
     }
     pad := spec.width - (end - at) - zeroes - flag(sign != 0) - 2 * flag(hex)
-    if not spec.left and spec.zero and pad > 0 and (spec.precision < 0 or (abiWindows() and not abiMingwStdio())) {
+    // The 0 flag is ignored when a precision is given (C11 7.21.6.1, and the
+    // Microsoft documentation for the UCRT). Real Windows 11 agrees: "%08.4d"
+    // of 0 gives "    0000" (run 51270611989). An earlier special case for
+    // Windows without MinGW stdio had been calibrated against Wine.
+    if not spec.left and spec.zero and pad > 0 and spec.precision < 0 {
         zeroes = zeroes + pad
         pad = 0
     }
