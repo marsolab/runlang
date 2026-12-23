@@ -85,6 +85,11 @@ def build(compiler, prefix, target, folder, dry):
 
     def client(out, caller, *inputs):
         subprocess.run([*cc, caller, *inputs, *client_flags, "-o", out], check=True)
+        # Xcode's linker signs arm64 output only; an x86-64 client is unsigned.
+        # Signing it ad hoc is what an Xcode build does. The Run-built images
+        # are never re-signed: they must be signed by Run itself.
+        if subprocess.run(["codesign", "--verify", out], capture_output=True).returncode != 0:
+            subprocess.run(["codesign", "--force", "-s", "-", out], check=True, capture_output=True)
         return out
 
     runtime = folder / "runtime.o"
