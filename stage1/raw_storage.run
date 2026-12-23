@@ -68,6 +68,13 @@ fun rawGlobal(b &Backend, rt &RawTarget, id int) {
 
 fun rawTemp(rt &RawTarget, size int) int {
     slot := rt.cursor
+    if rt.armHot and size > 8 and slot < 32 {
+        // Aggregate loads can address the interior of a stack slot range.
+        for i in slot..slot + (size + 7) / 8 {
+            if i >= 32 { break }
+            rt.armPinned = unsafe.bitOr(rt.armPinned, unsafe.shiftLeft(1, i - 16))
+        }
+    }
     rt.cursor = rt.cursor + (size + 7) / 8
     if rt.high < rt.cursor {
         rt.high = rt.cursor
@@ -88,7 +95,7 @@ fun rawBind(rt &RawTarget, name string, ty string, slot int) {
 
 fun rawFind(rt &RawTarget, name string) int {
     i := rt.localCount
-    for i > 0 {
+    for i > rt.localFloor {
         i = i - 1
         if rt.locals[i].name == name {
             return i

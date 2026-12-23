@@ -1,0 +1,75 @@
+package main
+
+use "unsafe"
+
+// Restrict promotion to the scalar runtime paths with substantial reuse.
+// The raw frame reserves 16 outgoing words. Live slots use x19..x28, which
+// survive both ordinary calls and migration through run_context_switch.
+fun rawArmHot(rt &RawTarget, name string) bool {
+    if rt.unit == "current" { return name == "runHostYield" }
+    if rt.unit == "native/start" { return name == "runNativeTlsGet" }
+    if rt.unit != "system" { return false }
+    switch name {
+        "dispatch", "yieldPeer", "runLocalQueuePush", "runLocalQueueSteal", "runLocalQueuePop", "runChanSend", "runChanRecv" :: { return true }
+    }
+    return false
+}
+
+// Use the promoted words themselves as the save area for the caller.
+// If either half of a pair escapes, leave both words in memory.
+fun rawArmPairFree(rt &RawTarget, pair int) bool {
+    return 16 + pair * 2 < rt.high and unsafe.bitAnd(rt.armPinned, unsafe.shiftLeft(3, pair * 2)) == 0
+}
+
+fun rawArmPreserve(rt &RawTarget, out &MachineBytes, load bool) {
+    for i in 0..5 {
+        pair := if rt.armLive == 16 :: i + 3 else i
+        if rawArmPairFree(rt, pair) {
+            reg := 19 + i * 2
+            machineWord(out, (if load :: 0xa9400000 else 0xa9000000) + (16 + 2 * pair) * 32768 + (reg + 1) * 1024 + 31 * 32 + reg)
+        }
+    }
+}
+
+// Wait until all address-taking expressions have been seen. Rewrite only
+// immediate SP-relative scalar loads and full word saves. Keep the code
+// size fixed so branches and relocation offsets remain valid.
+fun rawArmPromote(rt &RawTarget, frame int) {
+    out := &rt.image.text
+    for i in 0..rt.armReturns.count {
+        rawEnd(rt, rt.armReturns.offsets[i])
+    }
+    rt.armReturns.count = 0
+    if rt.high * 8 >= 4096 or rt.home { rt.armPinned = -1 }
+    if rt.armPinned == -1 { return }
+    // x12..x17 are scratch across calls. Use them for the first six
+    // slots of leaves or for temporaries above the call high-water mark.
+    start := if rt.armLive == 16 :: 6 else 0
+    first := if start != 0 :: 0 else if rt.armLive < 26 :: 10 else rt.armLive - 16
+    for i in 0..(out.used - frame - 44) / 4 {
+        pos := frame + 44 + i * 4
+        word := unsafe.load32(unsafe.sliceData(out.bytes) + pos)
+        if unsafe.bitAnd(word, 0x3f0003e0) != 0x390003e0 { continue }
+        width := unsafe.shiftLeft(1, word / 0x40000000)
+        offset := unsafe.bitAnd(word / 1024, 4095) * width - 128
+        if offset < 0 or offset >= 128 { continue }
+        slot := offset / 8
+        reg := 19 + slot - start
+        if slot >= first and slot < first + 6 {
+            if unsafe.bitAnd(rt.armPinned, unsafe.shiftLeft(1, slot)) != 0 { continue }
+            reg = 12 + slot - first
+        } else if slot >= start + 10 or not rawArmPairFree(rt, slot / 2) { continue }
+        value := word % 32
+        op := unsafe.bitAnd(word / 0x400000, 3)
+        if op == 0 {
+            if width != 8 { machineFatal("partial store to promoted runtime slot") }
+            machinePut32(out, pos, 0xaa0003e0 + value * 65536 + reg)
+        } else if width == 8 {
+            machinePut32(out, pos, 0xaa0003e0 + reg * 65536 + value)
+        } else {
+            code := if op == 2 :: 0x93400000 else 0xd3400000
+            machinePut32(out, pos, code + (width * 8 - 1) * 1024 + reg * 32 + value)
+        }
+    }
+    rawArmPreserve(rt, out, true)
+}

@@ -170,6 +170,39 @@ static void test_yield_to_peers(void) {
     RUN_ASSERT_EQ(state.first_resume, 8);
 }
 
+// Exercise the single-peer exchange across multiple 64-turn poll checks.
+// No assumptions about which task the scheduler starts first.
+typedef struct {
+    unsigned last;
+    unsigned turns;
+    unsigned repeats;
+} rotation_t;
+
+static rotation_t rotation;
+
+static void rotate_task(void *arg) {
+    unsigned id = (unsigned)(uintptr_t)arg;
+    for (unsigned i = 0; i < 513; ++i) {
+        if (rotation.last == id)
+            ++rotation.repeats;
+        rotation.last = id;
+        ++rotation.turns;
+        run_yield();
+    }
+}
+
+static void test_single_peer_rotation(void) {
+    if (run_scheduler_get_maxprocs() != 1)
+        return;
+    rotation = (rotation_t){0};
+    run_spawn(rotate_task, (void *)(uintptr_t)1);
+    run_spawn(rotate_task, (void *)(uintptr_t)2);
+    run_scheduler_run();
+    RUN_ASSERT_EQ(rotation.turns, 1026);
+    RUN_ASSERT_EQ(rotation.repeats, 0);
+    RUN_ASSERT_EQ(run_runtime_metrics().local_queue_len, 0);
+}
+
 static void test_spawn_many(void) {
     atomic_store_explicit(&g_counter, 0, memory_order_relaxed);
     for (int i = 0; i < 100; i++) {
@@ -511,6 +544,7 @@ void run_test_scheduler(void) {
     RUN_TEST(test_spawn_with_arg);
     RUN_TEST(test_yield);
     RUN_TEST(test_yield_to_peers);
+    RUN_TEST(test_single_peer_rotation);
     RUN_TEST(test_spawn_many);
     RUN_TEST(test_multi_p_progress);
 #ifndef _WIN32

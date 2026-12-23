@@ -1,5 +1,7 @@
 package main
 
+use "unsafe"
+
 fun rawHostValue(b &Backend, rt &RawTarget, id int, pointer bool) string {
     start := b.nodes[id].rhs
     ty := rawName(b, b.extra[start])
@@ -92,8 +94,7 @@ fun rawHostValue(b &Backend, rt &RawTarget, id int, pointer bool) string {
     return ty
 }
 
-// Use the acquire/release variants even for relaxed accesses. This also
-// implements the sequentially consistent C11 orders on AArch64. A failed
+// Acquire/release implements sequentially consistent AArch64 accesses. A failed
 // compare-exchange writes the observed value back through expected.
 fun rawExclusive(rt &RawTarget, name string, shape RawShape) {
     out := &rt.image.text
@@ -181,7 +182,7 @@ fun rawAtomic(b &Backend, rt &RawTarget, id int, name string) string {
     if b.calls.aliases[ty] != 0 {
         ty = backendType(b, b.nodes[b.calls.aliases[ty]].lhs)
     }
-    if name != "atomicLoad" {
+    if name != "atomicLoad" and not (rt.armHot and name != "atomicCompareExchange" and rawSimpleOperand(b, rt, b.extra[args + 1], 1) != "") {
         addr := rawSpill(rt)
         rawExpr(b, rt, b.extra[args + 1])
         if name == "atomicCompareExchange" {
@@ -193,6 +194,24 @@ fun rawAtomic(b &Backend, rt &RawTarget, id int, name string) string {
             rawMove(rt, 1, 0)
         }
         rawLoad(rt, 0, addr)
+    }
+    // Aligned scalar LDR/STR are atomic on AArch64. Keep LDAR/STLR
+    // for acquire, release and sequential consistency.
+    if not rt.intel and not rt.narrow and not rt.wasm {
+        if name == "atomicLoad" and rawName(b, b.extra[args + 1]) == "relaxed" {
+            rawMemory(rt, true, 0, 0, 0, shape.size, shape.kind == "signed")
+            return ty
+        }
+        if name == "atomicStore" and rawName(b, b.extra[args + 2]) == "relaxed" {
+            rawMemory(rt, false, 1, 0, 0, shape.size, false)
+            return "void"
+        }
+        if name == "atomicFetchAdd" and rt.image.target == "aarch64-macos" and not rt.defined["RUN_DISABLE_LSE"] {
+            // LDADDAL w1, w0, [x0] (or the corresponding byte/half/word).
+            machineWord(&rt.image.text, unsafe.trailingZeros(shape.size) * 0x40000000 + 0x38e10000)
+            rawExtend(rt, shape)
+            return ty
+        }
     }
     rawExclusive(rt, name, shape)
     if name == "atomicCompareExchange" {

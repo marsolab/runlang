@@ -42,13 +42,11 @@ inline fun sameBytes(a int, b int, n int) bool {
 /// The buffers must cover count bytes. Only memmove permits overlapping
 /// copies. Zero-length calls accept null pointers.
 pub fun runMemcpy(dst CPtr, src CConstPtr, count CSize) CPtr {
-    memory.memcpy(int(dst), int(src), int(count))
-    return dst
+    return CPtr(memory.memcpy(int(dst), int(src), int(count)))
 }
 
 pub fun runMemmove(dst CPtr, src CConstPtr, count CSize) CPtr {
-    memory.memmove(int(dst), int(src), int(count))
-    return dst
+    return CPtr(memory.memmove(int(dst), int(src), int(count)))
 }
 
 pub fun runMemset(dst CPtr, value i32, count CSize) CPtr {

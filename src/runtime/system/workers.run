@@ -70,7 +70,7 @@ pub fun runGlobalQueueLen() u32 {
     return count
 }
 
-fun pushLocal(processor &CProcessor, task &CGoroutine) {
+inline fun pushLocal(processor &CProcessor, task &CGoroutine) {
     if not runLocalQueuePush(&processor.localQueue, task) { runGlobalQueuePush(task) }
 }
 

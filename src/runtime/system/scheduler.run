@@ -62,7 +62,7 @@ fun yieldPeer(processor &CProcessor, turn int) &CGoroutine {
         global := runGlobalQueuePop()
         if unsafe.address(global) != 0 { return global }
     }
-    peer := takeFirst(&processor.localQueue, true)
+    peer := takeFirst(&processor.localQueue)
     if unsafe.address(peer) != 0 { return peer }
     return runGlobalQueuePop()
 }
@@ -88,7 +88,7 @@ fun dispatch(worker &CMachine, processor &CProcessor, first &CGoroutine) bool {
             finishTask(task)
             break
         }
-        trimStack(task, used)
+        if task.stackCommitted > initialCommit { trimStack(task, used) }
         if status == yielding {
             if task.preempt or worker.interrupted.len != 0 or unsafe.address(worker.currentP) != unsafe.address(processor) {
                 storeStatus(task, runnable)
@@ -100,6 +100,23 @@ fun dispatch(worker &CMachine, processor &CProcessor, first &CGoroutine) bool {
             // If nobody else can run, skip the trip through the local deque.
             if unsafe.atomicLoad(&liveCount, relaxed) == 1 { continue }
             turn = turn + 1
+            // With one processor no thief can observe or claim a slot.
+            // If exactly one peer is ready, exchange it in place. Retain
+            // the periodic global and poll checks, and publish the slot
+            // before handing the processor to another worker.
+            if processorsCount == 1 and unsafe.bitAnd(turn, 63) != 0 {
+                queue := &processor.localQueue
+                head := unsafe.atomicLoad(&queue.head, acquire)
+                tail := unsafe.atomicLoad(&queue.tail, relaxed)
+                if u32(tail - head) == 1 {
+                    slot := queueSlot(queue, head)
+                    peer := unsafe.atomicLoad(slot, relaxed)
+                    storeStatus(task, runnable)
+                    unsafe.atomicStore(slot, task, release)
+                    task = peer
+                    continue
+                }
+            }
             next := yieldPeer(processor, turn)
             if unsafe.address(next) == 0 { continue }
             storeStatus(task, runnable)

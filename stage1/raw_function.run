@@ -177,6 +177,12 @@ fun rawFunction(b &Backend, rt &RawTarget, id int) {
         wasmRawFunction(b, rt, id)
         return
     }
+    if not rt.intel and not rt.narrow and rt.unit == "system" and rawArmForwardMemory(b, rt, id) {
+        return
+    }
+    rt.armHot = not rt.intel and not rt.narrow and rawArmHot(rt, name)
+    rt.armPinned = 0
+    rt.armLive = 16
     frame := rawFrame(rt)
     result := rawLayout(b, rt, rt.result)
     var state RawAbi
@@ -222,6 +228,9 @@ fun rawFunction(b &Backend, rt &RawTarget, id int) {
     rawStmt(b, rt, n.rhs)
     if b.diagnostic != "" {
         return
+    }
+    if rt.armHot {
+        rawArmPromote(rt, frame)
     }
     rawLeave(rt)
     rawFinishFrame(rt, frame)
@@ -273,7 +282,39 @@ fun rawReturn(b &Backend, rt &RawTarget, id int) {
             rawExtend(rt, result)
         }
     }
-    rawLeave(rt)
+    if rt.inlineDepth > 0 {
+        pendingBranch(&rt.inlineExits, rawBranch(rt, 0))
+    } else if rt.armHot {
+        pendingBranch(&rt.armReturns, rawBranch(rt, 0))
+    } else {
+        rawLeave(rt)
+    }
+}
+
+// Arguments are already evaluated left-to-right into private slots. Bind
+// those slots directly. Hide the caller's locals even when a name matches
+// a global in the callee, and patch only this invocation's early returns.
+fun rawInline(b &Backend, rt &RawTarget, fnId int, args []RawArgument, result string) {
+    fnNode := b.nodes[fnId]
+    floor := rt.localFloor
+    outer := rt.result
+    first := rt.inlineExits.count
+    rt.localFloor = rt.localCount
+    rt.result = result
+    rt.inlineDepth = rt.inlineDepth + 1
+    for i in 0..len(args) {
+        param := b.extra[fnNode.lhs + i]
+        rawBind(rt, rawName(b, param), backendType(b, b.nodes[param].lhs), args[i].source)
+    }
+    rawStmt(b, rt, fnNode.rhs)
+    for i in first..rt.inlineExits.count {
+        rawEnd(rt, rt.inlineExits.offsets[i])
+    }
+    rt.inlineExits.count = first
+    rt.inlineDepth = rt.inlineDepth - 1
+    rt.result = outer
+    rt.localCount = rt.localFloor
+    rt.localFloor = floor
 }
 
 fun rawPass(rt &RawTarget, arg RawArgument) {
@@ -351,6 +392,10 @@ fun rawInvoke(b &Backend, rt &RawTarget, id int, fnId int, name string, address 
     else if rt.intel and indirect {
         state.words = 1
     }
+    // Only scalar AArch64 runtime helpers. Leave aggregates, callbacks,
+    // platform ABI adapters and deeply nested calls on the normal path.
+    expand := rt.armHot and address == 0 and fnNode.rhs != 0 and b.inlineDecls[fnId] and rt.inlineDepth < 5
+    if result.kind == "record" or result.kind == "float" { expand = false }
     args := alloc([]RawArgument, count)
     for i in 0..count {
         param := b.nodes[b.extra[fnNode.lhs + i]]
@@ -367,7 +412,8 @@ fun rawInvoke(b &Backend, rt &RawTarget, id int, fnId int, name string, address 
             rawTemp(rt, 8)
         }
         expr := b.extra[n.rhs + i]
-        if not rt.narrow and count == 1 and not indirect and shape.kind != "record" and shape.kind != "float" {
+        if shape.kind == "record" or shape.kind == "float" { expand = false }
+        if not expand and not rt.narrow and count == 1 and not indirect and shape.kind != "record" and shape.kind != "float" {
             rawExpr(b, rt, expr)
             rawExtend(rt, shape)
             if rt.intel {
@@ -396,6 +442,11 @@ fun rawInvoke(b &Backend, rt &RawTarget, id int, fnId int, name string, address 
         location := rawArgumentLocation(rt, &state, shape, variadic)
         args = append(args, RawArgument{source: slot, location: location, shape: shape})
     }
+    if expand {
+        rawInline(b, rt, fnId, args, resultTy)
+        rt.cursor = mark
+        return resultTy
+    }
     if state.stack > rawCallArea(rt) {
         backendError(b, id, "insufficient space for outgoing arguments")
         return "invalid"
@@ -417,12 +468,16 @@ fun rawInvoke(b &Backend, rt &RawTarget, id int, fnId int, name string, address 
     if not rt.narrow and rt.intel and not rt.windows and (name == "open" or name == "fcntl" or name == "syscall") {
         x64Immediate(&rt.image.text, 0, state.floats)
     }
+    // Argument slots are dead once the ABI registers and outgoing
+    // stack area have been filled. Keep indirect results in the frame.
+    if rt.armHot and not indirect { rt.cursor = mark }
     if rt.narrow {
         if address != 0 {
             rawLoad(rt, 9, address)
         }
         rawNarrowCall(rt, name, address, indirect)
     } else if address != 0 {
+        if rt.armHot and rt.cursor > rt.armLive { rt.armLive = rt.cursor }
         rawLoad(rt, 9, address)
         if rt.intel {
             machineHex(&rt.image.text, "41ffd3")

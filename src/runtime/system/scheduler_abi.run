@@ -64,11 +64,11 @@ var machineLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
 var idleLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
 var processorLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
 
-fun loadStatus(task &CGoroutine) i32 {
+inline fun loadStatus(task &CGoroutine) i32 {
     return i32(int(unsafe.atomicLoad(&task.status, seqCst)))
 }
 
-fun storeStatus(task &CGoroutine, state i32) {
+inline fun storeStatus(task &CGoroutine, state i32) {
     unsafe.atomicStore(&task.status, CStatus(int(state)), seqCst)
 }
 
