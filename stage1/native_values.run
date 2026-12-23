@@ -164,6 +164,14 @@ fun nativeRecord(b &Backend,m &NativeLower,id int,ty string) int {
     for i in 0..fields.rhs {
         if seen[i] { continue }
         f := b.nodes[b.extra[fields.lhs+i]]
+        // The checker accepts an empty named literal as a zero initializer.
+        // Explicit defaults still run, and partial literals require every
+        // field without a default.
+        if f.rhs == 0 and n.tag == "simd_literal" {
+            item := fieldTypeAt(b,fields,i)
+            if nativeKind(b,item) != 0 { nativeObjectStore(b,m,obj,i,item,nativeZero(b,m,item)) }
+            continue
+        }
         if f.rhs == 0 or b.expandingDefaults[f.rhs] {
             backendError(b,id,"missing or recursive field default for " + fieldNameAt(b,fields,i))
             break

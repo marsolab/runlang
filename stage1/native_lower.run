@@ -13,6 +13,7 @@ type NativeLower struct {
     cells map[int]int
     addressTaken map[string]bool
     contracts map[int]bool
+    dynamicTypes map[string]int
     queue []int
     seen map[int]bool
     borrowQueue []int
@@ -317,7 +318,7 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
     b.lineCount = 0
     // Freestanding packages can be linked alongside an application's own exports.
     prefix := if graph.freestanding :: "run_" + graph.names[0] + "__" else "run_main__"
-    m := NativeLower{adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
+    m := NativeLower{dynamicTypes:alloc(map[string]int),adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
         borrowQueue: alloc([]int,0), borrowSeen: alloc(map[int]bool),
         frameIndex: alloc(map[int]int), stringRoots: 0, valueRoots: 0,
         literalSlots: alloc(map[int]int), returnsLiteral: false, lengthOf: -1, knownLength: -1, bounds: alloc([]NativeStringCheck,0), boundsCount: 0,

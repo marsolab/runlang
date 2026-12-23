@@ -1,0 +1,23 @@
+package main
+
+use "fmt"
+
+fun pack(items ...any) any { return items }
+fun bytes(x any) []byte { return x }
+fun values(x any) []any { return x }
+fun asBytes(x any) ([]byte)? { return x }
+fun lookup(x any) map[string]any { return x }
+fun callable(x any) fun(n int) int { return x }
+fun twice(n int) int { return n * 2 }
+
+pub fun main() {
+    var data []byte = "run"
+    var table = alloc(map[string]any)
+    table["key"] = data
+    box := pack(table, twice, 9)
+    items := values(box)
+    m := lookup(items[0])
+    f := callable(items[1])
+    var n int = items[2]
+    fmt.println(string(bytes(m["key"])), f(n), asBytes(box) == null)
+}

@@ -1,0 +1,22 @@
+package main
+
+use "fmt"
+use "sync"
+use "time"
+
+type State struct {
+    bytes []byte
+    count int = 17
+    when time.Time
+}
+
+pub fun main() {
+    var s = State{}
+    s.bytes = append(s.bytes, 42)
+    var mu = sync.Mutex{}
+    fmt.println(s.count, s.bytes[0], s.when.unixNano(), time.Time{}.unixSeconds())
+    fmt.println(mu.tryLock(), mu.tryLock())
+    mu.unlock()
+    fmt.println(mu.tryLock())
+    mu.unlock()
+}
