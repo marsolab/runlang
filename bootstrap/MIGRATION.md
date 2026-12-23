@@ -303,25 +303,79 @@ implementation assignment.
 
 ## Local performance sample
 
-On Apple Silicon, `zig build -Doptimize=ReleaseFast bench-runtime` and
-`bench-comparison-runtime` produced the two executables. Eleven alternating
-timed pairs after one warmup, with `RUN_MAXPROCS=1`, gave the following
-medians in nanoseconds per operation. The benchmark client is the same for
-the native and translated runtime. These are local measurements, not a
-cross-platform performance guarantee.
+Apple M5 Pro, macOS arm64, 18 cores, Zig 0.16.0. The baseline is `91fce27`.
+Build both clients on each revision with the same command.
 
-| Operation | Native | Translated | Native ÷ translated |
-| --- | ---: | ---: | ---: |
-| `memcpy_31` | 2.41 | 0.94 | 2.56 |
-| `memcpy_4096` | 38.15 | 104.55 | 0.36 |
-| `spawn` | 4,464.88 | 4,420.09 | 1.01 |
-| `context_switch` | 48.08 | 13.07 | 3.68 |
-| `channel_throughput` | 25.13 | 11.04 | 2.28 |
-| `work_steal` | 17.92 | 5.64 | 3.18 |
-| `scheduler_throughput` | 37.88 | 36.63 | 1.03 |
-| `poll_delivery` | 33,000 | 34,000 | 0.97 |
+```sh
+zig build -Doptimize=ReleaseFast bench-runtime comparison-sdk bench-comparison-runtime
+```
 
-The self-built compiler needed about 57 seconds for generation 3 in the
-isolated macOS test. Generation 1 produced generation 2 in about 9 seconds.
-The native runtime still has measurable small-operation and scheduler
-overhead. This does not affect the independence of its build chain.
+Each client ran once to warm up. For each setting, 11 timed rounds ran the
+baseline native and translated clients followed by the updated native and
+translated clients, reversing the order on alternate rounds. Values are
+medians in ns/op. Each ratio divides the native median by the translated
+median for that revision. The last column compares the two native medians.
+See [the benchmark guide](../benchmarks/runtime/README.md#native-to-translated-ratios)
+for measuring a single revision.
+
+### `RUN_MAXPROCS=1`
+
+| Operation | Native before | Translated before | Ratio before | Native after | Translated after | Ratio after | Native change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `memcpy_31` | 2.45 | 0.93 | 2.63× | 0.71 | 0.70 | 1.01× | -71.0% |
+| `memmove_backward_31` | 2.66 | 1.48 | 1.80× | 1.42 | 1.43 | 0.99× | -46.6% |
+| `memset_31` | 2.14 | 0.93 | 2.30× | 2.18 | 0.93 | 2.34× | +1.9% |
+| `memcmp_equal_31` | 2.83 | 1.40 | 2.02× | 2.35 | 1.40 | 1.68× | -17.0% |
+| `memcpy_4096` | 42.24 | 42.69 | 0.99× | 39.12 | 38.97 | 1.00× | -7.4% |
+| `memmove_backward_4096` | 40.99 | 38.54 | 1.06× | 39.18 | 39.49 | 0.99× | -4.4% |
+| `memset_4096` | 36.87 | 30.85 | 1.20× | 36.65 | 30.79 | 1.19× | -0.6% |
+| `memcmp_equal_4096` | 63.14 | 43.58 | 1.45× | 55.51 | 43.55 | 1.27× | -12.1% |
+| `spawn` | 5,091.06 | 4,909.32 | 1.04× | 5,009.48 | 4,961.93 | 1.01× | -1.6% |
+| `context_switch` | 48.81 | 13.28 | 3.68× | 22.25 | 12.64 | 1.76× | -54.4% |
+| `channel_throughput` | 25.37 | 11.14 | 2.28× | 12.47 | 11.10 | 1.12× | -50.8% |
+| `work_steal` | 18.24 | 5.62 | 3.25× | 7.18 | 5.63 | 1.28× | -60.6% |
+| `scheduler_throughput` | 44.03 | 42.35 | 1.04× | 41.65 | 41.51 | 1.00× | -5.4% |
+| `poll_delivery` | 37,000.00 | 36,000.00 | 1.03× | 39,000.00 | 33,000.00 | 1.18× | +5.4% |
+
+### `RUN_MAXPROCS=default`
+
+| Operation | Native before | Translated before | Ratio before | Native after | Translated after | Ratio after | Native change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `memcpy_31` | 2.46 | 1.01 | 2.44× | 0.72 | 0.71 | 1.01× | -70.7% |
+| `memmove_backward_31` | 2.70 | 1.69 | 1.60× | 1.51 | 1.49 | 1.01× | -44.1% |
+| `memset_31` | 2.08 | 0.96 | 2.17× | 2.29 | 0.94 | 2.44× | +10.1% |
+| `memcmp_equal_31` | 2.90 | 1.35 | 2.15× | 2.49 | 1.40 | 1.78× | -14.1% |
+| `memcpy_4096` | 43.00 | 41.53 | 1.04× | 41.20 | 40.10 | 1.03× | -4.2% |
+| `memmove_backward_4096` | 41.72 | 40.80 | 1.02× | 41.75 | 39.49 | 1.06× | +0.1% |
+| `memset_4096` | 38.70 | 32.93 | 1.18× | 38.02 | 31.19 | 1.22× | -1.8% |
+| `memcmp_equal_4096` | 65.58 | 46.39 | 1.41× | 56.98 | 45.81 | 1.24× | -13.1% |
+| `spawn` | 5,757.50 | 5,640.93 | 1.02× | 5,706.78 | 5,655.67 | 1.01× | -0.9% |
+| `context_switch` | 61.96 | 36.10 | 1.72× | 45.06 | 36.91 | 1.22× | -27.3% |
+| `channel_throughput` | 243.01 | 184.23 | 1.32× | 216.99 | 179.79 | 1.21× | -10.7% |
+| `work_steal` | 18.11 | 5.66 | 3.20× | 7.26 | 5.63 | 1.29× | -59.9% |
+| `scheduler_throughput` | 0.02 | 0.02 | 1.00× | 0.02 | 0.02 | 1.00× | +0.0% |
+| `poll_delivery` | 31,000.00 | 32,000.00 | 0.97× | 33,000.00 | 32,000.00 | 1.03× | +6.5% |
+
+The literal `default` selects the runtime CPU count. An unset variable
+would cause the client to select one processor. Workers may drain the
+scheduler queue during spawning, before the timer starts. Poll delivery
+times a single event per process.
+
+Native medians above the 5% regression limit include `poll_delivery` (`RUN_MAXPROCS=1`, +5.4%), `memset_31` (`RUN_MAXPROCS=default`, +10.1%), `poll_delivery` (`RUN_MAXPROCS=default`, +6.5%).
+The increases did not exceed 5% in separate 101-pair checks using only
+the poll or memory client. With one processor, poll delivery went from
+31 to 30 µs and `memset_31` went from 2.09 to 2.15 ns. With the default
+processor count, poll delivery went from 39 to 38 µs and `memset_31`
+went from 2.09 to 2.16 ns. The full-suite results above retain all three increases.
+
+With one processor, context switching still costs 1.76× the
+translated time. Native yield retains a wrapper frame, a pthread TLS
+lookup and extra moves in dispatch. Both runtimes switch through the
+scheduler stack for accounting and preemption.
+
+In separate ReleaseFast `bootstrap-native` runs including the source runtime,
+generation 2 took 3.91 s before and 4.51 s after. Generation 3 took
+30.47 s before and 34.83 s after. Generations 2 and 3 were byte-identical
+within each run. The first updated build overlapped Linux verification. A separate repeat
+after measurement took 3.86 s for generation 2 and 29.39 s for generation 3
+with the same digest. These timings are individual observations on a shared host.
