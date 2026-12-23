@@ -245,8 +245,8 @@ directory with `run build -c --no-dce` and an empty `PATH`, prints the
 first diagnostic for failures and checks the required package list.
 
 The original audit started with 44 passing packages. The self-hosting
-cutover reached 66. The native compiler now emits **82 of 92** independent
-objects, retaining all 66. Requiring a C side output as well gives 52,
+cutover reached 66. The native compiler now emits **84 of 92** independent
+objects, retaining the previous 82. Requiring a C side output as well gives 52,
 including `io`.
 
 | First diagnostic | Packages still affected | First unbound call |
@@ -255,8 +255,6 @@ including `io`.
 | Same | `crypto/argon2` | `blake2b.new512` |
 | Same | `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/rsa`, `crypto/x25519` | `sha512.new` |
 | Same | `crypto/scrypt` | `pbkdf2.key` |
-| Same | `crypto/tls` | `net.dial` |
-| `native call target is not supported:` | `os` | `syscall.open` |
 
 Empty record literals now initialize zero values alongside declared defaults.
 Native dynamic values can carry slices, maps and function signatures.
@@ -264,6 +262,20 @@ Referenced SDK globals share the module's initialization order. Selected
 SDK functions use checked Run bodies while keeping their existing contract
 types, including `hash.Hash32`. The native fixtures exercise these paths,
 descriptor output, FNV checksums, stream bytes and a terminating panic.
+
+The required set includes `os`, `net` and `crypto/tls`. Native file methods
+use the existing descriptor, metadata and directory services plus target
+bindings for open, seek, environment variables and path operations. The
+executable tests cover filesystem changes, arguments, environment variables
+and errors. A Python loopback peer tests IPv4, hostname resolution, IPv6
+when available, byte transfer and refused connections. `net.listen` remains
+unimplemented. The comparison C export reports an error for native-only
+socket calls. WASI Preview 1 reports unsupported outbound TCP.
+
+**TLS is incomplete.** Native TCP now reaches the placeholder TLS code.
+Record processing returns an error and both client dial functions close
+the transport on handshake failure. This package cannot establish an
+authenticated or encrypted connection.
 
 The object count measures lowering. It does not certify entire APIs or
 cryptographic algorithms. Some library bodies are incomplete. Applications
