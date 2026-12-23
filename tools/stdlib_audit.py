@@ -230,7 +230,7 @@ def parse_params(text: str) -> list[tuple[str, str]]:
     return params
 
 
-SIG = re.compile(r"^pub\s+fun\s+(\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*\(")
+SIG = re.compile(r"^(?:inline\s+)?pub\s+fun\s+(\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*\(")
 TYPE = re.compile(r"^pub\s+(?:type\s+)?([A-Z_a-z]\w*)\b(.*)$")
 GLOBAL = re.compile(r"^pub\s+(var|let|const)\s+([A-Za-z_]\w*)")
 
@@ -251,7 +251,11 @@ def scan_package(name: str) -> tuple[list[Decl], set[str], list[str]]:
         for lineno, start in enumerate(line_starts, 1):
             end = code.find("\n", start)
             line = code[start:end if end >= 0 else len(code)].rstrip()
-            if not line.startswith("pub "):
+            prefix = 0
+            if line.startswith("inline pub "):
+                prefix = len("inline ")
+                line = line[prefix:]
+            elif not line.startswith("pub "):
                 continue
             gm = GLOBAL.match(line)
             if gm:
@@ -259,7 +263,7 @@ def scan_package(name: str) -> tuple[list[Decl], set[str], list[str]]:
                 continue
             sm = SIG.match(line)
             if sm:
-                open_paren = start + sm.end() - 1
+                open_paren = start + prefix + sm.end() - 1
                 close = close_paren(code, open_paren)
                 brace = body_brace(code, close + 1)
                 result = code[close + 1:brace].strip()
