@@ -31,6 +31,9 @@ fun objectPatch(image &MachineImage, section ObjectSection, offset int, symbol i
     }
     patch := ObjectPatch{section: section.segment, offset: section.offset + offset, symbol: symbol, kind: kind, addend: addend, minus: minus, got: got}
     if kind == 257 {
+        if section.segment == 6 {
+            return "RelocationInTlsBss"
+        }
         if section.segment != 3 and section.segment != 5 and section.segment < 7 {
             return "PointerOutsideData"
         }
