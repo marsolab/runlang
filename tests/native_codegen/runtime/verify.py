@@ -33,6 +33,10 @@ def verify(compiler, prefix, cc, tmp, zig=None):
     # (for instance run_simd_width) from the compiler's own feature macros, so
     # it must see the same baseline CPU that Run's runtime was built for.
     driver = [zig, "cc", "-fno-sanitize=undefined", "-mcpu=baseline"] if zig else [cc]
+    if zig and os.name == "nt":
+        # An x86-64 Zig emulated on Windows Arm64 would otherwise default to x86-64.
+        arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+        driver += ["-target", arch + "-windows-gnu"]
     # Freestanding kernels use no runtime, including for inline calls and
     # register spills. Link the same independent oracles as the C path.
     words = ROOT / "tests/runtime_policy"
