@@ -45,8 +45,8 @@ The table lists build targets. A successful link checks the object format and sy
 | System | Target names | Output |
 | --- | --- | --- |
 | macOS | `aarch64-macos`, `x86_64-macos` | Mach-O executable |
-| Linux with glibc | `aarch64-linux-gnu`, `x86_64-linux-gnu` | ELF executable |
-| Windows | `aarch64-windows-gnu`, `x86_64-windows-gnu` | PE32+ console executable |
+| Linux with glibc | `aarch64-linux-gnu`, `x86_64-linux-gnu` | ELF executable or object-linked shared library |
+| Windows | `aarch64-windows-gnu`, `x86_64-windows-gnu` | PE32+ console executable or object-linked DLL |
 | WebAssembly | `wasm32-wasi`, `wasm32-freestanding` | WASI Preview 1 command or standalone module from objects |
 | Android | `aarch64-linux-android`, `arm-linux-androideabi`, `x86-linux-android`, `x86_64-linux-android` | ELF shared library |
 | iOS device | `aarch64-ios` | Mach-O dynamic library |
@@ -74,7 +74,29 @@ run build --shared --target aarch64-linux-android --android-api 29 -o liblogic.s
 
 Select a simulator triple for iOS simulators. Use the normal Xcode signing and distribution process for an application. Package Android libraries for each ABI. The default minimum versions are iOS 15.0 and Android API 29. For existing mobile objects use `run link --shared --target <triple> -o <library> <objects...>`.
 
-Run handles the relocations emitted by its own backend and common C objects. Arbitrary ELF and COFF object-level TLS remain outside that coverage. On Linux, Run emits position-independent ELF64 executables for AArch64 and x86-64.
+### Thread-local storage in object files
+
+`run link` accepts native thread-local storage (TLS) from separately compiled objects and selected archive members. For example, compile the library objects as position-independent code and link them together.
+
+```sh
+zig cc -target x86_64-linux-gnu -O2 -fPIC -c data.c -o data.o
+zig cc -target x86_64-linux-gnu -O2 -fPIC -c access.c -o access.o
+run link --shared --target x86_64-linux-gnu -o libstate.so data.o access.o
+```
+
+On Linux a hosted `main` produces a position-independent executable with glibc startup. A self-contained `_start` without a main function produces a static ELF executable. Its startup code must initialize the thread pointer and copy the TLS template. See `tests/linker/tls/start.c` for a minimal example.
+
+ELF64 images store initialized bytes in `.tdata` and reserve a zero-filled `.tbss` tail. The `PT_TLS` header records the template size, total size and alignment. Android shared libraries on both 64-bit targets use at least 64-byte alignment. Use Android API 29 or later for native ELF TLS.
+
+| Object target | Supported TLS accesses |
+| --- | --- |
+| ELF x86-64 | Local-exec `TPOFF32/64`, initial-exec `GOTTPOFF`, `TLSGD`, `TLSLD`, `DTPOFF32/64` and the `GOTPC32_TLSDESC` / `TLSDESC_CALL` sequence |
+| ELF AArch64 | Local-exec MOVW, ADD and scaled load/store relocations, initial-exec GOT page/load and literal loads, and the TLSDESC ADRP/LDR/ADD/CALL sequence |
+| PE32+ x64 and Arm64 | Native `_Thread_local` and MSVC-style `__declspec(thread)`, ordered `.tls$` contributions, `_tls_index`, template bounds and `.CRT$XL` callbacks. Both support SECREL, including Arm64 HIGH12A, LOW12A and LOW12L. |
+
+For executables the linker relaxes recognized instruction sequences to local-exec. Shared libraries use loader relocations for module IDs, offsets or descriptors. Use `-fPIC` with a dynamic model for general shared library use. Initial-exec needs static TLS space from the loader. Local-exec references in a shared library fail with `LocalExecTlsInSharedObject`.
+
+The ELF32 Android targets, legacy AArch64 TLSGD/TLSLD instruction sequences and compiler-emulated TLS are outside this support. On Windows, access DLL-owned TLS through exported functions. The linker does not synthesize cross-DLL TLS variable imports.
 
 ## Verified behavior
 
