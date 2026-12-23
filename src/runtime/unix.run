@@ -88,6 +88,7 @@ fun runThreadDetach(thread CThread)
 fun runCurrentM() &CMachine
 fun runPreemptionWorker(arg CPtr) CPtr
 fun runSignalDispatch(arg CPtr) CPtr
+fun runBootThread(arg CPtr) CPtr
 fun runContextSwitch(from &CContext, to &CContext)
 fun runHandleStackFault(addr CPtr) bool
 fun abiError() i32 { return unsafe.hostValue(i32, errno) }
@@ -189,6 +190,15 @@ pub fun runHostTimerStart(micros u32) bool {
     if runThreadCreate(&timer, CStart(unsafe.address(runPreemptionWorker)), CPtr(0)) == 0 { return true }
     sigaction(i32(unsafe.constant(SIGURG)), @previous, unsafe.pointer(CAction, 0))
     return false
+}
+
+// Run the boot worker on a new thread and wait for it. Returns false
+// when the thread cannot be created, so the caller can keep its own.
+pub fun runHostJoinBoot(worker CPtr) bool {
+    var thread CThread
+    if runThreadCreate(&thread, CStart(unsafe.address(runBootThread)), worker) != 0 { return false }
+    if pthreadJoin(thread, CPtr(0)) != 0 { abort() }
+    return true
 }
 
 pub fun runHostTimerStop() {

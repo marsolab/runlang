@@ -70,9 +70,35 @@ fun userTask(arg CPtr) {
     runOsExit(0)
 }
 
+// Bionic's GWP-ASan records allocation and free sites with
+// android_unsafe_frame_pointer_chase. The walk follows any frame below the
+// thread's stack_top. x86-64 libc has no frame pointers, and its free path
+// passes the GWP-ASan thread-local state address in rbp. On the main thread,
+// stack_top is argv and the static TLS mapping lies below the main stack, so
+// from a green stack the walk enters that TLS mapping and reads past its end.
+// Android therefore runs the boot worker on a thread created by Run, whose
+// TLS lies above its stack_top. The calling thread waits for that worker.
+pub fun runBootThread(arg CPtr) CPtr {
+    worker := unsafe.pointer(CMachine, int(arg))
+    runHostBind(worker)
+    var stack CPtr
+    if unsafe.defined(RUN_POSIX_SIGNALS) { stack = runHostSignalStack() }
+    if unsafe.address(worker.currentP) != 0 { runNumaBindThread(worker.currentP.numaNode) }
+    runSchedulerRun()
+    if unsafe.defined(RUN_POSIX_SIGNALS) { runHostReleaseStack(stack) }
+    runHostBind(noMachine())
+    return CPtr(0)
+}
+
 pub fun runStart(entry CEntry) i32 {
     runSchedulerInit()
     runSpawn(userTask, CPtr(int(entry)))
+    if unsafe.defined(__ANDROID__) {
+        worker := runCurrentM()
+        runHostBind(noMachine())
+        if runHostJoinBoot(CPtr(unsafe.address(worker))) { return 0 }
+        runHostBind(worker)
+    }
     runSchedulerRun()
     return 0
 }
