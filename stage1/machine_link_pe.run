@@ -7,7 +7,7 @@ fun peLibrary(name string) int {
         "GetComputerNameA", "CreateSymbolicLinkA", "DeviceIoControl",
         "AcquireSRWLockExclusive", "AddVectoredExceptionHandler", "CloseHandle", "CompareStringOrdinal",
         "ConnectNamedPipe", "CreateEventW", "CreateFileA", "CreateNamedPipeA", "CreateProcessW",
-        "CreateTimerQueueTimer", "DeleteProcThreadAttributeList", "DeleteTimerQueueTimer", "DuplicateHandle",
+        "CreateThread", "CreateTimerQueueTimer", "DeleteProcThreadAttributeList", "DeleteTimerQueueTimer", "DuplicateHandle",
         "ExitProcess", "FindClose", "FindFirstFileA", "FindNextFileA", "FreeLibrary", "GetCurrentProcess",
         "GetCurrentProcessId", "GetCurrentThread", "GetCurrentThreadId", "GetExitCodeProcess", "GetFileAttributesW",
         "GetFileInformationByHandle", "GetFileType", "GetLastError", "GetModuleFileNameW", "GetModuleHandleExW",
@@ -300,8 +300,23 @@ fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string)
         machineByte(out, 0)
     }
     peSection(out, 3, ".data", data, size, 0xc0000040)
+    tls := &image.objects.tls
+    sections := 4
+    end := data + size
+    if len(tls.parts) > 0 {
+        machinePad(out, 4096)
+        machinePad(out, tls.alignment)
+        tls.base = machineAppend(out, &tls.data)
+        peDirectory(out, 9, data + tls.directory, 40)
+        peSection(out, sections, ".tls", tls.base, tls.data.used, 0xc0000040)
+        sections = sections + 1
+        end = out.used
+    }
     for i in 0..total {
         sym := image.symbols[i]
+        if sym.section == 5 {
+            addresses[i] = tls.base + sym.offset
+        }
         if sym.section == 2 {
             addresses[i] = constants + sym.offset
         }
@@ -312,13 +327,11 @@ fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string)
     for i in 0..len(exports) {
         machinePut32(out, table + i * 4, addresses[exports[i]])
     }
-    sections := 4
-    end := data + size
     if len(image.objects.pointers) != 0 {
         machinePad(out, 4096)
         start := out.used
         for ref in image.objects.pointers {
-            at := data + ref.offset
+            at := (if ref.section == 5 :: tls.base else data) + ref.offset
             dest := if ref.got :: got[ref.symbol] else addresses[ref.symbol]
             machinePut64(out, at, base + dest + ref.addend)
             machineWord(out, at - at % 4096)
@@ -326,7 +339,7 @@ fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string)
             machineWord(out, 0xa000 + at % 4096)
         }
         peDirectory(out, 5, start, out.used - start)
-        peSection(out, 4, ".reloc", start, out.used - start, 0x42000040)
+        peSection(out, sections, ".reloc", start, out.used - start, 0x42000040)
         sections = sections + 1
         end = out.used
     }

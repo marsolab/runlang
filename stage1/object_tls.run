@@ -20,6 +20,8 @@ type ObjectTls struct {
     dynamic []ObjectPatch
     initialExec bool
     ldThunk int
+    parts []CoffTlsPart
+    directory int
 }
 
 fun elfTlsReloc(tls &ObjectTls, at int, symbol int, kind int, addend int) {
