@@ -1,0 +1,103 @@
+package rtsystem
+
+use "unsafe"
+
+// Argument words borrow their payload until finish consumes the buffer.
+type FormatArgs struct {
+    count int
+    filled int
+}
+
+fun formatSlots(list int) int {
+    return list + alignedSize(unsafe.sizeOf(FormatArgs), unsafe.alignOf(CAny))
+}
+
+/// Boxes are borrowed for the duration of an immediately following format call.
+/// Kinds 0 int, 1 bool, 2 string, 3 byte, 4 i8, 5 i16, 6 i32, 7 u32, 8 uint.
+/// Kinds 9 f64, 10 f32, 11 any, 12 null, 13 u16, 14 concrete type name.
+/// Modes 0 sprintf, 1 sprint, 2 sprintln, 3 printf, 4 print, 5 println, 6 eprintln.
+/// finish consumes the list.
+pub fun runNativeStrFmtOpen(count int) int {
+    prefix := formatSlots(0)
+    bytes := _run_rtcore__sliceBytes(count, unsafe.sizeOf(CAny), abiLimit() - prefix)
+    if bytes < 0 { failRuntime(CString("invalid native formatting argument count")) }
+    list := int(malloc(CSize(prefix + bytes)))
+    if list == 0 { failRuntime(CString("out of memory formatting native strings")) }
+    args := unsafe.pointer(FormatArgs, list)
+    args.count = count
+    args.filled = 0
+    return list
+}
+
+fun formatValue(kind int, value int) CAny {
+    switch kind {
+        0 :: { return runAnyInt(value) },
+        1 :: { return runAnyBool(value != 0) },
+        2 :: { return runAnyString(textView(value)) },
+        3 :: { return runAnyByte(byte(value)) },
+        4 :: { return runAnyI8(i8(value)) },
+        5 :: { return runAnyI16(i16(value)) },
+        6 :: { return runAnyI32(i32(value)) },
+        7 :: { return runAnyU32(u32(value)) },
+        8 :: { return runAnyUint(u64(value)) },
+        9 :: { return runAnyFloat(asDouble(value)) },
+        10 :: { return runAnyF32(asSingle(value)) },
+        12 :: { return runAnyNull() },
+        13 :: { return runAnyU16(u16(value)) },
+    }
+    failRuntime(CString("invalid native formatting argument type"))
+    return runAnyNull()
+}
+
+pub fun runNativeStrFmtArg(list int, kind int, value int) {
+    args := unsafe.pointer(FormatArgs, list)
+    if args.filled >= args.count { failRuntime(CString("invalid native formatting argument count")) }
+    slot := unsafe.pointer(CAny, formatSlots(list) + args.filled * unsafe.sizeOf(CAny))
+    args.filled = args.filled + 1
+    if kind == 14 {
+        slot.tag = typeNameTag
+        slot.val.s = textView(value)
+    } else if kind == 11 {
+        tag := runNativeObjectGet(value, 0)
+        if tag >= 256 {
+            slot.tag = typeNameTag
+            slot.val.s = textView(runNativeDynamicName(value))
+        } else {
+            slot.* = formatValue(if tag != 0 :: tag - 1 else 12, runNativeObjectGet(value, 1))
+        }
+    } else {
+        slot.* = formatValue(kind, value)
+    }
+}
+
+pub fun runNativeStrFmtSlice(value int) int {
+    slice := runNativeSlicePtr(value)
+    if runNativeSliceKind(value) != 3 { failRuntime(CString("invalid native format slice")) }
+    list := runNativeStrFmtOpen(slice.len)
+    for i in 0..slice.len {
+        runNativeStrFmtArg(list, 11, unsafe.loadWord(int(runSliceGet(slice, CSize(i)))))
+    }
+    return list
+}
+
+pub fun runNativeStrFmtFinish(list int, mode int, format int) int {
+    args := unsafe.pointer(FormatArgs, list)
+    if args.filled != args.count { failRuntime(CString("incomplete native formatting arguments")) }
+    slots := unsafe.pointer(CAny, formatSlots(list))
+    count := CSize(args.count)
+    var text CString
+    switch mode {
+        0 :: { text = runFmtSprintfArgs(textView(format), slots, count) },
+        1 :: { text = runFmtSprintArgs(slots, count) },
+        2 :: { text = runFmtSprintlnArgs(slots, count) },
+        3 :: { runFmtPrintfArgs(textView(format), slots, count) },
+        4 :: { runFmtPrintArgs(slots, count) },
+        5 :: { runFmtPrintlnArgs(slots, count) },
+        6 :: { runFmtEprintlnArgs(slots, count) },
+        _ :: { failRuntime(CString("invalid native formatting mode")) },
+    }
+    free(CPtr(list))
+    result := runNativeStrFromBytes(text.ptr, CSize(text.len))
+    free(CPtr(int(text.ptr)))
+    return result
+}

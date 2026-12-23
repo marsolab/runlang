@@ -24,6 +24,18 @@ fun simdLanes(ty string) int {
     return lanes
 }
 
+// The C SDK record and native unsafe.alignof must agree, including masks.
+fun simdAlignment(ty string) int {
+    width := simdLanes(ty)
+    switch simdElement(ty) {
+        "f64" :: { width = width * 8 }
+        "i32","f32" :: { width = width * 4 }
+        "i16" :: { width = width * 2 }
+    }
+    if width < 16 { return 16 }
+    return width
+}
+
 fun simdLiteral(b &Backend, id int) CValue {
     n := b.nodes[id]
     ty := backendText(b, b.nodes[n.lhs].mainToken)

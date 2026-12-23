@@ -1,0 +1,406 @@
+package main
+
+// WebAssembly version 1 with linking-v2 metadata for relocatable outputs.
+// The final module has no loader-side relocations or SDK dependencies.
+type WasmLink struct {
+    index []int
+    imports int
+    exports int
+    objects bool
+    dataBase int
+    stackLow int
+    stackHigh int
+    writable int
+    codeSection int
+    table bool
+    wasi bool
+}
+
+fun wasmSection(out &MachineBytes, id int, payload &MachineBytes) {
+    machineByte(out, id)
+    machineUleb(out, payload.used)
+    machineAppend(out, payload)
+    payload.used = 0
+}
+
+fun wasmValueType(code byte) int {
+    switch code {
+        'i' :: {
+            return 0x7f
+        }
+        'l' :: {
+            return 0x7e
+        }
+        'f' :: {
+            return 0x7d
+        }
+        'd' :: {
+            return 0x7c
+        }
+    }
+    machineFatal("invalid Wasm value type")
+    return 0
+}
+
+fun wasmExportName(image &MachineImage, sym MachineSymbol) string {
+    if image.wasm.reactor {
+        // An initial underscore allows exports whose public names collide
+        // with Run keywords or private functions in the same package.
+        name := sym.name[10..]
+        if len(name) > 1 and name[0] == '_' {
+            return name[1..]
+        }
+        return name
+    }
+    if len(image.objects.members) != 0 {
+        name := image.objects.wasm.names[sym.name]
+        if name != "" {
+            return name
+        }
+    }
+    return sym.name
+}
+
+fun wasmPublic(image &MachineImage, link &WasmLink, sym MachineSymbol) bool {
+    if sym.section != 1 or not sym.exported {
+        return false
+    }
+    if image.wasm.reactor {
+        return len(sym.name) > 10 and sym.name[..10] == "run_main__"
+    }
+    if link.wasi and not link.objects {
+        name := wasmExportName(image, sym)
+        if image.objects.wasm.command or objectDefined(image, "_start") {
+            return name == "_start"
+        }
+        return name == "main"
+    }
+    return true
+}
+
+fun wasmLayout(image &MachineImage, link &WasmLink) string {
+    w := &image.wasm
+    link.wasi = image.target == "wasm32-wasi"
+    link.dataBase = if link.objects :: 0 else 1024
+    alignment := image.objects.wasm.alignment
+    if alignment < 16 {
+        alignment = 16
+    }
+    if not link.objects {
+        link.dataBase = machineAlign(link.dataBase, alignment)
+    }
+    link.writable = machineAlign(image.constants.used, alignment)
+    // Place the downward-growing stack after all static data, including
+    // embedded packages. Keep a minimum of 15 MiB for the initial stack.
+    end := link.writable + image.data.used + link.dataBase
+    link.stackLow = machineAlign(end, 65536)
+    link.stackHigh = link.stackLow + 15 * 1048576
+    if link.stackHigh < 16777216 {
+        link.stackHigh = 16777216
+    }
+    if link.stackHigh >= 4294967296 {
+        return "Wasm static data and stack exceed linear memory"
+    }
+    if not link.objects {
+        for name in []string{"__stack_low", "__stack_high"} {
+            id := image.names[name] - 1
+            if id >= 0 and image.symbols[id].section == 0 and w.dataRefs[name] {
+                image.symbols[id].section = 5
+            }
+        }
+        bottom := image.names["run_wasm_bottom"] - 1
+        if link.wasi and bottom >= 0 and image.symbols[bottom].section == 3 {
+            machinePut32(&image.data, image.symbols[bottom].offset, link.stackLow)
+        }
+    }
+    link.index = alloc([]int, len(image.symbols))
+    missing := ""
+    for sym in image.symbols {
+        idx := 0
+        if sym.section == 0 and w.dataRefs[sym.name] and link.objects {
+            link.index = append(link.index, 0)
+            continue
+        }
+        if sym.section == 0 {
+            if not link.objects and (image.wasm.reactor or not link.wasi or len(sym.name) < 6 or sym.name[..5] != "wasi_") {
+                missing = missing + " " + sym.name
+            }
+            idx = link.imports
+            link.imports = link.imports + 1
+        }
+        if sym.section == 2 or sym.section == 3 {
+            idx = link.dataBase + sym.offset
+            if sym.section == 3 {
+                idx = idx + link.writable
+            }
+        } else if sym.section == 5 {
+            if sym.name == "__data_end" {
+                idx = link.dataBase + link.writable + image.data.used
+            }
+            if sym.name == "__stack_low" {
+                idx = link.stackLow
+            }
+            if sym.name == "__heap_base" or sym.name == "__stack_high" or sym.name == "__heap_end" {
+                idx = link.stackHigh
+            }
+        } else if w.signatures[sym.name] == 0 {
+            return "missing Wasm signature: " + sym.name
+        }
+        if wasmPublic(image, link, sym) {
+            link.exports = link.exports + 1
+        }
+        link.index = append(link.index, idx)
+    }
+    if missing != "" {
+        return "undefined Wasm symbols:" + missing
+    }
+    for i in 0..len(image.frames) {
+        link.index[image.frames[i]] = link.imports + i
+    }
+    if len(image.objects.members) != 0 {
+        problem := woApply(image, link)
+        if problem != "" {
+            return problem
+        }
+    }
+    for i in 0..len(image.fixups) / 3 {
+        f := machineFixup(image, i)
+        kind := f.kind
+        value := f.symbol
+        if kind == 0 {
+            value = link.index[f.symbol]
+        }
+        if kind == 4 {
+            sym := image.symbols[f.symbol]
+            if sym.section <= 1 and not w.dataRefs[sym.name] {
+                if w.table[sym.name] == 0 {
+                    w.elements = append(w.elements, f.symbol)
+                    w.table[sym.name] = len(w.elements)
+                }
+                value = w.table[sym.name]
+                kind = 1
+                image.fixups[3 * i + 2] = kind
+            } else {
+                value = link.index[f.symbol]
+            }
+        }
+        wasmPadded(&image.text, f.at, value, kind == 4 or kind == 1)
+    }
+    link.table = w.indirect or len(w.elements) != 0
+    return ""
+}
+
+fun wasmTypesAndImports(image &MachineImage, out &MachineBytes, link &WasmLink) {
+    w := &image.wasm
+    var data MachineBytes
+    machineUleb(&data, len(w.types))
+    for sig in w.types {
+        machineByte(&data, 0x60)
+        machineUleb(&data, len(sig) - 1)
+        for i in 1..len(sig) {
+            machineByte(&data, wasmValueType(sig[i]))
+        }
+        if sig[0] == 'v' {
+            machineByte(&data, 0)
+        }
+        else {
+            machineByte(&data, 1)
+            machineByte(&data, wasmValueType(sig[0]))
+        }
+    }
+    wasmSection(out, 1, &data)
+    count := link.imports
+    memory := link.wasi or w.memory or w.stack or link.writable + image.data.used > 0
+    if link.objects {
+        if memory {
+            count = count + 1
+        }
+        if link.table {
+            count = count + 1
+        }
+        if w.stack {
+            count = count + 1
+        }
+    }
+    machineUleb(&data, count)
+    for sym in image.symbols {
+        if sym.section != 0 or w.dataRefs[sym.name] {
+            continue
+        }
+        if len(sym.name) > 5 and sym.name[..5] == "wasi_" {
+            wasmBlob(&data, "wasi_snapshot_preview1")
+            wasmBlob(&data, sym.name[5..])
+        } else {
+            wasmBlob(&data, "env")
+            wasmBlob(&data, sym.name)
+        }
+        wasmIndex(&data, 0, w.signatures[sym.name] - 1)
+    }
+    if link.objects {
+        if link.table {
+            wasmBlob(&data, "env")
+            wasmBlob(&data, "__indirect_function_table")
+            machineHex(&data, "017000")
+            machineUleb(&data, len(w.elements) + 1)
+        }
+        if memory {
+            wasmBlob(&data, "env")
+            wasmBlob(&data, "__linear_memory")
+            machineHex(&data, "0200")
+            machineUleb(&data, (link.writable + image.data.used + 65535) / 65536)
+        }
+        if w.stack {
+            wasmBlob(&data, "env")
+            wasmBlob(&data, "__stack_pointer")
+            machineHex(&data, "037f01")
+        }
+    }
+    wasmSection(out, 2, &data)
+    machineUleb(&data, len(image.frames))
+    for id in image.frames {
+        machineUleb(&data, w.signatures[image.symbols[id].name] - 1)
+    }
+    wasmSection(out, 3, &data)
+}
+
+fun wasmEnvironment(image &MachineImage, out &MachineBytes, link &WasmLink) {
+    w := &image.wasm
+    var data MachineBytes
+    link.codeSection = 4
+    if not link.objects {
+        if link.table {
+            machineHex(&data, "017000")
+            machineUleb(&data, len(w.elements) + 1)
+            wasmSection(out, 4, &data)
+        }
+        machineHex(&data, "0100")
+        machineUleb(&data, if link.wasi or w.stack or len(image.objects.members) != 0 :: link.stackHigh / 65536 else link.stackLow / 65536)
+        wasmSection(out, 5, &data)
+        if w.stack {
+            machineHex(&data, "017f01")
+            wasmI32(&data, link.stackHigh)
+            machineByte(&data, 0x0b)
+            wasmSection(out, 6, &data)
+        }
+    }
+    machineUleb(&data, link.exports + (if link.objects :: 0 else 1))
+    if not link.objects {
+        wasmBlob(&data, "memory")
+        wasmIndex(&data, 2, 0)
+    }
+    for id in image.frames {
+        sym := image.symbols[id]
+        if not wasmPublic(image, link, sym) {
+            continue
+        }
+        wasmBlob(&data, wasmExportName(image, sym))
+        wasmIndex(&data, 0, link.index[id])
+    }
+    wasmSection(out, 7, &data)
+    if image.objects.wasm.start != 0 {
+        machineUleb(&data, link.index[image.objects.wasm.start - 1])
+        wasmSection(out, 8, &data)
+    }
+    if len(w.elements) > 0 {
+        machineHex(&data, "010041010b")
+        machineUleb(&data, len(w.elements))
+        for id in w.elements {
+            machineUleb(&data, link.index[id])
+        }
+        wasmSection(out, 9, &data)
+        link.codeSection = link.codeSection + 1
+    }
+}
+
+fun wasmLinkMetadata(image &MachineImage, out &MachineBytes, link &WasmLink, base int) {
+    var body MachineBytes
+    var symbols MachineBytes
+    total := len(image.symbols)
+    count := total + (if image.wasm.stack :: 1 else 0) + (if link.table :: 1 else 0)
+    machineUleb(&symbols, count)
+    for i in 0..total {
+        sym := image.symbols[i]
+        if sym.section == 0 and image.wasm.dataRefs[sym.name] {
+            wasmIndex(&symbols, 1, 0x10)
+            wasmBlob(&symbols, sym.name)
+        } else if sym.section <= 1 {
+            flags := if sym.section == 0 :: 0x10 else if sym.exported :: 0x20 else 2
+            wasmIndex(&symbols, 0, flags)
+            machineUleb(&symbols, link.index[i])
+            if sym.section == 1 {
+                wasmBlob(&symbols, sym.name)
+            }
+        } else {
+            wasmIndex(&symbols, 1, if sym.exported :: 0 else 2)
+            wasmBlob(&symbols, sym.name)
+            machineByte(&symbols, 0)
+            machineUleb(&symbols, link.index[i])
+            machineByte(&symbols, 0)
+        }
+    }
+    if image.wasm.stack {
+        machineHex(&symbols, "021000")
+    }
+    if link.table {
+        wasmIndex(&symbols, 5, 0x90)
+        machineByte(&symbols, 0)
+    }
+    wasmBlob(&body, "linking")
+    machineByte(&body, 2)
+    wasmSection(&body, 8, &symbols)
+    if link.writable + image.data.used > 0 {
+        machineByte(&symbols, 1)
+        wasmBlob(&symbols, ".data")
+        machineHex(&symbols, "0400")
+        wasmSection(&body, 5, &symbols)
+    }
+    wasmSection(out, 0, &body)
+    if len(image.fixups) > 0 {
+        wasmBlob(&body, "reloc.CODE")
+        machineUleb(&body, link.codeSection)
+        machineUleb(&body, len(image.fixups) / 3)
+        for i in 0..len(image.fixups) / 3 {
+            f := machineFixup(image, i)
+            wasmIndex(&body, f.kind, base + f.at)
+            machineUleb(&body, if f.kind == 7 :: total else f.symbol)
+            if f.kind == 4 {
+                machineByte(&body, 0)
+            }
+        }
+        wasmSection(out, 0, &body)
+    }
+}
+
+fun wasmLink(image &MachineImage, out &MachineBytes, objects bool) string {
+    var link WasmLink
+    link.objects = objects
+    problem := wasmLayout(image, &link)
+    if problem != "" {
+        return problem
+    }
+    machineHex(out, "0061736d01000000")
+    wasmTypesAndImports(image, out, &link)
+    wasmEnvironment(image, out, &link)
+    var body MachineBytes
+    machineUleb(&body, len(image.frames))
+    base := machineAppend(&body, &image.text)
+    wasmSection(out, 10, &body)
+    if link.writable + image.data.used > 0 {
+        var data MachineBytes
+        machineHex(&data, "0100")
+        wasmI32(&data, link.dataBase)
+        machineByte(&data, 0x0b)
+        machineUleb(&data, link.writable + image.data.used)
+        machineAppend(&data, &image.constants)
+        machineReserve(&data, link.writable - image.constants.used)
+        machineAppend(&data, &image.data)
+        wasmSection(out, 11, &data)
+    }
+    if objects {
+        wasmLinkMetadata(image, out, &link, base)
+    }
+    if len(image.debug.rows) != 0 {
+        dwarfWasm(image, out, base)
+    }
+    return ""
+}

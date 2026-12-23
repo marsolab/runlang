@@ -11,6 +11,13 @@ fun nativeScopeEnter(b &Backend,m &NativeLower) {
 // Cleanup on an emitted control-flow edge does not close the compile-time
 // scope. Subsequent statements and sibling branches still see its bindings.
 fun nativeScopeLeave(b &Backend,m &NativeLower,firstDepth int) {
+    // A frame owned by the enclosing function may never be touched by
+    // this block. In particular a scalar loop need not walk outer roots.
+    if m.frameUseDepth < firstDepth { return }
+    nativeFrameLeave(b,m,firstDepth)
+}
+
+fun nativeFrameLeave(b &Backend,m &NativeLower,firstDepth int) {
     if m.sliceFrame < 0 { return }
     depth := nativeConst(b,m,firstDepth)
     nativeInvoke(b,m,"run_native_slice_frame_leave",false,[]int{m.sliceFrame,depth})
@@ -19,6 +26,7 @@ fun nativeScopeLeave(b &Backend,m &NativeLower,firstDepth int) {
 fun nativeScopeExit(b &Backend,m &NativeLower) {
     nativeScopeLeave(b,m,m.sliceDepth)
     m.sliceDepth = m.sliceDepth-1
+    if m.frameUseDepth > m.sliceDepth { m.frameUseDepth = m.sliceDepth }
     b.ownerDepth = m.sliceDepth
 }
 

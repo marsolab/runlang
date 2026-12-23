@@ -1,0 +1,10 @@
+package rtcore
+
+use "unsafe/memory"
+
+// Export the standard library kernels under the runtime's private word ABI.
+pub fun memcpy(dst int, src int, count int) int { return memory.memcpy(dst, src, count) }
+pub fun memmove(dst int, src int, count int) int { return memory.memmove(dst, src, count) }
+pub fun memset(dst int, value int, count int) int { return memory.memset(dst, value, count) }
+pub fun memcmp(left int, right int, count int) int { return memory.memcmp(left, right, count) }
+pub fun indexByte(address int, value int, count int) int { return memory.indexByte(address, value, count) }

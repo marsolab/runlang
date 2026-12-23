@@ -1,0 +1,296 @@
+package rtsystem
+
+use "unsafe"
+
+fun stealStart() int {
+    value := stealSeed
+    if value == 0 { value = u32(unsafe.bitXor(runThreadSeed(), 3735928559)) }
+    value = u32(unsafe.bitXor(value, unsafe.shiftLeft(value, 13)))
+    value = u32(unsafe.bitXor(value, unsafe.shiftRight(value, 17)))
+    value = u32(unsafe.bitXor(value, unsafe.shiftLeft(value, 5)))
+    stealSeed = value
+    return int(value) % processorsCount
+}
+
+fun trySteal(processor &CProcessor) &CGoroutine {
+    if processorsCount <= 1 { return noTask() }
+    // Scan this NUMA node first. Avoid a second pass on a UMA host.
+    phases := if runNumaNodeCount() > 1 :: 2 else 1
+    for phase in 0..phases {
+        index := stealStart()
+        for i in 0..processorsCount {
+            victim := unsafe.offset(processors, index)
+            index = index + 1
+            if index == processorsCount { index = 0 }
+            if victim.id == processor.id or ((victim.numaNode == processor.numaNode) != (phase == 0)) { continue }
+            task := runLocalQueueSteal(&victim.localQueue, &processor.localQueue)
+            if unsafe.address(task) != 0 {
+                unsafe.atomicFetchAdd(&stolen, 1, relaxed)
+                if traceEnabled { traceSteal(victim.id, processor.id) }
+                return task
+            }
+        }
+    }
+    return noTask()
+}
+
+fun queued(processor &CProcessor) &CGoroutine {
+    task := runLocalQueuePop(&processor.localQueue)
+    if unsafe.address(task) != 0 { return task }
+    return runGlobalQueuePop()
+}
+
+fun findRunnable(processor &CProcessor) &CGoroutine {
+    task := queued(processor)
+    if unsafe.address(task) != 0 { return task }
+    unsafe.atomicFetchAdd(&polls, 1, relaxed)
+    if traceEnabled { traceQueues(2, int(processor.id), 0) }
+    if runPollerPoll() > 0 {
+        task = queued(processor)
+        if unsafe.address(task) != 0 { return task }
+    }
+    return trySteal(processor)
+}
+
+// Yield puts a ready peer ahead of the yielding task. Pushing and then
+// popping the owner's tail would immediately resume the same task.
+// Check the global queue and descriptor completions periodically even
+// when two tasks keep each other runnable on a single processor.
+fun yieldPeer(processor &CProcessor, turn int) &CGoroutine {
+    if unsafe.bitAnd(turn, 63) == 0 {
+        if runPollerHasWaiters() { runPollerPoll() }
+        global := runGlobalQueuePop()
+        if unsafe.address(global) != 0 { return global }
+    }
+    peer := takeFirst(&processor.localQueue, true)
+    if unsafe.address(peer) != 0 { return peer }
+    return runGlobalQueuePop()
+}
+
+fun dispatch(worker &CMachine, processor &CProcessor, first &CGoroutine) bool {
+    // Interrupted signal frames resume on their original OS thread.
+    resuming := loadStatus(first) == preempted
+    if unsafe.defined(RUN_POSIX_SIGNALS) { if resuming { runHostMask(true) } }
+    task := first
+    turn := 0
+    for true {
+        storeStatus(task, running)
+        task.lastP = processor
+        worker.currentG = task
+        unsafe.atomicFetchAdd(&switches, 1, relaxed)
+        if traceEnabled { traceQueues(3, int(task.id), int(processor.id)) }
+        unsafe.atomicStore(&worker.preemptRequested, false, relaxed)
+        if not unsafe.defined(__wasi__) { runContextSwitch(&worker.g0.context, &task.context) }
+        worker.currentG = noTask()
+        used := recordStack(task, savedStackPointer(@task.context))
+        status := loadStatus(task)
+        if status == dead {
+            finishTask(task)
+            break
+        }
+        trimStack(task, used)
+        if status == yielding {
+            if task.preempt or worker.interrupted.len != 0 or unsafe.address(worker.currentP) != unsafe.address(processor) {
+                storeStatus(task, runnable)
+                task.preempt = false
+                runGlobalQueuePush(task)
+                break
+            }
+            // Always switch through g0 for stack accounting and preemption.
+            // If nobody else can run, skip the trip through the local deque.
+            if unsafe.atomicLoad(&liveCount, relaxed) == 1 { continue }
+            turn = turn + 1
+            next := yieldPeer(processor, turn)
+            if unsafe.address(next) == 0 { continue }
+            storeStatus(task, runnable)
+            pushLocal(processor, task)
+            task = next
+            continue
+        }
+        if status == preempted {
+            if unsafe.defined(RUN_POSIX_SIGNALS) { runHostMask(false) }
+            pending := worker.interrupted.len != 0
+            runGQueuePush(&worker.interrupted, task)
+            unsafe.atomicStore(&worker.hasInterrupted, true, seqCst)
+            return not resuming and pending
+        }
+        unsafe.atomicFetchAdd(&parkedCount, 1, seqCst)
+        if not transition(task, waiting, parked) {
+            unsafe.atomicFetchAdd(&parkedCount, -1, seqCst)
+            pushLocal(processor, task)
+        }
+        break
+    }
+    return not resuming and worker.interrupted.len != 0
+}
+
+fun scheduleLoop(worker &CMachine) {
+    preferInterrupted := false
+    for true {
+        processor := worker.currentP
+        if unsafe.address(processor) == 0 {
+            processor = acquireProcessor()
+            if unsafe.address(processor) == 0 {
+                if runSchedulerGoroutineCount() <= 0 { return }
+                parkWorker(worker)
+                continue
+            }
+            bindProcessor(worker, processor)
+        }
+        task := noTask()
+        if preferInterrupted { task = runGQueuePop(&worker.interrupted) }
+        if unsafe.address(task) == 0 { task = findRunnable(processor) }
+        if unsafe.address(task) == 0 { task = runGQueuePop(&worker.interrupted) }
+        unsafe.atomicStore(&worker.hasInterrupted, worker.interrupted.len != 0, seqCst)
+        if unsafe.address(task) != 0 {
+            preferInterrupted = dispatch(worker, processor, task)
+            continue
+        }
+        if runSchedulerGoroutineCount() <= 0 {
+            releaseProcessor(processor, idleProcessor)
+            worker.currentP = noProcessor()
+            return
+        }
+        if runPollerHasWaiters() and runSchedulerCanBlockInPoll() and unsafe.atomicSwap(&polling, 1, seqCst) == 0 {
+            runPollerPollBlocking(-1)
+            unsafe.atomicStore(&polling, 0, seqCst)
+            continue
+        }
+        if processorsCount == 1 and not hasSignalWaiters() {
+            if runGlobalQueueLen() != 0 { continue }
+            failRuntime(CString("all green threads are deadlocked"))
+        }
+        releaseProcessor(processor, idleProcessor)
+        worker.currentP = noProcessor()
+        parkWorker(worker)
+    }
+}
+
+fun registeredLoop(worker &CMachine) {
+    lock := &machineLock
+    runMutexLock(lock)
+    worker.preemptRegistered = true
+    runMutexUnlock(lock)
+    scheduleLoop(worker)
+    runMutexLock(lock)
+    worker.preemptRegistered = false
+    runMutexUnlock(lock)
+}
+
+// Preview 1 has a single host stack. Only newly spawned tasks enter the
+// queue. A parked caller stays on that stack and may run another task
+// to completion while waiting for a channel, atomic or descriptor.
+fun wasiRunOne(worker &CMachine) bool {
+    task := runGQueuePop(&globalQueue)
+    if unsafe.address(task) == 0 { return false }
+    parent := worker.currentG
+    worker.currentG = task
+    storeStatus(task, running)
+    unsafe.atomicFetchAdd(&switches, 1, relaxed)
+    task.entryFn(task.entryArg)
+    worker.currentG = parent
+    storeStatus(task, dead)
+    finishTask(task)
+    return true
+}
+
+fun wasiWait(worker &CMachine, task &CGoroutine) {
+    for loadStatus(task) == waiting {
+        if wasiRunOne(worker) { continue }
+        if not runPollerHasWaiters() {
+            failRuntime(CString("no runnable task on the WASI cooperative stack"))
+        }
+        if runPollerPollBlocking(-1) < 0 { failRuntime(CString("WASI poll failed or no active I/O request")) }
+    }
+    storeStatus(task, running)
+}
+
+// Keep the historical decimal-prefix interpretation of RUN_MAXPROCS.
+// Stop as soon as the result is out of range, before it can overflow.
+fun requestedProcessors(env CChars) int {
+    p := int(env)
+    if p == 0 { return 0 }
+    c := unsafe.loadByte(p)
+    for c == 32 or (c >= 9 and c <= 13) {
+        p = p + 1
+        c = unsafe.loadByte(p)
+    }
+    if c == '+' { p = p + 1 }
+    n := 0
+    for true {
+        digit := unsafe.loadByte(p) - '0'
+        if digit < 0 or digit > 9 { return n }
+        n = n * 10 + digit
+        if n > maxProcessors { return 0 }
+        p = p + 1
+    }
+    return 0
+}
+
+fun processorLimit() int {
+    if abiWasi() { return 1 }
+    n := requestedProcessors(getenv(CString("RUN_MAXPROCS").ptr))
+    if n > 0 { return n }
+    if processorsCount > 0 { return processorsCount }
+    limit := runCpuCount()
+    if limit <= 0 or limit > maxProcessors { limit = 1 }
+    return limit
+}
+
+pub fun runSchedulerInit() {
+    if initialized { return }
+    initAtomics()
+    runNumaInit()
+    processorsCount = processorLimit()
+    nodes := int(runNumaNodeCount())
+    for i in 0..processorsCount {
+        processor := unsafe.offset(processors, i)
+        processor.id = u32(i)
+        processor.status = idleProcessor
+        runLocalQueueInit(&processor.localQueue)
+        processor.boundM = noMachine()
+        processor.numaNode = u32(i % nodes)
+        if i != 0 {
+            unsafe.offset(idleIndices, idleProcessors).* = u32(i)
+            idleProcessors = idleProcessors + 1
+        }
+    }
+    runGQueueInit(&globalQueue)
+    mainWorker := newWorker()
+    processor := unsafe.offset(processors, 0)
+    processor.status = runningProcessor
+    bindProcessor(mainWorker, processor)
+    runHostBind(mainWorker)
+    runNumaBindThread(processor.numaNode)
+    runPollerInit()
+    if not abiWasi() {
+        pageSize = int(runVmemPageSize())
+        runStackMaxSize()
+        runStackGrowthInit()
+    }
+    trace := getenv(CString("RUN_TRACE").ptr)
+    traceEnabled = int(trace) != 0 and unsafe.loadByte(int(trace)) == '1'
+    if traceEnabled { traceStart(processorsCount) }
+    initialized = true
+}
+
+fun runWasmScheduler(worker &CMachine)
+pub fun runSchedulerRun() {
+    if abiWasi() {
+        runSchedulerInit()
+        worker := runCurrentM()
+        if unsafe.defined(RUN_WASM_CONTINUATIONS) { runWasmScheduler(worker) }
+        else { for wasiRunOne(worker) {} }
+        return
+    }
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 { return }
+    preempt := true
+    if abiWindows() {
+        value := getenv(CString("RUN_PREEMPT").ptr)
+        preempt = int(value) != 0 and unsafe.loadByte(int(value)) == '1'
+    }
+    if preempt { runPreemptionStart() }
+    registeredLoop(worker)
+    if preempt { runPreemptionStop() }
+}

@@ -1,0 +1,24 @@
+package main
+
+use "fmt"
+use "sync"
+
+// With one worker, neither task can finish without a loop backedge
+// servicing a timer tick. There are no explicit yields or blocking calls.
+var turn sync.Atomic
+
+fun peer() {
+    for i in 0..4 {
+        for turn.load() != i * 2 + 1 {}
+        turn.store(i * 2 + 2)
+    }
+}
+
+pub fun main() {
+    run peer()
+    for i in 0..4 {
+        turn.store(i * 2 + 1)
+        for turn.load() != i * 2 + 2 {}
+    }
+    fmt.println(turn.load())
+}

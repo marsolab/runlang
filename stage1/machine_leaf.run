@@ -1,0 +1,211 @@
+package main
+
+use "unsafe"
+
+// Keep a label for each IR instruction. Copies and constants can then
+// disappear without having to translate jump targets a second time.
+fun leafOperand(p &MachineLeaf, slot int) int {
+    v := p.sources[slot]
+    p.reads[v] = p.reads[v] + 1
+    return v
+}
+
+fun leafFold(op string, a int, b int, value &int) bool {
+    switch op {
+        "add" :: {
+            value.* = a + b
+        }
+        "sub" :: {
+            value.* = a - b
+        }
+        "mul" :: {
+            value.* = a * b
+        }
+        "mul_high" :: {
+            value.* = unsafe.mulHigh(a, b)
+        }
+        "bit_and" :: {
+            value.* = unsafe.bitAnd(a, b)
+        }
+        "bit_or" :: {
+            value.* = unsafe.bitOr(a, b)
+        }
+        "bit_xor" :: {
+            value.* = unsafe.bitXor(a, b)
+        }
+        "word_shl" :: {
+            value.* = unsafe.shiftLeft(a, unsafe.bitAnd(b, 63))
+        }
+        "word_shr" :: {
+            value.* = unsafe.shiftRight(a, unsafe.bitAnd(b, 63))
+        }
+        "clz" :: {
+            value.* = unsafe.leadingZeros(a)
+        }
+        "ctz" :: {
+            value.* = unsafe.trailingZeros(a)
+        }
+        "eq" :: {
+            value.* = if a == b :: 1 else 0
+        }
+        "ne" :: {
+            value.* = if a != b :: 1 else 0
+        }
+        _ :: {
+            return false
+        }
+    }
+    return true
+}
+
+fun leafSimplify(p &MachineLeaf, params int) bool {
+    count := p.slots
+    p.sources = alloc([]int, count)
+    p.reads = alloc([]int, count)
+    p.writes = alloc([]int, count)
+    p.constants = alloc([]bool, count)
+    p.bits = alloc([]int, count)
+    p.regs = alloc([]int, count)
+    defined := alloc([]bool, count)
+    for i in 0..count {
+        p.sources = append(p.sources, i)
+        p.reads = append(p.reads, 0)
+        p.writes = append(p.writes, if i < params :: 1 else 0)
+        p.constants = append(p.constants, false)
+        p.bits = append(p.bits, 0)
+        p.regs = append(p.regs, -1)
+        defined = append(defined, i < params)
+    }
+    n := len(p.body)
+    p.targets = alloc([]bool, n)
+    for i in 0..n {
+        p.targets = append(p.targets, false)
+    }
+    for ins in p.body {
+        if ins.dst >= 0 {
+            p.writes[ins.dst] = p.writes[ins.dst] + 1
+        }
+        if ins.op == "jump" or ins.op == "jump_zero" {
+            if ins.value < 0 or ins.value >= n {
+                return false
+            }
+            p.targets[ins.value] = true
+        }
+    }
+    // Only propagate immutable slots. A read before the first write can
+    // occur on a back edge, so preserve that slot throughout the loop.
+    for pc in 0..n {
+        ins := &p.body[pc]
+        dst := ins.dst
+        if ins.op == "jump" {
+            continue
+        }
+        if ins.op == "ret" or ins.op == "jump_zero" {
+            if ins.op == "jump_zero" or ins.count != 0 {
+                ins.lhs = leafOperand(p, ins.lhs)
+            }
+            continue
+        }
+        if dst < 0 {
+            return false
+        }
+        unique := p.writes[dst] == 1 and p.reads[dst] == 0
+        if ins.op == "imm" {
+            if unique {
+                p.constants[dst] = true
+                p.bits[dst] = ins.value
+            }
+        } else if ins.op == "copy" and unique and defined[ins.lhs] and p.writes[ins.lhs] == 1 {
+            p.sources[dst] = p.sources[ins.lhs]
+            ins.op = "skip"
+        } else {
+            ins.lhs = leafOperand(p, ins.lhs)
+            if ins.count == 2 {
+                ins.rhs = leafOperand(p, ins.rhs)
+            }
+            if unique and p.constants[ins.lhs] and (ins.count == 1 or p.constants[ins.rhs]) {
+                var literal int
+                if leafFold(ins.op, p.bits[ins.lhs], p.bits[ins.rhs], &literal) {
+                    p.reads[ins.lhs] = p.reads[ins.lhs] - 1
+                    if ins.count == 2 {
+                        p.reads[ins.rhs] = p.reads[ins.rhs] - 1
+                    }
+                    p.constants[dst] = true
+                    p.bits[dst] = literal
+                    ins.op = "imm"
+                    ins.value = literal
+                    ins.count = 0
+                }
+            }
+        }
+        defined[dst] = true
+    }
+    for pc in 0..n {
+        ins := &p.body[pc]
+        if ins.op == "jump" or ins.op == "jump_zero" {
+            for step in 0..32 {
+                next := p.body[ins.value]
+                if next.op != "jump" or next.value == ins.value {
+                    break
+                }
+                ins.value = next.value
+            }
+            if ins.value == pc + 1 {
+                ins.op = "skip"
+            }
+            else {
+                p.targets[ins.value] = true
+            }
+        }
+    }
+    leafDisplacements(p)
+    return true
+}
+
+fun leafWidth(op string) int {
+    switch op {
+        "load_word", "store_word" :: {
+            return 8
+        }
+        "load32", "store32" :: {
+            return 4
+        }
+        "load16", "store16" :: {
+            return 2
+        }
+        "load_byte", "store_byte" :: {
+            return 1
+        }
+    }
+    return 0
+}
+
+// An immediately consumed address is representable as a displacement on
+// both architectures. Do not move the load or store past another operation.
+fun leafDisplacements(p &MachineLeaf) {
+    for pc in 1..len(p.body) {
+        ins := &p.body[pc]
+        if leafWidth(ins.op) == 0 or p.targets[pc] {
+            continue
+        }
+        addr := &p.body[pc - 1]
+        if (addr.op != "add" and addr.op != "sub") or addr.dst != ins.lhs {
+            continue
+        }
+        if p.reads[ins.lhs] != 1 or p.writes[ins.lhs] != 1 or not p.constants[addr.rhs] {
+            continue
+        }
+        delta := p.bits[addr.rhs]
+        if addr.op == "sub" {
+            delta = -delta
+        }
+        if delta < -256 or delta > 255 {
+            continue
+        }
+        p.reads[ins.lhs] = 0
+        p.reads[addr.rhs] = p.reads[addr.rhs] - 1
+        ins.lhs = addr.lhs
+        ins.value = delta
+        addr.op = "skip"
+    }
+}

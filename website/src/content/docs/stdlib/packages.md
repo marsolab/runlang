@@ -1272,7 +1272,55 @@ slice(ptr Pointer, len int) []byte  — create slice from raw pointer
 ```
 
 **Dependencies:** None
-**Status:** Design exists in `docs/unsafe.md`
+
+`unsafe.loadByte(address)` and `unsafe.storeByte(address, value)` access one byte. `unsafe.loadWord(address)` and `unsafe.storeWord(address, value)` access eight bytes in native byte order, even at an unaligned address. Addresses and values are `int`. The general pointer conversion and layout functions above are still design work.
+
+#### Raw memory operations
+
+Import `unsafe/memory` to work with byte slices or buffers provided by a host. Keep both buffers alive for the entire call. The caller checks bounds and write permissions. Counts are measured in bytes. A nonpositive count performs no memory access and allows null addresses.
+
+| Run call | Result |
+| --- | --- |
+| `memory.memcpy(dst, src, count)` | Copies disjoint ranges and returns `dst`. |
+| `memory.memmove(dst, src, count)` | Copies possibly overlapping ranges and returns `dst`. |
+| `memory.memset(dst, value, count)` | Repeats the low byte of `value` and returns `dst`. |
+| `memory.memcmp(left, right, count)` | Returns zero for equal ranges. Otherwise the sign follows the first differing pair of unsigned bytes. |
+| `memory.indexByte(address, value, count)` | Returns the first byte offset equal to the low byte of `value`, or `-1` when absent. |
+
+All parameters and return values are `int`. In hosted programs, `unsafe.sliceData(data)` borrows the address of the first byte of a writable `[]byte`. It checks the generation and returns zero for an empty slice. A nonempty read-only slice is rejected. Keep the owner alive and obtain a fresh address after any append that can move the buffer. An integer address carries no lifetime or bounds checks.
+
+For a known writable span, `unsafe.fillBlock16(dst, value)`, `unsafe.fillBlock32(dst, value)` and `unsafe.fillBlock(dst, value)` write exactly 16, 32 and 64 bytes, respectively. They take two `int` arguments, repeat the low byte at any alignment and return no value. Each call requires the full span to be writable. `unsafe.streamFillBlock(dst, value)` writes 64 bytes with the same semantics and allows the backend to use non-temporal stores for long fills. The hint has no effect on the memory order or the alignment contract.
+
+```run
+package main
+
+use "fmt"
+use "unsafe"
+use "unsafe/memory"
+
+pub fun main() {
+    var data []byte = "abcd"
+    p := unsafe.sliceData(data)
+    memory.memmove(p + 1, p, len(data) - 1)
+    memory.memset(p, 'X', 1)
+    var text string = data
+    fmt.println(text) // Xabc
+}
+```
+
+In a [freestanding object](/reference/compiler-status/#direct-machine-code-generation), take the address and byte count from the caller.
+
+```run
+package buffer
+
+use "unsafe/memory"
+
+pub fun shift(address int, length int) {
+    if length <= 0 { return }
+    memory.memmove(address + 1, address, length - 1)
+    memory.memset(address, 0, 1)
+}
+```
 
 ---
 

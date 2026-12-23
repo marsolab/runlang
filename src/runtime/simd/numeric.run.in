@@ -1,0 +1,112 @@
+inline pub fun ${api}Broadcast(value $elem) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = value }
+    return result
+}
+
+inline pub fun ${api}Shuffle(value $vec, $selectors) $vec {
+    var result $vec
+    $shuffle
+    return result
+}
+
+inline pub fun ${api}Add(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = a[i] + b[i] }
+    return result
+}
+
+inline pub fun ${api}Sub(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = a[i] - b[i] }
+    return result
+}
+
+inline pub fun ${api}Mul(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = a[i] * b[i] }
+    return result
+}
+
+inline pub fun ${api}Div(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = a[i] / b[i] }
+    return result
+}
+
+inline pub fun ${api}Hadd(value $vec) $elem {
+    total := value[0]
+    for i in 1..$n { total = total + value[i] }
+    return total
+}
+
+inline pub fun ${api}Dot(a $vec, b $vec) $elem {
+    products := ${api}Mul(a, b)
+    return ${api}Hadd(products)
+}
+
+inline pub fun ${api}Eq(a $vec, b $vec) $mask {
+    var result $mask
+    for i in 0..$n { result[i] = a[i] == b[i] }
+    return result
+}
+
+inline pub fun ${api}Ne(a $vec, b $vec) $mask {
+    var result $mask
+    for i in 0..$n { result[i] = a[i] != b[i] }
+    return result
+}
+
+inline pub fun ${api}Gt(a $vec, b $vec) $mask {
+    var result $mask
+    for i in 0..$n { result[i] = a[i] > b[i] }
+    return result
+}
+
+inline pub fun ${api}Ge(a $vec, b $vec) $mask {
+    var result $mask
+    for i in 0..$n { result[i] = a[i] >= b[i] }
+    return result
+}
+
+inline pub fun ${api}Lt(a $vec, b $vec) $mask {
+    var result $mask
+    for i in 0..$n { result[i] = a[i] < b[i] }
+    return result
+}
+
+inline pub fun ${api}Le(a $vec, b $vec) $mask {
+    var result $mask
+    for i in 0..$n { result[i] = a[i] <= b[i] }
+    return result
+}
+
+inline pub fun ${api}Select(mask $mask, yes $vec, no $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = if mask[i] :: yes[i] else no[i] }
+    return result
+}
+
+// The generation check must complete before any load or store. Fixed word
+// transfers accept unaligned addresses without creating a typed alias.
+inline pub fun ${api}LoadUnaligned(ptr CSimdRef) $vec {
+    var result $vec
+    src := int(runGenRefDeref(ptr))
+    dst := unsafe.address(&result)
+    for i in 0..$words {
+        unsafe.storeWord(dst + 8 * i, unsafe.loadWord(src + 8 * i))
+    }
+    return result
+}
+
+inline pub fun ${api}Load(ptr CSimdRef) $vec {
+    return ${api}LoadUnaligned(ptr)
+}
+
+inline pub fun ${api}Store(ptr CSimdRef, value $vec) {
+    dst := int(runGenRefDeref(ptr))
+    src := unsafe.address(@value)
+    for i in 0..$words {
+        unsafe.storeWord(dst + 8 * i, unsafe.loadWord(src + 8 * i))
+    }
+}

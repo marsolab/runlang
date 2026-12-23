@@ -1,0 +1,20 @@
+// expect: new new old
+package main
+
+use "fmt"
+
+type Pair struct { text string }
+
+fun change(p &Pair) { p.text = "n" + "ew" }
+fun borrow(p Pair) string { change(&p)
+    return p.text }
+fun replace(text &string) { text.* = "n" + "ew" }
+fun project(p Pair) string {
+    replace(&p.text)
+    return p.text
+}
+
+pub fun main() {
+    first := Pair{text: "o" + "ld"}
+    fmt.println(borrow(first), project(first), first.text)
+}

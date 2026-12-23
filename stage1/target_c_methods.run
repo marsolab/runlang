@@ -5,7 +5,7 @@ package main
 type Storage struct {
     value CValue
     owner string
-    lifetime string
+    lifetimeDepth int
     readFlag string
     writeCheck string
     readOnly bool
@@ -13,7 +13,7 @@ type Storage struct {
 }
 
 fun storageOf(value CValue, addressable bool) Storage {
-    return Storage{value: value, owner: "", lifetime: "", readFlag: "", writeCheck: "", readOnly: false, addressable: addressable}
+    return Storage{value: value, owner: "", lifetimeDepth: -1, readFlag: "", writeCheck: "", readOnly: false, addressable: addressable}
 }
 
 fun constRef(ty string) bool { return len(ty) > 1 and ty[0] == '@' }
@@ -62,7 +62,12 @@ fun globalStorage(b &Backend, id int, gid int) Storage {
     return p
 }
 
-fun checkedStorage(ref CValue) Storage {
+fun checkedStorage(b &Backend, ref CValue) Storage {
+    if b.unsafeAbi {
+        dest := storageOf(CValue{ty: pointee(ref.ty), code: "(*" + ref.code + ")"}, true)
+        dest.readOnly = constRef(ref.ty)
+        return dest
+    }
     ty := pointee(ref.ty)
     value := CValue{ty: ty, code: "(*(" + backendCType(ty) + " *)run_gen_ref_deref(" + ref.code + "))"}
     var p = storageOf(value, true)
@@ -75,7 +80,7 @@ fun checkedStorage(ref CValue) Storage {
 // the outer read-only qualification and any slice-header write check.
 fun followReference(b &Backend, source Storage) Storage {
     ref := copiedValue(b, source.value.ty, source.value.code)
-    dest := checkedStorage(ref)
+    dest := checkedStorage(b, ref)
     dest.readOnly = dest.readOnly or source.readOnly
     dest.writeCheck = source.writeCheck
     return dest
@@ -113,7 +118,7 @@ fun backendStorage(b &Backend, id int) Storage {
             return storageOf(badValue(b, id, "undefined reference to unknown local '" + name + "'"), false) }
         local := b.locals[ix]
         p := storageOf(local.value, true)
-        p.lifetime = ownerLifetimeName(local.depth)
+        p.lifetimeDepth = local.depth
         return p
     }
     if n.tag == "deref" {
@@ -138,31 +143,34 @@ fun backendStorage(b &Backend, id int) Storage {
         }
         base := loadStorage(b, storage)
         if not isSlice(base.ty) or b.nodes[n.rhs].tag == "range" {
-            p := storageOf(backendIndexValue(b, id, base), false)
-            p.lifetime = ownerLifetimeName(b.ownerDepth)
+            p := storageOf(backendIndexValue(b, id, base, false), false)
+            p.lifetimeDepth = b.ownerDepth
             p.readOnly = storage.readOnly or readOnlyPath(b, n.lhs)
             return p
         }
         key := coerceValue(b, id, backendExpr(b, n.rhs), "int")
         args := "(&" + base.code + ", " + key.code + ")"
         ref := tempValue(b, "@" + base.ty[2..], "run_slice_ref" + args)
-        p := checkedStorage(ref)
+        p := checkedStorage(b, ref)
         p.readOnly = storage.readOnly or readOnlyPath(b, n.lhs)
         p.readFlag = base.code + ".read_only"
         p.writeCheck = "(void)run_slice_get_mut" + args + ";"
         return p
     }
     temporary := storageOf(backendExpr(b, id), false)
-    temporary.lifetime = ownerLifetimeName(b.ownerDepth)
+    temporary.lifetimeDepth = b.ownerDepth
     return temporary
 }
 
 fun storageAddress(b &Backend, p Storage, write bool) CValue {
     var expr = "run_gen_ref_stack(&(" + p.value.code + "))"
-    if p.lifetime != "" { expr = "run_owner_stack_address(&" + p.lifetime + ", &(" + p.value.code + "))" }
+    if not b.unsafeAbi and p.owner == "" and p.lifetimeDepth >= 0 {
+        expr = "run_owner_stack_address(&" + ownerLifetime(b, p.lifetimeDepth) + ", &(" + p.value.code + "))"
+    }
     if p.owner != "" { expr = "run_gen_ref_project(" + p.owner + ", &(" + p.value.code + "))" }
     if write and p.writeCheck != "" { backendLine(b, p.writeCheck) }
     prefix := if write :: "&" else "@"
+    if b.unsafeAbi { expr = "&(" + p.value.code + ")" }
     return tempValue(b, prefix + p.value.ty, expr)
 }
 
@@ -209,6 +217,12 @@ fun backendMethodCall(b &Backend, id int) CValue {
     write := isRef(want) and not constRef(want)
     if write and recv.readOnly { return badValue(b, id, "cannot call mutating method '" + name + "' on read-only reference") }
     if write and not recv.addressable { return badValue(b, id, "calling a '&' receiver method on this expression requires addressable storage") }
+    if b.atomicMethods[fid] and not isRef(actual.ty) and b.nodes[access.lhs].tag == "ident" {
+        var direct = "&(" + actual.code + ")"
+        values := callArguments(b, id, fid, call.rhs, listCount(b, call.rhs))
+        if values != "" { direct = direct + ", " + values }
+        return tempValue(b, functionResult(b, fid), "borrow_" + methodSymbol(b, receiver) + "(" + direct + ")")
+    }
     if isRef(want) {
         if not isRef(actual.ty) { actual = storageAddress(b, recv, write) }
         else if write and recv.writeCheck != "" { backendLine(b, recv.writeCheck) }

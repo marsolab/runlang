@@ -1,0 +1,64 @@
+// expect: low true high low 4
+// expect: outside outside outside outside 8
+// expect: 3 0 195 3 108
+// expect: 9 tail 11
+// expect: 0 gap third 12
+package main
+
+use "fmt"
+
+var probes = 0
+
+fun visit(n int) int {
+    probes = probes + 1
+    return n
+}
+
+fun dense(n int) string {
+    switch visit(n) {
+        0x7 :: { return "low" }
+        9 :: { return "high" }
+        1_0 :: { return "low" }
+        8 :: { return "\0é" }
+        _ :: { return "outside" }
+    }
+}
+
+fun last(n int) string {
+    switch n {
+        4294967295 :: { return "9" }
+        4294967292 :: { return "6" }
+        4294967293 :: { return "7" }
+        4294967294 :: { return "8" }
+    }
+    return "tail"
+}
+
+fun sparse(n int) string {
+    switch n {
+        0 :: { return "" }
+        1 :: { return "first" }
+        3 :: {
+            probes = probes + 1
+            return "third"
+        }
+        4 :: { return "fourth" }
+    }
+    return "gap"
+}
+
+fun size(n int) int {
+    text := dense(n)
+    var result = 0
+    if n == 7 { result = len(text) }
+    return len(text) + result + int(text[0])
+}
+
+pub fun main() {
+    fmt.println(dense(7), dense(8) == "\0é", dense(9), dense(10), probes)
+    fmt.println(dense(-9223372036854775808), dense(-1), dense(6), dense(11), probes)
+    text := dense(8)
+    fmt.println(len(text), text[0], text[1], size(8), size(7) - 6)
+    fmt.println(last(4294967295), last(-1), probes)
+    fmt.println(len(sparse(0)), sparse(2), sparse(3), probes)
+}

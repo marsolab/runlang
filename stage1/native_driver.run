@@ -2,39 +2,34 @@ package main
 
 use "fmt"
 use "os"
-use "os/exec"
+
+// The production driver always builds from source. An installed compatibility
+// SDK, an older marker or a missing file cannot select an external compiler.
+fun driverSourceRoot(prefix string) string {
+    return driverJoin(prefix,"share/run/runtime")
+}
+
+fun driverInputs(prefix string,target string) []string {
+    triple := if target == "" :: os.hostTarget() else target
+    path := driverJoin(driverSourceRoot(prefix),"abi/"+triple+".abi")
+    inputs := alloc([]string,1)
+    if os.isFile(path) { inputs = append(inputs,path) }
+    return inputs
+}
+
+fun driverTranslation(opts &CliBuild,code string,prefix string,assembly []string) int {
+    if not opts.emitOnly { fmt.eprintln("C output requires an explicit export path")
+        return 1 }
+    return cliWriteTranslation(opts.generated,code)
+}
 
 fun nativeBuildObject(opts &CliBuild, module string, prefix string) int {
-    var source = ""
-    switch os.writeTempFile(module) {
-        .ok(p) :: { source = p },
-        .err(e) :: { fmt.eprintln(e)
-            return 1 },
-    }
-    var object = opts.output
-    var status = 0
-    if not opts.objectOnly {
-        switch os.writeTempFile("") {
-            .ok(p) :: { object = p },
-            .err(e) :: { fmt.eprintln(e)
-                status = 1 },
-        }
-    }
-    if status == 0 {
-        cmd := exec.command(driverHelper(prefix,opts.target))
-        target := if opts.target == "" :: "native" else opts.target
-        exec.addArgsCmd(cmd,"run","native-object",target,source,object)
-        status = cliRunChild(cmd)
-        exec.freeCmd(cmd)
-        if not opts.objectOnly {
-            if status == 0 {
-                status = driverLinkObjects(prefix,opts.target,opts.shared,opts.output,driverLinkRuntime(prefix,opts.target),[]string{object})
-            }
-            switch os.remove(object) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
-                status = 1 } }
-        }
-    }
-    switch os.remove(source) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
-        status = 1 } }
-    return status
+    triple := if opts.target == "" :: os.hostTarget() else opts.target
+    if not cliLinkTarget(triple) { fmt.eprintln("unsupported native target: "+triple)
+        return 1 }
+    return machineBuild(opts,module,prefix,triple)
+}
+
+fun driverObjectLink(objects []string,output string,target string,root string,prefix string,shared bool,explicitPrefix bool) int {
+    return objectLink(objects,output,target,root,prefix,shared)
 }

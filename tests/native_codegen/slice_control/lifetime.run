@@ -56,3 +56,20 @@ pub fun scalarOnly(n int) int {
     for i in 0..n { total = total + i }
     return total
 }
+
+// Many scalar temporaries share the function with two small owner frames.
+pub fun compactRoots(n int) int {
+    data := []int{n}
+    text := "root"
+    for i in 0..4 {
+        data[0] = data[0] + n + i + n + i + n + i
+        text = text + "!"
+    }
+    return data[0] + len(text)
+}
+
+// Taking the address of n here must not create a managed cell in scalarOnly.
+pub fun addressInAnotherFunction(n int) int {
+    p := &n
+    return p.*
+}

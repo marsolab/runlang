@@ -4,111 +4,90 @@ sidebar:
   order: 1
 ---
 
-## Component Diagram
+## Component diagram
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    Compiled Run Program                       │
-│                  (generated C code + main)                    │
-├──────────────────────────────────────────────────────────────┤
-│                       librunrt.a                              │
-│                                                              │
-│  ┌─────────┐  ┌─────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │  alloc   │  │ string  │  │  slice   │  │     fmt      │  │
-│  │ (gen ref)│  │ (ptr+   │  │ (dynamic │  │  (printing)  │  │
-│  │          │  │  len)   │  │  array)  │  │              │  │
-│  └────┬─────┘  └────┬────┘  └────┬─────┘  └──────────────┘  │
-│       │             │            │                            │
-│  ┌────┴─────────────┴────────────┴─────────────────────────┐ │
-│  │                    Scheduler (GMP)                       │ │
-│  │  ┌───┐ ┌───┐ ┌───┐    ┌───┐ ┌───┐    ┌───────────┐    │ │
-│  │  │ G │ │ G │ │ G │    │ P │ │ P │    │  Channels  │    │ │
-│  │  └───┘ └───┘ └───┘    └─┬─┘ └─┬─┘    └───────────┘    │ │
-│  │                          │     │                        │ │
-│  │                        ┌─┴─┐ ┌─┴─┐                     │ │
-│  │                        │ M │ │ M │  (OS threads)        │ │
-│  │                        └───┘ └───┘                      │ │
-│  └─────────────────────────────────────────────────────────┘ │
-│                                                              │
-│  ┌─────────────────────────────────────────────────────────┐ │
-│  │              Platform Abstraction (vmem)                 │ │
-│  │         mmap/VirtualAlloc, pthreads/CreateThread         │ │
-│  └─────────────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────────┘
+```text
+ Application sources          Runtime sources + ABI data
+         |                               |
+   Checked functions             Platform bindings
+         |                               |
+   Native lowering                Raw ABI lowering
+         +---------------+---------------+
+                         |
+              Target code generation
+                         |
+                     Run linker
+                         |
+                Native executable
+          +--------------+---------------+
+          |              |               |
+        Values        Scheduler     Files and processes
+          |              |               |
+       Ownership      Channels         Poller
+          |              |               |
+       Allocation     Stacks        Event driver
+          +--------------+---------------+
+                         |
+             System ABI and context switch
 ```
 
-## Compilation and Linking
+The native backend uses words and checked handles for managed values.
+The modules under `src/runtime/system/native_*` implement these handles,
+ownership transfers and calls into the shared runtime. Public entry points
+in library builds use the target calling convention. The optional C
+export uses the same operations through declarations in `include/run/`.
 
-The Run compiler pipeline produces a C source file that includes `run_runtime.h`:
+## Initialization and exit
 
-```
-Source (.run) → Lexer → Parser → AST → Resolve → TypeCheck → Lower → IR → C Codegen
-                                                                              │
-                                                                    generated .c file
-                                                                              │
-                                                              cc -o binary generated.c -lrunrt
-```
+1. The linker pulls in `entry.run` when the executable needs `main`. The
+   library keeps this member separate so embedded programs can supply
+   their own entry point.
+2. `run_start_program` records arguments for `os.args()`. On Windows it
+   converts the wide process arguments to UTF-8.
+3. `run_start` initializes the scheduler, creates a task for the application
+   and runs the main worker. The application task initializes globals and
+   calls the program's `run_main__main`.
+4. Returning from the application entry exits the process. Wait for work
+   that must complete before returning from main. An embedding host can use
+   the lower-level scheduler API to run tasks to completion.
 
-The generated C code:
+Runtime checks report invalid operations such as stale references, division
+by zero, out-of-bounds indexing and writes through read-only references.
+Stack capture and symbol lookup live in a separate translation unit so a
+host can link only the services it needs.
 
-- `#include "run_runtime.h"` for access to all runtime APIs
-- Defines `void run_main__main(void)` as the user's entry point
-- Calls `run_gen_alloc`/`run_gen_free`/`run_gen_check` for heap memory
-- Calls `run_string_*` for string operations
-- Calls `run_slice_*` for slice operations
-- Calls `run_spawn` to launch green threads
-- Calls `run_chan_*` for channel operations
+## Memory, strings and slices
 
-## Initialization Sequence
+Both backends use the Run package in `src/runtime/core/` for checked
+lengths, ranges, UTF-8 decoding and slice growth. The hosted package in
+`src/runtime/system/` owns descriptors, allocation, lifetime checks and
+destruction. When append grows a slice, it copies the visible range and any
+aliased new element before releasing the old buffer. See
+[Memory](/runtime/memory/) for the ownership rules.
 
-The program entry point is `main()` in `run_main.c`:
+The [raw memory operations](/stdlib/packages/#raw-memory-operations) come
+from `unsafe/memory`. The hosted ABI can specialize these operations for a
+target. The same Run source also works in a freestanding package.
 
-```c
-int main(void) {
-    run_scheduler_init();    // 1. Initialize scheduler (create Ps, set up main M)
-    run_main__main();        // 2. Run user's main function
-    run_scheduler_run();     // 3. Run scheduler loop until all Gs complete
-    return 0;
-}
-```
+## Building the runtime from source
 
-### Step 1: `run_scheduler_init()`
+The initial compiler comes from the single snapshot `bootstrap/run.c`.
+Every later generation compiles the runtime from Run sources and the
+platform ABI description. This also works for cross-compilation.
 
-Future behavior (when scheduler is implemented):
+| Build input | Role |
+| --- | --- |
+| `core/`, `scalar.run`, `unsafe/memory` | Freestanding kernels without hosted runtime calls |
+| `system/`, `entry.run`, target units and `native/` | Native code for the runtime, application startup and platform services |
+| `headers/`, `abi/<target>.abi` | Declarations, calling conventions, constants, sizes and offsets |
+| `stage1/raw_*.run` | Unsafe operations, foreign calls, TLS, atomics and register transitions |
+| `simd/*.run.in`, `simd/host.run` | Templates and Run implementations of vector operations |
 
-1. Query CPU count via `sysconf(_SC_NPROCESSORS_ONLN)` (or `GetSystemInfo` on Windows)
-2. Read `RUN_MAXPROCS` environment variable (defaults to CPU count)
-3. Allocate P structs (one per logical processor)
-4. Create the main M (wrapping the main OS thread)
-5. Bind the main M to P[0]
-6. Initialize the global run queue
+Use `run build-runtime -o runtime.o src/runtime` for a standalone object.
+Add `--archive` or `--shared` for a library. The target ABI is checked
+against independent clients and platform headers by `zig build test-source-runtime`.
 
-### Step 2: `run_main__main()`
-
-The user's main function runs directly on the main M/P. Any `run` statements in user code call `run_spawn()` which creates new Gs and adds them to run queues.
-
-### Step 3: `run_scheduler_run()`
-
-Future behavior:
-
-1. Enter scheduling loop on the main M
-2. Pick runnable Gs from local/global queues
-3. Context-switch to each G, run until it yields or blocks
-4. When all Gs are dead and all queues empty, return
-5. Main returns 0
-
-## Shutdown Sequence
-
-1. `run_scheduler_run()` returns when no runnable Gs remain
-2. All M threads are joined or detached
-3. P structs and remaining resources are freed
-4. `main()` returns 0
-
-## Current State
-
-The runtime currently operates in a simplified mode:
-
-- `run_scheduler_init()` is a no-op
-- `run_spawn()` calls the function directly (synchronous execution, no green threads)
-- `run_scheduler_run()` is a no-op
-- All channel operations abort with an error message
+After changing the compiler or runtime, `zig build update-seed` regenerates
+the compatibility translations and snapshot. Run `zig build verify-seed
+test-runtime-policy test-runtime` followed by `zig build -Doptimize=ReleaseFast
+bootstrap-native` to check the artifacts and reproduce the native compiler.

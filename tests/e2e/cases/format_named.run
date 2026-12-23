@@ -1,0 +1,31 @@
+// expect: time.Duration 42
+// expect: Label Meter Meter
+// expect: [Label] [Meter] 7 9 1
+// expect: Meter 7
+package main
+
+use "fmt"
+use "time"
+
+type Reading interface { value() int }
+type Meter int { implements(Reading) }
+fun (m Meter) value() int { return int(m) }
+Label struct { text string }
+
+var calls int
+fun next() Label {
+    calls = calls + 1
+    return Label{text: "evaluated"}
+}
+
+pub fun main() {
+    d := time.unix(1, 42).sub(time.unix(1, 0))
+    fmt.println(d, int(d))
+    var r Reading = Meter(7)
+    var boxed any = r
+    fmt.println(next(), r, boxed)
+    var name any = Label{text: "kept alive"}
+    fmt.println(fmt.sprintf("[%10s] [%v]", name, Meter(5)), r.value(), Meter(9).value(), calls)
+    var projected Reading = boxed
+    fmt.println(projected, projected.value())
+}

@@ -2,7 +2,7 @@
 """Exercise native task entries and compare typed channel programs to the C backend.
 
 Supply --wasi-prefix SDK to run the callback and blocking-operation checks
-with Node and the SDK built by zig build runtime -Dtarget=wasm32-wasi -p SDK.
+with Node and the SDK built by zig build comparison-runtime -Dtarget=wasm32-wasi -p SDK.
 """
 import argparse
 import json

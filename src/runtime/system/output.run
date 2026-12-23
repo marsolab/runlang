@@ -1,0 +1,135 @@
+package rtsystem
+
+use "unsafe"
+
+fun rename(source CChars, destination CChars) i32
+
+fun _MoveFileExA(source CChars, destination CChars, flags u32) bool
+
+// Replace only a completed file. In particular, never truncate a mapped
+// executable or reuse the inode from a previously signed Mach-O image.
+fun replaceOutput(source CChars, destination CChars) i32 {
+    if unsafe.defined(_WIN32) {
+        if not _MoveFileExA(source, destination, u32(unsafe.constant(MOVEFILE_REPLACE_EXISTING))) {
+            return abiIo()
+        }
+    } else {
+        if rename(source, destination) != 0 {
+            return ioError()
+        }
+    }
+    return 0
+}
+
+fun writeOutput(path CString, input CSlice, executable bool) CResult {
+    bytes := input
+    if bytes.len > 0 {
+        runSliceGet(&bytes, CSize(0))
+    }
+    var error i32
+    name := copyPath(path, &error)
+    if error != 0 {
+        return errnoResult(error)
+    }
+    offset := leafOffset(name, path.len, true)
+    if offset == path.len {
+        free(CPtr(int(name)))
+        return errnoResult(abiIsDir())
+    }
+    dir := CString(".").ptr
+    first := unsafe.loadByte(int(name) + offset)
+    if offset > 0 {
+        unsafe.storeByte(int(name) + offset, 0)
+        dir = name
+    }
+    mode := if executable :: 0o755 else 0o644
+    tmp := writeTemporaryMode(dir, runStringFromParts(CChars(int(bytes.ptr)), CSize(bytes.len)), i32(mode))
+    unsafe.storeByte(int(name) + offset, first)
+    if tmp.isError {
+        free(CPtr(int(name)))
+        return failVoid(tmp.errorMsg)
+    }
+    error = replaceOutput(tmp.value.ptr, name)
+    if error != 0 {
+        remove(tmp.value.ptr)
+    }
+    free(CPtr(int(tmp.value.ptr)))
+    free(CPtr(int(name)))
+    return errnoResult(error)
+}
+
+/// Atomically publish a finished native object in the destination directory.
+pub fun runOsWriteObject(path CString, data CSlice) CResult {
+    return writeOutput(path, data, false)
+}
+/// Atomically publish a finished executable in the destination directory.
+pub fun runOsWriteExecutable(path CString, data CSlice) CResult {
+    return writeOutput(path, data, true)
+}
+
+pub fun runNativeOsWriteObject(path int, data int) int {
+    return voidResult(runOsWriteObject(textView(path), runNativeSlicePtr(data).*))
+}
+
+pub fun runNativeOsWriteExecutable(path int, data int) int {
+    return voidResult(runOsWriteExecutable(textView(path), runNativeSlicePtr(data).*))
+}
+
+/// The host triple belongs to the running compiler, independently of the
+/// runtime prefix selected for a cross build.
+pub fun runOsHostTarget() CString {
+    if unsafe.defined(__wasi__) {
+        return CString("wasm32-wasi")
+    }
+    if unsafe.defined(__ANDROID__) {
+        if unsafe.defined(__arm__) {
+            return CString("arm-linux-androideabi")
+        }
+        if unsafe.defined(__i386__) {
+            return CString("x86-linux-android")
+        }
+        if unsafe.defined(__aarch64__) {
+            return CString("aarch64-linux-android")
+        }
+        if unsafe.defined(__x86_64__) {
+            return CString("x86_64-linux-android")
+        }
+    }
+    if unsafe.defined(__APPLE__) {
+        if unsafe.macro(TARGET_OS_IPHONE) {
+            if unsafe.defined(__x86_64__) {
+                return CString("x86_64-ios-simulator")
+            }
+            if unsafe.macro(TARGET_OS_SIMULATOR) {
+                return CString("aarch64-ios-simulator")
+            }
+            return CString("aarch64-ios")
+        }
+        if unsafe.defined(__aarch64__) or unsafe.defined(__arm64__) {
+            return CString("aarch64-macos")
+        }
+        if unsafe.defined(__x86_64__) {
+            return CString("x86_64-macos")
+        }
+    } else if unsafe.defined(_WIN32) {
+        if unsafe.defined(__aarch64__) or unsafe.defined(_M_ARM64) {
+            return CString("aarch64-windows-gnu")
+        }
+        if unsafe.defined(__x86_64__) or unsafe.defined(_M_X64) {
+            return CString("x86_64-windows-gnu")
+        }
+    } else if unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) {
+        if unsafe.defined(__aarch64__) {
+            return CString("aarch64-linux-gnu")
+        }
+        if unsafe.defined(__x86_64__) {
+            return CString("x86_64-linux-gnu")
+        }
+    }
+    return CString("")
+}
+
+pub fun runNativeOsHostTarget() int {
+    text := runOsHostTarget()
+    return runNativeStrFromBytes(text.ptr, CSize(text.len))
+}

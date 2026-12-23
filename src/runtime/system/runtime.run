@@ -1,0 +1,159 @@
+package rtsystem
+
+use "unsafe"
+
+type CCallerInfo struct {
+    file CString
+    line int
+    ok bool
+}
+
+type CMemoryStats struct {
+    allocCount int
+    freeCount int
+    bytesAllocated int
+    bytesFreed int
+    generationChecks int
+    generationFailures int
+}
+
+fun runCpuCount() int
+fun runRuntimePolicyNormalizeCpuCount(value int) int
+fun abiVersion() CChars {
+    if unsafe.defined(RUN_VERSION) { return unsafe.hostValue(CChars, RUN_VERSION) }
+    else { return CChars("0.1.0-dev") }
+}
+fun abiEnableChecks(on bool) {
+    unsafe.atomicStore(&runGenChecksEnabled, on, relaxed)
+}
+
+pub fun runRuntimeNumCpu() int { return runRuntimePolicyNormalizeCpuCount(runCpuCount()) }
+pub fun runRuntimeNumGoroutine() int { return runSchedulerGoroutineCount() }
+
+pub fun runRuntimeGomaxprocs(count int) int {
+    if count >= 1 { return int(runSchedulerSetMaxprocs(u32(count))) }
+    return int(runSchedulerGetMaxprocs())
+}
+
+pub fun runRuntimeMemStats() CMemoryStats {
+    var stats CMemoryStats
+    stats.allocCount = runAllocGetCount()
+    stats.freeCount = runAllocGetFreeCount()
+    stats.bytesAllocated = runAllocGetBytesAllocated()
+    stats.bytesFreed = runAllocGetBytesFreed()
+    stats.generationChecks = runAllocGetGenChecks()
+    stats.generationFailures = runAllocGetGenFailures()
+    return stats
+}
+
+pub fun runRuntimeVersion() CString { return runStringFromCstr(abiVersion()) }
+pub fun runNativeRuntimeVersion() int {
+    text := runRuntimeVersion()
+    return runNativeStrFromBytes(text.ptr, CSize(text.len))
+}
+pub fun runRuntimeGcDisable() { abiEnableChecks(false) }
+pub fun runRuntimeGcEnable() { abiEnableChecks(true) }
+pub fun runRuntimeYield() { runYield() }
+
+pub fun runNativeDiv(a int, b int) int { return a / b }
+pub fun runNativeRem(a int, b int) int { return a % b }
+pub fun runNativeUdiv(a int, b int) int { return u64(a) / u64(b) }
+pub fun runNativeUrem(a int, b int) int { return u64(a) % u64(b) }
+
+type CEntry = fun()
+
+fun userTask(arg CPtr) {
+    entry := CEntry(int(arg))
+    entry()
+    // Other tasks may still be running. Flush and terminate the process
+    // before libc teardown can race a worker.
+    runOsExit(0)
+}
+
+pub fun runStart(entry CEntry) i32 {
+    runSchedulerInit()
+    runSpawn(userTask, CPtr(int(entry)))
+    runSchedulerRun()
+    return 0
+}
+
+type CWide int
+type CWideArgv int
+fun __configure_wide_argv(mode int) i32
+fun _WideCharToMultiByte(page int, flags i32, src CWide, count i32, out CBuffer, size i32, fallback CPtr, used CPtr) i32
+
+fun abiWideCount() int {
+    if unsafe.defined(_WIN32) {
+        if __configure_wide_argv(unsafe.constant(_crt_argv_unexpanded_arguments)) != 0 { return 0 }
+        if int(unsafe.hostValue(CWideArgv, __wargv)) == 0 { return 0 }
+        return unsafe.hostValue(int, __argc)
+    }
+    return 0
+}
+fun abiUtf8Arg(index int, buf CBuffer, size int) int {
+    if unsafe.defined(_WIN32) {
+        args := unsafe.pointer(CWide, int(unsafe.hostValue(CWideArgv, __wargv)))
+        arg := unsafe.offset(args, index).*
+        return int(_WideCharToMultiByte(unsafe.constant(CP_UTF8), 0, arg, -1, buf, i32(size), CPtr(0), CPtr(0)))
+    }
+    return 0
+}
+
+// Both Windows loaders supply ANSI argv. Ask the CRT for the correctly
+// quoted wide arguments, then keep one UTF-8 block for process lifetime.
+fun initWindowsArgs() bool {
+    count := abiWideCount()
+    if count <= 0 { return false }
+    size := 0
+    for i in 0..count {
+        n := abiUtf8Arg(i, CBuffer(0), 0)
+        if n <= 0 or n > 2147483647 - size { return false }
+        size = size + n
+    }
+    slots := count + 1
+    width := unsafe.sizeOf(CBuffer)
+    if slots > (abiLimit() - size) / width { return false }
+    ptr := int(malloc(CSize(slots * width + size)))
+    if ptr == 0 { return false }
+    args := CArgv(ptr)
+    next := ptr + slots * width
+    for i in 0..count {
+        n := abiUtf8Arg(i, CBuffer(next), size)
+        if n <= 0 {
+            free(CPtr(ptr))
+            return false
+        }
+        argumentSlot(args, i).* = CBuffer(next)
+        next = next + n
+        size = size - n
+    }
+    argumentSlot(args, count).* = CBuffer(0)
+    runOsInitArgs(i32(count), args)
+    return true
+}
+
+pub fun runStartProgram(argc i32, argv CArgv, entry CEntry) i32 {
+    if abiWindows() {
+        if not initWindowsArgs() {
+            msg := CString("run: cannot initialize UTF-8 process arguments\n")
+            abiWrite(1, msg.ptr, msg.len)
+            return 1
+        }
+    } else { runOsInitArgs(argc, argv) }
+    return runStart(entry)
+}
+
+// The compiler emits the successful arithmetic path inline. These ABI
+// functions also serve older translations and the native object backend.
+pub fun runRequirePresent(present bool) {
+    if not present { failRuntime(CString("cannot unwrap null")) }
+}
+
+pub fun runCheckDivisor(value u64) {
+    if value == 0 { failRuntime(CString("division by zero")) }
+}
+
+pub fun runIntDiv(a int, b int) int { return a / b }
+pub fun runIntRem(a int, b int) int { return a % b }
+pub fun runUintDiv(a u64, b u64) u64 { return u64(a / b) }
+pub fun runUintRem(a u64, b u64) u64 { return u64(a % b) }

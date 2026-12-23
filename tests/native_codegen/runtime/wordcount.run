@@ -1,0 +1,33 @@
+package main
+
+use "fmt"
+
+use "os"
+
+use "strings"
+
+fun count(path string, query string) !int {
+    data := try os.readFile(path)
+    counts := alloc(map[string]int)
+    for word in strings.fields(string(data)) {
+        key := strings.toLower(word)
+        counts[key] = counts[key] + 1
+    }
+    fmt.println(len(counts), "distinct words")
+    return counts[strings.toLower(query)]
+}
+
+pub fun main() {
+    args := os.args()
+    if len(args) != 3 {
+        fmt.eprintln("usage: wordcount FILE WORD")
+        os.exit(1)
+    }
+    switch count(args[1], args[2]) {
+        .ok(n) :: fmt.println(args[2], n),
+        .err(message) :: {
+            fmt.eprintln(args[1] + ": " + message)
+            os.exit(1)
+        },
+    }
+}

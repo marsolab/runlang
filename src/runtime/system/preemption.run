@@ -1,0 +1,131 @@
+package rtsystem
+
+use "unsafe"
+
+let intervalUs = 10000
+type CDeadline struct {
+    tvSec int
+    tvNsec int
+}
+var timerLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+fun runHostTimerInit(wake &CCond)
+fun _clock_gettime(clock int, t &CDeadline) i32
+fun _pthread_cond_timedwait(wake &CCond, lock &CMutex, t @CDeadline) i32
+fun _pthread_cond_timedwait_relative_np(wake &CCond, lock &CMutex, t @CDeadline) i32
+
+// Darwin consumes a relative interval. Linux uses the same monotonic
+// clock selected when creating the condition variable.
+fun abiTickNow(t &CDeadline) {
+    if unsafe.defined(__linux__) { _clock_gettime(unsafe.constant(CLOCK_MONOTONIC), t) }
+}
+fun abiTickWait(wake &CCond, lock &CMutex, t @CDeadline) bool {
+    if unsafe.defined(__linux__) { return _pthread_cond_timedwait(wake, lock, t) == unsafe.constant(ETIMEDOUT) }
+    else if unsafe.defined(__APPLE__) { return _pthread_cond_timedwait_relative_np(wake, lock, t) == unsafe.constant(ETIMEDOUT) }
+    return false
+}
+
+var timerWake CCond
+var timerInitialized bool
+var timerRunning bool
+var timerStopping bool
+
+// The timer publishes worker requests before advertising them to loops.
+// Only a tick changes the hint. A worker can clear its own request without
+// synchronizing with other workers or touching this shared cache line.
+var requestsPending CAtomicBool
+
+/// Poll at a compiler-generated loop entry. Avoid resolving thread-local
+/// storage until a tick has requested a scheduling check.
+pub fun runLoopPoll() {
+    if unsafe.atomicLoad(&requestsPending, relaxed) {
+        unsafe.atomicFence(acquire)
+        runPreemptionCheck()
+    }
+}
+
+pub fun runPreemptTick(arg CPtr) {
+    alone := not abiWindows() and unsafe.atomicLoad(&liveCount, relaxed) < 2
+    if alone and not unsafe.atomicLoad(&requestsPending, relaxed) { return }
+    work := not alone and (abiWindows() or runGlobalQueueLen() > 0 or localQueueCount() > 0)
+    lock := &machineLock
+    runMutexLock(lock)
+    pending := false
+    worker := machines
+    for unsafe.address(worker) != 0 {
+        if abiWindows() or (not alone and worker.preemptRegistered and (work or unsafe.atomicLoad(&worker.hasInterrupted, seqCst))) {
+            unsafe.atomicStore(&worker.preemptRequested, true, relaxed)
+            pending = true
+            if unsafe.defined(RUN_POSIX_SIGNALS) { if unsafe.atomicLoad(&worker.inCompute, seqCst) { runHostInterrupt(worker) } }
+        } else if worker.preemptRegistered and unsafe.atomicLoad(&worker.preemptRequested, relaxed) {
+            // Leave the hint set until dispatch has serviced the request.
+            pending = true
+        }
+        worker = worker.allNext
+    }
+    unsafe.atomicStore(&requestsPending, pending, release)
+    runMutexUnlock(lock)
+}
+
+pub fun runPreemptionWorker(arg CPtr) CPtr {
+    lock := &timerLock
+    runMutexLock(lock)
+    for timerRunning {
+        var deadline CDeadline
+        abiTickNow(&deadline)
+        nanos := deadline.tvNsec + intervalUs * 1000
+        deadline.tvSec = deadline.tvSec + nanos / 1000000000
+        deadline.tvNsec = nanos % 1000000000
+        if abiTickWait(&timerWake, lock, @deadline) and timerRunning {
+            runMutexUnlock(lock)
+            runPreemptTick(arg)
+            runMutexLock(lock)
+        }
+    }
+    runMutexUnlock(lock)
+    return CPtr(0)
+}
+
+// Hold the predicate lock until timed wait releases it. Stop can signal a
+// sleeping worker or arrive before its first instruction without losing a
+// wakeup. A concurrent restart waits for the previous worker to be joined.
+pub fun runPreemptionStart() {
+    if abiWasi() { return }
+    lock := &timerLock
+    runMutexLock(lock)
+    if not timerInitialized {
+        if unsafe.defined(RUN_POSIX_SIGNALS) { runHostTimerInit(&timerWake) }
+        else { runCondInit(&timerWake) }
+        timerInitialized = true
+    }
+    for timerStopping { runCondWait(&timerWake, lock) }
+    if not timerRunning {
+        prepareSignalStack()
+        timerRunning = runHostTimerStart(u32(intervalUs))
+    }
+    runMutexUnlock(lock)
+}
+
+pub fun runPreemptionStop() {
+    if abiWasi() { return }
+    lock := &timerLock
+    runMutexLock(lock)
+    if timerRunning {
+        timerRunning = false
+        timerStopping = true
+        abiBroadcast(&timerWake)
+        runMutexUnlock(lock)
+        runHostTimerStop()
+        runMutexLock(lock)
+        timerStopping = false
+        abiBroadcast(&timerWake)
+    }
+    runMutexUnlock(lock)
+}
+
+pub fun runSignalPreemptionStart() {
+    if not abiWindows() { runPreemptionStart() }
+}
+
+pub fun runSignalPreemptionStop() {
+    if not abiWindows() { runPreemptionStop() }
+}

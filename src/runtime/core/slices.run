@@ -1,0 +1,54 @@
+package rtcore
+
+use "unsafe/memory"
+
+// A range can take its original allocation even when it starts partway
+// through it. A recycled allocation at the same address is a different owner.
+pub fun sliceCanTake(owns int, base int, generation u64, otherBase int, otherGeneration u64) int {
+    if owns != 0 and base == otherBase and generation == otherGeneration { return 1 }
+    return 0
+}
+
+// The host supplies PTRDIFF_MAX. Check before multiplying the allocation size.
+pub fun sliceBytes(capacity int, width int, limit int) int {
+    if capacity < 0 or width < 0 or limit < 0 { return -1 }
+    if width > 0 and capacity > limit / width { return -1 }
+    return capacity * width
+}
+
+// A negative result signals overflow. Check before doubling, including
+// the first allocation when the element itself may be very large.
+pub fun sliceCapacity(capacity int, limit int) int {
+    if capacity < 0 or limit < 0 or capacity > limit - capacity { return -1 }
+    next := if capacity == 0 :: 4 else capacity * 2
+    if next > limit { return -1 }
+    return next
+}
+
+// Return the capacity needed for the append. Negative results distinguish
+// capacity overflow, read-only storage and a non-owning range.
+pub fun sliceAppendCapacity(length int, capacity int, width int, limit int, readOnly int, borrowed int) int {
+    if readOnly != 0 { return -2 }
+    if borrowed != 0 { return -3 }
+    if length < 0 or length > capacity or width < 0 or limit < 0 { return -1 }
+    if length < capacity { return capacity }
+    if width > 0 { return sliceCapacity(capacity, limit / width) }
+    return sliceCapacity(capacity, limit)
+}
+
+pub fun sliceOffset(length int, index int, width int) int {
+    if index < 0 or index >= length or width < 0 { return -1 }
+    return index * width
+}
+
+// On growth the optional source element may point into the old allocation.
+// Finish both copies before the caller releases it. Clear only the moved
+// slots so the old visitor can still drop a range's prefix and suffix.
+pub fun sliceAppendInto(dst int, src int, length int, width int, element int, managed int) int {
+    bytes := length * width
+    slot := dst + bytes
+    if dst != src { memory.memcpy(dst, src, bytes) }
+    if element != 0 { memory.memmove(slot, element, width) }
+    if dst != src and managed != 0 { memory.memset(src, 0, bytes) }
+    return slot
+}

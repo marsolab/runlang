@@ -1,0 +1,343 @@
+package main
+
+use "fmt"
+
+// Raw C ABI units get host types from an abi block or the including SDK.
+// Ordinary programs retain checked references and compiler-owned cleanup.
+fun abiImported(name string) bool {
+    return len(name) >= 2 and name[0] == 'C' and name[1] >= 'A' and name[1] <= 'Z'
+}
+
+fun abiName(name string) string {
+    // A leading underscore requests literal host spelling. This handles
+    // Win32 APIs, mixed-case fields and macros without renaming headers.
+    if len(name) > 1 and name[0] == '_' { return name[1..] }
+    bytes := alloc([]byte, len(name))
+    for i in 0..len(name) {
+        c := name[i]
+        if c >= 'A' and c <= 'Z' {
+            bytes = append(bytes, '_')
+            bytes = append(bytes, c + 32)
+        } else {
+            bytes = append(bytes, c)
+        }
+    }
+    var result string = bytes
+    return result
+}
+
+fun cField(b &Backend, name string) string {
+    if b.unsafeAbi { return abiName(name) }
+    return "m_" + name
+}
+
+fun cStorageType(b &Backend, ty string) string {
+    if b.unsafeAbi and isRef(ty) {
+        qualifier := if constRef(ty) :: " const *" else " *"
+        return cStorageType(b, pointee(ty)) + qualifier
+    }
+    return backendCType(ty)
+}
+
+fun abiPrimitive(name string) bool {
+    if name == "vaCopy" or name == "vaArg" { return true }
+    if name == "defined" or name == "hasBuiltin" or name == "hostValue" or name == "hostPointer" { return true }
+    if name == "fieldOffset" or name == "fieldSize" { return true }
+    return name == "constant" or name == "address" or name == "pointer" or name == "offset" or name == "sizeOf" or name == "alignOf"
+}
+
+// CVaList is the SDK's va_list, which can be a scalar, a record or a
+// one-element array. Keep its address in Run. The compiler pairs every
+// va_start and va_copy with va_end at the end of the declaring scope.
+fun abiPromoted(ty string) bool {
+    return ty == "bool" or ty == "byte" or ty == "u8" or ty == "i8" or ty == "u16" or ty == "i16" or ty == "f32"
+}
+
+fun abiVaStart(b &Backend, id int) {
+    f := b.nodes[id]
+    count := listCount(b, f.lhs)
+    if count < 2 or b.nodes[b.extra[f.lhs + count - 1]].tag != "variadic_param" { return }
+    backendLine(b, "s_CVaList run_arguments __attribute__((cleanup(run_abi_va_end)));")
+    backendLine(b, "va_start(run_arguments, p" + fmt.sprint(count - 2) + ");")
+}
+
+fun abiVaOperation(b &Backend, id int, name string) CValue {
+    start := b.nodes[id].rhs
+    list := backendExpr(b, b.extra[start])
+    if list.ty != "&CVaList" or b.records["CVaList"] == 0 {
+        return badValue(b, id, "unsafe." + name + " requires a mutable CVaList reference")
+    }
+    if name == "vaCopy" {
+        tmp := freshName(b)
+        backendLine(b, "s_CVaList " + tmp + " __attribute__((cleanup(run_abi_va_end)));")
+        backendLine(b, "va_copy(" + tmp + ", *(" + list.code + "));")
+        return CValue{ty: "&CVaList", code: "(&" + tmp + ")"}
+    }
+    ty := abiTypeName(b, b.extra[start + 1], name)
+    if ty == "" or ty == "CVaList" or abiPromoted(ty) {
+        return badValue(b, id, "unsafe.vaArg requires a type after C default argument promotions")
+    }
+    return tempValue(b, ty, "va_arg(*(" + list.code + "), " + backendCType(ty) + ")")
+}
+
+fun abiConstant(b &Backend, id int) string {
+    arg := b.nodes[id]
+    symbol := backendText(b, arg.mainToken)
+    if arg.tag != "ident" or len(symbol) == 0 or (symbol[0] != '_' and (symbol[0] < 'A' or symbol[0] > 'Z')) {
+        backendError(b, id, "unsafe.constant requires a host constant name")
+        return ""
+    }
+    return symbol
+}
+
+// The SDK used to compile the translation unit determines these names.
+// Do not substitute the bootstrap host's own feature or platform flags.
+fun abiHostName(b &Backend, id int, name string) string {
+    arg := b.nodes[id]
+    if arg.tag != "ident" {
+        backendError(b, id, "unsafe." + name + " requires a host identifier")
+        return ""
+    }
+    return backendText(b, arg.mainToken)
+}
+
+fun abiCondition(b &Backend, id int, name string) string {
+    start := b.nodes[id].rhs
+    if listCount(b, start) != 1 {
+        backendError(b, id, "wrong argument count for unsafe." + name)
+        return ""
+    }
+    symbol := abiHostName(b, b.extra[start], name)
+    if name == "hasBuiltin" { return "__has_builtin(" + symbol + ")" }
+    return "defined(" + symbol + ")"
+}
+
+// A guard made entirely of feature tests can exclude references to types,
+// functions and fields that do not exist in the target SDK. A mixed guard
+// still needs ordinary Run short-circuit evaluation.
+fun abiGuard(b &Backend, id int) string {
+    n := b.nodes[id]
+    kind := abiInitializer(b, id)
+    if kind == "defined" or kind == "hasBuiltin" { return abiCondition(b, id, kind) }
+    // Numeric SDK macros (API versions and feature flags) expand to zero
+    // when absent. Ordinary unsafe.constant values can also be enum members,
+    // so only this explicit form is evaluated by the preprocessor.
+    if kind == "macro" {
+        if listCount(b, n.rhs) != 1 {
+            backendError(b, id, "unsafe.macro requires a target macro")
+            return ""
+        }
+        return "(" + abiConstant(b, b.extra[n.rhs]) + ")"
+    }
+    if n.tag != "unary_op" and n.tag != "binary_op" { return "" }
+    op := backendText(b, n.mainToken)
+    if n.tag == "binary_op" and abiInitializer(b, n.lhs) == "macro" and b.nodes[n.rhs].tag == "int_literal" {
+        if op == ">" or op == ">=" or op == "<" or op == "<=" or op == "==" or op == "!=" {
+            raw := backendText(b, b.nodes[n.rhs].mainToken)
+            for i in 0..len(raw) {
+                if raw[i] < '0' or raw[i] > '9' or (i == 0 and len(raw) > 1 and raw[i] == '0') {
+                    backendError(b, n.rhs, "target macro comparison requires a decimal integer")
+                    return ""
+                }
+            }
+            return "(" + abiGuard(b, n.lhs) + " " + op + " " + raw + ")"
+        }
+    }
+    if op != "not" and op != "and" and op != "or" { return "" }
+    left := abiGuard(b, n.lhs)
+    if left == "" { return "" }
+    if op == "not" { return "!" + left }
+    right := abiGuard(b, n.rhs)
+    if right == "" { return "" }
+    return "(" + left + (if op == "and" :: " && " else " || ") + right + ")"
+}
+
+fun abiTypeName(b &Backend, id int, name string) string {
+    arg := b.nodes[id]
+    ty := backendText(b, arg.mainToken)
+    if arg.tag != "ident" or (b.records[ty] == 0 and b.calls.aliases[ty] == 0 and not isNumber(ty) and ty != "bool") {
+        backendError(b, id, "unsafe." + name + " requires a named ABI type")
+        return ""
+    }
+    return ty
+}
+
+fun abiIntrinsic(b &Backend, id int, name string) CValue {
+    start := b.nodes[id].rhs
+    count := listCount(b, start)
+    pair := name == "pointer" or name == "offset" or name == "fieldOffset" or name == "fieldSize" or name == "hostValue" or name == "hostPointer" or name == "vaArg"
+    if count != (if pair :: 2 else 1) {
+        return badValue(b, id, "wrong argument count for unsafe." + name)
+    }
+    first := b.extra[start]
+    if name == "vaCopy" or name == "vaArg" { return abiVaOperation(b, id, name) }
+    if name == "defined" or name == "hasBuiltin" {
+        result := freshName(b)
+        backendLine(b, "#if " + abiCondition(b, id, name))
+        backendLine(b, "bool " + result + " = true;")
+        backendLine(b, "#else")
+        backendLine(b, "bool " + result + " = false;")
+        backendLine(b, "#endif")
+        return CValue{ty: "bool", code: result}
+    }
+    if name == "constant" {
+        return tempValue(b, "int", "(int64_t)(" + abiConstant(b, first) + ")")
+    }
+    if name == "offset" {
+        ptr := backendExpr(b, first)
+        if not isRef(ptr.ty) { return badValue(b, id, "unsafe.offset requires a reference") }
+        index := coerceValue(b, id, backendExpr(b, b.extra[start+1]), "int")
+        return tempValue(b, ptr.ty, "((" + ptr.code + ") + (" + index.code + "))")
+    }
+    if name == "address" {
+        v := backendExpr(b, first)
+        if not isRef(v.ty) and not rawFunctionType(v.ty) {
+            return badValue(b, id, "unsafe.address requires a reference or function")
+        }
+        return tempValue(b, "int", "(int64_t)(uintptr_t)(" + v.code + ")")
+    }
+    ty := abiTypeName(b, first, name)
+    if ty == "" { return badValue(b, id, "invalid ABI type") }
+    if name == "hostPointer" or name == "hostValue" {
+        symbol := abiHostName(b, b.extra[start+1], name)
+        if name == "hostPointer" { return tempValue(b, "&" + ty, "&(" + symbol + ")") }
+        return tempValue(b, ty, "(" + symbol + ")")
+    }
+    if name == "fieldOffset" or name == "fieldSize" {
+        if b.records[ty] == 0 or not abiImported(ty) {
+            return badValue(b, id, "unsafe." + name + " requires an imported record")
+        }
+        member := abiName(abiHostName(b, b.extra[start+1], name))
+        if name == "fieldOffset" {
+            return tempValue(b, "int", "__builtin_offsetof(" + backendCType(ty) + ", " + member + ")")
+        }
+        return tempValue(b, "int", "sizeof(((" + backendCType(ty) + " *)0)->" + member + ")")
+    }
+    if name == "pointer" {
+        address := coerceValue(b, id, backendExpr(b, b.extra[start+1]), "int")
+        return tempValue(b, "&" + ty, "(" + backendCType(ty) + " *)(uintptr_t)(" + address.code + ")")
+    }
+    op := if name == "sizeOf" :: "sizeof" else "_Alignof"
+    return tempValue(b, "int", op + "(" + backendCType(ty) + ")")
+}
+
+// Recognize only calls to the built-in unsafe package.
+fun abiInitializer(b &Backend, id int) string {
+    call := b.nodes[id]
+    if call.tag != "call" { return "" }
+    field := b.nodes[call.lhs]
+    if field.tag != "field_access" { return "" }
+    pkg := b.nodes[field.lhs]
+    if pkg.tag != "ident" or backendText(b, pkg.mainToken) != "unsafe" or b.imports[importKey(b,id,"unsafe")] >= 0 or backendGlobalId(b,id,"unsafe") != 0 { return "" }
+    return backendText(b, field.mainToken + 1)
+}
+
+fun abiGlobal(b &Backend, id int) {
+    n := b.nodes[id]
+    var ty = backendType(b, n.lhs)
+    var init = ""
+    var linkage = "static "
+    symbol := globalStorageName(b, id)
+    exported := backendPackage(b, id) == 0 and b.exports[globalName(b, id)] == 1
+    if exported { linkage = "" }
+    if n.rhs != 0 {
+        expr := b.nodes[n.rhs]
+        kind := abiInitializer(b, n.rhs)
+        if exported and (kind == "staticWords" or kind == "staticArray") {
+            backendError(b, id, "static storage requires a private binding")
+            return
+        }
+        if kind == "staticWords" {
+            count := listCount(b, expr.rhs)
+            if n.tag != "let_decl" or ty != "void" or count == 0 {
+                backendError(b, id, "unsafe.staticWords requires an inferred let binding and at least one word")
+                return
+            }
+            b.globals.types[id] = "@u64"
+            backendLine(b, "static const uint64_t " + symbol + "[] = {")
+            for i in 0..count {
+                arg := b.extra[expr.rhs+i]
+                token := b.nodes[arg]
+                if token.tag != "int_literal" {
+                    backendError(b, arg, "static words must be unsigned integer literals")
+                    return
+                }
+                bits := integerBits(b, arg, backendText(b, token.mainToken), false, true)
+                backendLine(b, "(uint64_t)" + integerSpelling(bits) + ",")
+            }
+            backendLine(b, "};")
+            return
+        } else if kind == "staticArray" {
+            if n.tag != "let_decl" or ty != "void" or listCount(b, expr.rhs) != 2 {
+                backendError(b, id, "unsafe.staticArray requires an inferred let binding, element type and host extent")
+                return
+            }
+            element := abiTypeName(b, b.extra[expr.rhs], kind)
+            length := abiConstant(b, b.extra[expr.rhs + 1])
+            if element == "" or length == "" { return }
+            b.globals.types[id] = "&" + element
+            backendLine(b, "static " + backendCType(element) + " " + "storage_" + symbol + "[" + length + "];")
+            backendLine(b, "static " + backendCType(element) + " * const " + symbol + " = storage_" + symbol + ";")
+            return
+        } else if kind == "threadLocal" {
+            if n.tag != "var_decl" or ty == "void" or listCount(b, expr.rhs) != 0 {
+                backendError(b, id, "unsafe.threadLocal requires a typed variable and no arguments")
+                return
+            }
+            linkage = linkage + "_Thread_local "
+        } else if kind == "constant" {
+            if ty == "void" or listCount(b, expr.rhs) != 1 {
+                backendError(b, id, "unsafe.constant initializer requires a type and one host constant")
+                return
+            }
+            init = " = " + abiConstant(b, b.extra[expr.rhs])
+        } else {
+            var value CValue
+            if expr.tag == "unary_op" and backendText(b,expr.mainToken) == "-" and b.nodes[expr.lhs].tag == "int_literal" {
+                value = signedIntegerConstant(b, expr.lhs, backendText(b, b.nodes[expr.lhs].mainToken), true)
+            } else if expr.tag == "int_literal" or expr.tag == "bool_literal" {
+                value = backendLiteral(b, n.rhs)
+            } else {
+                backendError(b, id, "ABI globals require a scalar literal, static storage or zero initialization")
+                return
+            }
+            if ty == "void" { ty = value.ty }
+            base := ty
+            if b.calls.aliases[ty] != 0 {
+                base = backendType(b, b.nodes[b.calls.aliases[ty]].lhs)
+            }
+            if base != value.ty and (not isNumber(base) or not isNumber(value.ty)) {
+                backendError(b, id, "invalid ABI global initializer")
+                return
+            }
+            init = " = " + value.code
+        }
+    }
+    if ty == "void" { backendError(b, id, "ABI global requires a type or initial value") }
+    b.globals.types[id] = ty
+    qualifier := if n.tag == "let_decl" :: " const " else " "
+    // A literal used only as a switch pattern or an SDK value is folded
+    // before C emission and may have no storage reads in this unit.
+    if not exported and n.tag == "let_decl" and n.rhs != 0 {
+        kind := b.nodes[n.rhs].tag
+        if kind == "int_literal" or kind == "bool_literal" or kind == "unary_op" {
+            qualifier = qualifier + "__attribute__((unused)) "
+        }
+    }
+    backendLine(b, linkage + cStorageType(b, ty) + qualifier + symbol + init + ";")
+}
+
+// Header fragments must not rename identifiers in their including program.
+fun abiEndAliases(b &Backend) {
+    if b.abiCleanup != "" { backendLine(b, b.abiCleanup) }
+    root := b.nodes[0]
+    for i in 0..root.rhs {
+        outer := b.extra[root.lhs + i]
+        id := checkDecl(b, outer)
+        n := b.nodes[id]
+        if n.tag != "fn_decl" or backendPackage(b, id) != 0 { continue }
+        if n.rhs == 0 or b.nodes[outer].tag == "pub_decl" {
+            backendLine(b, "#undef f_" + backendText(b, n.mainToken + 1))
+        }
+    }
+}

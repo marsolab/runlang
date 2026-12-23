@@ -157,7 +157,7 @@ fun irTestPattern(b &Backend, m &IrModule, id int, slot int, ty string) int {
         return irValue(m, "eq", tag, expected)
     }
     subject := irGet(m, slot)
-    rhs := irExpr(b, m, id)
+    rhs := irExpr(b, m, namedLiteral(b, id))
     if ty == "string" { return irCall(m, "call", "run_string_eq", "bool", irArg(subject) + irArg(rhs), false, 0, 0) }
     return irBinary(b, m, id, "eq", subject, rhs)
 }

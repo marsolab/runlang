@@ -1,32 +1,133 @@
 # Bootstrapping Run
 
-`bootstrap/run.c` is the self-hosted compiler translated into C. Zig 0.16.0 compiles it for the build host and links it against the Run runtime. The resulting executable reads the package in `stage1/` and emits a translation unit for the requested target. The installed compiler and every subsequent generation read ordinary Run source.
+The starting point is one generated file, `bootstrap/run.c`. It includes the
+compiler, a snapshot of its Run runtime and the context switch for the host.
+The file needs only the host C toolchain and its system headers. The resulting
+generation 1 executable can build the compiler, libraries and applications
+from source, even when the C compiler is no longer available.
+
+## From a fresh checkout
+
+On macOS or Linux (Arm64 or x86-64), use a host C compiler once. Run these
+commands in the repository root.
 
 ```sh
-zig build
-zig-out/bin/run run examples/hello/main.run
-zig build bootstrap
-zig build verify-seed
+mkdir -p run-out/bin
+cc -O1 -fno-inline-functions -fno-stack-protector -pthread \
+  bootstrap/run.c -ldl -lm -o run-out/bin/run-seed
+PATH="" ./run-out/bin/run-seed install --prefix run-out
+PATH="" ./run-out/bin/run build -o run-out/bin/gen3 stage1
+cmp run-out/bin/run run-out/bin/gen3
+PATH="" ./run-out/bin/gen3 run examples/hello
 ```
 
-The bootstrap test builds two successive native compilers, compares their generated C byte for byte and executes programs built with them. The snapshot check additionally compares that C to `run.c` and its SHA-256 in `SHA256SUMS`. After a compiler change, run `zig build update-seed`, review the Run sources and generated diff together, then run `zig build verify-seed test-stage1-parity`. The regeneration step builds a fresh native compiler before replacing the snapshot.
+`install` copies the standard library, Run runtime sources, target layouts
+and ABI feature list into `share/run`. It compiles `stage1/` and that runtime
+into `bin/run` (generation 2). Generation 3 recompiles both from source.
+Keep `bin/run` and `share/run` together when relocating the installation.
+Use `--runtime-prefix PATH` for an executable outside this tree.
 
-For a clean-room check with the editor adapters, runtime and compiler sources as the only language implementation, copy the build inputs to an empty directory. Python 3 is used by the verification scripts.
+The convenience wrapper below verifies `bootstrap/SHA256SUMS`, selects the
+platform flags and invokes the seed with an empty `PATH`. Use `--cc zig` to
+select Zig 0.16.0 for the initial C invocation. This is the default on
+Windows. Linux with Zig uses `-lunwind` at this first step.
 
 ```sh
-python3 bootstrap/clean.py /tmp/run-clean
-cd /tmp/run-clean
-zig build
-zig build verify-seed test-stage1-parity
+python3 bootstrap/native.py --prefix run-out
+./run-out/bin/run run examples/hello
 ```
 
-## Direct machine-code bootstrap
+To rebuild from an existing Run installation, use the same `install`
+command with a new prefix. An optional final argument selects a checkout
+other than the current directory.
 
 ```sh
-zig build -Doptimize=ReleaseFast bootstrap-native test-native-corpus
-python3 tests/native_codegen/bootstrap.py --prefix zig-out --corpus
+PATH="" ./run-out/bin/run install --prefix next .
+PATH="" ./next/bin/run install --runtime-only --target x86_64-linux-gnu --prefix linux-sdk .
 ```
 
-`bootstrap-native` takes the installed compiler, builds two successive generations using `--backend=native` with an empty `PATH`, and requires identical executable bytes. Both builds use the prebuilt Run SDK and Run linker. The last generation compiles and runs interface programs. The Python command also runs the full corpus through that generation. `test-native-corpus` checks the installed compiler directly.
+On POSIX, Run creates executables with mode `0755` and installed source,
+header and object files with mode `0644`, subject to the process umask.
+The temporary-file and cache APIs keep files private.
 
-The compatibility target `zig build stage1` installs the same executable under both `bin/run` and `bin/runc1`. The default C backend uses `zig cc`. Direct machine-code builds use `run build --backend=native` with an installed runtime SDK and `run-tools`. Emitting C with `run build --emit-c-only FILE INPUT` requires the installed package catalog and sources and works without a native compiler on PATH.
+Use `--sources-only` to install just the inputs, `--sdk` to include the
+compiler and C interoperability libraries or `--runtime-only` for the
+libraries and their inputs. The SDK options also copy the public C headers.
+The object files, archive indexes, shared libraries and import libraries are
+written by Run. Normal Run programs need only the source installation.
+
+## Verification
+
+```sh
+zig build -Doptimize=ReleaseFast bootstrap-native
+zig build test-source-runtime test-source-corpus test-source-wasm test-source-windows
+```
+
+`bootstrap-native` runs [the source-only test](../tests/native_codegen/source_bootstrap.py).
+It gives each generation its own working directory, home and temporary files,
+with an empty `PATH`. Only the previous executable, `.run` sources, ABI
+descriptions and package metadata enter those directories. It checks file
+inventories and system library imports, compares the full executable bytes,
+runs applications, changes a runtime function and verifies the change.
+Breaking that function must fail a fresh build without damaging a previous
+output. An explicit `runtime.o` must still work for a separate `run link`.
+
+On glibc Linux, run `sh tests/native_codegen/source_linux.sh` as root in a
+disposable test container with a C toolchain. This check builds the seed and
+then runs the compiler as an unprivileged user inside a root containing only
+source inputs and system libraries. It removes the previous compiler between
+steps. A different user owns the installed sources. Test applications use
+both a restrictive and a shared file creation mask. No shell or toolchain
+is present inside the root.
+
+After the direct build above, compare all installed SDKs. To select a
+subset, pass `--target <triple>` once for each target. This test starts
+generation 3 in an empty prefix with no C headers. Generation 1 receives
+the public headers as well. All compiler, library and source bytes must
+match. Only the header copies may differ between the two installations.
+It also compiles an example to an object and links it against the new
+runtime archive with runtime source lookup disabled on every target.
+
+```sh
+python3 tests/native_codegen/source_sdk.py --seed run-out/bin/run-seed --compiler run-out/bin/gen3
+```
+
+The test harness uses Python and platform inspection tools. Independent
+C clients verify the public ABI of objects and libraries produced by Run.
+Test runners and client compilers are outside the native build chain.
+
+`zig build` is a convenience entry point for the same source installation
+under `zig-out`. `zig build stage1` adds the SDK and `runc1` compatibility
+name. `zig build runtime` builds the target libraries. `zig build comparison-sdk`
+installs the separate C and Zig test driver under `zig-out/comparison`.
+`zig build bootstrap`, `bootstrap-sdk`, `test-stage1-parity` and
+`test-native-corpus` exercise that comparison installation.
+
+On Linux, `zig build test -Dsanitize=true` instruments the translated
+runtime for comparison. Sanitizer libraries stay out of native applications.
+The `-Dno-gen-checks=true` build option affects the selected target profile
+under the installation prefix. Use a separate prefix for that configuration.
+
+## Updating the seed
+
+Keep the reviewed snapshot and runtime translations in sync. Run the
+following maintenance commands in order after changing the compiler or
+runtime. Review the source changes, generated translations and checksum
+together.
+
+```sh
+zig build update-seed
+zig build verify-seed test-runtime-policy
+zig build -Doptimize=ReleaseFast bootstrap-native
+```
+
+`update-seed` runs `update-runtime` first. A native Run compiler exports the
+compatibility headers and translations with an empty `PATH`.
+`seed.py` compares the C exports of two native generations. The comparison
+happens before `amalgamate.py` combines the export, runtime translations,
+headers and assembly into one reproducible file. The exported C is never
+used to build the next generation in this check. The normal compiler also
+allows `--emit-c` and `--emit-c-only` for users of the C format.
+
+See [the migration audit](MIGRATION.md) for the initial dependencies,
+implementation history and target matrix.

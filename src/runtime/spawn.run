@@ -1,0 +1,166 @@
+package rtspawn
+
+use "unsafe"
+
+abi {
+    header("run_host_exec.h")
+    header("fcntl.h")
+    header("sys/wait.h")
+    header("unistd.h")
+    bind(CLaunch, run_host_launch_t)
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    bind(CChars, constPtr(char))
+    bind(CArgv, ptr(ptr(char)))
+    bind(CPid, pid_t)
+    bind(CActions, posix_spawn_file_actions_t)
+    external(environ, ptr(ptr(char)))
+    if unsafe.defined(__GLIBC__) { weak(_posix_spawn_file_actions_addchdir_np) }
+}
+
+// The SDK supplies pid_t and the opaque posix_spawn file actions. Keep the
+// order of dup2 and close actions explicit, including merged stdout/stderr.
+type CSize int
+type CPtr int
+type CChars int
+type CArgv int
+type CPid int
+type CActions struct {}
+type CLaunch struct {
+    argv CArgv
+    envp CArgv
+    dir CChars
+    pid int
+    input i32
+    output i32
+    errorFd i32
+    reader i32
+    quiet bool
+    code int
+    signal i32
+    actions CActions
+}
+
+fun posixSpawnFileActionsInit(actions &CActions) i32
+fun posixSpawnFileActionsDestroy(actions &CActions) i32
+fun posixSpawnFileActionsAdddup2(actions &CActions, from i32, to i32) i32
+fun posixSpawnFileActionsAddclose(actions &CActions, fd i32) i32
+fun posixSpawnFileActionsAddopen(actions &CActions, fd i32, path CChars, flags i32, mode i32) i32
+fun _posix_spawn_file_actions_addchdir_np(actions &CActions, name CChars) i32
+fun _posix_spawn_file_actions_addchdir(actions &CActions, name CChars) i32
+fun posixSpawn(pid &CPid, path CChars, actions &CActions, attr CPtr, args CArgv, env CArgv) i32
+fun pipe(pair &i32) i32
+fun pipe2(pair &i32, flags i32) i32
+fun fcntl(fd i32, command i32, arg i32) i32
+fun abiError() i32 { return unsafe.hostValue(i32, errno) }
+fun chdirAction(actions &CActions, name CChars) i32 {
+    if unsafe.defined(__ANDROID__) and unsafe.macro(__ANDROID_API__) < 34 { return i32(unsafe.constant(ENOTSUP)) }
+    else if unsafe.defined(__APPLE__) and unsafe.macro(__MAC_OS_X_VERSION_MIN_REQUIRED) >= 260000 { return _posix_spawn_file_actions_addchdir(actions, name) }
+    else {
+        if unsafe.defined(__GLIBC__) {
+            if unsafe.address(_posix_spawn_file_actions_addchdir_np) == 0 { return i32(unsafe.constant(ENOTSUP)) }
+        }
+        return _posix_spawn_file_actions_addchdir_np(actions, name)
+    }
+}
+fun close(fd i32) i32
+fun read(fd i32, data CPtr, count CSize) int
+fun waitpid(pid CPid, status &i32, flags i32) int
+fun access(path CChars, mode i32) i32
+fun _WIFEXITED(status i32) bool
+fun _WEXITSTATUS(status i32) i32
+fun _WIFSIGNALED(status i32) bool
+fun _WTERMSIG(status i32) i32
+
+fun duplicate(actions &CActions, fd i32, slot i32) i32 {
+    if fd < 0 { return 0 }
+    return posixSpawnFileActionsAdddup2(actions, fd, slot)
+}
+
+fun closeInChild(actions &CActions, fd i32) i32 {
+    if fd <= unsafe.constant(STDERR_FILENO) { return 0 }
+    return posixSpawnFileActionsAddclose(actions, fd)
+}
+
+pub fun runHostPrepare(launch &CLaunch) i32 {
+    actions := &launch.actions
+    rc := posixSpawnFileActionsInit(actions)
+    if rc != 0 { return rc }
+    if int(launch.dir) != 0 { rc = chdirAction(actions, launch.dir) }
+    if rc == 0 and launch.quiet { rc = posixSpawnFileActionsAddopen(actions, 2, CChars("/dev/null"), i32(unsafe.constant(O_WRONLY)), 0) }
+    if rc == 0 { rc = duplicate(actions, launch.input, 0) }
+    if rc == 0 { rc = duplicate(actions, launch.output, 1) }
+    if rc == 0 { rc = duplicate(actions, launch.errorFd, 2) }
+    if rc == 0 { rc = closeInChild(actions, launch.input) }
+    if rc == 0 and launch.output != launch.input { rc = closeInChild(actions, launch.output) }
+    if rc == 0 and launch.errorFd != launch.output and launch.errorFd != launch.input {
+        rc = closeInChild(actions, launch.errorFd)
+    }
+    if rc == 0 { rc = closeInChild(actions, launch.reader) }
+    if rc != 0 { posixSpawnFileActionsDestroy(actions) }
+    return rc
+}
+
+pub fun runHostFinish(launch &CLaunch) { posixSpawnFileActionsDestroy(&launch.actions) }
+
+pub fun runHostSpawn(launch &CLaunch, path CChars) i32 {
+    var pid CPid
+    env := launch.envp
+    if int(env) == 0 { env = unsafe.hostValue(CArgv, environ) }
+    rc := posixSpawn(&pid, path, &launch.actions, CPtr(0), launch.argv, env)
+    if rc == 0 { launch.pid = int(pid) }
+    return rc
+}
+
+pub fun runHostWait(launch &CLaunch) i32 {
+    var status i32
+    if waitpid(CPid(launch.pid), &status, 0) < 0 { return abiError() }
+    launch.code = if _WIFEXITED(status) :: int(_WEXITSTATUS(status)) else -1
+    launch.signal = if _WIFSIGNALED(status) :: _WTERMSIG(status) else i32(0)
+    return 0
+}
+
+fun privateFd(fd i32) i32 {
+    // A parent with closed stdin/stdout must not lose its child's pipe
+    // when the redirection actions subsequently close the original ends.
+    if fd <= unsafe.constant(STDERR_FILENO) {
+        next := fcntl(fd, i32(unsafe.constant(F_DUPFD_CLOEXEC)), i32(unsafe.constant(STDERR_FILENO) + 1))
+        if next >= 0 { close(fd) }
+        return next
+    }
+    if fcntl(fd, i32(unsafe.constant(F_SETFD)), i32(unsafe.constant(FD_CLOEXEC))) < 0 { return -1 }
+    return fd
+}
+
+pub fun runHostPipe(reader &i32, writer &i32) i32 {
+    var raw [2]i32
+    if unsafe.defined(__linux__) {
+        if pipe2(&raw[0], i32(unsafe.constant(O_CLOEXEC))) < 0 { return 1 }
+    } else {
+        if pipe(&raw[0]) < 0 { return 1 }
+    }
+    rd := raw[0]
+    wr := raw[1]
+    first := privateFd(rd)
+    if first < 0 {
+        close(rd)
+        close(wr)
+        return 2
+    }
+    second := privateFd(wr)
+    if second < 0 {
+        close(first)
+        close(wr)
+        return 2
+    }
+    reader.* = first
+    writer.* = second
+    return 0
+}
+
+pub fun runHostRead(fd i32, data CPtr, count CSize) int { return read(fd, data, count) }
+pub fun runHostClose(fd i32) { close(fd) }
+pub fun runHostExecutable(path CChars) i32 {
+    if access(path, i32(unsafe.constant(X_OK))) != 0 { return abiError() }
+    return 0
+}

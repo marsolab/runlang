@@ -1,5 +1,7 @@
 package main
 
+use "os"
+
 // Resolve only the installed os and os/exec contracts. The checker has already
 // validated argument types, including the two accepted os.writeFile overloads.
 fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int {
@@ -7,14 +9,6 @@ fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int
     if m.freestanding or (path == "os/exec" and (m.target == "wasm32-wasi" or cliIOS(m.target))) {
         backendError(b,id,name + " is unavailable on " + m.target)
         return -1
-    }
-    if path == "os/exec" and cliEndsWith(m.target,"-windows-gnu") {
-        switch member {
-            "lookPath","setEnvCmd","outputCmd","combinedOutputCmd","stdinPipeCmd","stdoutPipeCmd","stderrPipeCmd" :: {
-                backendError(b,id,name + " is unavailable on " + m.target)
-                return -1
-            }
-        }
     }
     n := b.nodes[id]
     // The SDK declares these functions with os.FileInfo and []os.DirEntry.
@@ -62,4 +56,43 @@ fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int
     slot := nativeInvoke(b,m,symbol,ty != "void",args)
     if ty == "void" { return -1 }
     return nativeResult(b,m,ty,slot)
+}
+
+// Eliminate statically excluded platform branches after type checking and
+// before lowering OS calls. A target-specific program may keep executable
+// tools on desktops while retaining a build-only path on Preview 1.
+fun nativeTargetGuard(b &Backend,m &NativeLower,id int) int {
+    n := b.nodes[id]
+    op := backendText(b,n.mainToken)
+    if n.tag == "call" and b.nodes[n.lhs].tag == "ident" and listCount(b,n.rhs) == 0 {
+        name := backendText(b,b.nodes[n.lhs].mainToken)
+        key := backendSymbol(b,id,name)
+        if nativeArchPredicate(name) and lookupLocal(b,name) < 0 and b.functions[key] == 0 and b.globals.byName[key] == 0 {
+            return if nativeArchMatches(m,name) :: 1 else 0
+        }
+    }
+    if n.tag != "binary_op" { return -1 }
+    if op == "or" or op == "and" {
+        first := nativeTargetGuard(b,m,n.lhs)
+        if first < 0 or (op == "or" and first == 1) or (op == "and" and first == 0) { return first }
+        return nativeTargetGuard(b,m,n.rhs)
+    }
+    if (op != "==" and op != "!=") or b.nodes[n.rhs].tag != "string_literal" or m.freestanding { return -1 }
+    call := b.nodes[n.lhs]
+    if call.tag != "call" or listCount(b,call.rhs) != 0 { return -1 }
+    field := b.nodes[call.lhs]
+    if field.tag != "field_access" or b.nodes[field.lhs].tag != "ident" or backendText(b,field.mainToken+1) != "hostTarget" { return -1 }
+    pkg := backendText(b,b.nodes[field.lhs].mainToken)
+    key := importKey(b,n.lhs,pkg)
+    if lookupLocal(b,pkg) >= 0 or b.importPaths[key] != "os" or b.imports[key] != b.targets["os"] { return -1 }
+    text := backendText(b,b.nodes[n.rhs].mainToken)
+    for i in 0..len(text) { if text[i] == '\\' { return -1 } }
+    target := if m.target == "" or m.target == "native" :: os.hostTarget() else m.target
+    return if (target == text[1..len(text)-1]) == (op == "==") :: 1 else 0
+}
+
+fun nativeBlockReturns(b &Backend,id int) bool {
+    body := b.nodes[id]
+    if body.tag == "return_stmt" { return true }
+    return body.tag == "block" and body.rhs > 0 and b.nodes[b.extra[body.lhs+body.rhs-1]].tag == "return_stmt"
 }

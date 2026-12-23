@@ -360,6 +360,18 @@ fun irExprRaw(b &Backend, m &IrModule, id int) int {
                 if count < record.rhs { irRecordDefaults(b, m, record, dest, n.rhs, count) }
                 return irGet(m, dest)
             }
+            if isFixedArray(ty) {
+                item := arrayElementType(ty)
+                dest := irSlot(m,irType(b,ty),fmt.sprintf("_array_%d_%d",len(m.slots),m.nextRef),false)
+                irEmit(m,"local_zero",0,dest,0)
+                for i in 0..listCount(b,n.rhs) {
+                    value := irCoerced(b,m,b.extra[n.rhs+i],item)
+                    addr := irValue(m,"index_ptr",irGet(m,dest),irConstant(m,"const_int",i))
+                    if irManaged(b,item) { irEmit(m,"owner_replace",0,addr,value) }
+                    else { irEmit(m,"ptr_store_value",value,addr,irTypeId(m,irType(b,item))) }
+                }
+                return irGet(m,dest)
+            }
             if not isSlice(ty) { backendError(b, id, "missing slice element type")
                 return 0 }
             return irSliceElements(b, m, ty[2..], n.rhs, listCount(b, n.rhs))

@@ -1,0 +1,62 @@
+package rtwasi
+
+use "unsafe"
+
+abi {
+    bind(CPollFd, record(pollfd))
+}
+
+type CPollFd struct {
+    fd i32
+    events i16
+    revents i16
+}
+
+// Preview 1 subscription and event records have fixed wire layouts.
+// Tag each input with its pollfd index. An optional deadline uses
+// count as the tag so it does not masquerade as a ready descriptor.
+pub fun poll(set &CPollFd, count CSize, millis i32) i32 {
+    n := int(count)
+    slots := n + (if millis >= 0 :: 1 else 0)
+    if slots == 0 {
+        return checked(i32(unsafe.constant(EINVAL)))
+    }
+    buffer := calloc(CSize(slots), CSize(80))
+    if int(buffer) == 0 {
+        return checked(i32(unsafe.constant(ENOMEM)))
+    }
+    results := int(buffer) + 48 * slots
+    for i in 0..n {
+        entry := unsafe.offset(set, i)
+        entry.revents = 0
+        p := int(buffer) + i * 48
+        unsafe.storeWord(p, i)
+        unsafe.storeByte(p + 8, if entry.events == unsafe.constant(POLLOUT) :: 2 else 1)
+        unsafe.store32(p + 16, int(entry.fd))
+    }
+    if millis >= 0 {
+        p := int(buffer) + n * 48
+        unsafe.storeWord(p, n)
+        unsafe.store32(p + 16, 1)
+        unsafe.storeWord(p + 24, int(millis) * 1000000)
+        unsafe.storeWord(p + 32, 1)
+    }
+    var ready u32
+    err := _wasi_poll_oneoff(buffer, CPtr(results), u32(slots), &ready)
+    found := 0
+    if err == 0 {
+        for i in 0..int(ready) {
+            tag := unsafe.loadWord(results + i * 32)
+            if tag >= 0 and tag < n {
+                entry := unsafe.offset(set, tag)
+                entry.revents = entry.events
+                found = found + 1
+            }
+        }
+    }
+    free(buffer)
+    if err != 0 {
+        return checked(err)
+    }
+    return i32(found)
+}

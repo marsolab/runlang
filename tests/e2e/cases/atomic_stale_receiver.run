@@ -1,0 +1,22 @@
+// expect-stderr: run: use-after-free detected (memory has been freed)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "unsafe"
+
+type Counter struct { n int }
+
+inline fun (c &Counter) add(x int) int { return unsafe.atomicAdd(&c.n, x) }
+
+var values []Counter
+
+fun grow() int {
+    for i in 0..64 { values = append(values, Counter{n: i}) }
+    return 3
+}
+
+pub fun main() {
+    values = append(values, Counter{n: 1})
+    values[0].add(grow())
+}

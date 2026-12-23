@@ -1,0 +1,20 @@
+package main
+
+// These intrinsics take the same checked values as an ordinary Run call.
+// Keep platform queries and ownership policy in the source runtime.
+fun nativeSystemIntrinsic(name string) bool {
+    if len(name) < 11 or name[..10] != "__builtin_" {
+        return false
+    }
+    if len(name) >= 15 and name[10..15] == "numa_" {
+        return checkIntrinsic(name) != ""
+    }
+    switch name {
+        "__builtin_cpu_has_feature", "__builtin_has_avx", "__builtin_has_sse2", "__builtin_has_neon",
+        "__builtin_memory_fence", "__builtin_load_fence", "__builtin_store_fence",
+        "__builtin_prefetch", "__builtin_cache_line_flush" :: {
+            return true
+        }
+    }
+    return false
+}

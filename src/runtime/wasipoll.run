@@ -1,0 +1,34 @@
+package rtwasi
+
+use "unsafe"
+
+abi {
+    header("poll.h")
+    bind(CPollFd, record(pollfd))
+}
+
+// Preview 1 has no other thread that can post while poll_oneoff sleeps.
+// A notification posted between ticks makes the next poll nonblocking.
+type CSize int
+type CPollFd struct {}
+fun poll(set &CPollFd, count CSize, millis i32) i32
+
+var notified bool
+
+inline pub fun openSignal() i32 { return 0 }
+inline pub fun closeSignal() { notified = false }
+inline pub fun postSignal() i32 {
+    notified = true
+    return 0
+}
+
+inline pub fun inputMask() i16 { return i16(unsafe.constant(POLLIN)) }
+inline pub fun outputMask() i16 { return i16(unsafe.constant(POLLOUT)) }
+
+inline pub fun waitDescriptors(set &CPollFd, count CSize, millis i32) i32 {
+    limit := if notified :: 0 else millis
+    notified = false
+    // No other OS thread can install a new watch during a blocking call.
+    if int(count) == 0 and limit <= 0 { return if limit < 0 :: -1 else 0 }
+    return poll(set, count, i32(limit))
+}

@@ -212,6 +212,7 @@ fun defineWrapper(b &Backend, id int, ty string) {
 }
 
 fun defineAggregate(b &Backend, name string) {
+    if b.unsafeAbi and abiImported(name) { return }
     id := b.records[name]
     if b.recordState[name] == 2 { return }
     if b.recordState[name] == 1 { backendError(b, id, "recursive struct value")
@@ -249,7 +250,7 @@ fun defineAggregate(b &Backend, name string) {
             seen[key] = 1
             if ty == "void" { backendError(b, fid, "unsupported field type " + ty) }
             defineValueLayout(b, fid, ty)
-            body = body + backendCType(ty) + " m_" + key + ";\n"
+            body = body + cStorageType(b,ty) + " " + cField(b,key) + ";\n"
         }
     }
     layoutLine(b, body + "};")
@@ -354,7 +355,7 @@ fun recordValue(b &Backend, id int, ty string) CValue {
         if seen[key] != 0 { return badValue(b, fid, "duplicate initializer " + key) }
         seen[key] = 1
         rhs := backendExpected(b, expr, expected)
-        ownerInit(b, rhs.ty, obj.code + ".m_" + key, rhs.code)
+        ownerInit(b, rhs.ty, obj.code + "." + cField(b,key), rhs.code)
     }
     if not tuple and count < fields.rhs {
         // Evaluate omitted defaults with the declaring file's imports and globals.
@@ -377,7 +378,7 @@ fun recordValue(b &Backend, id int, ty string) CValue {
             b.expandingDefaults[field.rhs] = true
             rhs := backendExpected(b, field.rhs, fieldTypeAt(b, fields, i))
             b.expandingDefaults[field.rhs] = false
-            ownerInit(b, rhs.ty, obj.code + ".m_" + key, rhs.code)
+            ownerInit(b, rhs.ty, obj.code + "." + cField(b,key), rhs.code)
         }
         b.calls.currentClosure = closure
         b.localFloor = floor
@@ -401,7 +402,7 @@ fun backendContextValue(b &Backend, id int, expected string) CValue {
         value := integerBits(b, id, backendText(b, n.mainToken), false, true)
         return CValue{ty: ty, code: "((uint64_t)" + integerSpelling(value) + ")"}
     }
-    if n.tag == "array_literal" and isSlice(ty) { return callSliceLiteral(b, id, ty) }
+    if n.tag == "array_literal" and (isSlice(ty) or isFixedArray(ty)) { return callSliceLiteral(b, id, ty) }
     if n.tag == "variant" {
         constructor := resultConstructor(b, id, expected)
         if constructor != "" { return explicitResult(b, id, expected, constructor) }

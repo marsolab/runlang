@@ -1,0 +1,175 @@
+package rtsystem
+
+use "unsafe"
+
+fun allocateTask(routine CTask, arg CPtr, node i32) &CGoroutine {
+    task := unsafe.pointer(CGoroutine, zeroAlloc(unsafe.sizeOf(CGoroutine)))
+    task.id = u64(unsafe.atomicFetchAdd(&nextTask, 1, relaxed) + 1)
+    task.entryFn = routine
+    task.entryArg = arg
+    task.preferredNode = node
+    if not unsafe.defined(__wasi__) {
+        allocateStack(task)
+        runContextInit(&task.context, CPtr(stackTop(task)), routine, arg)
+    }
+    storeStatus(task, runnable)
+    return task
+}
+
+fun finishTask(task &CGoroutine) {
+    unsafe.atomicFetchAdd(&completed, 1, relaxed)
+    remaining := unsafe.atomicFetchAdd(&liveCount, -1, seqCst) - 1
+    if traceEnabled { traceComplete(int(task.id), remaining) }
+    if not abiWasi() {
+        if remaining <= 0 {
+            runPollerWakeup()
+            wakeAllWorkers()
+        }
+        runVmemFree(CPtr(int(task.stackBase) - pageSize), CSize(task.stackSize + pageSize))
+    }
+    free(CPtr(unsafe.address(task)))
+}
+
+fun spawnTask(routine CTask, arg CPtr, node i32, pinned bool) {
+    if abiWasi() and not initialized { runSchedulerInit() }
+    unsafe.atomicFetchAdd(&spawned, 1, relaxed)
+    task := allocateTask(routine, arg, node)
+    id := task.id
+    unsafe.atomicFetchAdd(&liveCount, 1, seqCst)
+    if abiWasi() {
+        runGQueuePush(&globalQueue, task)
+        return
+    }
+    worker := runCurrentM()
+    processor := noProcessor()
+    if unsafe.address(worker) != 0 { processor = worker.currentP }
+    // A remote processor's queue has a single producer.
+    remote := node >= 0 and (unsafe.address(processor) == 0 or processor.numaNode != u32(node))
+    if not remote and unsafe.address(processor) == 0 and unsafe.address(worker) != 0 and unsafe.address(worker.currentG) == 0 {
+        processor = acquireProcessor()
+        if unsafe.address(processor) != 0 { bindProcessor(worker, processor) }
+    }
+    if not remote and unsafe.address(processor) != 0 { pushLocal(processor, task) }
+    else { runGlobalQueuePush(task) }
+    // A thief may already have completed and released task.
+    if traceEnabled { traceQueues(if pinned :: 5 else 4, int(id), int(node)) }
+    if (pinned or unsafe.atomicLoad(&liveCount, relaxed) > 1) and hasIdleProcessor() {
+        if pinned { runPollerWakeup() }
+        runWakeM()
+    }
+}
+
+pub fun runSpawn(routine CTask, arg CPtr) { spawnTask(routine, arg, -1, false) }
+pub fun runSpawnOnNode(routine CTask, arg CPtr, node i32) { spawnTask(routine, arg, node, true) }
+
+pub fun runNumaPin(node u32) {
+    if abiWasi() { return }
+    task := runCurrentG()
+    if unsafe.address(task) == 0 { return }
+    task.preferredNode = i32(node)
+    runYield()
+}
+
+/// A native kernel that neither calls runtime/libc nor holds pthread locks
+/// may run without compiler polls. SIGURG may suspend it on its own M.
+pub fun runCompute(routine CTask, arg CPtr) {
+    worker := runCurrentM()
+    if abiWasi() or unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 {
+        routine(arg)
+        return
+    }
+    prepareSignalStack()
+    unsafe.atomicStore(&worker.inCompute, true, seqCst)
+    routine(arg)
+    unsafe.atomicStore(&worker.inCompute, false, seqCst)
+}
+
+fun runHostYield()
+fun runWasmSuspend()
+pub fun runYield() {
+    if unsafe.defined(__wasi__) {
+        worker := runCurrentM()
+        if unsafe.defined(RUN_WASM_CONTINUATIONS) {
+            if unsafe.address(worker) != 0 and unsafe.address(worker.currentG) != 0 {
+                storeStatus(worker.currentG, runnable)
+                runGQueuePush(&globalQueue, worker.currentG)
+                runWasmSuspend()
+            }
+        } else if unsafe.address(worker) != 0 { wasiRunOne(worker) }
+    } else { runHostYield() }
+}
+
+pub fun runSchedule() {
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 { return }
+    task := worker.currentG
+    if unsafe.defined(RUN_WASM_CONTINUATIONS) {
+        if loadStatus(task) == waiting { runWasmSuspend() }
+    } else if unsafe.defined(__wasi__) { wasiWait(worker, task) }
+    else { runContextSwitch(&task.context, &worker.g0.context) }
+    if task.chanPanic {
+        task.chanPanic = false
+        failRuntime(CString("send on closed channel"))
+    }
+}
+
+pub fun runGExit() {
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 {
+        if abiWasi() { return }
+        failRuntime(CString("run_g_exit called with no current G"))
+    }
+    storeStatus(worker.currentG, dead)
+    if not unsafe.defined(__wasi__) {
+        runContextSwitch(&worker.currentG.context, &worker.g0.context)
+        abort()
+    }
+}
+
+// A peer can wake a task before the context switch has saved its stack.
+// Only the later side of the WAITING -> PARKED handshake may publish it.
+pub fun runGReady(task &CGoroutine) {
+    if unsafe.address(task) == 0 { return }
+    if abiWasi() {
+        // In a single-stack embedding, wasiWait is still on the stack.
+        // The direct backend instead resumes a saved task from the queue.
+        if transition(task, waiting, runnable) and unsafe.defined(RUN_WASM_CONTINUATIONS) {
+            runGQueuePush(&globalQueue, task)
+        }
+        return
+    }
+    if transition(task, waiting, runnable) { return }
+    if not transition(task, parked, runnable) { return }
+    unsafe.atomicFetchAdd(&parkedCount, -1, seqCst)
+    worker := runCurrentM()
+    if unsafe.address(worker) != 0 and unsafe.address(worker.currentP) != 0 { pushLocal(worker.currentP, task) }
+    else { runGlobalQueuePush(task) }
+    if hasIdleProcessor() {
+        runPollerWakeup()
+        runWakeM()
+    }
+}
+
+pub fun runEntersyscall() {
+    if abiWasi() { return }
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 or unsafe.address(worker.currentP) == 0 or unsafe.address(worker.currentG) == 0 { return }
+    worker.currentG.inSyscall = true
+    processor := worker.currentP
+    worker.currentP = noProcessor()
+    releaseProcessor(processor, syscallProcessor)
+    if runLocalQueueLen(&processor.localQueue) > 0 { runWakeM() }
+}
+
+pub fun runExitsyscall() {
+    if abiWasi() { return }
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 { return }
+    worker.currentG.inSyscall = false
+    processor := acquireProcessor()
+    if unsafe.address(processor) != 0 {
+        bindProcessor(worker, processor)
+        return
+    }
+    runYield()
+}

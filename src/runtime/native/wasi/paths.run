@@ -1,0 +1,229 @@
+package rtwasi
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// All path operations use a descriptor explicitly preopened by the host.
+// Match complete path components and prefer the longest mount. Pass '..'
+// through to the capability API, which enforces the mount boundary.
+type Location struct {
+    fd i32
+    path CChars
+    length CSize
+}
+
+type MountName struct {
+    data [4096]byte
+}
+
+fun stripRoot(start int, n int) int {
+    i := 0
+    for i < n {
+        if unsafe.loadByte(start + i) == '/' {
+            i = i + 1
+        }
+        else if unsafe.loadByte(start + i) == '.' and (i + 1 == n or unsafe.loadByte(start + i + 1) == '/') {
+            i = i + 1
+        }
+        else {
+            break
+        }
+    }
+    return i
+}
+
+fun locate(name CChars, out &Location) bool {
+    length := strlen(name)
+    if length == 0 {
+        runWasmErrno = i32(unsafe.constant(ENOENT))
+        return false
+    }
+    start := stripRoot(int(name), length)
+    src := int(name) + start
+    remaining := length - start
+    var mount MountName
+    var info u64
+    best := -1
+    fd := 3
+    for _wasi_fd_prestat_get(i32(fd), &info) == 0 {
+        base := unsafe.address(&mount)
+        n := unsafe.load32(unsafe.address(&info) + 4)
+        if n <= unsafe.sizeOf(MountName) and _wasi_fd_prestat_dir_name(i32(fd), CPtr(base), CSize(n)) == 0 {
+            skip := stripRoot(base, n)
+            base = base + skip
+            n = n - skip
+            for n > 0 and unsafe.loadByte(base + n - 1) == '/' {
+                n = n - 1
+            }
+            if n > best and n <= remaining and (n == 0 or n == remaining or unsafe.loadByte(src + n) == '/') and memory.memcmp(base, src, n) == 0 {
+                best = n
+                out.fd = i32(fd)
+            }
+        }
+        fd = fd + 1
+    }
+    if best < 0 {
+        runWasmErrno = i32(unsafe.constant(ENOENT))
+        return false
+    }
+    at := best + stripRoot(src + best, remaining - best)
+    if at == remaining {
+        out.path = CChars(".")
+        out.length = CSize(1)
+    } else {
+        out.path = CChars(src + at)
+        out.length = CSize(remaining - at)
+    }
+    return true
+}
+
+fun openPath(name CChars, flags i32, rights u64) i32 {
+    var loc Location
+    if not locate(name, &loc) {
+        return -1
+    }
+    var fd i32
+    err := _wasi_path_open(loc.fd, 1, loc.path, loc.length, flags, rights, 0, 0, &fd)
+    if err != 0 {
+        return checked(err)
+    }
+    return fd
+}
+
+// The only call to open with flags is the exclusive temporary-file path.
+// FD_READ = 2, FD_WRITE = 64. Request no inherited rights for files.
+pub fun open(name CChars, flags i32, mode i32) i32 {
+    f := 0
+    if unsafe.bitAnd(int(flags), unsafe.constant(O_CREAT)) != 0 {
+        f = 1
+    }
+    if unsafe.bitAnd(int(flags), unsafe.constant(O_EXCL)) != 0 {
+        f = f + 4
+    }
+    return openPath(name, i32(f), 66)
+}
+
+pub fun fopen(path CChars, mode CChars) CFile {
+    fd := if unsafe.loadByte(int(mode)) == 'w' :: openPath(path, 9, 64) else openPath(path, 0, 2)
+    if fd < 0 {
+        return CFile(0)
+    }
+    file := fdopen(fd, mode)
+    if int(file) == 0 {
+        close(fd)
+    }
+    return file
+}
+
+pub fun mkdir(path CChars, mode int) i32 {
+    var loc Location
+    if not locate(path, &loc) {
+        return -1
+    }
+    return checked(_wasi_path_create_directory(loc.fd, loc.path, loc.length))
+}
+
+pub fun rmdir(path CChars) i32 {
+    var loc Location
+    if not locate(path, &loc) {
+        return -1
+    }
+    return checked(_wasi_path_remove_directory(loc.fd, loc.path, loc.length))
+}
+
+pub fun remove(path CChars) i32 {
+    var loc Location
+    if not locate(path, &loc) {
+        return -1
+    }
+    err := _wasi_path_unlink_file(loc.fd, loc.path, loc.length)
+    if err == unsafe.constant(EISDIR) or err == unsafe.constant(EPERM) {
+        var info CStat
+        if lstat(path, &info) == 0 and info.stMode == unsafe.constant(S_IFDIR) {
+            return rmdir(path)
+        }
+    }
+    return checked(err)
+}
+
+pub fun link(src CChars, dest CChars) i32 {
+    var a Location
+    var b Location
+    if not locate(src, &a) or not locate(dest, &b) {
+        return -1
+    }
+    return checked(_wasi_path_link(a.fd, 0, a.path, a.length, b.fd, b.path, b.length))
+}
+
+pub fun rename(src CChars, dest CChars) i32 {
+    var a Location
+    var b Location
+    if not locate(src, &a) or not locate(dest, &b) {
+        return -1
+    }
+    return checked(_wasi_path_rename(a.fd, a.path, a.length, b.fd, b.path, b.length))
+}
+
+// The command has a virtual root containing the preopened directories.
+pub fun getcwd(buffer CPtr, capacity CSize) CChars {
+    data := buffer
+    if int(data) == 0 {
+        data = malloc(CSize(2))
+    }
+    else if int(capacity) < 2 {
+        return CChars(0)
+    }
+    if int(data) == 0 {
+        return CChars(0)
+    }
+    unsafe.storeByte(int(data), '/')
+    unsafe.storeByte(int(data) + 1, 0)
+    return CChars(int(data))
+}
+
+pub fun realpath(name CChars, buffer CPtr) CChars {
+    var info CStat
+    if stat(name, &info) != 0 {
+        return CChars(0)
+    }
+    n := strlen(name)
+    data := buffer
+    if int(data) == 0 {
+        data = malloc(CSize(n + 2))
+    }
+    if int(data) == 0 {
+        return CChars(0)
+    }
+    dst := int(data)
+    unsafe.storeByte(dst, '/')
+    used := 1
+    i := 0
+    for i < n {
+        i = i + stripRoot(int(name) + i, n - i)
+        if i == n {
+            break
+        }
+        start := i
+        for i < n and unsafe.loadByte(int(name) + i) != '/' {
+            i = i + 1
+        }
+        if i - start == 2 and unsafe.load16(int(name) + start) == 0x2e2e {
+            for used > 1 and unsafe.loadByte(dst + used - 1) != '/' {
+                used = used - 1
+            }
+            if used > 1 {
+                used = used - 1
+            }
+        } else {
+            if used > 1 {
+                unsafe.storeByte(dst + used, '/')
+                used = used + 1
+            }
+            memory.memcpy(dst + used, int(name) + start, i - start)
+            used = used + i - start
+        }
+    }
+    unsafe.storeByte(dst + used, 0)
+    return CChars(dst)
+}

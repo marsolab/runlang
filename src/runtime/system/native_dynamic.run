@@ -1,0 +1,126 @@
+package rtsystem
+
+use "unsafe"
+
+// A dynamic header contains concrete type, payload, access and view. The
+// method table follows it, with the concrete type name in the final slot.
+pub fun runNativeDynamicProject(source int, view int, methods int) int {
+    if methods < 0 or methods > (abiLimit() - 5) / 2 { failRuntime(CString("invalid native method count")) }
+    from := objectAt(source)
+    result := runNativeObjectNew(5 + 2 * methods)
+    to := objectAt(result)
+    to.readOnly = from.readOnly
+    to.origin = identity(from)
+    for i in 0..3 {
+        slot := field(to, i)
+        slot.* = runNativeCellCopy(field(from, i).*, false)
+    }
+    viewSlot := field(to, 3)
+    viewSlot.word = view
+    // Older objects end with the receiver mode, not a string handle.
+    label := field(from, from.count - 1)
+    if label.kind == stringKind {
+        field(to, to.count - 1).* = runNativeCellCopy(label.*, false)
+    }
+    return result
+}
+
+pub fun runNativeDynamicName(value int) int {
+    obj := objectAt(value)
+    label := field(obj, obj.count - 1)
+    return if label.kind == stringKind :: label.word else 0
+}
+
+pub fun runNativeDynamicGet(value int) int {
+    obj := objectAt(value)
+    payload := field(obj, 1)
+    if payload.kind == refKind { return runNativeRefLoad(payload.word) }
+    return runNativeCellCopy(payload.*, obj.readOnly).word
+}
+
+fun floatValue(word int, single bool) f64 {
+    if single { return f64(asSingle(word)) }
+    return asDouble(word)
+}
+
+pub fun runNativeFloatToInt(word int, unsignedResult int, single int) int {
+    value := floatValue(word, single != 0)
+    if unsignedResult != 0 {
+        if not (value > -1.0 and value < 18446744073709551616.0) {
+            failRuntime(CString("floating point value outside unsigned integer range"))
+        }
+        return int(u64(value))
+    }
+    if not (value >= -9223372036854775808.0 and value < 9223372036854775808.0) {
+        failRuntime(CString("floating point value outside signed integer range"))
+    }
+    return int(value)
+}
+
+pub fun runNativeIntToFloat(value int, unsignedInput int, single int) int {
+    if single != 0 {
+        if unsignedInput != 0 { return singleWord(f32(u64(value))) }
+        return singleWord(f32(value))
+    }
+    if unsignedInput != 0 { return doubleWord(f64(u64(value))) }
+    return doubleWord(f64(value))
+}
+
+fun flag(value bool) int { return if value :: 1 else 0 }
+
+pub fun runNativeDynamicEqual(a int, b int) int {
+    tag := runNativeObjectGet(a, 0)
+    if tag != runNativeObjectGet(b, 0) { return 0 }
+    x := field(objectAt(a), 1)
+    y := field(objectAt(b), 1)
+    if x.kind != y.kind { return 0 }
+    if tag == 10 or tag == 11 {
+        return flag(floatValue(x.word, tag == 11) == floatValue(y.word, tag == 11))
+    }
+    if tag >= 256 and x.kind != refKind { return flag(identity(objectAt(a)) == identity(objectAt(b))) }
+    if x.kind == stringKind { return runNativeStrEqual(x.word, y.word) }
+    if x.kind == refKind and x.word != 0 and y.word != 0 {
+        left := referenceAt(x.word)
+        right := referenceAt(y.word)
+        return flag(int(left.root.ptr) == int(right.root.ptr) and left.root.generation == right.root.generation and left.length == right.length and sameBytes(pathStart(left), pathStart(right), left.length * 8))
+    }
+    return flag(x.word == y.word)
+}
+
+pub fun runNativeDynamicRequire(ok int, name int, primitive int) {
+    if ok == 0 { dynamicFailure(primitive != 0, textView(name)) }
+}
+
+// Capture the receiver before evaluating arguments. Only dereference after
+// they have run, since they may replace a binding or grow a slice.
+pub fun runNativeDispatchPrepare(value int, index int) int {
+    obj := objectAt(value)
+    if index < 0 or index > (abiLimit() - 5) / 2 { failRuntime(CString("invalid native method index")) }
+    offset := 4 + index * 2
+    packet := runNativeObjectNew(3)
+    if field(obj, 0).word == 0 { return packet }
+    mode := field(obj, offset + 1).word
+    payload := field(obj, 1)
+    ro := flag(obj.readOnly or field(obj, 2).word == 2)
+    ref := if payload.kind == refKind :: runNativeValueCopy(refKind, payload.word, ro) else runNativeObjectRef(value, 1, ro)
+    runNativeObjectInit(packet, 0, wordKind, field(obj, offset).word)
+    runNativeObjectInit(packet, 1, refKind, ref)
+    runNativeObjectInit(packet, 2, wordKind, mode)
+    return packet
+}
+
+pub fun runNativeDispatchReceiver(frame int, slot int, packet int, depth int) int {
+    value := runNativeObjectGet(packet, 1)
+    if value == 0 { failRuntime(CString("method call on empty interface")) }
+    ref := referenceAt(value)
+    mode := runNativeObjectGet(packet, 2)
+    if mode == 1 and ref.readOnly { failRuntime(CString("cannot call mutating method through read-only interface")) }
+    loc := resolve(ref, mode == 1)
+    if mode != 0 {
+        ref.readOnly = ref.readOnly or mode == 2
+        return value
+    }
+    copy := runNativeValueCopy(loc.kind, readWord(loc), flag(ref.readOnly))
+    if loc.kind == wordKind { return copy }
+    return runNativeValueAdopt(frame, slot, loc.kind, copy, depth)
+}

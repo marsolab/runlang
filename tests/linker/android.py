@@ -245,7 +245,7 @@ def main():
         source.write_text(DRIVER)
         driver = root / ("link.exe" if os.name == "nt" else "link")
         command(args.zig, "build-exe", "--dep", "android", f"-Mroot={source}",
-                f"-Mandroid={ROOT}/src/android_link.zig", f"-femit-bin={driver}", "-lc")
+                f"-Mandroid={ROOT}/tests/reference/android_link.zig", f"-femit-bin={driver}", "-lc")
         for abi in args.abi or ABI:
             verify(abi, root, driver, args)
             if args.compiler:

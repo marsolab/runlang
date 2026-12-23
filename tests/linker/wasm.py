@@ -40,7 +40,7 @@ def run_tests(work, compiler, source_compiler, prefix):
         probe.write_text(DRIVER)
         binary = work / "link-wasm"
         subprocess.run(["zig", "build-exe", "--dep", "linker", f"-Mroot={probe}",
-                        f"-Mlinker={ROOT}/src/wasm_link.zig", f"-femit-bin={binary}"], check=True)
+                        f"-Mlinker={ROOT}/tests/reference/wasm_link.zig", f"-femit-bin={binary}"], check=True)
         command = [binary, output]
 
     def link(*objects, error=None, target="wasm32-freestanding", runtime=None):
@@ -144,12 +144,25 @@ def run_tests(work, compiler, source_compiler, prefix):
     link(output, error="UnsupportedSection")
     wide = cc("wide", "int main(void){return 42;}", "-target", "wasm64-freestanding")
     link(wide, error="UnsupportedMemory64")
+    tls = cc("tls", "int main(void) { return (int)__builtin_wasm_tls_base(); }",
+             "-mbulk-memory")
+    link(tls, error="UnsupportedExecutableTls")
     archive = work / "library.a"
     subprocess.run(["zig", "ar", "rcs", archive, library], check=True)
+    # Load only the provider of add. Neither an unresolved reference nor
+    # an incompatible memory model in another member should affect it.
     unused = cc("unused", "extern int missing(void); int bad(void){return missing();}")
-    subprocess.run(["zig", "ar", "rcs", archive, unused], check=True)
+    wide_unused = cc("wide_unused", "int extra(void){return 42;}", "-target", "wasm64-freestanding")
+    subprocess.run(["zig", "ar", "rcs", archive, unused, wide_unused], check=True)
     link(archive, main)
     node("assert.equal(new WebAssembly.Instance(module).exports.main(), 42)")
+    corrupt = bytearray(archive.read_bytes())
+    assert corrupt[8:10] == b"/ "
+    count = int.from_bytes(corrupt[68:72], "big")
+    assert count >= 2
+    corrupt[72:72 + 4 * count] = b"\xff" * (4 * count)
+    archive.write_bytes(corrupt)
+    link(archive, main, error="InvalidArchiveOffset")
 
     ctor = cc("ctor", "static int v; __attribute__((constructor)) static void init(void){v=3;}"
                       "int main(void){return v;}")
@@ -180,9 +193,11 @@ def run_tests(work, compiler, source_compiler, prefix):
                     "crt1-command.o", "librunrt.a", "librunxev.a",
                     "libc.a", "libzigc.a", "libcompiler_rt.a", "libubsan_rt.a")]
             if compiler and not with_ctors:
+                # The comparison SDK above supplies libc and CRT objects for the
+                # external client. A direct build uses the installed Run sources.
                 subprocess.run([compiler.resolve(), "build", "--linker=run", "--target", "wasm32-wasi",
-                                "--runtime-prefix", prefix.resolve(), "-o", output,
-                                ROOT / "tests/linker/wasi_hello.run"], check=True)
+                                "-o", output, ROOT / "tests/linker/wasi_hello.run"],
+                               env=dict(os.environ, PATH=""), check=True)
             else:
                 link(*objects, runtime=libraries, target="wasm32-wasi")
             run = subprocess.run(["node", "--no-warnings", ROOT / "tests/linker/wasi_command.cjs",

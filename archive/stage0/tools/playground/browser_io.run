@@ -1,0 +1,40 @@
+package browserio
+
+use "unsafe"
+
+// WASI libc takes the addresses of these functions for stderr. The
+// browser reactor has no descriptors and returns output through memory.
+abi {
+    header("errno.h")
+    header("sys/uio.h")
+    header("unistd.h")
+    bind(COffset, off_t)
+    bind(CVector, constPtr(record(iovec)))
+    bind(CSignedSize, ssize_t)
+}
+
+type COffset int
+type CVector int
+type CSignedSize int
+
+fun badDescriptor() { unsafe.hostPointer(i32, errno).* = i32(unsafe.constant(EBADF)) }
+
+pub fun ___isatty(fd i32) i32 {
+    badDescriptor()
+    return 0
+}
+
+pub fun close(fd i32) i32 {
+    badDescriptor()
+    return -1
+}
+
+pub fun ___lseek(fd i32, offset COffset, whence i32) COffset {
+    badDescriptor()
+    return COffset(-1)
+}
+
+pub fun writev(fd i32, vector CVector, count i32) CSignedSize {
+    badDescriptor()
+    return CSignedSize(-1)
+}

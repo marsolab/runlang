@@ -1,0 +1,461 @@
+package main
+
+use "fmt"
+
+// Internal calls use word slots. At a public entry only a signature made
+// entirely of 64-bit integers already agrees with the target C ABI.
+fun nativeAdapterRequired(b &Backend, id int) bool {
+    ty := functionResult(b, id)
+    if ty != "void" and not nativeWordType(nativeScalarBase(b, ty)) {
+        return true
+    }
+    start := b.nodes[id].lhs
+    count := listCount(b, start)
+    for i in 0..count {
+        param := parameterType(b, b.extra[start + i], i, count)
+        if not nativeWordType(nativeScalarBase(b, param)) {
+            return true
+        }
+    }
+    return false
+}
+
+// A function pointer supplied by an embedding caller must reach the
+// platform calling convention even if forwarded through Run functions.
+// Use the negative address for this private word (including Wasm indices).
+fun nativeCallbackCall(b &Backend, m &NativeLower, id int, ptr int, args []int) int {
+    if not m.callbacks[id] {
+        m.callbacks[id] = true
+        m.foreign = append(m.foreign, id)
+    }
+    ty := functionResult(b, id)
+    zero := nativeConst(b, m, 0)
+    normal := nativeJump(b, nativeBinary(b, m, "lt", ptr, zero))
+    params := []int{nativeBinary(b, m, "sub", zero, ptr)}
+    for arg in args {
+        params = append(params, arg)
+    }
+    result := nativeInvoke(b, m, "local_adapters_bridgeCallback" + fmt.sprint(id), ty != "void", params)
+    end := nativeJump(b, -1)
+    nativeTarget(b, normal, nativeHere(b, m))
+    slot := nativeOperands(b, m, fmt.sprintf("indirect %d", ptr), ty != "void", args)
+    if ty != "void" {
+        nativeCopy(b, result, slot)
+    }
+    nativeTarget(b, end, nativeHere(b, m))
+    return nativeResult(b, m, ty, result)
+}
+
+// Generate small Run declarations for the existing raw ABI lowering pass.
+// This keeps all register, aggregate, stack and hidden result rules in one
+// place. No translation file, foreign compiler or header parser is needed.
+type NativeBoundary struct {
+    index map[string]int
+    types []string
+    elements map[string]bool
+    declared map[string]bool
+    compiled map[int]bool
+}
+
+fun boundaryId(api &NativeBoundary, ty string) string {
+    if api.index[ty] == 0 {
+        api.types = append(api.types, ty)
+        api.index[ty] = len(api.types)
+    }
+    return fmt.sprint(api.index[ty])
+}
+
+fun boundaryElement(api &NativeBoundary, ty string) string {
+    api.elements[ty] = true
+    return "bridgeElement" + boundaryId(api, ty) + "()"
+}
+
+fun boundaryType(b &Backend, api &NativeBoundary, ty string) string {
+    if ty == "void" {
+        return ""
+    }
+    id := boundaryId(api, ty)
+    if checkSignature(b, ty) != 0 {
+        return "ApiCallback" + id
+    }
+    base := nativeScalarBase(b, ty)
+    if base == "string" {
+        return "CString"
+    }
+    if base == "any" {
+        return "CAny"
+    }
+    if b.interfaces[ty] != 0 {
+        return "CInterface"
+    }
+    if base == "uint" {
+        return "u64"
+    }
+    if base == "i64" {
+        return "int"
+    }
+    if nativeScalarType(b, ty) {
+        return base
+    }
+    if isSlice(ty) {
+        return "CSlice"
+    }
+    if isMap(ty) or isRef(ty) {
+        return "CRef"
+    }
+    if isChannel(ty) {
+        return "&Channel"
+    }
+    return "ApiRecord" + id
+}
+
+fun boundaryInputs(b &Backend, id int) []string {
+    start := b.nodes[id].lhs
+    count := listCount(b, start)
+    types := alloc([]string, count)
+    for i in 0..count {
+        types = append(types, parameterType(b, b.extra[start + i], i, count))
+    }
+    return types
+}
+
+fun boundarySignature(b &Backend, api &NativeBoundary, id int, words bool) string {
+    args := ""
+    types := boundaryInputs(b, id)
+    for i in 0..len(types) {
+        if i != 0 {
+            args = args + ", "
+        }
+        args = args + "a" + fmt.sprint(i) + " " + (if words :: "int" else boundaryType(b, api, types[i]))
+    }
+    ty := functionResult(b, id)
+    return "(" + args + ") " + (if words and ty != "void" :: "int" else boundaryType(b, api, ty))
+}
+
+fun boundaryEntry(b &Backend, m &NativeLower, api &NativeBoundary, id int) string {
+    name := backendText(b, b.nodes[id].mainToken + 1)
+    local := "_" + nativeSymbol(b, m, id)
+    text := "fun " + local + boundarySignature(b, api, id, true) + "\n"
+    text = text + "pub fun _" + m.exportPrefix + name + boundarySignature(b, api, id, false) + " {\n"
+    return text + boundaryWrap(b, api, id, local, "", "", "")
+}
+
+// Share argument conversion and cleanup between top-level exports and
+// typed method table entries, including calls made by another module.
+fun boundaryWrap(b &Backend, api &NativeBoundary, id int, local string, setup string, first string, finish string) string {
+    text := ""
+    if len(b.globals.order) != 0 {
+        text = "_run_local_init_globals()\n"
+    }
+    text = text + setup
+    args := first
+    cleanup := finish
+    types := boundaryInputs(b, id)
+    for i in 0..len(types) {
+        ty := types[i]
+        n := fmt.sprint(i)
+        k := boundaryId(api, ty)
+        text = text + "v" + n + " := bridgeIn" + k + "(a" + n + ")\n"
+        if args != "" {
+            args = args + ", "
+        }
+        args = args + "v" + n
+        if nativeKind(b, ty) != 0 {
+            cleanup = cleanup + "bridgeSync" + k + "(a" + n + ", v" + n + ")\n"
+            cleanup = cleanup + "runNativeValueDrop(" + fmt.sprint(nativeKind(b, ty)) + ", v" + n + ")\n"
+        }
+    }
+    result := functionResult(b, id)
+    if result != "void" {
+        text = text + "r := "
+    }
+    text = text + local + "(" + args + ")\n"
+    if result != "void" {
+        text = text + "out := bridgeOut" + boundaryId(api, result) + "(r)\n"
+        if nativeKind(b, result) != 0 {
+            text = text + "runNativeValueDrop(" + fmt.sprint(nativeKind(b, result)) + ", r)\n"
+        }
+    }
+    text = text + cleanup
+    if len(b.globals.order) != 0 {
+        text = text + "runNativeGlobalsLeave(unsafe.address(_run_local_init_globals), 0)\n"
+    }
+    if result != "void" {
+        text = text + "return out\n"
+    }
+    return text + "}\n"
+}
+
+fun boundaryCallback(b &Backend, api &NativeBoundary, id int) string {
+    name := fmt.sprint(id)
+    text := "type Callback" + name + " = fun" + boundarySignature(b, api, id, false) + "\n"
+    signature := "fun bridgeCallback" + name + "(address int"
+    body := "call := Callback" + name + "(address)\n"
+    return text + boundaryInvoke(b, api, id, signature, body, "")
+}
+
+fun boundaryInvoke(b &Backend, api &NativeBoundary, id int, head string, prelude string, first string) string {
+    args := first
+    signature := head
+    body := prelude
+    cleanup := ""
+    types := boundaryInputs(b, id)
+    for i in 0..len(types) {
+        ty := types[i]
+        k := boundaryId(api, ty)
+        n := fmt.sprint(i)
+        signature = signature + ", a" + n + " int"
+        body = body + "v" + n + " := bridgeOut" + k + "(a" + n + ")\n"
+        if isSlice(ty) {
+            cleanup = cleanup + "runNativeUpdateArgument(a" + n + ", v" + n + ", " + boundaryElement(api, ty[2..]) + ")\n"
+        }
+        if args != "" {
+            args = args + ", "
+        }
+        args = args + "v" + n
+        if nativeKind(b, ty) != 0 {
+            cleanup = cleanup + "bridgeVisit" + k + "(CPtr(unsafe.address(&v" + n + ")), unsafe.pointer(CTarget, 0))\n"
+        }
+    }
+    signature = signature + ") "
+    result := functionResult(b, id)
+    if result != "void" {
+        signature = signature + "int"
+        body = body + "r := "
+    }
+    body = body + "call(" + args + ")\n"
+    if result != "void" {
+        k := boundaryId(api, result)
+        body = body + "out := bridgeIn" + k + "(r)\n"
+        if nativeKind(b, result) != 0 {
+            body = body + "bridgeVisit" + k + "(CPtr(unsafe.address(&r)), unsafe.pointer(CTarget, 0))\n"
+        }
+        cleanup = cleanup + "return out\n"
+    }
+    return signature + " {\n" + body + cleanup + "}\n"
+}
+
+type BoundaryConversion struct {
+    decl string
+    read string
+    write string
+    visit string
+    sync string
+}
+
+fun boundaryMember(b &Backend, api &NativeBoundary, c &BoundaryConversion, item string, field string, index string) {
+    key := boundaryId(api, item)
+    kind := nativeKind(b, item)
+    get := "runNativeObjectGet(v, " + index + ")"
+    c.read = c.read + "runNativeObjectInit(v, " + index + ", " + fmt.sprint(kind) + ", bridgeIn" + key + "(x." + field + "))\n"
+    c.write = c.write + "x." + field + " = bridgeOut" + key + "(" + get + ")\n"
+    if kind != 0 {
+        c.visit = c.visit + "if bridgeVisit" + key + "(CPtr(unsafe.address(&x." + field + ")), target) { return true }\n"
+        c.sync = c.sync + "bridgeSync" + key + "(x." + field + ", " + get + ")\n"
+    }
+}
+
+fun boundaryAggregate(b &Backend, api &NativeBoundary, c &BoundaryConversion, ty string, name string) {
+    c.decl = "type " + name + " struct {\n"
+    c.write = "var x " + name + "\n"
+    c.visit = "x := unsafe.pointer(" + name + ", int(p))\n"
+    if isFixedArray(ty) or simdElement(ty) != "" {
+        size := ""
+        item := ""
+        if isFixedArray(ty) {
+            size = arrayLengthText(ty)
+            item = arrayElementType(ty)
+        } else {
+            size = fmt.sprint(simdLanes(ty))
+            item = simdElement(ty)
+        }
+        c.decl = c.decl + "data [" + size + "]" + boundaryType(b, api, item) + "\n"
+        loop := "for i in 0.." + size + " {\n"
+        c.read = "v := runNativeObjectNew(" + size + ")\n" + loop
+        c.write = c.write + loop
+        c.visit = c.visit + loop
+        c.sync = loop
+        boundaryMember(b, api, c, item, "data[i]", "i")
+        c.read = c.read + "}\n"
+        c.write = c.write + "}\n"
+        c.visit = c.visit + "}\n"
+        c.sync = c.sync + "}\n"
+    } else if nativeVariantType(b, ty) {
+        isSum := sumCount(b, ty) != 0
+        if isSum {
+            union := "Payload" + name
+            c.decl = "abi { layout(" + union + ", layout" + name + ", asUnion()) }\ntype " + union + " struct {\nempty byte\n"
+            for i in 0..sumCount(b, ty) {
+                item := sumPayloadType(b, ty, i)
+                if item != "void" {
+                    c.decl = c.decl + "a" + fmt.sprint(i) + " " + boundaryType(b, api, item) + "\n"
+                }
+            }
+            c.decl = c.decl + "}\ntype " + name + " struct {\ntag i32\ndata " + union + "\n"
+        } else {
+            c.decl = c.decl + "tag bool\n"
+            if isResult(ty) {
+                c.decl = c.decl + "errorMsg CString\n"
+            }
+            if ty[1..] != "void" {
+                c.decl = c.decl + "value " + boundaryType(b, api, ty[1..]) + "\n"
+            }
+        }
+        tag := if isSum :: "i32" else "bool"
+        c.read = "v := runNativeObjectNew(2)\nrunNativeObjectInit(v, 0, 0, int(x.tag))\n"
+        c.write = c.write + "x.tag = " + tag + "(runNativeObjectGet(v, 0))\n"
+        count := if isSum :: sumCount(b, ty) else 2
+        for i in 0..count {
+            field := "value"
+            item := "void"
+            if isSum {
+                field = "data.a" + fmt.sprint(i)
+                item = sumPayloadType(b, ty, i)
+            } else if i == 1 and isResult(ty) {
+                field = "errorMsg"
+                item = "string"
+            } else if (i == 1) == isNullable(ty) {
+                item = ty[1..]
+            }
+            if item == "void" {
+                continue
+            }
+            test := "if int(x.tag) == " + fmt.sprint(i) + " {\n"
+            var arm BoundaryConversion
+            boundaryMember(b, api, &arm, item, field, "1")
+            c.read = c.read + test + arm.read + "}\n"
+            c.write = c.write + test + arm.write + "}\n"
+            if arm.visit != "" {
+                c.visit = c.visit + test + arm.visit + "}\n"
+            }
+            if arm.sync != "" {
+                c.sync = c.sync + test + arm.sync + "}\n"
+            }
+        }
+    } else if b.records[ty] != 0 {
+        fields := recordFields(b, ty)
+        c.read = "v := runNativeObjectNew(" + fmt.sprint(fields.rhs) + ")\n"
+        if fields.rhs == 0 {
+            c.decl = c.decl + "empty byte\n"
+        }
+        for i in 0..fields.rhs {
+            item := fieldTypeAt(b, fields, i)
+            field := "f" + fmt.sprint(i)
+            c.decl = c.decl + field + " " + boundaryType(b, api, item) + "\n"
+            boundaryMember(b, api, c, item, field, fmt.sprint(i))
+        }
+    } else {
+        backendError(b, 0, "unsupported native public ABI type: " + ty)
+        return
+    }
+    c.decl = c.decl + "}\n"
+    c.read = c.read + "return v"
+    c.write = c.write + "return x"
+    c.visit = c.visit + "return false"
+}
+
+fun boundaryConversion(b &Backend, api &NativeBoundary, ty string) string {
+    key := boundaryId(api, ty)
+    name := boundaryType(b, api, ty)
+    sig := checkSignature(b, ty)
+    base := nativeScalarBase(b, ty)
+    var c BoundaryConversion
+    if sig != 0 {
+        c.decl = "type " + name + " = fun" + boundarySignature(b, api, sig, false) + "\n"
+        sign := if nativeAdapterRequired(b, sig) :: "-" else ""
+        c.read = "return " + sign + "int(x)"
+        c.write = "return " + name + "(" + sign + "v)"
+    } else if base == "string" {
+        c.read = "return runNativeImportString(x)"
+        c.write = "return runNativeExportString(v)"
+        c.visit = "return runOwnerNameVisit(p, target)"
+    } else if base == "any" {
+        boundaryAny(b, api, &c, key)
+    } else if b.interfaces[ty] != 0 {
+        boundaryInterface(b, api, &c, ty, key)
+    } else if isSlice(ty) {
+        elem := boundaryElement(api, ty[2..])
+        c.read = "return runNativeImportSlice(x, " + elem + ")"
+        c.write = "return runNativeExportSlice(v, " + elem + ")"
+        c.sync = "runNativeSyncSlice(x, v, " + elem + ")"
+        c.visit = "return runOwnerVisitSlice(unsafe.pointer(CSlice, int(p)), target)"
+    } else if isMap(ty) {
+        pair := boundaryElement(api, ty[4..mapSplit(ty)]) + ", " + boundaryElement(api, checkElement(ty))
+        c.read = "return runNativeImportMap(x, " + pair + ")"
+        c.write = "return runNativeExportMap(v, " + pair + ")"
+        c.sync = "runNativeSyncMap(x, v, " + pair + ")"
+        c.visit = "return runOwnerVisitRef(unsafe.pointer(CRef, int(p)), target)"
+    } else if isRef(ty) {
+        elem := boundaryElement(api, pointee(ty))
+        c.read = "return runNativeImportRef(x, " + elem + ", " + (if constRef(ty) :: "true" else "false") + ")"
+        c.write = "return runNativeExportRef(v, " + elem + ")"
+        c.sync = "runNativeSyncRef(x, v, " + elem + ")"
+        c.visit = "return runOwnerVisitRef(unsafe.pointer(CRef, int(p)), target)"
+    } else if isChannel(ty) {
+        elem := boundaryElement(api, checkElement(ty))
+        c.read = "return unsafe.address(runNativePublicChannel(x, " + elem + "))"
+        c.write = "return runNativePublicChannel(unsafe.pointer(Channel, v), " + elem + ")"
+        c.visit = "if unsafe.address(target) == 0 { runChanRelease(unsafe.pointer(Channel, int(unsafe.pointer(CPtr, int(p)).*))) }\nreturn false"
+    } else if isFloat(base) {
+        size := if base == "f64" :: "Word" else "32"
+        c.read = "return unsafe.load" + size + "(unsafe.address(@x))"
+        c.write = "var x " + name + "\nunsafe.store" + size + "(unsafe.address(&x), v)\nreturn x"
+    } else if nativeScalarType(b, ty) {
+        c.read = "return int(x)"
+        c.write = "return " + name + "(v)"
+    } else {
+        boundaryAggregate(b, api, &c, ty, name)
+    }
+    text := c.decl + "fun bridgeIn" + key + "(x " + name + ") int {\n" + c.read + "\n}\n"
+    text = text + "fun bridgeOut" + key + "(v int) " + name + " {\n" + c.write + "\n}\n"
+    if nativeKind(b, ty) != 0 {
+        text = text + "fun bridgeVisit" + key + "(p CPtr, target &CTarget) bool {\n" + c.visit + "\n}\n"
+        text = text + "fun bridgeSync" + key + "(x " + name + ", v int) {\n" + c.sync + "\n}\n"
+    }
+    return text
+}
+
+fun boundaryDescriptor(b &Backend, api &NativeBoundary, ty string) string {
+    key := boundaryId(api, ty)
+    name := boundaryType(b, api, ty)
+    kind := nativeKind(b, ty)
+    visit := if kind == 0 :: "0" else "unsafe.address(bridgeVisit" + key + ")"
+    text := "fun bridgeRead" + key + "(p CConstPtr) int {\nreturn bridgeIn" + key + "(unsafe.pointer(" + name + ", int(p)).*)\n}\n"
+    text = text + "fun bridgeWrite" + key + "(p CPtr, v int) {\nd := unsafe.pointer(" + name + ", int(p))\nd.* = bridgeOut" + key + "(v)\n}\n"
+    text = text + "fun bridgeElement" + key + "() AbiElement {\nreturn AbiElement{width:CSize(unsafe.sizeOf(" + name + ")), alignment:CSize(unsafe.alignOf(" + name + ")), "
+    text = text + "kind:" + fmt.sprint(kind) + ", element:" + fmt.sprint(nativeElementKind(b, "[]" + ty)) + ", "
+    return text + "read:AbiRead(unsafe.address(bridgeRead" + key + ")), write:AbiWrite(unsafe.address(bridgeWrite" + key + ")), visit:CVisit(" + visit + ")}\n}\n"
+}
+
+fun nativeAdapters(b &Backend, m &NativeLower) string {
+    api := NativeBoundary{index: alloc(map[string]int), types: alloc([]string, 0), elements: alloc(map[string]bool), declared: alloc(map[string]bool), compiled: m.seen}
+    text := ""
+    for id in m.queue {
+        if m.adapters[id] {
+            text = text + boundaryEntry(b, m, &api, id)
+        }
+    }
+    for id in m.foreign {
+        text = text + boundaryCallback(b, &api, id)
+    }
+    if text == "" {
+        return ""
+    }
+    if len(m.globals) != 0 {
+        text = "fun _run_local_init_globals()\n" + text
+    }
+    i := 0
+    for i < len(api.types) and b.diagnostic == "" {
+        text = text + boundaryConversion(b, &api, api.types[i])
+        i = i + 1
+    }
+    for ty in api.types {
+        if b.interfaces[ty] != 0 {
+            text = text + boundaryProjections(b, &api, ty)
+        }
+        if api.elements[ty] {
+            text = text + boundaryDescriptor(b, &api, ty)
+        }
+    }
+    return "package rtsystem\nuse \"unsafe\"\n" + text
+}

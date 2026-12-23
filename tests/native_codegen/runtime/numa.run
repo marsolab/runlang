@@ -1,0 +1,23 @@
+package main
+
+use "fmt"
+use "numa"
+
+fun readBack(p (&byte)?, n int, drop bool) int {
+    if p == null { return -1 }
+    ptr := __builtin_unwrap(p)
+    ptr.* = byte(42)
+    alias := ptr
+    value := int(alias.*)
+    if drop { numa.free(alias, n) }
+    return value
+}
+
+pub fun main() {
+    count := numa.nodeCount()
+    fmt.println(count >= 1, numa.currentNode() >= 0, numa.cpuCount(-1), numa.distance(0, 0))
+    fmt.println(numa.localAlloc(0) == null, numa.nodeAlloc(count, 1) == null, numa.bindThread(-1))
+    fmt.println(readBack(numa.localAlloc(4096), 4096, true))
+    fmt.println(readBack(numa.nodeAlloc(0, 16), 16, true))
+    fmt.println(readBack(numa.interleaveAlloc(3), 3, false))
+}

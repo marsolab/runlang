@@ -1,0 +1,411 @@
+package main
+
+use "os"
+
+use "unsafe"
+
+type MachRuntime struct {
+    path string
+    exports map[string]bool
+    minimum int
+    sdk int
+}
+
+// Validate the SDK before writing the output. Only collect external section
+// definitions from the requested architecture, never undefined imports.
+fun machRuntimeSymbols(rt &MachRuntime, bytes []byte, intel bool) string {
+    if len(bytes) < 32 {
+        return "TruncatedMachO"
+    }
+    data := unsafe.sliceData(bytes)
+    cpu := if intel :: 0x1000007 else 0x100000c
+    if unsafe.load32(data) != 0xfeedfacf or unsafe.load32(data + 12) != 6 {
+        return "ExpectedThinMachO64"
+    }
+    if unsafe.load32(data + 4) != cpu {
+        return "RuntimeArchitectureMismatch"
+    }
+    end := 32 + unsafe.load32(data + 20)
+    if end > len(bytes) {
+        return "TruncatedMachO"
+    }
+    pos := 32
+    sym := 0
+    for i in 0..unsafe.load32(data + 16) {
+        if pos > end - 8 {
+            return "BadLoadCommand"
+        }
+        cmd := unsafe.load32(data + pos)
+        size := unsafe.load32(data + pos + 4)
+        if size < 8 or size % 8 != 0 or size > end - pos {
+            return "BadLoadCommand"
+        }
+        if cmd == 2 {
+            if size < 24 or sym != 0 {
+                return "invalid runtime symbol table"
+            }
+            sym = data + pos
+        }
+        if cmd == 0x32 {
+            if size < 24 or unsafe.load32(data + pos + 8) != 1 {
+                return "MachOPlatformMismatch"
+            }
+            minos := unsafe.load32(data + pos + 12)
+            if minos > rt.minimum {
+                rt.minimum = minos
+            }
+            rt.sdk = unsafe.load32(data + pos + 16)
+        }
+        pos = pos + size
+    }
+    if pos != end or sym == 0 {
+        return "MissingSymbolTable"
+    }
+    start := unsafe.load32(sym + 8)
+    count := unsafe.load32(sym + 12)
+    table := unsafe.load32(sym + 16)
+    limit := table + unsafe.load32(sym + 20)
+    if start + count * 16 > len(bytes) or limit > len(bytes) {
+        return "TruncatedMachO"
+    }
+    for i in 0..count {
+        at := start + i * 16
+        if bytes[at + 4] != 15 {
+            continue
+        }
+        offset := table + unsafe.load32(data + at)
+        if offset >= limit {
+            return "InvalidSymbolName"
+        }
+        if bytes[offset] != '_' {
+            continue
+        }
+        last := offset + 1
+        for last < limit and bytes[last] != 0 {
+            last = last + 1
+        }
+        if last == limit {
+            return "InvalidSymbolName"
+        }
+        var name string = bytes[offset + 1..last]
+        rt.exports[name] = true
+    }
+    return ""
+}
+
+fun machRuntimeLoad(rt &MachRuntime, path string, intel bool) string {
+    rt.minimum = 0xd0000
+    rt.exports = alloc(map[string]bool)
+    if path == "" {
+        return ""
+    }
+    rt.path = path
+    if path[0] != '/' {
+        switch os.cwd() {
+            .ok(cwd) :: {
+                rt.path = cwd + "/" + path
+            },
+            .err(e) :: {
+                return e
+            },
+        }
+    }
+    switch os.readFile(path) {
+        .ok(bytes) :: {
+            return machRuntimeSymbols(rt, bytes, intel)
+        },
+        .err(e) :: {
+            return e
+        },
+    }
+}
+
+fun machPath(out &MachineBytes, pos int, kind int, path string) int {
+    prefix := if kind == 12 or kind == 13 :: 24 else 12
+    size := machineAlign(prefix + len(path) + 1, 8)
+    if pos + size > 16384 {
+        machineFatal("Mach-O load commands exceed one page")
+    }
+    machCommand(out, pos, kind, size)
+    machinePut32(out, pos + 8, prefix)
+    machineTextAt(out, pos + prefix, path)
+    return pos + size
+}
+
+fun machBind(out &MachineBytes, offset int, name string, ordinal int, shared bool) {
+    machineByte(out, 0x10 + ordinal)
+    machineByte(out, 0x40)
+    machineByte(out, 95)
+    machineText(out, name)
+    machineByte(out, 0)
+    machineByte(out, 0x51)
+    machineByte(out, if shared :: 0x71 else 0x72)
+    machineUleb(out, offset)
+    machineByte(out, 0x90)
+}
+
+// A regular second-level page describes each run of equal frame encodings.
+// All generated functions preserve FP and LR. The context handoff is the
+// only frameless range and must not invent a caller on a new green stack.
+fun machUnwind(image &MachineImage, out &MachineBytes, text int, intel bool) int {
+    machinePad(out, 4)
+    start := machineReserve(out, 60)
+    machinePut32(out, start, 1)
+    machinePut32(out, start + 4, 28)
+    machinePut32(out, start + 12, 28)
+    machinePut32(out, start + 20, 28)
+    machinePut32(out, start + 24, 2)
+    machinePut32(out, start + 28, text)
+    machinePut32(out, start + 32, 52)
+    machinePut32(out, start + 36, 52)
+    machinePut32(out, start + 40, text + image.text.used)
+    machinePut32(out, start + 48, 52)
+    machinePut32(out, start + 52, 2)
+    previous := -1
+    for id in image.frames {
+        sym := image.symbols[id]
+        encoding := machFrameEncoding(sym.name, intel)
+        if encoding != previous {
+            machineWord(out, text + sym.offset)
+            machineWord(out, encoding)
+            previous = encoding
+        }
+    }
+    machinePut32(out, start + 56, 8 + (out.used - start - 60) / 8 * 65536)
+    return start
+}
+
+fun machLink(image &MachineImage, out &MachineBytes, runtime string, shared bool, output string) string {
+    intel := image.target[..6] == "x86_64"
+    var rt MachRuntime
+    problem := machRuntimeLoad(&rt, runtime, intel)
+    if problem != "" {
+        return problem
+    }
+    // LC_MAIN receives argc in x0 and argv in x1. Supply the Run entry as
+    // the third argument and tail-call the scheduler startup routine.
+    program := image.names["run_main__main"] - 1
+    startup := 0
+    direct := not shared and objectDefined(image, "main")
+    if direct {
+        program = image.names["main"] - 1
+        if image.symbols[program].section != 1 {
+            return "InvalidMain"
+        }
+    } else if not shared {
+        if program < 0 or image.symbols[program].section != 1 {
+            return "MissingMain"
+        }
+        startup = machineSymbol(image, if runtime == "" :: "run_native_boot" else "run_start_program")
+    }
+    if cliIOS(image.target) and (runtime == "" or image.iosMin > rt.minimum) {
+        rt.minimum = image.iosMin
+    }
+    base := if shared :: 0 else 4294967296
+    page := 16384
+    machineReserve(out, page)
+    text := machineAppend(out, &image.text)
+    machinePad(out, 8)
+    constants := machineAppend(out, &image.constants)
+    machinePad(out, 4)
+    main := machineReserve(out, if shared or direct :: 0 else 12)
+    slots := alloc([]int, len(image.symbols))
+    for sym in image.symbols {
+        stub := 0
+        if sym.section == 0 {
+            if runtime != "" and sym.name != "abort" and not rt.exports[sym.name] {
+                return "undefined runtime symbol: " + sym.name
+            }
+            if runtime == "" and len(sym.name) >= 4 and sym.name[..4] == "run_" {
+                return "missing runtime definition: " + sym.name
+            }
+            stub = machineReserve(out, if intel :: 6 else 12)
+        }
+        slots = append(slots, stub)
+    }
+    codeEnd := out.used
+    unwind := machUnwind(image, out, text, intel)
+    unwindSize := out.used - unwind
+    machinePad(out, page)
+    data := machineAppend(out, &image.data)
+    machinePad(out, 8)
+    addresses := alloc([]int, len(slots))
+    pointers := alloc([]int, len(slots))
+    var binds MachineBytes
+    for i in 0..len(slots) {
+        sym := image.symbols[i]
+        address := slots[i]
+        ptr := 0
+        if sym.section == 1 {
+            address = text + sym.offset
+        }
+        else if sym.section == 2 {
+            address = constants + sym.offset
+        }
+        else if sym.section == 3 {
+            address = data + sym.offset
+        }
+        else {
+            ptr = machineReserve(out, 8)
+            machBind(&binds, ptr - data, sym.name, if runtime == "" or sym.name == "abort" :: 1 else 2, shared)
+            machineImportStub(out, address, ptr, intel)
+        }
+        addresses = append(addresses, address)
+        pointers = append(pointers, ptr)
+    }
+    if direct {
+        main = addresses[program]
+    }
+    else if not shared {
+        if intel {
+            machinePut32(out, main, 0x00158d48)
+            machinePut32(out, main + 3, addresses[program] - main - 7)
+            out.bytes[main + 7] = 0xe9
+            machinePut32(out, main + 8, addresses[startup] - main - 12)
+        } else {
+            machinePatchArm(out, main, addresses[program], 2, false)
+            machinePut32(out, main + 8, armBranch(main + 8, addresses[startup], false))
+        }
+    }
+    problem = machineFixups(image, out, text, addresses, pointers, intel)
+    if problem != "" {
+        return problem
+    }
+    problem = objectApply(image, out, text, constants, data, addresses, pointers)
+    if problem != "" {
+        return problem
+    }
+    var rebases MachineBytes
+    for ref in image.objects.pointers {
+        sym := image.symbols[ref.symbol]
+        if sym.section == 0 {
+            if ref.addend != 0 {
+                return "UnsupportedImportAddend"
+            }
+            machBind(&binds, ref.offset, sym.name, 1, shared)
+        } else {
+            machinePut64(out, data + ref.offset, base + addresses[ref.symbol] + ref.addend)
+            machineByte(&rebases, 0x11)
+            machineByte(&rebases, if shared :: 0x21 else 0x22)
+            machineUleb(&rebases, ref.offset)
+            machineByte(&rebases, 0x51)
+        }
+    }
+    machineByte(&rebases, 0)
+    machinePad(&rebases, 8)
+    dataEnd := out.used
+    if dataEnd == data {
+        machineByte(out, 0)
+    }
+    machinePad(out, page)
+    debug := len(image.debug.rows) != 0
+    var dwarf Dwarf
+    dwarfStart := out.used
+    if debug {
+        dwarfAppend(image, out, &dwarf, base + text)
+        machinePad(out, page)
+    }
+    edit := machineAppend(out, &rebases)
+    machineByte(&binds, 0)
+    machinePad(&binds, 8)
+    bindOff := machineAppend(out, &binds)
+    exported := alloc([]int, 1)
+    exportOff := 0
+    if shared {
+        exported = machineExports(image)
+        exportOff = machExportTrie(image, out, exported, addresses)
+    } else {
+        exported = append(exported, program)
+    }
+    exportSize := if exportOff == 0 :: 0 else out.used - exportOff
+    locals := 0
+    for id in image.frames {
+        if (shared and not image.symbols[id].exported) or (not shared and id != program) {
+            locals = locals + 1
+        }
+    }
+    count := locals + len(exported)
+    symbols := machineReserve(out, 16 * count)
+    strings := machineReserve(out, 1)
+    index := 0
+    for id in image.frames {
+        if (shared and image.symbols[id].exported) or (not shared and id == program) {
+            continue
+        }
+        machSym(out, symbols + index * 16, strings, image.symbols[id].name, 1, base + addresses[id], false)
+        index = index + 1
+    }
+    for id in exported {
+        sym := image.symbols[id]
+        machSym(out, symbols + index * 16, strings, sym.name, if sym.section == 3 :: 3 else 1, base + addresses[id], true)
+        index = index + 1
+    }
+    stringSize := out.used - strings
+    machinePad(out, 16)
+    limit := out.used
+    signature := machSignatureSize(limit)
+    machineReserve(out, signature)
+
+    pos := 32
+    commands := 11
+    if not shared {
+        machSegment(out, pos, "__PAGEZERO", 0, base, 0, 0, 0, 0)
+        pos = pos + 72
+        commands = commands + 2
+    }
+    machSegment(out, pos, "__TEXT", base, data, 0, data, 5, 2)
+    machSection(out, pos + 72, "__TEXT", "__text", base + page, codeEnd - page, page, 2, 0x400)
+    machSection(out, pos + 152, "__TEXT", "__unwind_info", base + unwind, unwindSize, unwind, 2, 0)
+    machSegment(out, pos + 232, "__DATA", base + data, dwarfStart - data, data, dwarfStart - data, 3, 1)
+    machSection(out, pos + 304, "__DATA", "__data", base + data, dataEnd - data, data, 3, 0)
+    if debug {
+        machSegment(out, pos + 384, "__DWARF", base + dwarfStart, edit - dwarfStart, dwarfStart, edit - dwarfStart, 1, 3)
+        dwarfMach(out, pos + 456, &dwarf, base)
+        pos = pos + 312
+        commands = commands + 1
+    }
+    machSegment(out, pos + 384, "__LINKEDIT", base + edit, machineAlign(out.used - edit, page), edit, out.used - edit, 1, 0)
+    pos = pos + 456
+    if shared {
+        pos = machPath(out, pos, 13, "@rpath/" + cliBase(output))
+    }
+    else {
+        pos = machPath(out, pos, 14, "/usr/lib/dyld")
+    }
+    pos = machPath(out, pos, 12, "/usr/lib/libSystem.B.dylib")
+    if rt.path != "" {
+        pos = machPath(out, pos, 12, rt.path)
+        commands = commands + 1
+    }
+    if pos + 240 > page {
+        return "LoadCommandsTooLarge"
+    }
+    machVersion(out, pos, image)
+    machinePut32(out, pos + 12, rt.minimum)
+    if rt.sdk < rt.minimum {
+        rt.sdk = rt.minimum
+    }
+    machinePut32(out, pos + 16, rt.sdk)
+    machCommand(out, pos + 24, 0x1b, 24)
+    uuid := pos + 32
+    pos = pos + 48
+    if not shared {
+        machCommand(out, pos, 0x80000028, 24)
+        machinePut64(out, pos + 8, main)
+        pos = pos + 24
+    }
+    machCommand(out, pos, 0x80000022, 48)
+    machinePut32(out, pos + 8, edit)
+    machinePut32(out, pos + 12, rebases.used)
+    machinePut32(out, pos + 16, bindOff)
+    machinePut32(out, pos + 20, binds.used)
+    machinePut32(out, pos + 40, exportOff)
+    machinePut32(out, pos + 44, exportSize)
+    machSymCommands(out, pos + 48, symbols, strings, stringSize, locals, count, count)
+    machCommand(out, pos + 152, 0x1d, 16)
+    machinePut32(out, pos + 160, limit)
+    machinePut32(out, pos + 164, signature)
+    machHeader(out, intel, if shared :: 6 else 2, commands, pos + 168 - 32, if shared :: 0x100085 else 0x200085)
+    machSign(out, limit, data, uuid, shared)
+    return ""
+}

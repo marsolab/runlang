@@ -1,0 +1,4 @@
+package main
+use "fmt"
+use "os"
+pub fun main() { fmt.println(os.hostTarget()) }

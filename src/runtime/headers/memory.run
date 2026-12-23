@@ -1,0 +1,8 @@
+package memoryabi
+
+use "unsafe"
+
+// Older C backends use these inline names for unaligned scalar transfers.
+// The current backends lower the same operations directly at the call site.
+inline pub fun runLoadWord(address int) int { return unsafe.loadWord(address) }
+inline pub fun runStoreWord(address int, word int) { unsafe.storeWord(address, word) }

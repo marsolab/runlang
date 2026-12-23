@@ -1,0 +1,258 @@
+package main
+
+// The AST distinguishes a block from a literal, an index from a slice
+// type and a prefix operator from an infix operator. Emit the original
+// tokens in order so parentheses, escapes and comments survive formatting.
+type RunFormatter struct {
+    roles map[int]string
+    top map[int]bool
+    pairs map[int]int
+    pieces []string
+    indent int
+    previous int
+    lines int
+    comment bool
+}
+
+fun formatterHints(f &RunFormatter, p &Parser) {
+    root := p.nodes[0]
+    for i in 0..root.rhs {
+        n := p.nodes[p.extra[root.lhs + i]]
+        start := n.mainToken
+        if n.tag == "import_decl" or n.tag == "package_decl" {
+            start = start - 1
+        }
+        f.top[start] = true
+    }
+    // Keep a token pair table also for nested assembly and type expressions.
+    stack := alloc(map[int]int)
+    depth := 0
+    for i in 0..len(p.tokens) {
+        switch p.tokens[i].tag {
+            "l_brace", "l_paren", "l_bracket" :: {
+                stack[depth] = i
+                depth = depth + 1
+            }
+            "r_brace", "r_paren", "r_bracket" :: {
+                depth = depth - 1
+                j := stack[depth]
+                f.pairs[i] = j
+                f.pairs[j] = i
+            }
+        }
+    }
+    for id in 1..p.nodeCount {
+        n := p.nodes[id]
+        i := n.mainToken
+        switch n.tag {
+            "block", "asm_body", "call", "index_access", "field_access", "deref", "param", "variadic_param",
+            "unary_op", "type_slice", "type_array", "fn_decl", "struct_literal", "simd_literal",
+            "addr_of", "addr_of_const", "chan_recv", "type_map", "type_chan" :: {
+                f.roles[i] = n.tag
+            }
+            "anon_struct_literal" :: {
+                f.roles[i + 1] = "struct_literal"
+            }
+            "switch_stmt", "type_anon_struct", "struct_decl", "interface_decl" :: {
+                for i < len(p.tokens) and p.tokens[i].tag != "l_brace" {
+                    if f.pairs[i] > i {
+                        i = f.pairs[i]
+                    }
+                    i = i + 1
+                }
+                if i < len(p.tokens) {
+                    f.roles[i] = if n.tag == "switch_stmt" :: "switch" else "block"
+                }
+            }
+        }
+    }
+}
+
+fun formatterBlock(role string) bool {
+    return role == "block" or role == "switch"
+}
+
+fun formatterSpace(f &RunFormatter, p &Parser, i int) bool {
+    if f.previous < 0 {
+        return false
+    }
+    a := p.tokens[f.previous].tag
+    b := p.tokens[i].tag
+    prev := f.roles[f.previous]
+    role := f.roles[i]
+    switch b {
+        "r_brace", "r_paren", "r_bracket", "comma", "semicolon", "colon", "question", "dot_dot" :: {
+            return false
+        }
+        "dot" :: {
+            if role == "field_access" or role == "deref" {
+                return false
+            }
+        }
+        "l_paren" :: {
+            if prev == "param" or prev == "variadic_param" or prev == "fn_decl" {
+                return true
+            }
+            if role == "call" or a == "identifier" or a == "kw_fun" or a == "kw_asm" or a == "kw_alloc" or a == "kw_implements" or a == "kw_clobber" {
+                return false
+            }
+        }
+        "l_bracket" :: {
+            if role == "index_access" or prev == "type_map" or prev == "type_chan" {
+                return false
+            }
+        }
+        "l_brace" :: {
+            if formatterBlock(role) or role == "asm_body" {
+                return true
+            }
+            if role == "struct_literal" or role == "simd_literal" or a == "identifier" or a == "dot" {
+                return false
+            }
+        }
+    }
+    if a == "r_bracket" {
+        open := f.pairs[f.previous]
+        if f.roles[open] == "type_array" or f.roles[open] == "type_slice" or (open > 0 and f.roles[open - 1] == "type_map") {
+            return false
+        }
+    }
+    switch a {
+        "l_brace", "l_paren", "l_bracket", "dot", "dot_dot", "ellipsis", "bang", "at", "ampersand", "hash" :: {
+            return false
+        }
+    }
+    if prev == "chan_recv" or (prev == "unary_op" and a != "kw_not") {
+        return false
+    }
+    return true
+}
+
+fun formatterEmit(f &RunFormatter, text string, space bool) {
+    if len(f.pieces) > 0 {
+        if f.lines > 0 {
+            f.pieces = append(f.pieces, if f.lines > 1 :: "\n\n" else "\n")
+            for i in 0..f.indent {
+                f.pieces = append(f.pieces, "    ")
+            }
+        } else if space {
+            f.pieces = append(f.pieces, " ")
+        }
+    }
+    f.pieces = append(f.pieces, text)
+    f.lines = 0
+}
+
+fun formatterTrivia(f &RunFormatter, source string, start int, end int) {
+    pos := start
+    for pos < end and source[pos] != '/' {
+        pos = pos + 1
+    }
+    if pos == end {
+        return
+    }
+    last := end
+    for last > pos and (source[last - 1] == ' ' or source[last - 1] == '\t' or source[last - 1] == '\r') {
+        last = last - 1
+    }
+    formatterEmit(f, source[pos..last], true)
+    f.comment = true
+}
+
+fun formatterRender(p &Parser) string {
+    f := RunFormatter{roles: alloc(map[int]string), top: alloc(map[int]bool), pairs: alloc(map[int]int),
+    pieces: alloc([]string, len(p.tokens)), indent: 0, previous: -1, lines: 0, comment: false}
+    formatterHints(&f, p)
+    offset := 0
+    i := 0
+    for i < len(p.tokens) {
+        token := p.tokens[i]
+        formatterTrivia(&f, p.source, offset, token.start)
+        offset = token.end
+        if token.tag == "eof" {
+            break
+        }
+        if token.tag == "newline" {
+            f.lines = f.lines + 1
+            i = i + 1
+            continue
+        }
+        role := f.roles[i]
+        before := f.roles[f.previous]
+        if f.top[i] and not f.comment {
+            f.lines = 2
+        }
+        if formatterBlock(before) {
+            f.lines = 1
+        }
+        if token.tag == "r_brace" and formatterBlock(f.roles[f.pairs[i]]) {
+            f.indent = f.indent - 1
+            f.lines = if f.pairs[i] == f.previous and not f.comment :: 0 else 1
+        }
+        space := formatterSpace(&f, p, i)
+        first := token.start
+        // The body belongs to the target assembler. Its punctuation and
+        // newlines have different meanings from ordinary Run source.
+        if role == "asm_body" and f.pairs[i] > i {
+            i = f.pairs[i]
+            offset = p.tokens[i].end
+        }
+        formatterEmit(&f, p.source[first..offset], space)
+        if formatterBlock(role) {
+            f.indent = f.indent + 1
+        }
+        f.previous = i
+        f.comment = false
+        i = i + 1
+    }
+    if len(f.pieces) == 0 {
+        return ""
+    }
+    f.pieces = append(f.pieces, "\n")
+    return toolsJoin(f.pieces, 0, len(f.pieces))
+}
+
+// A rewrite must preserve the token stream and parse structure. A check
+// here also guards lexical boundaries such as "< -" and adjacent dots.
+fun formatterEquivalent(p &Parser, output string) bool {
+    q := parseDocument(output)
+    if q.errorCount != 0 or p.nodeCount != q.nodeCount or p.extraCount != q.extraCount {
+        return false
+    }
+    j := 0
+    for i in 0..len(p.tokens) {
+        if p.tokens[i].tag == "newline" {
+            continue
+        }
+        for j < len(q.tokens) and q.tokens[j].tag == "newline" {
+            j = j + 1
+        }
+        if j == len(q.tokens) or p.tokens[i].tag != q.tokens[j].tag or tokenText(p, i) != tokenText(&q, j) {
+            return false
+        }
+        j = j + 1
+    }
+    for i in 0..p.nodeCount {
+        a := p.nodes[i]
+        b := q.nodes[i]
+        if a.tag != b.tag {
+            return false
+        }
+        if a.tag != "asm_platform" and a.tag != "asm_simple_body" and (a.lhs != b.lhs or a.rhs != b.rhs) {
+            return false
+        }
+    }
+    return true
+}
+
+fun formatRunSource(source string) BackendResult {
+    parser := parseDocument(source)
+    if parser.errorCount != 0 or parser.stopped {
+        return BackendResult{code: "", diagnostic: "could not parse"}
+    }
+    result := formatterRender(&parser)
+    if source != result and not formatterEquivalent(&parser, result) {
+        return BackendResult{code: "", diagnostic: "formatting would change the syntax of"}
+    }
+    return BackendResult{code: result, diagnostic: ""}
+}

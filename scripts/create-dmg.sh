@@ -72,9 +72,8 @@ mkdir -p "${DMG_CONTENT}/bin"
 mkdir -p "${DMG_CONTENT}/lib"
 mkdir -p "${DMG_CONTENT}/include/run"
 
-# Copy both binaries, both archives and the architecture-independent resources.
+# Copy the compiler, both archives and the architecture-independent resources.
 install -m 755 "$BINARY_PATH" "${DMG_CONTENT}/bin/run"
-install -m 755 "$(dirname "$BINARY_PATH")/run-tools" "${DMG_CONTENT}/bin/run-tools"
 install -m 644 "$LIB_PATH" "${DMG_CONTENT}/lib/librunrt.a"
 install -m 644 "$(dirname "$LIB_PATH")/librunxev.a" "${DMG_CONTENT}/lib/librunxev.a"
 if [[ -f "$(dirname "$LIB_PATH")/librunrt-link.dylib" ]]; then
@@ -84,6 +83,8 @@ cp -R "$INCLUDE_DIR/." "${DMG_CONTENT}/include/run/"
 mkdir -p "${DMG_CONTENT}/share/run"
 cp -R "$INCLUDE_DIR/../../share/run/." "${DMG_CONTENT}/share/run/"
 test -f "${DMG_CONTENT}/share/run/stdlib/packages.txt"
+test -f "${DMG_CONTENT}/share/run/runtime/system/runtime.run"
+test "$(cat "${DMG_CONTENT}/share/run/source-runtime")" = 1
 
 # Copy LICENSE if available in the repo root.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -101,16 +102,15 @@ Run Language Compiler v${VERSION}
 Run is a systems programming language with Go simplicity and low-level control.
 
 Contents:
-  bin/run, bin/run-tools        — compiler and developer tools
+  bin/run                       — compiler and developer tools
   lib/librunrt.a, librunxev.a   — runtime and event loop libraries
   include/run/                  — runtime headers
-  share/run/                    — compiler resources and standard library
+  share/run/                    — Run runtime sources, ABI layouts and standard library
 
 Run \`sudo ./install.sh\` to install in /usr/local, or pass a different prefix
 as the first argument to ./install.sh.
 
-Prerequisites:
-  - Zig >= 0.16 must be installed (the compiler shells out to 'zig cc')
+Run builds programs directly on macOS. Keep bin/ and share/run/ under the same prefix.
 
 More information: https://runlang.dev
 Source code:       https://github.com/marsolab/runlang
@@ -128,10 +128,8 @@ install -m 755 "${SCRIPT_DIR}/install-prefix.sh" "${DMG_CONTENT}/install.sh"
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
     echo "==> Signing binary with identity: ${SIGN_IDENTITY}"
-    for binary in "${DMG_CONTENT}/bin/run" "${DMG_CONTENT}/bin/run-tools"; do
-        codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$binary"
-        codesign --verify --verbose=2 "$binary"
-    done
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "${DMG_CONTENT}/bin/run"
+    codesign --verify --verbose=2 "${DMG_CONTENT}/bin/run"
 fi
 
 # ---------------------------------------------------------------------------

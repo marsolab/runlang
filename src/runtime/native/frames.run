@@ -1,0 +1,89 @@
+package rtframes
+
+use "unsafe"
+
+// Native functions retain frame pointers. A context trampoline starts
+// with a null frame link, which bounds a walk to the running green stack.
+abi {
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    bind(CChars, constPtr(char))
+    bind(CTraceEntry, run_stack_entry_t)
+    bind(CSymbol, run_symbol_t)
+    bind(CDlInfo, Dl_info)
+}
+
+type CSize int
+
+type CPtr int
+
+type CChars int
+
+type CTraceEntry struct {
+    ip CPtr
+    line int
+}
+
+type CDlInfo struct {
+    dliFname CChars
+    dliSname CChars
+    dliFbase CPtr
+}
+
+type CSymbol struct {
+    module CChars
+    symbol CChars
+    base CPtr
+    address u64
+}
+
+fun dladdr(address CPtr, info &CDlInfo) i32
+
+fun resolveSlide(symbol &CSymbol)
+
+fun runTraceSymbol(entry &CTraceEntry, symbol @CSymbol)
+
+pub fun runStacktraceCapture(out &CTraceEntry, capacity CSize, skip CSize) CSize {
+    if unsafe.address(out) == 0 or int(capacity) <= 0 or int(skip) < 0 {
+        return CSize(0)
+    }
+    frame := unsafe.framePointer()
+    width := unsafe.sizeOf(CPtr)
+    count := 0
+    remaining := int(skip)
+    for count < int(capacity) {
+        pc := int(unsafe.pointer(CPtr, frame + width).*)
+        if pc == 0 {
+            break
+        }
+        if remaining > 0 {
+            remaining = remaining - 1
+        }
+        else {
+            entry := unsafe.offset(out, count)
+            entry.ip = CPtr(pc)
+            entry.line = 0
+            unsafe.storeByte(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, function), 0)
+            unsafe.storeByte(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, file), 0)
+            var info CDlInfo
+            if dladdr(CPtr(pc - 1), &info) != 0 {
+                var symbol CSymbol
+                symbol.module = info.dliFname
+                symbol.symbol = info.dliSname
+                symbol.base = info.dliFbase
+                symbol.address = u64(pc - 1)
+                if not unsafe.defined(__ANDROID__) {
+                    resolveSlide(&symbol)
+                }
+                runTraceSymbol(entry, @symbol)
+            }
+            count = count + 1
+        }
+        next := int(unsafe.pointer(CPtr, frame).*)
+        if next <= frame or next - frame > 8388608 or unsafe.bitAnd(next, width - 1) != 0 {
+            break
+        }
+        frame = next
+    }
+    return CSize(count)
+}

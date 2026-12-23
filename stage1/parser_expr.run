@@ -458,6 +458,11 @@ fun parsePrimary(parser &Parser) int {
             return parseAllocExpr(parser)
         }
         "kw_asm" :: {
+            if peekTagAt(parser, 1) == "dot" {
+                tok := parser.pos
+                advance(parser)
+                return addNode(parser, "ident", tok, 0, 0)
+            }
             return parseAsmExpr(parser)
         }
         "l_bracket" :: {

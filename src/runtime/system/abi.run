@@ -1,0 +1,126 @@
+package rtsystem
+
+use "unsafe"
+
+// Imported handles are opaque, pointer-width C values. Only the ABI boundary
+// converts them to address words. CSize and CPtr narrow on 32-bit targets.
+type CSize int
+type CPtr int
+type CConstPtr int
+type CChars int
+type CVisit = fun(CPtr, &CTarget) bool
+
+/// The generation protects the root allocation even for a pointer to a field.
+/// Read-only access stays independent of ownership.
+type CRef struct {
+    ptr CPtr
+    generation u64
+    owner CPtr
+    ownership i32
+    readOnly bool
+}
+
+/// A null target drops owners. A transfer target claims a matching owned field
+/// before its collection is destroyed.
+type CTarget struct {
+    value CPtr
+    isSlice bool
+    destination CConstPtr
+}
+
+fun malloc(size CSize) CPtr
+fun calloc(count CSize, size CSize) CPtr
+fun free(ptr CPtr)
+fun abiLimit() int { return unsafe.constant(PTRDIFF_MAX) }
+type CMaxAlign struct {}
+fun abiAlignment() int { return unsafe.alignOf(CMaxAlign) }
+
+fun alignedSize(size int, alignment int) int {
+    return unsafe.bitAnd(size + alignment - 1, -alignment)
+}
+
+/// The runtime owns the immutable bytes when managed is true.
+type CString struct {
+    ptr CChars
+    len int
+    managed bool
+}
+
+/// Each access validates the generation of the backing allocation. A range
+/// can start inside that allocation. Borrowed slices cannot grow or free it.
+type CSlice struct {
+    ptr CPtr
+    generation u64
+    len int
+    cap int
+    elemSize int
+    elemAlignment int
+    ownsStorage bool
+    backing CPtr
+    readOnly bool
+    borrowed bool
+}
+
+fun outputFile(err int) CFile {
+    if err != 0 { return unsafe.hostValue(CFile, stderr) }
+    return unsafe.hostValue(CFile, stdout)
+}
+fun abiWrite(err int, ptr CChars, length int) { fwrite(ptr, CSize(1), CSize(length), outputFile(err)) }
+fun abiEmpty() CChars { return CString("").ptr }
+fun _run_rtcore__stringDecode(ptr int, length int, offset int) int
+fun _run_rtcore__stringChunk(ptr int, length int, offset int, word u64, count int) int
+fun _run_rtcore__sliceCapacity(capacity int, limit int) int
+fun _run_rtcore__sliceBytes(capacity int, width int, limit int) int
+type CAtomicSize int
+fun retainCount(ptr &CAtomicSize) int { return unsafe.atomicFetchAdd(ptr, 1, relaxed) }
+// Only the last owner needs to observe the preceding releases before it
+// destroys the payload. The acquire load reads the zero just published
+// by this thread, at the end of the release sequence on the counter.
+fun lastReference(ptr &CAtomicSize) bool {
+    if unsafe.atomicFetchSub(ptr, 1, release) != 1 { return false }
+    unsafe.atomicLoad(ptr, acquire)
+    return true
+}
+fun referenceCount(ptr &CAtomicSize) int { return unsafe.atomicLoad(ptr, relaxed) }
+fun strlen(ptr CChars) int
+
+type CCell struct {
+    kind int
+    word int
+}
+
+/// Roots unwind in reverse order, including on break, continue and return.
+type COwner struct {
+    head & &COwner
+    previous &COwner
+    slot CPtr
+    visit CVisit
+    depth i32
+    temporary bool
+}
+
+/// All Run slices share the same result ABI.
+type CSliceResult struct {
+    isError bool
+    errorMsg CString
+    value CSlice
+}
+
+type CDestroy = fun(CPtr)
+
+/// Hash the specified number of key bytes.
+type CHash = fun(CConstPtr, CSize) u64
+/// Test equality of keys of the given width.
+type CEqual = fun(CConstPtr, CConstPtr, CSize) bool
+/// The index is the current bucket.
+type CIterator struct {
+    map &Table
+    index int
+}
+
+type COwnerMap struct {
+    map &Table
+    keyVisit CVisit
+    valueVisit CVisit
+    hasUniqueChildren bool
+}

@@ -5,9 +5,13 @@ pub type Arch = .x86_64
     | .aarch64
     | .riscv64
     | .wasm32
+    | .arm
+    | .x86
 
 // arch returns the current target architecture.
 pub fun arch() Arch {
+    if isArm { return .arm }
+    if isX86 { return .x86 }
     if isX8664 {
         return .x86_64
     }
@@ -24,6 +28,8 @@ pub fun arch() Arch {
 }
 
 // Platform detection constants (compile-time).
+pub let isArm = __builtin_is_arm()
+pub let isX86 = __builtin_is_x86()
 pub let isX8664 = __builtin_is_x86_64()
 pub let isAarch64 = __builtin_is_aarch64()
 pub let isRiscv64 = __builtin_is_riscv64()
@@ -31,50 +37,32 @@ pub let isWasm32 = __builtin_is_wasm32()
 
 // hasAvx reports whether the CPU supports AVX instructions.
 pub fun hasAvx() bool {
-    if isX8664 {
-        return __builtin_cpu_has_feature("avx")
-    }
-    return false
+    return __builtin_cpu_has_feature("avx")
 }
 
 // hasAvx2 reports whether the CPU supports AVX2 instructions.
 pub fun hasAvx2() bool {
-    if isX8664 {
-        return __builtin_cpu_has_feature("avx2")
-    }
-    return false
+    return __builtin_cpu_has_feature("avx2")
 }
 
 // hasAvx512 reports whether the CPU supports AVX-512 instructions.
 pub fun hasAvx512() bool {
-    if isX8664 {
-        return __builtin_cpu_has_feature("avx512f")
-    }
-    return false
+    return __builtin_cpu_has_feature("avx512f")
 }
 
 // hasSse42 reports whether the CPU supports SSE 4.2 instructions.
 pub fun hasSse42() bool {
-    if isX8664 {
-        return __builtin_cpu_has_feature("sse4.2")
-    }
-    return false
+    return __builtin_cpu_has_feature("sse4.2")
 }
 
 // hasNeon reports whether the CPU supports ARM NEON instructions.
 pub fun hasNeon() bool {
-    if isAarch64 {
-        return __builtin_cpu_has_feature("neon")
-    }
-    return false
+    return __builtin_cpu_has_feature("neon")
 }
 
 // hasSve reports whether the CPU supports ARM SVE instructions.
 pub fun hasSve() bool {
-    if isAarch64 {
-        return __builtin_cpu_has_feature("sve")
-    }
-    return false
+    return __builtin_cpu_has_feature("sve")
 }
 
 // fence issues a full memory fence (sequential consistency barrier).

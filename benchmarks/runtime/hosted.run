@@ -1,0 +1,9 @@
+package hosted
+
+use "unsafe/memory"
+
+// Expose the same call sites to a fixed benchmark driver through both backends.
+pub fun copy(dst int, src int, count int) int { return memory.memcpy(dst, src, count) }
+pub fun move(dst int, src int, count int) int { return memory.memmove(dst, src, count) }
+pub fun fill(dst int, value int, count int) int { return memory.memset(dst, value, count) }
+pub fun compare(a int, b int, count int) int { return memory.memcmp(a, b, count) }

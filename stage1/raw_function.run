@@ -1,0 +1,455 @@
+package main
+
+use "fmt"
+
+// The two register banks advance independently. The stack offset is in
+// bytes because Darwin packs arguments smaller than a word. AAPCS64
+// passes non-homogeneous aggregates larger than 16 bytes indirectly.
+type RawAbi struct {
+    words int
+    floats int
+    stack int
+}
+
+type RawArgument struct {
+    source int
+    location int
+    shape RawShape
+}
+
+fun rawHfa(rt &RawTarget, shape RawShape) bool {
+    return not rt.intel and not rt.narrow and not rt.wasm and shape.kind == "record" and shape.lane > 0 and shape.size <= 4 * shape.lane
+}
+
+// A homogeneous aggregate occupies consecutive FP registers. If there
+// are too few, the entire value moves to the stack, with no hidden pointer.
+fun rawHfaMove(rt &RawTarget, shape RawShape, base int, offset int, at int, send bool) {
+    for i in 0..shape.size / shape.lane {
+        pos := offset + i * shape.lane
+        if send {
+            rawMemory(rt, true, 9, base, pos, shape.lane, false)
+        }
+        if at < 16 {
+            rawFloatBits(rt, at - 8 + i, 9, shape.lane, send)
+        }
+        else if send {
+            rawMemory(rt, false, 9, 31, at - 16 + i * shape.lane, shape.lane, false)
+        }
+        else {
+            rawMemory(rt, true, 9, 29, at + i * shape.lane, shape.lane, false)
+        }
+        if not send {
+            rawMemory(rt, false, 9, base, pos, shape.lane, false)
+        }
+    }
+}
+
+fun rawIndirect(rt &RawTarget, shape RawShape) bool {
+    if shape.kind != "record" {
+        return false
+    }
+    if rt.narrow {
+        return rt.intel or shape.size > 4
+    }
+    if rt.intel and rt.windows {
+        return shape.size != 1 and shape.size != 2 and shape.size != 4 and shape.size != 8
+    }
+    return shape.size > 16 and not rawHfa(rt, shape)
+}
+
+fun rawArgumentLocation(rt &RawTarget, state &RawAbi, shape RawShape, variadic bool) int {
+    if rt.narrow {
+        return rawNarrowOffset(rt, state, shape)
+    }
+    if rt.intel {
+        return rawX64Location(rt, state, shape)
+    }
+    indirect := rawIndirect(rt, shape)
+    bytes := if indirect :: 8 else shape.size
+    alignment := if indirect :: 8 else shape.alignment
+    if variadic {
+        state.stack = machineAlign(state.stack, 8)
+        state.stack = state.stack + 8
+        return 16 + state.stack - 8
+    }
+    if rawHfa(rt, shape) {
+        lanes := shape.size / shape.lane
+        first := state.floats
+        if first + lanes <= 8 {
+            state.floats = first + lanes
+            return 8 + first
+        }
+        state.floats = 8
+    } else if shape.kind == "float" {
+        if state.floats < 8 {
+            state.floats = state.floats + 1
+            return state.floats + 7
+        }
+    } else {
+        slots := (bytes + 7) / 8
+        place := state.words
+        if place + slots <= 8 {
+            state.words = state.words + slots
+            return place
+        }
+        state.words = 8
+    }
+    if not rt.defined["__APPLE__"] {
+        alignment = if alignment > 8 :: alignment else 8
+        bytes = machineAlign(bytes, 8)
+    }
+    state.stack = machineAlign(state.stack, alignment)
+    state.stack = state.stack + bytes
+    return 16 + state.stack - bytes
+}
+
+fun rawParameter(rt &RawTarget, shape RawShape, at int) int {
+    if rt.narrow {
+        return rawNarrowParam(rt, shape, at)
+    }
+    if rt.intel {
+        return rawX64Parameter(rt, shape, at)
+    }
+    if rawHfa(rt, shape) {
+        slot := rawTemp(rt, shape.size)
+        rawHfaMove(rt, shape, 31, slot * 8, at, false)
+        return slot
+    }
+    indirect := rawIndirect(rt, shape)
+    size := if indirect :: 8 else shape.size
+    slot := rawTemp(rt, size)
+    if at < 8 {
+        rawSave(rt, at, slot)
+        if size > 8 {
+            rawSave(rt, at + 1, slot + 1)
+        }
+    } else if at < 16 {
+        rawFloatBits(rt, at - 8, 9, shape.size, false)
+        rawSave(rt, 9, slot)
+    } else {
+        rawPlus(rt, 10, 29, at)
+        rawMemory(rt, true, 9, 10, 0, if size >= 8 :: 8 else size, false)
+        rawSave(rt, 9, slot)
+        if size > 8 {
+            rawMemory(rt, true, 9, 10, 8, 8, false)
+            rawSave(rt, 9, slot + 1)
+        }
+    }
+    return if indirect :: -slot else slot
+}
+
+fun rawCallArea(rt &RawTarget) int {
+    return if rt.narrow or (rt.intel and not rt.windows) :: 512 else 128
+}
+
+fun rawFunction(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    name := rawDeclName(b, id)
+    machineDefine(&rt.image, rawSymbol(b, rt, name), 1, rt.image.text.used, b.exports[name] == 1)
+    rt.cursor = rawCallArea(rt) / 8
+    rt.high = rt.cursor
+    rt.locals = alloc([]RawLocal, 24)
+    rt.localCount = 0
+    rt.breaks.count = 0
+    rt.result = functionResult(b, id)
+    rt.indirect = 0
+    rt.home = false
+    if rt.wasm {
+        wasmRawFunction(b, rt, id)
+        return
+    }
+    frame := rawFrame(rt)
+    result := rawLayout(b, rt, rt.result)
+    var state RawAbi
+    if rawIndirect(rt, result) {
+        rt.indirect = rawTemp(rt, 8)
+        if rt.narrow {
+            rawMemory(rt, true, 0, 29, 8, 4, false)
+            rawSave(rt, 0, rt.indirect)
+            state.stack = 4
+        } else if rt.intel {
+            x64Save(&rt.image.text, x64Arg(0, rt.windows), rt.indirect)
+            state.words = 1
+        } else {
+            rawSave(rt, 8, rt.indirect)
+        }
+    }
+    for i in 0..listCount(b, n.lhs) {
+        param := b.extra[n.lhs + i]
+        p := b.nodes[param]
+        ty := backendType(b, p.lhs)
+        if p.tag == "variadic_param" {
+            list := 0
+            if rt.narrow {
+                list = rawTemp(rt, 4)
+                rawPlus(rt, 0, 29, 8 + state.stack)
+                rawSave(rt, 0, list)
+            } else {
+                list = if rt.intel :: rawX64VaList(rt, &state) else rawArmVaList(rt, &state)
+            }
+            pointer := rawTemp(rt, 8)
+            rawSlotAddress(rt, 9, list)
+            rawSave(rt, 9, pointer)
+            rawBind(rt, rawName(b, param), "&" + ty, pointer)
+        } else {
+            shape := rawLayout(b, rt, ty)
+            location := rawArgumentLocation(rt, &state, shape, false)
+            rawBind(rt, rawName(b, param), ty, rawParameter(rt, shape, location))
+        }
+        if b.diagnostic != "" {
+            return
+        }
+    }
+    rawStmt(b, rt, n.rhs)
+    if b.diagnostic != "" {
+        return
+    }
+    rawLeave(rt)
+    rawFinishFrame(rt, frame)
+}
+
+fun rawReturn(b &Backend, rt &RawTarget, id int) {
+    value := b.nodes[id].lhs
+    if rt.wasm {
+        wasmRawReturn(b, rt, value)
+        return
+    }
+    if value != 0 {
+        ty := rawExpr(b, rt, value)
+        if b.diagnostic != "" {
+            return
+        }
+        result := rawLayout(b, rt, rt.result)
+        if result.kind == "record" {
+            if rawLayout(b, rt, ty).size != result.size {
+                backendError(b, id, "incompatible return type " + ty + " for " + rt.result)
+                return
+            }
+            if rawHfa(rt, result) {
+                rawHfaMove(rt, result, 0, 0, 8, true)
+            }
+            else if rawX64Mixed(rt, result) {
+                rawX64Return(rt, result, 0, true)
+            }
+            else if rt.indirect != 0 {
+                rawMove(rt, 1, 0)
+                rawLoad(rt, 0, rt.indirect)
+                rawTransfer(rt, result.size, false)
+                if rt.intel {
+                    rawLoad(rt, 0, rt.indirect)
+                }
+            } else {
+                if result.size > 8 {
+                    rawMemory(rt, true, if rt.intel :: 2 else 1, 0, 8, 8, false)
+                }
+                rawMemory(rt, true, 0, 0, 0, if result.size >= 8 :: 8 else result.size, false)
+            }
+        } else if result.kind == "float" and rt.narrow {
+            rawNarrowFloatResult(rt, result.size, false)
+        }
+        else if result.kind == "float" {
+            rawFloatBits(rt, 0, 0, result.size, true)
+        }
+        else {
+            rawExtend(rt, result)
+        }
+    }
+    rawLeave(rt)
+}
+
+fun rawPass(rt &RawTarget, arg RawArgument) {
+    if rt.narrow {
+        rawNarrowPass(rt, arg)
+        return
+    }
+    if rt.intel {
+        rawX64Pass(rt, arg)
+        return
+    }
+    shape := arg.shape
+    at := arg.location
+    slot := arg.source
+    if rawHfa(rt, shape) {
+        rawHfaMove(rt, shape, 31, slot * 8, at, true)
+        return
+    }
+    indirect := rawIndirect(rt, shape)
+    if at < 8 {
+        if indirect {
+            rawSlotAddress(rt, at, slot)
+        }
+        else {
+            rawLoad(rt, at, slot)
+            if shape.size > 8 {
+                rawLoad(rt, at + 1, slot + 1)
+            }
+        }
+    } else if at < 16 {
+        rawLoad(rt, 9, slot)
+        rawFloatBits(rt, at - 8, 9, shape.size, true)
+    } else {
+        offset := at - 16
+        if indirect {
+            rawSlotAddress(rt, 9, slot)
+        }
+        else {
+            rawLoad(rt, 9, slot)
+        }
+        rawMemory(rt, false, 9, 31, offset, if shape.size >= 8 :: 8 else shape.size, false)
+        if shape.size > 8 and not indirect {
+            rawLoad(rt, 9, slot + 1)
+            rawMemory(rt, false, 9, 31, offset + 8, 8, false)
+        }
+    }
+}
+
+fun rawInvoke(b &Backend, rt &RawTarget, id int, fnId int, name string, address int) string {
+    n := b.nodes[id]
+    if rt.wasm {
+        return wasmRawInvoke(b, rt, id, fnId, name, address)
+    }
+    fnNode := b.nodes[fnId]
+    resultTy := functionResult(b, fnId)
+    result := rawLayout(b, rt, resultTy)
+    if rt.narrow {
+        result = rawPosix32(rt, name, resultTy, result, true)
+    }
+    storage := 0
+    if result.kind == "record" {
+        storage = rawTemp(rt, result.size)
+    }
+    mark := rt.cursor
+    count := listCount(b, n.rhs)
+    if count != listCount(b, fnNode.lhs) {
+        backendError(b, id, fmt.sprintf("invalid argument count for %s (%d)", name, count))
+        return "invalid"
+    }
+    var state RawAbi
+    indirect := rawIndirect(rt, result)
+    if rt.narrow and indirect {
+        state.stack = 4
+    }
+    else if rt.intel and indirect {
+        state.words = 1
+    }
+    args := alloc([]RawArgument, count)
+    for i in 0..count {
+        param := b.nodes[b.extra[fnNode.lhs + i]]
+        ty := backendType(b, param.lhs)
+        shape := rawLayout(b, rt, ty)
+        if rt.narrow {
+            shape = rawPosix32(rt, name, ty, shape, false)
+        }
+        // System V's va_list is an array of one record and decays to a pointer.
+        if rt.intel and not rt.windows and ty == "CVaList" {
+            shape = rt.shapes["pointer"]
+        }
+        if rt.windows and rt.intel and rawIndirect(rt, shape) and rt.cursor % 2 != 0 {
+            rawTemp(rt, 8)
+        }
+        expr := b.extra[n.rhs + i]
+        if not rt.narrow and count == 1 and not indirect and shape.kind != "record" and shape.kind != "float" {
+            rawExpr(b, rt, expr)
+            rawExtend(rt, shape)
+            if rt.intel {
+                x64Move(&rt.image.text, x64Arg(0, rt.windows), 0)
+            }
+            break
+        }
+        slot := rawTemp(rt, shape.size)
+        saved := rt.cursor
+        actual := rawExpr(b, rt, expr)
+        if b.diagnostic != "" {
+            return "invalid"
+        }
+        if shape.kind == "record" {
+            value := rawLayout(b, rt, actual)
+            if value.kind != "record" or value.size != shape.size {
+                backendError(b, expr, "expected " + ty + " for " + name + ", got " + actual)
+                return "invalid"
+            }
+        } else {
+            rawExtend(rt, shape)
+        }
+        rawSaveValue(rt, slot, shape)
+        rt.cursor = saved
+        variadic := rt.defined["__APPLE__"] and i >= 2 and (name == "open" or name == "fcntl")
+        location := rawArgumentLocation(rt, &state, shape, variadic)
+        args = append(args, RawArgument{source: slot, location: location, shape: shape})
+    }
+    if state.stack > rawCallArea(rt) {
+        backendError(b, id, "insufficient space for outgoing arguments")
+        return "invalid"
+    }
+    for arg in args {
+        rawPass(rt, arg)
+    }
+    if indirect {
+        if rt.narrow {
+            rawSlotAddress(rt, 0, storage)
+            rawMemory(rt, false, 0, 31, 0, 4, false)
+        } else if rt.intel {
+            x64Lea(&rt.image.text, x64Arg(0, rt.windows), 4, storage * 8)
+        }
+        else {
+            rawSlotAddress(rt, 8, storage)
+        }
+    }
+    if not rt.narrow and rt.intel and not rt.windows and (name == "open" or name == "fcntl" or name == "syscall") {
+        x64Immediate(&rt.image.text, 0, state.floats)
+    }
+    if rt.narrow {
+        if address != 0 {
+            rawLoad(rt, 9, address)
+        }
+        rawNarrowCall(rt, name, address, indirect)
+    } else if address != 0 {
+        rawLoad(rt, 9, address)
+        if rt.intel {
+            machineHex(&rt.image.text, "41ffd3")
+        }
+        else {
+            machineWord(&rt.image.text, 0xd63f0120)
+        }
+    } else if name == "__builtin_debugtrap" or name == "__builtin_trap" {
+        if rt.intel {
+            machineHex(&rt.image.text, if name == "__builtin_debugtrap" :: "cc" else "0f0b")
+        }
+        else {
+            machineWord(&rt.image.text, 0xd4200000)
+        }
+    } else if name == "__builtin_elementwise_minimum" {
+        machineWord(&rt.image.text, 0x1e215800)
+    }
+    else if name == "__builtin_elementwise_maximum" {
+        machineWord(&rt.image.text, 0x1e214800)
+    }
+    else {
+        rawCall(rt, name)
+    }
+    if result.kind == "record" {
+        if rawHfa(rt, result) {
+            rawHfaMove(rt, result, 31, storage * 8, 8, false)
+        }
+        else if rawX64Mixed(rt, result) {
+            rawX64Return(rt, result, storage, false)
+        }
+        else if not indirect {
+            rawSave(rt, 0, storage)
+            if result.size > 8 {
+                rawSave(rt, if rt.intel :: 2 else 1, storage + 1)
+            }
+        }
+        rawSlotAddress(rt, 0, storage)
+    } else if result.kind == "float" and rt.narrow {
+        rawNarrowFloatResult(rt, result.size, true)
+    }
+    else if result.kind == "float" {
+        rawFloatBits(rt, 0, 0, result.size, false)
+    }
+    else {
+        rawExtend(rt, result)
+    }
+    rt.cursor = mark
+    return resultTy
+}

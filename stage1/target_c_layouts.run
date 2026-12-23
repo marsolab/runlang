@@ -1,0 +1,300 @@
+package main
+
+use "fmt"
+
+// Array dimensions follow the field name in C. Accept symbolic bounds
+// supplied by an SDK and positive decimal literals, including nested arrays.
+fun sdkStorage(b &Backend, id int, name string) string {
+    n := b.nodes[id]
+    shape := if n.tag == "call" :: abiHostName(b, n.lhs, "storage") else ""
+    if shape == "aligned" and listCount(b, n.rhs) == 2 {
+        bound := b.extra[n.rhs+1]
+        if b.nodes[bound].tag != "int_literal" {
+            backendError(b, bound, "abi alignment requires a constant power of two")
+            return ""
+        }
+        raw := sdkNumber(b, bound)
+        if b.diagnostic != "" { return "" }
+        alignment := integerBits(b, bound, raw, false, false)
+        for alignment > 1 and alignment % 2 == 0 { alignment = alignment / 2 }
+        if alignment != 1 {
+            backendError(b, bound, "abi alignment requires a constant power of two")
+            return ""
+        }
+        return sdkStorage(b, b.extra[n.rhs], name) + " __attribute__((aligned(" + raw + ")))"
+    }
+    if shape == "array" and listCount(b, n.rhs) == 2 {
+        bound := b.extra[n.rhs+1]
+        size := ""
+        if b.nodes[bound].tag == "int_literal" {
+            size = backendText(b, b.nodes[bound].mainToken)
+            for i in 0..len(size) {
+                if size[i] < '0' or size[i] > '9' or (i == 0 and size[i] == '0') {
+                    backendError(b, bound, "abi array length must be a positive decimal integer")
+                    return ""
+                }
+            }
+        } else { size = abiConstant(b, bound) }
+        return sdkStorage(b, b.extra[n.rhs], name + "[" + size + "]")
+    }
+    return abiHostType(b, id) + " " + name
+}
+
+// An SDK record is a complete, ordered Run declaration. A bind may still
+// describe just the fields used from a system type such as struct stat.
+// Only a layout publishes storage. A field override gives the external
+// representation of a view such as a size_t read into a Run int.
+fun sdkField(b &Backend, id int, ty string, name string, storage int) string {
+    if storage != 0 { return sdkStorage(b, storage, name) }
+    if b.abiArrays[ty] != 0 { return sdkStorage(b, b.abiArrays[ty], name) }
+    if b.prototypeTypes[ty] == "<callback>" {
+        sig := b.nodes[b.calls.aliases[ty]].lhs
+        return publicPrototype(b, sig, "(*" + name + ")", true)
+    }
+    return prototypeType(b, id, ty) + " " + name
+}
+
+// SDK constants come from integer literals or immutable Run bindings.
+// The SDK must be usable by a C preprocessor, without linking a Run object.
+fun sdkNumber(b &Backend, id int) string {
+    expr := id
+    ty := ""
+    if b.nodes[id].tag == "ident" {
+        name := abiHostName(b, id, "enumeration")
+        globalId := backendGlobalId(b, id, name)
+        if globalId != 0 and b.nodes[globalId].tag == "let_decl" {
+            expr = b.nodes[globalId].rhs
+            ty = b.globals.types[globalId]
+            if not nativeNumeric(ty) {
+                backendError(b, id, "abi constant requires an integer let")
+                return ""
+            }
+        }
+    }
+    negative := expr != 0 and b.nodes[expr].tag == "unary_op" and backendText(b, b.nodes[expr].mainToken) == "-"
+    if negative { expr = b.nodes[expr].lhs }
+    if expr != 0 and b.nodes[expr].tag == "int_literal" {
+        literal := backendText(b, b.nodes[expr].mainToken)
+        if len(literal) == 1 or literal[0] != '0' {
+            for i in 0..len(literal) {
+                if literal[i] < '0' or literal[i] > '9' {
+                    backendError(b, id, "abi constant requires a decimal integer")
+                    return ""
+                }
+            }
+            bits := integerBits(b, expr, literal, negative, not negative and wideUnsigned(ty))
+            if ty != "" and (irNarrowInteger(ty, bits) != bits or (negative and wideUnsigned(ty))) {
+                backendError(b, id, "abi constant exceeds declared width")
+                return ""
+            }
+            if negative {
+                if literal == "9223372036854775808" { return "(-9223372036854775807LL - 1)" }
+                return "-" + literal
+            }
+            if bits < 0 { return literal + "ULL" }
+            return literal
+        }
+    }
+    if not negative and expr != 0 and abiInitializer(b, expr) == "constant" {
+        call := b.nodes[expr]
+        if listCount(b, call.rhs) == 1 { return abiConstant(b, b.extra[call.rhs]) }
+    }
+    backendError(b, id, "abi constant requires a decimal integer or a constant let")
+    return ""
+}
+
+fun sdkUnique(b &Backend, id int, name string, seen map[string]int) {
+    if seen[name] != 0 { backendError(b, id, "duplicate abi layout for " + name) }
+    seen[name] = id
+}
+
+fun emitSdkConstants(b &Backend, id int, kind string, seen map[string]int) {
+    args := b.nodes[id].rhs
+    target := abiHostName(b, b.extra[args], kind)
+    prototypeDocs(b, b.nodes[b.nodes[id].lhs].mainToken)
+    if kind == "feature" {
+        condition := abiGuard(b, b.extra[args+1])
+        if condition == "" {
+            backendError(b, id, "abi feature requires a target feature test")
+            return
+        }
+        sdkUnique(b, id, target, seen)
+        backendLine(b, "#if " + condition)
+        backendLine(b, "#define " + target + "() true")
+        backendLine(b, "#else")
+        backendLine(b, "#define " + target + "() false")
+        backendLine(b, "#endif")
+        return
+    }
+    if kind == "define" {
+        name := abiConstant(b, b.extra[args])
+        sdkUnique(b, id, name, seen)
+        backendLine(b, "#define " + name + " " + sdkNumber(b, b.extra[args+1]))
+        return
+    }
+    if target == "_" { backendLine(b, "enum {") }
+    else {
+        sdkUnique(b, id, target, seen)
+        backendLine(b, "typedef enum {")
+    }
+    for i in 1..listCount(b, args) {
+        item := b.extra[args+i]
+        n := b.nodes[item]
+        if n.tag != "call" or abiHostName(b, n.lhs, kind) != "item" or listCount(b, n.rhs) != 2 {
+            backendError(b, item, "expected an abi enumeration item")
+            return
+        }
+        name := abiConstant(b, b.extra[n.rhs])
+        sdkUnique(b, item, name, seen)
+        prototypeDocs(b, b.nodes[n.lhs].mainToken)
+        backendLine(b, "    " + name + " = " + sdkNumber(b, b.extra[n.rhs+1]) + ",")
+    }
+    if target == "_" { backendLine(b, "};") }
+    else { backendLine(b, "} " + target + ";") }
+}
+
+fun emitAbiLayout(b &Backend, id int, seen map[string]int) {
+    args := b.nodes[id].rhs
+    count := listCount(b, args)
+    kind := abiHostName(b, b.nodes[id].lhs, "abi")
+    if kind == "initializer" {
+        emitSdkInitializer(b, id, seen)
+        return
+    }
+    if kind == "define" or kind == "enumeration" or kind == "feature" {
+        emitSdkConstants(b, id, kind, seen)
+        return
+    }
+    ty := abiHostName(b, b.extra[args], kind)
+    if kind == "alias" {
+        dest := abiHostName(b, b.extra[args+1], kind)
+        sdkUnique(b, id, dest, seen)
+        prototypeDocs(b, b.nodes[b.nodes[id].lhs].mainToken)
+        backendLine(b, "typedef " + prototypeType(b, id, ty) + " " + dest + ";")
+        return
+    }
+    sdk := b.prototypeTypes[ty]
+    sdkUnique(b, id, sdk, seen)
+    if simdElement(ty) != "" {
+        element := backendCType(simdElement(ty))
+        backendLine(b, fmt.sprintf("typedef struct __attribute__((aligned(%d))) {", simdAlignment(ty)))
+        backendLine(b, fmt.sprintf("    %s lanes[%d];", element, simdLanes(ty)))
+        backendLine(b, "} " + sdk + ";")
+        return
+    }
+    if kind == "tag" {
+        tag := abiHostName(b, b.extra[args+1], "tag")
+        backendLine(b, "typedef struct " + tag + " " + sdk + ";")
+        return
+    }
+    alias := b.calls.aliases[ty]
+    if alias != 0 {
+        sig := b.nodes[alias].lhs
+        if count != 2 or b.nodes[sig].tag != "type_fn" {
+            backendError(b, id, "abi layout requires a record or function type")
+            return
+        }
+        prototypeDocs(b, b.nodes[alias].mainToken)
+        backendLine(b, "typedef " + publicPrototype(b, sig, "(*" + sdk + ")", true) + ";")
+        return
+    }
+    fields := recordFields(b, ty)
+    if fields.tag != "type_anon_struct" or fields.rhs == 0 {
+        backendError(b, id, "abi layout requires a nonempty struct")
+        return
+    }
+    storage := alloc(map[string]int)
+    conditions := alloc(map[string]string)
+    offsets := alloc(map[string]int)
+    tag := ""
+    kindName := "struct"
+    for i in 2..count {
+        option := b.extra[args+i]
+        n := b.nodes[option]
+        if n.tag == "call" {
+            optionKind := abiHostName(b, n.lhs, "layout")
+            if optionKind == "asUnion" and kindName == "struct" and listCount(b, n.rhs) == 0 {
+                kindName = "union"
+                continue
+            }
+            if optionKind == "tag" and tag == "" and listCount(b, n.rhs) == 1 {
+                tag = " " + abiHostName(b, b.extra[n.rhs], "tag")
+                continue
+            }
+            if (optionKind == "field" and (listCount(b, n.rhs) == 2 or listCount(b, n.rhs) == 3)) or (optionKind == "offset" and listCount(b, n.rhs) == 2) {
+                key := abiHostName(b, b.extra[n.rhs], optionKind)
+                found := false
+                for j in 0..fields.rhs {
+                    if fieldNameAt(b, fields, j) == key { found = true }
+                }
+                if not found or (if optionKind == "offset" :: offsets[key] else storage[key]) != 0 {
+                    backendError(b, option, "unknown or duplicate abi layout field " + key)
+                    return
+                }
+                if optionKind == "offset" {
+                    offsets[key] = b.extra[n.rhs+1]
+                    continue
+                }
+                storage[key] = b.extra[n.rhs+1]
+                if listCount(b, n.rhs) == 3 {
+                    condition := abiGuard(b, b.extra[n.rhs+2])
+                    if condition == "" {
+                        backendError(b, option, "abi field requires a target feature test")
+                        return
+                    }
+                    conditions[key] = condition
+                }
+                continue
+            }
+        }
+        backendError(b, option, "expected abi layout field, offset, tag or asUnion")
+        return
+    }
+    prototypeDocs(b, b.nodes[b.records[ty]].mainToken)
+    backendLine(b, "typedef " + kindName + tag + " {")
+    names := alloc(map[string]int)
+    for i in 0..fields.rhs {
+        fid := b.extra[fields.lhs + i]
+        key := fieldNameAt(b, fields, i)
+        name := abiName(key)
+        fieldType := fieldTypeAt(b, fields, i)
+        if names[name] != 0 or fieldType == "void" {
+            backendError(b, fid, "duplicate or invalid abi layout field " + name)
+            return
+        }
+        names[name] = fid
+        if conditions[key] != "" { backendLine(b, "#if " + conditions[key]) }
+        prototypeDocs(b, b.nodes[fid].mainToken)
+        backendLine(b, "    " + sdkField(b, fid, fieldType, name, storage[key]) + ";")
+        if conditions[key] != "" { backendLine(b, "#endif") }
+        if b.diagnostic != "" { return }
+    }
+    backendLine(b, "} " + sdk + ";")
+    // Assembly consumes these offsets. Emit assertions in declaration
+    // order so header generation is independent of hash table order.
+    for i in 0..fields.rhs {
+        key := fieldNameAt(b, fields, i)
+        if offsets[key] == 0 { continue }
+        field := abiName(key)
+        offset := sdkNumber(b, offsets[key])
+        if conditions[key] != "" { backendLine(b, "#if " + conditions[key]) }
+        backendLine(b, "_Static_assert(__builtin_offsetof(" + sdk + ", " + field + ") == " + offset + ", \"" + sdk + "." + field + " offset\");")
+        if conditions[key] != "" { backendLine(b, "#endif") }
+    }
+}
+
+fun emitAbiLayouts(b &Backend) {
+    if len(b.abiLayouts) == 0 { return }
+    seen := alloc(map[string]int)
+    // Array bounds, enumerated fields and opaque pointers must be declared
+    // before use, independent of package file order.
+    for pass in 0..3 {
+        for id in b.abiLayouts {
+            kind := abiHostName(b, b.nodes[id].lhs, "abi")
+            phase := if kind == "alias" or kind == "initializer" :: 2 else if kind == "layout" :: 1 else 0
+            if phase != pass { continue }
+            emitAbiLayout(b, id, seen)
+            if b.diagnostic != "" { return }
+        }
+    }
+}

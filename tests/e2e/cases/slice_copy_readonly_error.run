@@ -1,0 +1,11 @@
+// compile-error: cannot copy into a read-only slice
+package main
+
+type Bag struct { values []int }
+
+fun replace(b @Bag) { copy(b.values, []int{1}) }
+
+pub fun main() {
+    b := Bag{values: []int{7}}
+    replace(@b)
+}

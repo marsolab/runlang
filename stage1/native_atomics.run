@@ -1,0 +1,51 @@
+package main
+
+use "fmt"
+
+// atomic-cells-v1 on 64-bit targets. Object is 56 bytes. Each following
+// CCell has an eight-byte kind and an eight-byte payload. A local root is
+// a single-cell object, a global root is a cell in the module's storage.
+fun nativeCellPayload(b &Backend,m &NativeLower,obj int,index int) int {
+    return nativeBinary(b,m,"add",obj,nativeConst(b,m,64 + index * 16))
+}
+
+fun nativeAtomicCell(b &Backend,m &NativeLower,base int) int {
+    gid := referencedGlobalId(b,base)
+    if gid != 0 {
+        if not nativeGlobalAvailable(b,m,gid) { return -1 }
+        return nativeCellPayload(b,m,nativeGlobalStorage(b,m),m.globals[gid])
+    }
+    local := lookupLocal(b,backendText(b,b.nodes[base].mainToken))
+    if local < 0 or m.cells[local] == 0 { return -1 }
+    return nativeCellPayload(b,m,m.cells[local]-1,0)
+}
+
+fun borrowedAtomicNative(b &Backend,m &NativeLower,id int,name string) int {
+    n := b.nodes[id]
+    field := b.nodes[b.extra[n.rhs]].lhs
+    index := nativeFieldIndex(b,field,pointee(b.locals[0].value.ty),backendText(b,b.nodes[field].mainToken+1))
+    count := listCount(b,n.rhs)
+    var args = alloc([]int,count)
+    args = append(args,0)
+    for i in 1..count { args = append(args,nativeExpr(b,m,b.extra[n.rhs+i])) }
+
+    // An intervening callback can replace an entire local or global. Keep
+    // its stable slot and fetch the current record at each operation.
+    obj := nativeSlot(m)
+    backendLine(b,fmt.sprintf("load_word %d %d",obj,m.locals[0]))
+    args[0] = nativeCellPayload(b,m,obj,index)
+    var op = ""
+    switch name {
+        "atomicWait" :: { return nativeInvoke(b,m,"run_native_atomic_wait_word",false,args) }
+        "atomicWake" :: { return nativeInvoke(b,m,"run_native_atomic_wake_word",false,args) }
+        "atomicLoad","atomicLoadBool" :: { op = "load" }
+        "atomicStore","atomicStoreBool" :: { op = "store" }
+        "atomicSwap","atomicSwapBool" :: { op = "swap" }
+        "atomicAdd" :: { op = "add" }
+        "atomicCompareAndSwap" :: { op = "cas" }
+    }
+    if b.sdk.armAtomics and op != "load" and op != "store" {
+        return nativeInvoke(b,m,"run_atomic_word_" + op,true,args)
+    }
+    return nativeOperands(b,m,"atomic " + op,op != "store",args)
+}

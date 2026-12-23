@@ -1,0 +1,149 @@
+package rtsystem
+
+use "unsafe"
+
+// FileMode, FileInfo and DirEntry field order matches stdlib/os/os.run.
+// All handles returned in a tagged result transfer one owner.
+fun tagged(tag int, kind int, owned int) int {
+    result := runNativeObjectNew(2)
+    runNativeObjectInit(result, 0, wordKind, tag)
+    runNativeObjectInit(result, 1, kind, owned)
+    return result
+}
+
+fun fileFailure(message CString) int {
+    return tagged(1, stringKind, runNativeStrFromBytes(message.ptr, CSize(message.len)))
+}
+
+fun baseName(path CChars) int {
+    pos := int(path)
+    end := strlen(path)
+    for end > 1 and separator(unsafe.loadByte(pos + end - 1)) { end = end - 1 }
+    start := end
+    for start > 0 and not separator(unsafe.loadByte(pos + start - 1)) { start = start - 1 }
+    if start == end { start = 0 }
+    return runNativeStrFromBytes(CChars(pos + start), CSize(end - start))
+}
+
+fun metadata(path int, follow bool) int {
+    var error i32
+    name := copyPath(textView(path), &error)
+    var info CFileInfo
+    if error == 0 { error = runHostStat(name, follow, &info) }
+    if error != 0 {
+        free(CPtr(int(name)))
+        return fileFailure(fileError(error))
+    }
+    entry := runNativeObjectNew(5)
+    runNativeObjectInit(entry, 0, stringKind, baseName(name))
+    free(CPtr(int(name)))
+    runNativeObjectInit(entry, 1, wordKind, info.size)
+    runNativeObjectInit(entry, 2, wordKind, flag(info.kind == 1))
+    runNativeObjectInit(entry, 3, objectKind, tagged(int(info.kind), wordKind, 0))
+    runNativeObjectInit(entry, 4, wordKind, info.modified)
+    return tagged(0, objectKind, entry)
+}
+
+pub fun runNativeOsStat(path int) int { return metadata(path, true) }
+pub fun runNativeOsLstat(path int) int { return metadata(path, false) }
+
+fun addEntry(entries int, name CChars, kind i32) {
+    entry := runNativeObjectNew(3)
+    runNativeObjectInit(entry, 0, stringKind, runNativeStrFromBytes(name, CSize(strlen(name))))
+    runNativeObjectInit(entry, 1, wordKind, flag(kind == 1))
+    runNativeObjectInit(entry, 2, objectKind, tagged(int(kind), wordKind, 0))
+    runNativeSliceAppendOwned(entries, entry)
+}
+
+fun dotEntry(name CChars) bool {
+    ptr := int(name)
+    if unsafe.loadByte(ptr) != '.' { return false }
+    second := unsafe.loadByte(ptr + 1)
+    return second == 0 or (second == '.' and unsafe.loadByte(ptr + 2) == 0)
+}
+
+// The C-facing API selects regular files or directories. Native readDir
+// retains every kind, including symbolic links, without following it.
+fun listDirectory(path CString, names &CSlice, entries int, wanted int) i32 {
+    var error i32
+    base := copyPath(path, &error)
+    if error != 0 { return error }
+    var dir CDirectory
+    error = runHostDirOpen(&dir, CBuffer(int(base)))
+    free(CPtr(int(base)))
+    if error != 0 { return error }
+    for true {
+        var name CChars
+        var kind i32
+        error = runHostDirNext(&dir, &name, &kind)
+        if error != 0 or int(name) == 0 { break }
+        if dotEntry(name) { continue }
+        if entries != 0 {
+            addEntry(entries, name, kind)
+        } else if kind == wanted {
+            length := strlen(name)
+            copy := int(malloc(CSize(length + 1)))
+            if copy == 0 {
+                error = abiOom()
+                break
+            }
+            copyBytes(copy, int(name), length + 1)
+            text := runStringFromParts(CChars(copy), CSize(length))
+            runSliceAppend(names, CConstPtr(unsafe.address(@text)))
+        }
+    }
+    closed := runHostDirClose(&dir)
+    if error != 0 { return error }
+    return closed
+}
+
+fun orderNames(left CString, right CString) i32 {
+    n := if left.len < right.len :: left.len else right.len
+    order := compareBytes(int(left.ptr), int(right.ptr), n)
+    if order != 0 { return i32(order) }
+    return i32(flag(left.len > right.len) - flag(left.len < right.len))
+}
+
+fun compareNames(a CConstPtr, b CConstPtr) i32 {
+    return orderNames(unsafe.pointer(CString, int(a)).*, unsafe.pointer(CString, int(b)).*)
+}
+
+fun compareEntries(a CConstPtr, b CConstPtr) i32 {
+    left := textView(runNativeObjectGet(unsafe.loadWord(int(a)), 0))
+    right := textView(runNativeObjectGet(unsafe.loadWord(int(b)), 0))
+    return orderNames(left, right)
+}
+
+fun directoryNames(path CString, wanted int) CSliceResult {
+    width := CSize(unsafe.sizeOf(CString))
+    names := runSliceNew(width, CSize(0))
+    error := listDirectory(path, &names, 0, wanted)
+    if error != 0 {
+        for i in 0..names.len {
+            name := unsafe.pointer(CString, int(names.ptr) + i * int(width))
+            free(CPtr(int(name.ptr)))
+        }
+        runSliceDrop(&names)
+        return failSlice(fileError(error))
+    }
+    if names.len > 1 { runSortEntries(names.ptr, CSize(names.len), width, compareNames) }
+    var result CSliceResult
+    result.value = names
+    return result
+}
+
+/// Bytewise sorted basenames of regular files, excluding symlinks.
+pub fun runOsReadDirFileNames(path CString) CSliceResult { return directoryNames(path, 0) }
+pub fun runOsReadDirDirectoryNames(path CString) CSliceResult { return directoryNames(path, 1) }
+
+pub fun runNativeOsReadDir(path int) int {
+    entries := runNativeSliceNew(3, 0)
+    error := listDirectory(textView(path), unsafe.pointer(CSlice, 0), entries, -1)
+    if error != 0 {
+        runNativeSliceDrop(entries)
+        return fileFailure(fileError(error))
+    }
+    slice := runNativeSlicePtr(entries)
+    if slice.len > 1 { runSortEntries(slice.ptr, CSize(slice.len), CSize(8), compareEntries) }
+    return tagged(0, sliceKind, entries)
+}

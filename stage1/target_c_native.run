@@ -34,12 +34,18 @@ fun nativeCliSpec(name string) NativeCallSpec {
         "exec.exitStatusCmd" :: { return nativeSpec("exec.Cmd", "", "int", "run_exec_cmd_exit_status") }
         "exec.freeCmd" :: { return nativeSpec("exec.Cmd", "", "void", "run_exec_cmd_free") }
         "os.args" :: { return nativeSpec("", "", "[]string", "run_os_args") }
+        "os.hostTarget" :: { return nativeSpec("", "", "string", "run_os_host_target") }
         "os.cwd" :: { return nativeSpec("", "", "!string", "run_os_cwd") }
         "os.monotonicMillis" :: { return nativeSpec("", "", "int", "run_os_monotonic_millis") }
         "os.exit" :: { return nativeSpec("int", "", "void", "run_os_exit") }
         "os.fillRandom" :: { return nativeSpec("[]byte", "", "!void", "run_os_fill_random") }
+        "os.readFd" :: { return nativeSpec("int", "int", "![]byte", "run_os_read_fd") }
+        "os.writeFd" :: { return nativeSpec("int", "[]byte", "!void", "run_os_write_fd") }
+        "os.closeFd" :: { return nativeSpec("int", "", "!void", "run_os_close_fd") }
         "os.readFile" :: { return nativeSpec("string", "", "![]byte", "run_os_read_file") }
         "os.writeFile" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_file") }
+        "os.writeObject" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_object") }
+        "os.writeExecutable" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_executable") }
         "os.mkdir" :: { return nativeSpec("string", "", "!void", "run_os_mkdir") }
         "os.remove" :: { return nativeSpec("string", "", "!void", "run_os_remove") }
         "os.isFile" :: { return nativeSpec("string", "", "bool", "run_os_is_file") }

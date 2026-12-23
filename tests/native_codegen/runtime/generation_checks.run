@@ -1,0 +1,13 @@
+package main
+
+use "fmt"
+use "runtime"
+
+pub fun main() {
+    values := []int{13, 29}
+    runtime.gcEnable()
+    before := runtime.memStats().generationChecks
+    total := values[0] + values[1]
+    after := runtime.memStats().generationChecks
+    fmt.println(total, after > before)
+}

@@ -1,0 +1,59 @@
+package synchronization
+
+use "sync"
+
+pub fun mutex(n int) int {
+    var guard sync.Mutex
+    var value = 0
+    for i in 0..n {
+        guard.lock()
+        value = value + 1
+        guard.unlock()
+    }
+    return value
+}
+
+pub fun readers(n int) int {
+    var guard sync.RwMutex
+    var value = 0
+    for i in 0..n {
+        guard.readLock()
+        value = value + 1
+        guard.readUnlock()
+    }
+    return value
+}
+
+pub fun add(n int) int {
+    var total sync.Atomic
+    for i in 0..n { total.add(1) }
+    return total.load()
+}
+
+pub fun swap(n int) int {
+    var total sync.Atomic
+    var ok = 0
+    for i in 0..n {
+        if total.compareAndSwap(i, i + 1) { ok = ok + 1 }
+    }
+    return ok
+}
+
+fun ready() {}
+
+pub fun once(n int) int {
+    var first sync.Once
+    first.do(ready)
+    for i in 0..n { first.do(ready) }
+    return n
+}
+
+pub fun group(n int) int {
+    var group sync.WaitGroup
+    for i in 0..n {
+        group.add(1)
+        group.done()
+        group.wait()
+    }
+    return n
+}

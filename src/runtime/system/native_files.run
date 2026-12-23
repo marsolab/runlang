@@ -1,0 +1,78 @@
+package rtsystem
+
+use "unsafe"
+
+type CIntResult struct {
+    isError bool
+    errorMsg CString
+    value int
+}
+
+fun voidResult(result CResult) int {
+    if result.isError { return fileFailure(result.errorMsg) }
+    return tagged(0, wordKind, 0)
+}
+
+fun intResult(result CIntResult) int {
+    if result.isError { return fileFailure(result.errorMsg) }
+    return tagged(0, wordKind, result.value)
+}
+
+fun takeText(text CString) int {
+    result := runNativeStrFromBytes(text.ptr, CSize(text.len))
+    free(CPtr(int(text.ptr)))
+    return result
+}
+
+fun pathResult(result CTextResult) int {
+    if result.isError { return fileFailure(result.errorMsg) }
+    return tagged(0, stringKind, takeText(result.value))
+}
+
+fun bytesResult(result CSliceResult) int {
+    if result.isError { return fileFailure(result.errorMsg) }
+    return tagged(0, sliceKind, runNativeSliceOwned(result.value, 2))
+}
+
+fun namesResult(result CSliceResult) int {
+    if result.isError { return fileFailure(result.errorMsg) }
+    source := result.value
+    names := runNativeSliceNew(1, source.len)
+    for i in 0..source.len {
+        name := unsafe.pointer(CString, int(runSliceGet(&source, CSize(i))))
+        runNativeSliceAppendOwned(names, takeText(name.*))
+    }
+    runSliceDrop(&source)
+    return tagged(0, sliceKind, names)
+}
+
+/// Private word ABI. Inputs borrow, managed results transfer one owner.
+/// Use run_native_slice_args for os.args. The word ABI also handles
+/// os.exit and os.monotonicMillis.
+pub fun runNativeOsReadFd(fd int, limit int) int { return bytesResult(runOsReadFd(fd, limit)) }
+pub fun runNativeOsWriteFd(fd int, data int) int {
+    return voidResult(runOsWriteFd(fd, runNativeSlicePtr(data).*))
+}
+pub fun runNativeOsCloseFd(fd int) int { return voidResult(runOsCloseFd(fd)) }
+pub fun runNativeOsReadFile(path int) int { return bytesResult(runOsReadFile(textView(path))) }
+pub fun runNativeOsWriteFile(path int, data int) int {
+    return voidResult(runOsWriteFile(textView(path), runNativeSlicePtr(data).*))
+}
+pub fun runNativeOsWriteString(path int, data int) int {
+    return voidResult(runOsWriteString(textView(path), textView(data)))
+}
+pub fun runNativeOsFillRandom(data int) int { return voidResult(runOsFillRandom(runNativeSlicePtr(data).*)) }
+pub fun runNativeOsIsFile(path int) int { return flag(runOsIsFile(textView(path))) }
+pub fun runNativeOsReadDirFileNames(path int) int { return namesResult(runOsReadDirFileNames(textView(path))) }
+pub fun runNativeOsReadDirDirectoryNames(path int) int { return namesResult(runOsReadDirDirectoryNames(textView(path))) }
+pub fun runNativeOsCwd() int { return pathResult(runOsCwd()) }
+pub fun runNativeOsMkdir(path int) int { return voidResult(runOsMkdir(textView(path))) }
+pub fun runNativeOsRemove(path int) int { return voidResult(runOsRemove(textView(path))) }
+pub fun runNativeOsWriteTempFile(text int) int { return pathResult(runOsWriteTempFile(textView(text))) }
+pub fun runNativeOsRequireDistinctFiles(a int, b int) int {
+    return voidResult(runOsRequireDistinctFiles(textView(a), textView(b)))
+}
+pub fun runNativeOsCacheNativeInput(text int, assembly int) int {
+    return pathResult(runOsCacheNativeInput(textView(text), assembly != 0))
+}
+pub fun runNativeOsRequireOutsideCache(path int) int { return voidResult(runOsRequireOutsideCache(textView(path))) }

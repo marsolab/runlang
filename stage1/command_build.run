@@ -10,15 +10,23 @@ type CliBuild struct {
     explicitOutput bool
     generated string
     sysroot string
+    iosMin int
+    androidApi int
     shared bool
     target string
     prefix string
+    runtimeSource string
+    linkRuntime string
+    adapters string
     programStart int
     objectOnly bool
     emitOnly bool
+    prototypes bool
     debug bool
     noDce bool
     nativeCode bool
+    freestanding bool
+    unsafeAbi bool
     runLinker bool
 }
 
@@ -48,6 +56,34 @@ fun cliDefaultOutput(input string, objectOnly bool) string {
     return stem
 }
 
+// LC_BUILD_VERSION stores a 16-bit major and two 8-bit components.
+// Android API levels are a single decimal integer.
+fun cliPlatformVersion(text string,ios bool) int {
+    value := 0
+    part := 0
+    start := 0
+    component := 0
+    for i in 0..len(text)+1 {
+        if i == len(text) or text[i] == '.' {
+            if i == start or component > 2 { return 0 }
+            if component == 0 {
+                if part == 0 { return 0 }
+                if not ios { return if i == len(text) :: part else 0 }
+                value = part*65536
+            } else if component == 1 { value = value+part*256 }
+            else { value = value+part }
+            component = component+1
+            part = 0
+            start = i+1
+        } else {
+            if text[i] < '0' or text[i] > '9' { return 0 }
+            part = part*10+int(text[i])-48
+            if part > 65535 or (component > 0 and part > 255) { return 0 }
+        }
+    }
+    return value
+}
+
 fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string {
     var i = start
     opts.programStart = len(args)
@@ -59,6 +95,16 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
         if arg == "--no-color" { continue }
         if arg == "--shared" { opts.shared = true
             continue }
+        if arg == "--unsafe-c-abi" {
+            if opts.unsafeAbi { return "duplicate option " + arg }
+            opts.unsafeAbi = true
+            continue
+        }
+        if arg == "--freestanding" {
+            if opts.freestanding { return "duplicate option " + arg }
+            opts.freestanding = true
+            continue
+        }
         if arg == "--backend=native" {
             if opts.nativeCode { return "duplicate option " + arg }
             opts.nativeCode = true
@@ -76,8 +122,9 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
             opts.objectOnly = true
             continue
         }
-        if arg == "-o" or arg == "--emit-c" or arg == "--emit-c-only" or arg == "--runtime-prefix" or arg == "--target" or arg == "--sysroot" {
-            if execute and (arg == "--emit-c" or arg == "--emit-c-only") { return arg + " requires run build" }
+        generated := arg == "--emit-c" or arg == "--emit-c-only" or arg == "--emit-c-prototypes"
+        if arg == "-o" or generated or arg == "--runtime-prefix" or arg == "--runtime-source" or arg == "--target" or arg == "--sysroot" or arg == "--ios-min" or arg == "--android-api" {
+            if execute and generated { return arg + " requires run build" }
             if i == len(args) or args[i] == "" or args[i][0] == '-' { return "missing path for " + arg }
             value := args[i]
             i = i + 1
@@ -85,6 +132,14 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
                 if opts.output != "" { return "duplicate option " + arg }
                 opts.explicitOutput = true
                 opts.output = value
+            } else if arg == "--ios-min" {
+                if opts.iosMin != 0 { return "duplicate option " + arg }
+                opts.iosMin = cliPlatformVersion(value,true)
+                if opts.iosMin == 0 { return "invalid iOS deployment target: " + value }
+            } else if arg == "--android-api" {
+                if opts.androidApi != 0 { return "duplicate option " + arg }
+                opts.androidApi = cliPlatformVersion(value,false)
+                if opts.androidApi < 29 { return "Android runtime requires API 29 or later" }
             } else if arg == "--sysroot" {
                 if opts.sysroot != "" { return "duplicate option " + arg }
                 opts.sysroot = value
@@ -92,13 +147,17 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
                 if opts.target != "" { return "duplicate option " + arg }
                 if not cliLinkTarget(value) { return "unsupported Run link target: " + value }
                 opts.target = value
+            } else if arg == "--runtime-source" {
+                if opts.runtimeSource != "" { return "duplicate option " + arg }
+                opts.runtimeSource = value
             } else if arg == "--runtime-prefix" {
                 if opts.prefix != "" { return "duplicate option " + arg }
                 opts.prefix = value
             } else {
                 if opts.generated != "" { return "duplicate generated C output option " + arg }
                 opts.generated = value
-                opts.emitOnly = arg == "--emit-c-only"
+                opts.prototypes = arg == "--emit-c-prototypes"
+                opts.emitOnly = arg == "--emit-c-only" or opts.prototypes
             }
         } else {
             if len(arg) == 0 or arg[0] == '-' { return "unknown option " + arg }
@@ -107,15 +166,51 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
         }
     }
     if opts.input == "" { return "no input file" }
-    if opts.nativeCode and (opts.generated != "" or opts.debug) { return "--backend=native is incompatible with C output and -g" }
+    if opts.nativeCode and opts.generated != "" and not opts.unsafeAbi { return "--backend=native is incompatible with C output and -g" }
+    if opts.runtimeSource == "" and not opts.emitOnly {
+        var issue DriverInputError
+        prefix := driverRuntimePrefix(opts.prefix,&issue)
+        root := driverSourceRoot(prefix)
+        if issue.diagnostic == "" and root != "" {
+            opts.nativeCode = true
+            opts.runLinker = true
+            if not opts.objectOnly and (opts.shared or opts.target != "wasm32-freestanding") { opts.runtimeSource = root }
+        }
+    }
+    if opts.runtimeSource != "" { opts.nativeCode = true
+        opts.runLinker = true }
+    if opts.runtimeSource != "" and opts.objectOnly { return "--runtime-source requires a linked output" }
+    if opts.prototypes and (not opts.objectOnly or (not opts.unsafeAbi and not opts.freestanding)) {
+        return "--emit-c-prototypes requires -c and --unsafe-c-abi or --freestanding"
+    }
+    if opts.prototypes and opts.output != "" { return "--emit-c-prototypes cannot be combined with -o" }
+    if opts.unsafeAbi and (not opts.objectOnly or opts.debug or opts.freestanding or opts.nativeCode == opts.emitOnly or (opts.nativeCode and opts.generated != "")) {
+        return "--unsafe-c-abi requires run build -c --emit-c-only or a native object"
+    }
+    if opts.freestanding {
+        if not opts.objectOnly { return "--freestanding requires run build -c" }
+        if opts.generated != "" and not opts.emitOnly { return "--freestanding is incompatible with C output from --emit-c" }
+        if opts.emitOnly {
+            if opts.debug { return "--freestanding is incompatible with -g" }
+        } else {
+            opts.nativeCode = true
+            opts.runLinker = true
+        }
+    }
+    if opts.nativeCode and opts.debug and opts.runtimeSource == "" and not opts.objectOnly and opts.target != "wasm32-freestanding" {
+        return "--backend=native is incompatible with C output and -g"
+    }
     if opts.nativeCode and opts.shared and opts.objectOnly { return "--shared and -c select different outputs" }
     if opts.target != "" and not opts.runLinker { return "--target requires --linker=run" }
     if execute and opts.target != "" { return "use run build to select a target explicitly" }
     if opts.sysroot != "" and opts.target == "" { return "--sysroot requires --target" }
+    if opts.iosMin != 0 and not cliIOS(opts.target) { return "--ios-min requires an iOS target" }
+    if opts.androidApi != 0 and not cliAndroid(opts.target) { return "--android-api requires an Android target" }
     if cliAndroid(opts.target) and not opts.shared and not opts.objectOnly { return "Android application libraries require --shared" }
     if opts.target == "wasm32-freestanding" and not opts.nativeCode { return "use wasm32-wasi for Run source or run link for freestanding objects" }
-    if opts.shared and (not opts.runLinker or (not cliAndroid(opts.target) and not cliIOS(opts.target))) { return "--shared requires --linker=run and an Android or iOS target" }
-    if opts.runLinker and (opts.emitOnly or (opts.objectOnly and not opts.nativeCode) or opts.debug) { return "--linker=run requires an executable build without -g" }
+    reactor := opts.target == "wasm32-freestanding" and opts.runtimeSource != ""
+    if opts.shared and (not opts.runLinker or (not cliAndroid(opts.target) and not cliIOS(opts.target) and not reactor)) { return "--shared requires --linker=run and an Android or iOS target, or a freestanding Wasm source runtime" }
+    if opts.runLinker and (opts.emitOnly or (opts.objectOnly and not opts.nativeCode) or (opts.debug and not opts.nativeCode)) { return "--linker=run requires an executable build without -g" }
     if opts.emitOnly and opts.output != "" { return "--emit-c-only cannot be combined with -o" }
     if not execute and not opts.emitOnly and opts.output == "" { opts.output = cliDefaultOutput(opts.input, opts.objectOnly)
         if opts.shared and cliAndroid(opts.target) { opts.output = "lib" + opts.output + ".so" }
@@ -127,6 +222,7 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
 }
 
 fun cliRunChild(cmd exec.Cmd) int {
+    if __builtin_is_wasm32() { return 1 }
     var status = 0
     switch exec.runCmd(cmd) {
         .ok :: {},
@@ -141,6 +237,8 @@ fun cliRunChild(cmd exec.Cmd) int {
 }
 
 fun cliExecute(binary string, args []string, start int) int {
+    if __builtin_is_wasm32() { fmt.eprintln("cannot launch a child process on WASI")
+        return 1 }
     var path = binary
     if binary[0] != '/' and binary[0] != '\\' and (len(binary) < 2 or binary[1] != ':') { path = "./" + binary }
     cmd := exec.command(path)
@@ -176,61 +274,11 @@ fun cliAssembly(dir string, target string, issue &DriverInputError) []string {
     return files
 }
 
-fun cliAssemble(files []string, prefix string, target string, temps &[]string) int {
-    helper := driverHelper(prefix, target)
-    for path in files {
-        switch os.writeTempFile("") {
-            .ok(temp) :: {
-                temps.* = append(temps.*, temp)
-                cmd := exec.command(helper)
-                argv := os.args()
-                exec.addArgsCmd(cmd, argv[0], "rasm", path, temp)
-                if target != "" { exec.addArgsCmd(cmd, target) }
-                status := cliRunChild(cmd)
-                exec.freeCmd(cmd)
-                if status != 0 { return status }
-            },
-            .err(e) :: { fmt.eprintln(e)
-                return 1 },
-        }
-    }
-    return 0
-}
-
 fun cliCheckDestination(path string) string {
     if path != "" {
         switch os.requireOutsideCache(path) { .ok :: {}, .err(e) :: { return path + ": " + e } }
     }
     return ""
-}
-
-fun cliLink(opts &CliBuild, code string, prefix string, temps []string) DriverBuildResult {
-    var inputs = alloc([]string, len(temps))
-    for path in temps {
-        switch os.readFile(path) {
-            .ok(bytes) :: {
-                var source string = bytes
-                switch os.cacheNativeInput(source, true) {
-                    .ok(cached) :: { inputs = append(inputs, cached) },
-                    .err(e) :: { return driverFailure(e) },
-                }
-            },
-            .err(e) :: { return driverFailure(path + ": " + e) },
-        }
-    }
-    var nativeSource = ""
-    switch os.cacheNativeInput(code, false) {
-        .ok(cached) :: { nativeSource = cached },
-        .err(e) :: { return driverFailure(e) },
-    }
-    if opts.generated != "" {
-        switch os.writeFile(opts.generated, code) {
-            .ok :: {},
-            .err(e) :: { return driverFailure(opts.generated + ": " + e) },
-        }
-    }
-    if opts.runLinker { return driverNativeLink(nativeSource, opts.output, prefix, opts, len(code), inputs) }
-    return driverNativeCc(nativeSource, opts.output, prefix, opts.objectOnly, opts.debug, opts.noDce, false, "", "", len(code), inputs)
 }
 
 fun cliBuild(args []string, start int, execute bool) int {
@@ -240,7 +288,7 @@ fun cliBuild(args []string, start int, execute bool) int {
         return 1 }
     if not execute or opts.explicitOutput { return cliBuildParsed(args, execute, &opts) }
 
-    // Both linkers need a new executable path. Keep the reservation until
+    // Reserve a fresh executable path. Keep the reservation until
     // cleanup so concurrent runs cannot share a directory or a file name.
     var marker = ""
     switch os.writeTempFile("") {
@@ -269,12 +317,52 @@ fun cliRemoveTemp(path string) {
     }
 }
 
+// A missing or older SDK feature list selects the original ABI. Read
+// each entry independently so adding an unrelated capability cannot
+// silently turn off an optimization in an older compiler.
+type SdkFeatures struct {
+    staticStrings bool
+    rangeSlots bool
+    literalTables bool
+    atomicCells bool
+    loopPoll bool
+    loopPollV2 bool
+    armAtomics bool
+    unsignedConditions bool
+}
+
+fun sdkFeatures(prefix string) SdkFeatures {
+    var features SdkFeatures
+    switch os.readFile(driverJoin(prefix, "share/run/native-abi")) {
+        .ok(bytes) :: {
+            var text string = bytes
+            var start = 0
+            for i in 0..len(text) {
+                if text[i] != '\n' { continue }
+                switch text[start..i] {
+                    "literal-tables-v1" :: { features.literalTables = true }
+                    "range-slots-v1" :: { features.rangeSlots = true }
+                    "static-strings-v1" :: { features.staticStrings = true }
+                    "atomic-cells-v1" :: { features.atomicCells = true }
+                    "loop-poll-v1" :: { features.loopPoll = true }
+                    "loop-poll-v2" :: { features.loopPollV2 = true }
+                    "arm-atomic-dispatch-v1" :: { features.armAtomics = true }
+                    "unsigned-conditions-v1" :: { features.unsignedConditions = true }
+                }
+                start = i + 1
+            }
+        },
+        .err(_) :: {},
+    }
+    return features
+}
+
 fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
     var issue DriverInputError
     prefix := driverRuntimePrefix(opts.prefix, &issue)
     if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
         return 1 }
-    if opts.runLinker and not opts.objectOnly and opts.target == "" and not execute and not opts.explicitOutput and os.isFile(driverJoin(prefix, "bin/runrt-link.dll")) {
+    if opts.runLinker and not opts.objectOnly and opts.target == "" and not execute and not opts.explicitOutput and cliEndsWith(os.hostTarget(),"-windows-gnu") {
         opts.output = opts.output + ".exe"
     }
     graph := loadGraphForMode(opts.input, prefix, opts.nativeCode)
@@ -296,47 +384,181 @@ fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
     if problem == "" { problem = cliCheckDestination(opts.output) }
     if problem != "" { fmt.eprintln(problem)
         return 1 }
-    if opts.runLinker and not opts.objectOnly {
-        problem = driverValidateLinkRuntime(driverLinkRuntime(prefix, opts.target), opts.target, opts.generated, opts.output)
+    if opts.unsafeAbi and opts.nativeCode {
+        if len(assembly) != 0 { fmt.eprintln("raw ABI objects cannot include assembly companions")
+            return 1 }
+        target := if opts.target == "" :: os.hostTarget() else opts.target
+        if target == "wasm32-freestanding" { fmt.eprintln("raw ABI objects require a target layout")
+            return 1 }
+        var rt RawTarget
+        rt.unit = "user"
+        rt.output = opts.output
+        machineInit(&rt.image,target)
+        root := driverJoin(prefix,"share/run/runtime")
+        rt.image.diagnostic = rawProfile(&rt,root)
+        if rt.image.diagnostic == "" { rt.image.diagnostic = rawCompilePackage(&rt,opts.input,prefix,false) }
+        return machineOutput(&rt.image,opts,"",target)
+    }
+    if not opts.freestanding and not opts.unsafeAbi {
+        if nativeWideTarget(opts.target) { graph.sdk = sdkFeatures(prefix) }
+        else if opts.runtimeSource != "" or (opts.objectOnly and driverSourceRoot(prefix) != "") {
+            // These descriptors contain two size_t fields on every target.
+            // Threads, atomics and loop safepoints are platform-specific.
+            graph.sdk.staticStrings = true
+            graph.sdk.rangeSlots = true
+            graph.sdk.literalTables = true
+            graph.sdk.unsignedConditions = true
+        }
+    }
+    if opts.nativeCode or (opts.emitOnly and driverSourceRoot(prefix) != "" and not opts.freestanding and not opts.unsafeAbi) {
+        problem = nativeAssemblyFiles(&graph,assembly,opts.target)
         if problem != "" { fmt.eprintln(problem)
             return 1 }
+        for path in assembly { paths = append(paths,path) }
     }
     if opts.nativeCode {
-        if len(assembly) > 0 { fmt.eprintln("native code generation for .rasm inputs is not implemented")
-            return 1 }
+        graph.debug = opts.debug
+        generatedSource := ""
+        if opts.generated != "" {
+            // --emit-c is an optional compatibility output. It never becomes
+            // an input to the native compiler or the linker.
+            sidecar := loadGraphForMode(opts.input,prefix,false)
+            if sidecar.diagnostic == "" { sidecar.diagnostic = nativeAssemblyFiles(&sidecar,assembly,opts.target) }
+            if sidecar.diagnostic != "" { fmt.eprintln(sidecar.diagnostic)
+                return 1 }
+            sidecar.debug = opts.debug
+            sidecar.sdk = graph.sdk
+            files := alloc([]string,sidecar.fileCount)
+            for i in 0..sidecar.fileCount { files = append(files,sidecar.files[i].path) }
+            result := backendCompilePackageMode(files,&sidecar,opts.objectOnly or opts.shared,opts.noDce)
+            if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
+                return 1 }
+            generatedSource = result.code
+        }
+        graph.freestanding = opts.freestanding
         graph.nativeTarget = if opts.target == "" :: "native" else opts.target
+        if opts.target == "" and opts.runtimeSource != "" { graph.nativeTarget = os.hostTarget() }
+        if opts.shared and opts.target == "wasm32-freestanding" { graph.nativeTarget = "wasm32-wasi" }
         library := opts.objectOnly or opts.shared or graph.nativeTarget == "wasm32-freestanding"
+        graph.sourceAbi = library and not graph.freestanding and graph.nativeTarget != "wasm32-freestanding" and (opts.runtimeSource != "" or driverSourceRoot(prefix) != "")
         module := analyzePackageIR(paths, &graph, library, opts.noDce, true, true)
         if module.diagnostic != "" { fmt.eprintln(module.diagnostic)
             return 1 }
+        opts.adapters = graph.adapters
         status := nativeBuildObject(opts,module.code,prefix)
         if status != 0 { return status }
+        if opts.generated != "" {
+            switch os.writeFile(opts.generated,generatedSource) {
+                .ok :: {}
+                .err(e) :: { fmt.eprintln(opts.generated+": "+e)
+                    return 1 }
+            }
+        }
         if execute { return cliExecute(opts.output,args,opts.programStart) }
         fmt.println("compiled:",opts.output)
         return 0
     }
+    if opts.freestanding {
+        // A C bootstrap of a leaf package must pass the same diagnostics
+        // as the direct object, including all reachable imported functions.
+        if len(assembly) > 0 { fmt.eprintln("freestanding C output does not include assembly inputs")
+            return 1 }
+        graph.freestanding = true
+        graph.nativeTarget = "native"
+        validation := analyzePackageIR(paths, &graph, true, opts.noDce, true, true)
+        if validation.diagnostic != "" { fmt.eprintln(validation.diagnostic)
+            return 1 }
+        graph.nativeTarget = ""
+    }
     graph.debug = opts.debug
+    graph.unsafeAbi = opts.unsafeAbi
+    graph.prototypes = opts.prototypes
     result := backendCompilePackageMode(paths, &graph, opts.objectOnly or opts.shared, opts.noDce)
     if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
         return 1 }
-    if opts.emitOnly {
-        switch os.writeFile(opts.generated, result.code) {
-            .ok :: { return 0 },
-            .err(e) :: { fmt.eprintln(opts.generated + ": " + e)
-                return 1 },
-        }
-    }
-    temps := alloc([]string, len(assembly))
-    var status = 0
-    if not opts.objectOnly { status = cliAssemble(assembly, prefix, opts.target, &temps) }
-    if status == 0 {
-        built := cliLink(opts, result.code, prefix, temps)
-        if built.diagnostic != "" { fmt.eprintln(built.diagnostic) }
-        status = built.status
-    }
-    for temp in temps { cliRemoveTemp(temp) }
-    if status != 0 { return status }
+    status := driverTranslation(opts,result.code,prefix,assembly)
+    if status != 0 or opts.emitOnly { return status }
     if execute { return cliExecute(opts.output, args, opts.programStart) }
     fmt.println("compiled:", opts.output)
     return 0
+}
+
+// C is an explicit export format for bootstrap and ABI comparisons.
+fun cliWriteTranslation(output string,code string) int {
+    switch os.writeFile(output,code) {
+        .ok :: { return 0 },
+        .err(e) :: { fmt.eprintln(output+": "+e)
+            return 1 },
+    }
+}
+
+fun cliRuntimeTarget(target string) bool {
+    return cliLinkTarget(target) and target != "wasm32-freestanding"
+}
+
+fun cliBuildRuntime(args []string) int {
+    var opts CliBuild
+    opts.runLinker = true
+    opts.objectOnly = true
+    opts.nativeCode = true
+    flags := alloc([]string,len(args))
+    archive := false
+    shared := false
+    events := false
+    importName := ""
+    i := 2
+    for i < len(args) {
+        if args[i] == "--import-library" {
+            if importName != "" or i+1 >= len(args) or not cliEndsWith(args[i+1],".dll") or cliBase(args[i+1]) != args[i+1] {
+                fmt.eprintln("--import-library requires a DLL name")
+                return 1
+            }
+            importName = args[i+1]
+            i = i+1
+        }
+        else if args[i] == "--archive" { archive = true }
+        else if args[i] == "--shared" { shared = true }
+        else if args[i] == "--events" { events = true }
+        else { flags = append(flags,args[i]) }
+        i = i+1
+    }
+    if shared and archive { fmt.eprintln("build-runtime selects one of --archive and --shared")
+        return 1 }
+    issue := cliBuildArgs(flags,0,false,&opts)
+    if issue != "" { fmt.eprintln(issue)
+        return 1 }
+    var error DriverInputError
+    prefix := driverRuntimePrefix(opts.prefix,&error)
+    if error.diagnostic != "" { fmt.eprintln(error.diagnostic)
+        return 1 }
+    target := if opts.target == "" :: os.hostTarget() else opts.target
+    if not cliRuntimeTarget(target) { fmt.eprintln("source runtime unavailable for " + target)
+        return 1 }
+    windows := cliEndsWith(target,"-windows-gnu")
+    if importName != "" and (not windows or shared or archive or events) {
+        fmt.eprintln("--import-library selects a Windows import archive")
+        return 1
+    }
+    if shared and (target == "wasm32-wasi" or events) {
+        fmt.eprintln("--shared requires a complete runtime for a dynamic library target")
+        return 1
+    }
+    if not opts.explicitOutput {
+        if importName != "" { opts.output = importName[..len(importName)-4]+".lib" }
+        else if windows and shared { opts.output = "runrt-link.dll" }
+        else if windows and archive { opts.output = if events :: "runxev.lib" else "runrt.lib" }
+        else if archive or shared {
+            base := if events :: "librunxev" else if shared :: "librunrt-link" else "librunrt"
+            opts.output = base+(if archive :: ".a" else if cliIOS(target) or cliEndsWith(target,"-macos") :: ".dylib" else ".so")
+        }
+    }
+    issue = driverValidateSDK(prefix,opts.target,"",opts.output)
+    if issue == "" { issue = cliCheckDestination(opts.output) }
+    if issue != "" { fmt.eprintln(issue)
+        return 1 }
+    opts.runtimeSource = opts.input
+    opts.shared = shared
+    opts.objectOnly = not shared
+    if archive or events or importName != "" { return runtimeLibrary(&opts,prefix,target,archive,events,importName) }
+    return machineBuild(&opts,"",prefix,target)
 }

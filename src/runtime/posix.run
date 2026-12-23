@@ -1,0 +1,275 @@
+package rtposix
+
+use "unsafe"
+
+abi {
+    header("run_host_os.h")
+    header("run_runtime.h")
+    header("string.h")
+    header("time.h")
+    header("fcntl.h")
+    if unsafe.defined(__APPLE__) {
+        header("TargetConditionals.h")
+        if not unsafe.macro(TARGET_OS_IPHONE) { header("sys/random.h") }
+    } else if unsafe.defined(__linux__) {
+        header("sys/syscall.h")
+    }
+
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    bind(CConstPtr, constPtr(void))
+    bind(CChars, constPtr(char))
+    bind(CBuffer, ptr(char))
+    bind(CFile, ptr(FILE))
+    bind(CPipe, run_pipe_t)
+    bind(CFileInfo, run_host_info_t)
+    bind(CDirectory, run_host_dir_t)
+    bind(CDir, ptr(DIR))
+    bind(CEntry, record(dirent))
+    bind(CStat, record(stat))
+    bind(CTime, record(timespec))
+    bind(CClock, clockid_t)
+}
+
+// These declarations project the host's own stat, dirent and clock types.
+// In particular st_mtime can itself be a macro on the target SDK.
+type CSize int
+type CPtr int
+type CConstPtr int
+type CChars int
+type CBuffer int
+type CDir int
+type CFile int
+type CDirectory struct { stream CDir }
+type CEntry struct {
+    dName CChars
+    dType byte
+}
+type CStat struct {
+    stDev u64
+    stIno u64
+    stMode u32
+    stSize int
+    stMtime int
+}
+type CFileInfo struct {
+    volume u64
+    number u64
+    size int
+    modified int
+    kind i32
+}
+type CClock int
+type CTime struct {
+    tvSec int
+    tvNsec int
+}
+
+fun stat(path CChars, out &CStat) i32
+fun lstat(path CChars, out &CStat) i32
+fun fstatat(fd i32, path CChars, out &CStat, flags i32) i32
+fun opendir(path CBuffer) CDir
+fun readdir(dir CDir) &CEntry
+fun dirfd(dir CDir) i32
+fun closedir(dir CDir) i32
+fun abiError() i32 { return unsafe.hostValue(i32, errno) }
+fun _S_ISDIR(mode u32) bool
+fun _S_ISLNK(mode u32) bool
+fun _S_ISSOCK(mode u32) bool
+fun _S_ISFIFO(mode u32) bool
+fun _S_ISCHR(mode u32) bool
+fun _S_ISBLK(mode u32) bool
+fun abiMonotonic() CClock { return unsafe.hostValue(CClock, CLOCK_MONOTONIC) }
+fun clockGettime(id CClock, out &CTime) i32
+fun syscall(number int, out CPtr, size CSize, flags i32) int
+fun _arc4random_buf(out CPtr, size CSize)
+fun getentropy(out CPtr, size CSize) i32
+
+// getentropy has a 256-byte limit and returns a status. getrandom may
+// read fewer bytes than requested. The caller retries interruptions.
+pub fun runHostEntropy(out CPtr, length CSize) int {
+    n := int(length)
+    if n <= 0 { return -1 }
+    if unsafe.defined(SYS_getrandom) {
+        count := syscall(unsafe.constant(SYS_getrandom), out, length, 0)
+        if count > 0 { return count }
+        if count == 0 { return -1 }
+    } else if unsafe.macro(TARGET_OS_IPHONE) {
+        _arc4random_buf(out, length)
+        return n
+    } else {
+        if n > 256 { n = 256 }
+        if getentropy(out, CSize(n)) == 0 { return n }
+    }
+    if abiError() == unsafe.constant(EINTR) { return 0 }
+    return -1
+}
+
+fun fileType(mode u32) i32 {
+    if _S_ISDIR(mode) { return i32(unsafe.constant(DIRECTORY)) }
+    if _S_ISLNK(mode) { return i32(unsafe.constant(SYMBOLIC_LINK)) }
+    if _S_ISSOCK(mode) { return i32(unsafe.constant(SOCKET_FILE)) }
+    if _S_ISFIFO(mode) { return i32(unsafe.constant(PIPE_FILE)) }
+    if _S_ISCHR(mode) or _S_ISBLK(mode) { return i32(unsafe.constant(DEVICE)) }
+    return i32(unsafe.constant(REGULAR))
+}
+
+pub fun runHostStat(path CChars, follow bool, info &CFileInfo) i32 {
+    var st CStat
+    rc := if follow :: stat(path, &st) else lstat(path, &st)
+    if rc != 0 { return abiError() }
+    info.volume = st.stDev
+    info.number = st.stIno
+    info.size = st.stSize
+    info.modified = st.stMtime
+    info.kind = fileType(st.stMode)
+    return 0
+}
+
+pub fun runHostDirOpen(dir &CDirectory, path CBuffer) i32 {
+    dir.stream = opendir(path)
+    if int(dir.stream) == 0 { return abiError() }
+    return 0
+}
+
+pub fun runHostDirNext(dir &CDirectory, name &CChars, kind &i32) i32 {
+    name.* = CChars(0)
+    // readdir returns null both at EOF and on failure.
+    unsafe.hostPointer(i32, errno).* = 0
+    entry := readdir(dir.stream)
+    if unsafe.address(entry) == 0 { return abiError() }
+    name.* = entry.dName
+    // readdir already reports the type of the link itself. A file system
+    // without d_type (or an unknown type) still needs the no-follow stat.
+    if unsafe.defined(DT_REG) and unsafe.defined(DT_DIR) and unsafe.defined(DT_LNK) {
+        tag := entry.dType
+        if tag == unsafe.constant(DT_REG) {
+            kind.* = i32(unsafe.constant(REGULAR))
+            return 0
+        }
+        if tag == unsafe.constant(DT_DIR) {
+            kind.* = i32(unsafe.constant(DIRECTORY))
+            return 0
+        }
+        if tag == unsafe.constant(DT_LNK) {
+            kind.* = i32(unsafe.constant(SYMBOLIC_LINK))
+            return 0
+        }
+    }
+    var st CStat
+    if fstatat(dirfd(dir.stream), name.*, &st, i32(unsafe.constant(AT_SYMLINK_NOFOLLOW))) != 0 {
+        return abiError()
+    }
+    kind.* = fileType(st.stMode)
+    return 0
+}
+
+pub fun runHostDirClose(dir &CDirectory) i32 {
+    if closedir(dir.stream) != 0 { return abiError() }
+    return 0
+}
+
+pub fun runOsMonotonicMillis() int {
+    var now CTime
+    if clockGettime(abiMonotonic(), &now) != 0 { return 0 }
+    return now.tvSec * 1000 + now.tvNsec / 1000000
+}
+
+fun clockNanos(clock CClock) int {
+    var now CTime
+    if clockGettime(clock, &now) != 0 { return 0 }
+    return now.tvSec * 1000000000 + now.tvNsec
+}
+
+pub fun runRuntimeWallNanos() int { return clockNanos(unsafe.hostValue(CClock, CLOCK_REALTIME)) }
+pub fun runRuntimeMonotonicNanos() int { return clockNanos(abiMonotonic()) }
+
+fun mkstemp(path CBuffer) i32
+fun open(path CBuffer, flags i32, mode i32) i32
+fun runMemcpy(dst CPtr, src CConstPtr, count CSize) CPtr
+fun malloc(size CSize) CPtr
+fun free(ptr CPtr)
+fun strlen(path CChars) int
+fun fdopen(fd i32, mode CChars) CFile
+fun close(fd i32) i32
+fun link(tmp CChars, dest CChars) i32
+
+// Let open apply the caller's umask when creating the inode. Changing
+// permissions after rename would expose a window with the wrong mode.
+// mkstemp stays private for cache entries and explicitly temporary files.
+fun tempFd(path CBuffer, end int, mode i32) i32 {
+    if not unsafe.defined(__wasi__) {
+        if mode == 0o600 { return mkstemp(path) }
+    }
+    alphabet := int(CChars("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
+    flags := unsafe.bitOr(unsafe.constant(O_CREAT), unsafe.bitOr(unsafe.constant(O_EXCL), unsafe.constant(O_RDWR)))
+    for true {
+        pos := end - 6
+        for pos < end {
+            count := runHostEntropy(CPtr(pos), CSize(end - pos))
+            if count < 0 { return -1 }
+            pos = pos + count
+        }
+        for i in 0..6 {
+            at := end - 6 + i
+            index := unsafe.bitAnd(int(unsafe.loadByte(at)), 63)
+            unsafe.storeByte(at, unsafe.loadByte(alphabet + index))
+        }
+        fd := open(path, i32(flags), mode)
+        if fd >= 0 or abiError() != unsafe.constant(EEXIST) { return fd }
+    }
+    return -1
+}
+
+pub fun runHostTemp(dir CChars, name &CBuffer, file &CFile) i32 {
+    return runHostTempMode(dir, name, file, 0o600)
+}
+
+pub fun runHostTempMode(dir CChars, name &CBuffer, file &CFile, mode i32) i32 {
+    suffix := CChars("/runc1-XXXXXX")
+    n := strlen(dir)
+    extra := strlen(suffix)
+    if n > unsafe.constant(PTRDIFF_MAX) - extra - 1 { return i32(unsafe.constant(ENOMEM)) }
+    path := malloc(CSize(n + extra + 1))
+    if int(path) == 0 { return i32(unsafe.constant(ENOMEM)) }
+    runMemcpy(path, CConstPtr(int(dir)), CSize(n))
+    runMemcpy(CPtr(int(path) + n), CConstPtr(int(suffix)), CSize(extra + 1))
+    fd := tempFd(CBuffer(int(path)), int(path) + n + extra, mode)
+    if fd < 0 {
+        error := abiError()
+        free(path)
+        return error
+    }
+    // The caller owns the path from this point and unlinks it on failure.
+    name.* = CBuffer(int(path))
+    file.* = fdopen(fd, CChars("wb"))
+    if int(file.*) != 0 { return 0 }
+    error := abiError()
+    close(fd)
+    return error
+}
+
+pub fun runHostPublish(tmp CChars, dest CChars) i32 {
+    if link(tmp, dest) != 0 { return abiError() }
+    return 0
+}
+
+type CPipe struct {
+    readFd i32
+    writeFd i32
+}
+fun pipe(fds &i32) i32
+
+pub fun runPipeOpen(pair &CPipe) bool {
+    pair.readFd = -1
+    pair.writeFd = -1
+    if unsafe.defined(__wasi__) {
+        return false
+    } else {
+        var fds [2]i32
+        if pipe(&fds[0]) != 0 { return false }
+        pair.readFd = fds[0]
+        pair.writeFd = fds[1]
+        return true
+    }
+}

@@ -10,6 +10,7 @@ arithmetic_div.run
 arithmetic_mod.run
 arithmetic_mul.run
 arithmetic_sub.run
+array_literal.run
 break_loop.run
 callback_variadic_forward.run
 chan_spawn.run

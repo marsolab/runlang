@@ -1,0 +1,125 @@
+package main
+
+// Runtime units can choose an explicit memory order. Resolve it while
+// lowering, since passing a variable order to a compiler builtin can
+// silently select sequential consistency on every operation.
+fun rawAtomicArity(name string) int {
+    switch name {
+        "atomicFence" :: { return 1 }
+        "atomicLoad" :: { return 2 }
+        "atomicStore", "atomicSwap", "atomicFetchAdd", "atomicFetchSub" :: { return 3 }
+        "atomicCompareExchange" :: { return 5 }
+    }
+    return 0
+}
+
+fun atomicOrder(b &Backend, id int) string {
+    arg := b.nodes[id]
+    if arg.tag != "ident" { return "" }
+    switch backendText(b, arg.mainToken) {
+        "relaxed" :: { return "memory_order_relaxed" }
+        "acquire" :: { return "memory_order_acquire" }
+        "release" :: { return "memory_order_release" }
+        "acqRel" :: { return "memory_order_acq_rel" }
+        "seqCst" :: { return "memory_order_seq_cst" }
+    }
+    return ""
+}
+
+fun atomicFailureOrder(success string, failure string) bool {
+    if failure == "memory_order_relaxed" { return true }
+    if failure == "memory_order_acquire" {
+        return success == "memory_order_acquire" or success == "memory_order_acq_rel" or success == "memory_order_seq_cst"
+    }
+    return failure == "memory_order_seq_cst" and success == failure
+}
+
+fun rawAtomicCall(b &Backend, id int, name string, start int, count int) CValue {
+    if count != rawAtomicArity(name) { return badValue(b, id, "wrong argument count for unsafe." + name) }
+    cas := name == "atomicCompareExchange"
+    order := atomicOrder(b, b.extra[start + count - (if cas :: 2 else 1)])
+    if order == "" or (name == "atomicLoad" and (order == "memory_order_release" or order == "memory_order_acq_rel")) or (name == "atomicStore" and (order == "memory_order_acquire" or order == "memory_order_acq_rel")) {
+        return badValue(b, id, "invalid memory order for unsafe." + name)
+    }
+    if name == "atomicFence" { return tempValue(b, "void", "atomic_thread_fence(" + order + ")") }
+    p := backendExpr(b, b.extra[start])
+    if not isRef(p.ty) or (constRef(p.ty) and name != "atomicLoad") {
+        return badValue(b, id, "invalid atomic reference for unsafe." + name)
+    }
+    var ty = pointee(p.ty)
+    // A CAtomic* alias names a host _Atomic typedef. Plain integer fields
+    // (including shared kernel mappings) use the unqualified GNU builtins.
+    c11 := len(ty) >= 7 and ty[0..7] == "CAtomic" and b.calls.aliases[ty] != 0
+    if c11 { ty = backendType(b, b.nodes[b.calls.aliases[ty]].lhs) }
+    // Host _Atomic(T) can also hold a pointer or an ABI enum. Keep
+    // the exact T for the expected pointer passed to compare_exchange.
+    opaque := c11 and (isRef(ty) or (abiImported(ty) and b.calls.aliases[ty] != 0))
+    if not opaque and ty != "i32" and ty != "u32" and ty != "int" and ty != "u64" and ty != "bool" {
+        return badValue(b, id, "unsupported atomic storage type " + ty)
+    }
+    var op = "load"
+    var result = ty
+    var args = p.code
+    var expected = ""
+    var observed = ""
+    if cas {
+        old := backendExpr(b, b.extra[start + 1])
+        if old.ty != "&" + ty { return badValue(b, id, "atomic comparison requires a mutable expected value of type " + ty) }
+        if c11 {
+            expected = freshName(b)
+            observed = freshName(b)
+            backendLine(b, "__typeof__(" + old.code + ") " + expected + " = " + old.code + ";")
+            args = args + ", &" + observed
+        } else { args = args + ", " + old.code }
+        result = "bool"
+        op = if c11 :: "compare_exchange_strong" else "compare_exchange"
+    } else if name == "atomicStore" {
+        result = "void"
+        op = "store"
+    } else if name == "atomicSwap" { op = "exchange" }
+    else if name != "atomicLoad" {
+        if opaque or ty == "bool" { return badValue(b, id, "atomic arithmetic requires an integer") }
+        op = if name == "atomicFetchAdd" :: "fetch_add" else "fetch_sub"
+    }
+    if name != "atomicLoad" {
+        value := coerceValue(b, id, backendExpr(b, b.extra[start + (if cas :: 2 else 1)]), ty)
+        args = args + ", " + value.code
+    }
+    if cas and not c11 { args = args + ", false" }
+    args = args + ", " + order
+    if cas {
+        failure := atomicOrder(b, b.extra[start + 4])
+        if not atomicFailureOrder(order, failure) { return badValue(b, id, "invalid atomic failure order") }
+        args = args + ", " + failure
+    }
+    var symbol = "atomic_" + op + "_explicit"
+    if not c11 {
+        symbol = "__atomic_" + op
+        if op != "fetch_add" and op != "fetch_sub" { symbol = symbol + "_n" }
+    }
+    if cas and c11 {
+        // C requires a pointer to the exact unqualified atomic value type.
+        // The Run alias can have a different width or signedness. typeof
+        // determines the host type without issuing a second atomic load.
+        backendLine(b, "__typeof__(atomic_load_explicit(" + p.code + ", memory_order_relaxed)) " + observed + " = *" + expected + ";")
+    }
+    out := tempValue(b, result, symbol + "(" + args + ")")
+    if cas and c11 { backendLine(b, "if (!" + out.code + ") *" + expected + " = " + observed + ";") }
+    return out
+}
+
+// Hosted programs operate on checked references. No integer address can be
+// forged through this API. Both code generators use the same signature.
+fun atomicSignature(name string) string {
+    switch name {
+        "atomicLoad" :: { return "@int int" }
+        "atomicStore", "atomicWait" :: { return "&int int void" }
+        "atomicWake" :: { return "&int bool void" }
+        "atomicAdd", "atomicSwap" :: { return "&int int int" }
+        "atomicCompareAndSwap" :: { return "&int int int bool" }
+        "atomicLoadBool" :: { return "@bool bool" }
+        "atomicStoreBool" :: { return "&bool bool void" }
+        "atomicSwapBool" :: { return "&bool bool bool" }
+    }
+    return ""
+}

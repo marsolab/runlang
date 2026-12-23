@@ -214,7 +214,7 @@ pub fun main() {
     binary, c_path = temp / "loops", temp / "loops.c"
     build(compiler, prefix, source, binary, c_path)
     code = c_path.read_text()
-    entries = re.findall(r"\bfor\s*\([^\n]*\)\s*\{\s*run_preemption_check\(\);", code)
+    entries = re.findall(r"\bfor\s*\([^\n]*\)\s*\{\s*run_(?:preemption_check|loop_poll)\(\);", code)
     if len(entries) != 5:
         raise AssertionError(f"expected all five loop entries to poll, found {len(entries)}")
     if observation(invoke([binary], temp)) != (0, b"112\n", b""):

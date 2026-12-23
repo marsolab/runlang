@@ -30,6 +30,13 @@ fun formatCall(b &Backend, id int, name string, start int, count int) CValue {
         kind := anyKind(v.ty)
         if v.ty == "null" { args = args + "run_any_null()" }
         else if kind != "" { args = args + "run_any_" + kind + "(" + v.code + ")" }
+        else if b.interfaces[v.ty] != 0 {
+            args = args + "(run_any_t){.tag=RUN_ANY_INTERFACE,.val.object=" + v.code + "}"
+        } else if dynamicConcrete(b,pointee(v.ty)) {
+            // The formatter observes the type table, never the payload.
+            table := dispatchReceiver(b,pointee(v.ty))
+            args = args + "(run_any_t){.tag=RUN_ANY_INTERFACE,.val.object.methods=&" + table + "_any}"
+        }
         else { args = args + boxedValue(b, id, v).code }
     }
     var array = "NULL"
@@ -63,8 +70,28 @@ fun backendCall(b &Backend, id int) CValue {
             if b.calls.aliases[member] != 0 { return callConversion(b, id, member, n.rhs, count) }
             return backendNamedCall(b, id, member)
         }
+        if b.kernelPrefix != "" and (pkg != "unsafe" or memoryOpcode(name) == "") {
+            return badValue(b, id, "freestanding C cannot call a hosted operation " + pkg + "." + name)
+        }
         if receiver.tag == "ident" and lookupLocal(b, pkg) < 0 and backendGlobalId(b, id, pkg) == 0 {
+            if b.unsafeAbi and pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 {
+                if abiPrimitive(name) { return abiIntrinsic(b,id,name) }
+                if rawAtomicArity(name) > 0 { return rawAtomicCall(b, id, name, n.rhs, count) }
+            }
+            if not b.unsafeAbi and pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 and atomicSignature(name) != "" {
+                if b.borrowAtomic { return borrowedAtomicC(b, id, name) }
+                return hostedIntrinsic(b, id, "unsafe." + name, "run_" + abiName(name), atomicSignature(name), n.rhs, count)
+            }
             if pkg == "simd" { return simdIntrinsic(b, id, name, n.rhs, count) }
+            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 and name == "sliceData" {
+                if count != 1 { return badValue(b,id,"unsafe.sliceData expects one argument") }
+                bytes := backendExpr(b,b.extra[n.rhs])
+                if bytes.ty != "[]byte" { return badValue(b,id,"unsafe.sliceData requires []byte, got " + bytes.ty) }
+                return tempValue(b,"int","run_slice_byte_address(" + bytes.code + ")")
+            }
+            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 and memoryOpcode(name) != "" {
+                return memoryInstruction(b, id, name, n.rhs, count)
+            }
             if pkg == "unsafe" and name == "alignof" and count == 1 {
                 t := backendText(b, b.nodes[b.extra[n.rhs]].mainToken)
                 if simdElement(t) != "" { return tempValue(b, "int", "_Alignof(" + backendCType(t) + ")") }
@@ -92,10 +119,20 @@ fun backendCall(b &Backend, id int) CValue {
     if backendGlobalId(b, id, name) != 0 { return callValue(b, id, backendExpr(b, n.lhs)) }
     if b.functions[symbol] != 0 { return backendNamedCall(b, id, symbol) }
     if b.interfaces[symbol] != 0 { return interfaceCast(b, id, symbol) }
+    if b.unsafeAbi and count == 1 and b.nodes[b.extra[n.rhs]].tag == "string_literal" {
+        if (symbol == "CChars" and b.calls.aliases[symbol] != 0) or (symbol == "CString" and b.records[symbol] != 0) {
+            return backendStringLiteral(b, b.extra[n.rhs], symbol)
+        }
+    }
     if callScalar(name) { return callConversion(b, id, name, n.rhs, count) }
     if b.calls.aliases[symbol] != 0 { return callConversion(b, id, symbol, n.rhs, count) }
+    runtimeSig := runtimeSignature(b, id, name)
+    if runtimeSig != "" {
+        return hostedIntrinsic(b, id, name, "run_" + name[10..], runtimeSig, n.rhs, count)
+    }
     if isArchitectureQuery(name) {
         if count != 0 { return badValue(b, id, "architecture query expects no arguments") }
+        if b.kernelPrefix != "" or name == "__builtin_is_arm" or name == "__builtin_is_x86" { return kernelArchitecture(b, name) }
         return tempValue(b, "bool", "run_" + name[10..] + "()")
     }
     if name == "__builtin_unwrap" or name == "__builtin_to_string" or name == "__builtin_to_bytes" {
@@ -103,7 +140,7 @@ fun backendCall(b &Backend, id int) CValue {
         arg := backendExpr(b, b.extra[n.rhs])
         if name == "__builtin_unwrap" {
             if not isNullable(arg.ty) { return badValue(b, id, "invalid argument to " + name) }
-            backendLine(b, "run_require_present(" + arg.code + ".has_value);")
+            backendLine(b, "if (!" + arg.code + ".has_value) run_require_present(false);")
             return copiedValue(b, arg.ty[1..], arg.code + ".value")
         }
         expected := if name == "__builtin_to_string" :: "[]byte" else "string"
@@ -118,11 +155,18 @@ fun backendCall(b &Backend, id int) CValue {
     }
     if name == "hasKey" or name == "delete" { return mapPredicate(b, id, name, n.rhs, count) }
     if name == "len" and count == 1 {
-        v := stringReadOperand(b, b.extra[n.rhs], 0)
+        v := readOperand(b, b.extra[n.rhs], 0)
         if isFixedArray(v.ty) { return tempValue(b, "int", arrayLengthText(v.ty)) }
         if isMap(v.ty) { return tempValue(b, "int", "run_map_len(" + ownerMap(v.code) + ")") }
         if v.ty == "string" or isSlice(v.ty) { return tempValue(b, "int", "(" + v.code + ").len") }
         return badValue(b, id, "len expects a collection")
+    }
+    if name == "copy" and count == 2 {
+        dst := backendExpr(b, b.extra[n.rhs])
+        if not isSlice(dst.ty) { return badValue(b, id, "copy expects a destination slice") }
+        if readOnlyPath(b, b.extra[n.rhs]) { return badValue(b, id, "cannot copy into a read-only slice") }
+        src := backendExpected(b, b.extra[n.rhs+1], dst.ty)
+        return ownerSliceCopy(b, dst, src)
     }
     if name == "append" and count == 2 {
         arr := backendExpr(b, b.extra[n.rhs])
@@ -140,7 +184,16 @@ fun backendNamedCall(b &Backend, id int, name string) CValue {
     count := listCount(b, n.rhs)
     fid := b.functions[name]
     if fid == 0 { return badValue(b, id, "undefined reference to function '" + name + "'") }
-    globalDependency(b, fid)
+    target := hostedMemorySymbol(b, fid)
+    if target == "" {
+        globalDependency(b, fid)
+        target = "f_" + name
+    }
     args := callArguments(b, id, fid, n.rhs, count)
-    return tempValue(b, functionResult(b, fid), "f_" + name + "(" + args + ")")
+    ty := functionResult(b, fid)
+    call := target + "(" + args + ")"
+    if ty == "string" and not b.unsafeAbi and not b.debug.enabled and stringResultClass(b, fid) >= 2 {
+        return literalTemp(b, call)
+    }
+    return tempValue(b, ty, call)
 }

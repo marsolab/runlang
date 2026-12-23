@@ -1,4 +1,4 @@
-"""Run after zig build, with Zig on PATH."""
+"""Check a source installation, including native-only and explicit C output."""
 import os
 from pathlib import Path
 import shutil
@@ -10,14 +10,22 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 RUN = Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run"))
 
-# Require every previously compilable package to keep producing an object.
-# Other packages may start working as the native backend gains new features.
-NATIVE_PACKAGES = set("""
-    bufio bytes cmp compress/flate compress/zlib compress/zstd
+# Optional C exports have a separate coverage floor. Do not let a C export
+# error hide regressions in the native build.
+EXPORT_PACKAGES = set("""
+    archive/zip bufio bytes cmp compress/flate compress/zlib compress/zstd
+    crypto/blake2b crypto/blake3 crypto/md5 crypto/sha1 crypto/sha256 crypto/sha3 crypto/sha512
+    crypto/x509 flag net
     crypto/jwk crypto/rand crypto/subtle debug encoding/base64 encoding/csv
     encoding/hex encoding/json encoding/toml encoding/xml encoding/yaml hash hash/crc32 html maps
     math math/bits mime os/exec os/signal path regex runtime slices sort
-    strconv strings sync time unicode unicode/utf8 unsafe url
+    strconv strings sync time unicode unicode/utf8 unsafe unsafe/memory url
+""".split())
+
+
+NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
+    archive/tar asm crypto/aes crypto/chacha20 crypto/cipher embed encoding/proto
+    errors io/fs iter math/rand net/grpc net/http2 numa simd
 """.split())
 
 
@@ -36,27 +44,38 @@ class StdlibChecks(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_shipped_objects(self):
+        self.check_objects(False, NATIVE_PACKAGES)
+
+    def test_explicit_c_exports(self):
+        self.check_objects(True, EXPORT_PACKAGES)
+
+    def check_objects(self, export, required):
         built = set()
         for package in sorted({p.parent for p in shipped_sources()}):
             name = package.relative_to(ROOT / "stdlib").as_posix()
             with self.subTest(package=name), tempfile.TemporaryDirectory() as tmp:
                 obj, code = Path(tmp) / "library.o", Path(tmp) / "library.c"
-                result = subprocess.run([RUN, "build", "-c", "--no-dce", "--emit-c", code,
-                                         "-o", obj, package], capture_output=True, timeout=90)
+                flags = ["--emit-c", code] if export else []
+                result = subprocess.run([RUN.resolve(), "build", "-c", "--no-dce", *flags,
+                                         "-o", obj, package], capture_output=True, timeout=90,
+                                        env={**os.environ, "PATH": ""})
                 if result.returncode:
-                    # An unsupported construct must stop before writing C. A
-                    # crash or a failed downstream C compilation is a regression.
+                    # Unsupported input must fail before either file is written.
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertTrue(result.stderr.strip())
                     self.assertFalse(code.exists(), result.stderr)
                     self.assertFalse(obj.exists(), result.stderr)
-                    self.assertNotIn(name, NATIVE_PACKAGES, result.stderr)
+                    self.assertNotIn(name, required, result.stderr)
                     continue
-                self.assertGreater(code.stat().st_size, 0)
+                if export:
+                    self.assertGreater(code.stat().st_size, 0)
+                else:
+                    self.assertFalse(code.exists())
                 self.assertGreater(obj.stat().st_size, 0)
                 built.add(name)
-        self.assertFalse(NATIVE_PACKAGES - built, NATIVE_PACKAGES - built)
-        print(f"{len(built)} standard library packages built as native objects")
+        self.assertFalse(required - built, required - built)
+        mode = "with a C export" if export else "without a C compiler"
+        print(f"{len(built)} standard library packages built as native objects {mode}")
 
     def test_jwk_lookup_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

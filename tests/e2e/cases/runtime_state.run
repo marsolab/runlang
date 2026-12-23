@@ -1,0 +1,22 @@
+// expect: true true true true
+// expect: true true true
+// expect: true true false false
+package main
+
+use "fmt"
+use "runtime"
+
+pub fun main() {
+    fmt.println(runtime.numCpu() >= 1, runtime.numGoroutine() >= 1, runtime.gomaxprocs(0) >= 1, len(runtime.version()) > 0)
+    before := runtime.memStats()
+    var data []byte = "counter"
+    data[0] = 'C'
+    after := runtime.memStats()
+    fmt.println(after.allocCount > before.allocCount, after.bytesAllocated >= before.bytesAllocated + 7, data[0] == 'C')
+    runtime.gcDisable()
+    runtime.gcEnable()
+    runtime.yield()
+    trace := runtime.stack()
+    caller := runtime.caller(0)
+    fmt.println(len(trace) > 0, not caller.ok or len(caller.file) > 0, runtime.caller(-1).ok, runtime.caller(1000000).ok)
+}

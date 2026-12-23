@@ -1,0 +1,424 @@
+package main
+
+use "fmt"
+use "os"
+use "os/exec"
+
+// This file replaces stage1/native_driver.run only in the comparison
+// compiler package constructed by build.zig. It is never part of a seed.
+type DriverBuildResult struct {
+    status int
+    diagnostic string
+}
+
+fun driverFailure(message string) DriverBuildResult {
+    return DriverBuildResult{status: 1, diagnostic: message}
+}
+
+// Protect relative operands from clang options and response-file expansion.
+fun driverOperand(path string) string {
+    if len(path) > 0 and (path[0] == '-' or path[0] == '@') { return "./" + path }
+    return path
+}
+
+fun driverNativeCc(cPath string, outputPath string, prefix string, objectOnly bool, debug bool, keepSymbols bool, forRunLinker bool, target string, sysroot string, sourceBytes int, assembly []string) DriverBuildResult {
+    if __builtin_is_wasm32() { return driverFailure("C compilation is unavailable on WASI") }
+    includeDir := driverJoin(prefix, "include/run")
+    var archive = driverJoin(prefix, "lib/librunrt.a")
+    var bridge = driverJoin(prefix, "lib/librunxev.a")
+    var windows = false
+    if not os.isFile(archive) and os.isFile(driverJoin(prefix, "lib/runrt.lib")) {
+        archive = driverJoin(prefix, "lib/runrt.lib")
+        bridge = driverJoin(prefix, "lib/runxev.lib")
+        windows = true
+    }
+    if (not objectOnly and not os.isFile(archive)) or not os.isFile(driverJoin(includeDir, "run_os.h")) {
+        return driverFailure("cannot find installed Run runtime under " + prefix + " (supply --runtime-prefix)")
+    }
+
+    cmd := exec.command("zig")
+    // Optimize temporary stack slots and keep runtime undefined-behavior checks.
+    exec.addArgsCmd(cmd, "cc")
+    driverCompileTarget(cmd, target, sysroot)
+    if debug { exec.addArgsCmd(cmd, "-g", "-O0", "-fno-omit-frame-pointer") }
+    else if sourceBytes >= 6 * 1024 * 1024 {
+        // The compatibility compiler is one very large translation unit.
+        // LLVM's optimization passes on the ownership helpers alone can
+        // exceed the bootstrap memory budget. Keep UBSan and stack probes.
+        exec.addArgsCmd(cmd, "-O0", "-gline-tables-only")
+    } else {
+        exec.addArgsCmd(cmd, "-O1", "-gline-tables-only")
+        if sourceBytes >= 3 * 1024 * 1024 { exec.addArgsCmd(cmd, "-fno-inline-functions") }
+    }
+    if objectOnly { exec.addArgsCmd(cmd, "-c") }
+    exec.addArgsCmd(cmd, "-ffile-prefix-map=" + cPath + "=run-generated.c", "-fsanitize=undefined", "-o", driverOperand(outputPath), "-I", driverOperand(includeDir))
+    if forRunLinker {
+        var trap = "-fsanitize-trap=function"
+        // Mobile libraries use UBSan traps so the host app need not ship a sanitizer dylib.
+        if cliIOS(target) or cliAndroid(target) { trap = "-fsanitize-trap=undefined" }
+        exec.addArgsCmd(cmd, trap, "-fno-unwind-tables", "-fno-asynchronous-unwind-tables")
+    }
+    exec.addArgsCmd(cmd, "-fno-stack-protector", "-D_GNU_SOURCE", "-x", "c", driverOperand(cPath))
+    // Probe the generated frame before any C local or safe point can be touched.
+    if windows or cliEndsWith(target, "-windows-gnu") { exec.addArgsCmd(cmd, "-mstack-arg-probe", "-fno-autolink") }
+    else { exec.addArgsCmd(cmd, "-Xclang", "-fstack-clash-protection") }
+    if not objectOnly {
+        // Optimized Zig links discard unreferenced assembly entry points by default.
+        if keepSymbols or len(assembly) > 0 { exec.addArgsCmd(cmd, "-Wl,--no-gc-sections") }
+        for path in assembly { exec.addArgsCmd(cmd, "-x", "assembler-with-cpp", driverOperand(path)) }
+        exec.addArgsCmd(cmd, "-x", "none", driverOperand(archive))
+        if os.isFile(bridge) { exec.addArgsCmd(cmd, driverOperand(bridge)) }
+        if windows { exec.addArgsCmd(cmd, "-lws2_32", "-lmswsock") }
+        else {
+            exec.addArgsCmd(cmd, "-lpthread")
+            // The static SDK also contains stack capture. Keep this dependency
+            // explicit even when --no-gc-sections retains unused diagnostics.
+            if cliEndsWith(driverLinkRuntime(prefix, target), ".so") { exec.addArgsCmd(cmd, "-lunwind") }
+        }
+    }
+    var result = DriverBuildResult{status: 0, diagnostic: ""}
+    switch exec.runCmd(cmd) {
+        .ok :: {},
+        .err(e) :: {
+            state := exec.processStateCmd(cmd)
+            result = driverFailure("zig cc: " + e)
+            if state.exitCode > 0 { result.status = state.exitCode }
+        },
+    }
+    exec.freeCmd(cmd)
+    return result
+}
+
+// With no prefix override, resolve <prefix>/bin/runc1, including PATH launches.
+// With no retained C path, use a unique file and remove it after the child exits.
+fun driverBuildNative(code string, cPath string, outputPath string, runtimePrefix string) DriverBuildResult {
+    assembly := alloc([]string, 0)
+    if len(outputPath) == 0 { return driverFailure("empty binary output path") }
+    var issue = DriverInputError{diagnostic: ""}
+    prefix := driverRuntimePrefix(runtimePrefix, &issue)
+    if issue.diagnostic != "" { return driverFailure(issue.diagnostic) }
+    if len(cPath) > 0 {
+        collision := driverCheckPair(cPath, outputPath)
+        if len(collision) > 0 { return driverFailure(collision) }
+        switch os.writeFile(cPath, code) {
+            .ok :: { return driverNativeCc(cPath, outputPath, prefix, false, false, false, false, "", "", len(code), assembly) },
+            .err(e) :: { return driverFailure(cPath + ": " + e) },
+        }
+    }
+    var temporary = ""
+    switch os.writeTempFile(code) {
+        .ok(path) :: { temporary = path },
+        .err(e) :: { return driverFailure("writing temporary C file: " + e) },
+    }
+    result := driverNativeCc(temporary, outputPath, prefix, false, false, false, false, "", "", len(code), assembly)
+    switch os.remove(temporary) {
+        .ok :: {},
+        .err(e) :: { return driverFailure(temporary + ": " + e) },
+    }
+    return result
+}
+
+// Zig compiles each input separately. The final executable is written by
+// run-tools from those relocatable objects and the installed runtime exports.
+fun driverCompileTarget(cmd exec.Cmd, target string, sysroot string) {
+    if __builtin_is_wasm32() { return }
+    if target != "" { exec.addArgsCmd(cmd, "-target", target) }
+    // Android armeabi-v7a passes floating arguments in core registers.
+    // Use VFPv3-D16 instructions instead of importing compiler-rt soft-float helpers.
+    if target == "arm-linux-androideabi" {
+        exec.addArgsCmd(cmd, "-mfloat-abi=softfp", "-mcpu=generic+v7a+vfp3d16-neon-d32")
+    }
+    if sysroot != "" {
+        exec.addArgsCmd(cmd, "--sysroot=" + sysroot)
+        if cliIOS(target) or cliAndroid(target) { exec.addArgsCmd(cmd, "-isystem", driverJoin(sysroot, "usr/include")) }
+    }
+    if cliIOS(target) or cliAndroid(target) { exec.addArgsCmd(cmd, "-fPIC") }
+    if cliAndroid(target) and sysroot != "" {
+        var abi = "aarch64-linux-android"
+        if target == "arm-linux-androideabi" { abi = "arm-linux-androideabi" }
+        if target == "x86-linux-android" { abi = "i686-linux-android" }
+        if target == "x86_64-linux-android" { abi = target }
+        exec.addArgsCmd(cmd, "-isystem", driverJoin(sysroot, "usr/include/" + abi))
+    }
+}
+
+fun driverNativeLink(cPath string, output string, prefix string, opts &CliBuild, size int, assembly []string) DriverBuildResult {
+    if __builtin_is_wasm32() { return driverFailure("C compilation is unavailable on WASI") }
+    target := opts.target
+    runtime := driverLinkRuntime(prefix, target)
+    objects := alloc([]string, len(assembly) + 1)
+    var result = DriverBuildResult{status: 0, diagnostic: ""}
+    for i in 0..len(assembly) + 1 {
+        var obj = ""
+        switch os.writeTempFile("") {
+            .ok(path) :: { obj = path },
+            .err(e) :: { result = driverFailure(e)
+                break },
+        }
+        objects = append(objects, obj)
+        if i == 0 {
+            result = driverNativeCc(cPath, obj, prefix, true, false, false, true, target, opts.sysroot, size, assembly)
+        } else {
+            cmd := exec.command("zig")
+            exec.addArgsCmd(cmd, "cc", "-c")
+            driverCompileTarget(cmd, target, opts.sysroot)
+            exec.addArgsCmd(cmd, "-x", "assembler-with-cpp", driverOperand(assembly[i - 1]), "-o", driverOperand(obj))
+            result.status = cliRunChild(cmd)
+            exec.freeCmd(cmd)
+        }
+        if result.status != 0 { break }
+    }
+    if result.status == 0 { result.status = driverLinkObjects(prefix, target, opts.shared, output, runtime, objects) }
+    for obj in objects {
+        switch os.remove(obj) { .ok :: {}, .err(e) :: { if result.status == 0 { result = driverFailure(e) } } }
+    }
+    return result
+}
+
+// Run host tools beside the compiler when linking for another system.
+fun driverHelper(prefix string, target string) string {
+    var home = prefix
+    if target != "" {
+        var issue DriverInputError
+        home = driverRuntimePrefix("", &issue)
+    }
+    path := driverJoin(home, "bin/run-tools")
+    if os.isFile(path + ".exe") { return path + ".exe" }
+    return path
+}
+
+fun driverLinkRuntime(prefix string, target string) string {
+    if target == "wasm32-freestanding" { return "" }
+    if target == "wasm32-wasi" { return driverJoin(prefix, "lib") }
+    var library = "lib/librunrt-link.dylib"
+    if target == "" {
+        if os.isFile(driverJoin(prefix, "lib/librunrt-link.so")) { library = "lib/librunrt-link.so" }
+        if os.isFile(driverJoin(prefix, "bin/runrt-link.dll")) { library = "bin/runrt-link.dll" }
+    } else if cliEndsWith(target, "-linux-gnu") or cliAndroid(target) { library = "lib/librunrt-link.so" }
+    else if cliEndsWith(target, "-windows-gnu") { library = "bin/runrt-link.dll" }
+    return driverJoin(prefix, library)
+}
+
+fun driverLinkObjects(prefix string, target string, shared bool, output string, runtime string, objects []string) int {
+    if __builtin_is_wasm32() { return 1 }
+    helper := exec.command(driverHelper(prefix, target))
+    var selected = target
+    if selected == "" { selected = "native" }
+    var command = "link-objects"
+    if shared { command = "link-shared" }
+    exec.addArgsCmd(helper, "run", command, selected, output, runtime)
+    for obj in objects { exec.addArgsCmd(helper, obj) }
+    if cliAndroid(target) and runtime != "" {
+        for lib in []string{"libc.so", "libm.so", "libdl.so"} {
+            exec.addArgsCmd(helper, driverJoin(prefix, "lib/android-sdk/" + lib))
+        }
+    }
+    status := cliRunChild(helper)
+    exec.freeCmd(helper)
+    return status
+}
+
+fun driverValidateLinkRuntime(runtime string, target string, generated string, output string) string {
+    if target == "wasm32-wasi" and runtime != "" {
+        for file in []string{"crt1-command.o", "librunrt.a", "librunxev.a", "libc.a", "libzigc.a", "libcompiler_rt.a", "libubsan_rt.a"} {
+            path := driverJoin(runtime, file)
+            if not os.isFile(path) { return "missing WASI SDK input: " + path }
+            var problem = driverCheckPair(output, path)
+            if problem != "" { return problem }
+            problem = driverCheckPair(generated, path)
+            if problem != "" { return problem }
+        }
+        return ""
+    }
+    if runtime == "" { return "" }
+    if cliAndroid(target) {
+        for lib in []string{"libc.so", "libm.so", "libdl.so"} {
+            path := driverJoin(driverDir(runtime), "android-sdk/" + lib)
+            if not os.isFile(path) { return "missing Android SDK link input: " + path }
+            var collision = driverCheckPair(output, path)
+            if collision != "" { return collision }
+            collision = driverCheckPair(generated, path)
+            if collision != "" { return collision }
+        }
+    }
+    if not os.isFile(runtime) { return "missing Run linker runtime: " + runtime + " (supply --runtime-prefix for the target)" }
+    collision := driverCheckPair(output, runtime)
+    if collision != "" { return collision }
+    return driverCheckPair(generated, runtime)
+}
+
+fun installationMode(prefix string) int {
+    switch os.readFile(driverJoin(prefix,"share/run/source-runtime")) {
+        .ok(data) :: {
+            var text string = data
+            if text == "0\n" { return 0 }
+            if text == "1\n" { return 1 }
+        }
+        .err :: {}
+    }
+    return -1
+}
+
+// Only an explicitly installed comparison SDK selects the legacy driver.
+// Missing metadata must not silently turn a native build into a C build.
+// An SDK selected for a different target cannot downgrade a native compiler.
+fun sourceInstallation(prefix string) bool {
+    mode := installationMode(prefix)
+    if mode == 1 { return true }
+    var issue DriverInputError
+    home := driverRuntimePrefix("",&issue)
+    if issue.diagnostic == "" and home != prefix {
+        origin := installationMode(home)
+        if origin >= 0 { return origin == 1 }
+    }
+    return mode != 0
+}
+
+fun cliAssemble(files []string, prefix string, target string, temps &[]string) int {
+    if __builtin_is_wasm32() { return 1 }
+    helper := driverHelper(prefix, target)
+    for path in files {
+        switch os.writeTempFile("") {
+            .ok(temp) :: {
+                temps.* = append(temps.*, temp)
+                cmd := exec.command(helper)
+                argv := os.args()
+                exec.addArgsCmd(cmd, argv[0], "rasm", path, temp)
+                if target != "" { exec.addArgsCmd(cmd, target) }
+                status := cliRunChild(cmd)
+                exec.freeCmd(cmd)
+                if status != 0 { return status }
+            },
+            .err(e) :: { fmt.eprintln(e)
+                return 1 },
+        }
+    }
+    return 0
+}
+
+fun cliLink(opts &CliBuild, code string, prefix string, temps []string) DriverBuildResult {
+    var inputs = alloc([]string, len(temps))
+    for path in temps {
+        switch os.readFile(path) {
+            .ok(bytes) :: {
+                var source string = bytes
+                switch os.cacheNativeInput(source, true) {
+                    .ok(cached) :: { inputs = append(inputs, cached) },
+                    .err(e) :: { return driverFailure(e) },
+                }
+            },
+            .err(e) :: { return driverFailure(path + ": " + e) },
+        }
+    }
+    var nativeSource = ""
+    switch os.cacheNativeInput(code, false) {
+        .ok(cached) :: { nativeSource = cached },
+        .err(e) :: { return driverFailure(e) },
+    }
+    if opts.generated != "" {
+        switch os.writeFile(opts.generated, code) {
+            .ok :: {},
+            .err(e) :: { return driverFailure(opts.generated + ": " + e) },
+        }
+    }
+    if opts.runLinker { return driverNativeLink(nativeSource, opts.output, prefix, opts, len(code), inputs) }
+    return driverNativeCc(nativeSource, opts.output, prefix, opts.objectOnly, opts.debug, opts.noDce, false, "", "", len(code), inputs)
+}
+
+fun driverSourceRoot(prefix string) string {
+    return if sourceInstallation(prefix) :: driverJoin(prefix,"share/run/runtime") else ""
+}
+
+fun driverInputs(prefix string,target string) []string {
+    inputs := alloc([]string,1)
+    helper := driverHelper(prefix,target)
+    if os.isFile(helper) { inputs = append(inputs,helper) }
+    return inputs
+}
+
+fun driverObjectLink(objects []string,output string,target string,root string,prefix string,shared bool,explicitPrefix bool) int {
+    if root != "" { return objectLink(objects,output,target,root,prefix,shared) }
+    runtime := driverLinkRuntime(prefix,target)
+    if (cliAndroid(target) or cliIOS(target) or target == "wasm32-wasi") and not explicitPrefix { runtime = "" }
+    problem := driverValidateLinkRuntime(runtime,target,"",output)
+    if problem != "" { fmt.eprintln(problem)
+        return 1 }
+    return driverLinkObjects(prefix,target,shared,output,runtime,objects)
+}
+
+fun driverTranslation(opts &CliBuild,code string,prefix string,assembly []string) int {
+    if opts.emitOnly { return cliWriteTranslation(opts.generated,code) }
+    problem := ""
+    if opts.runLinker and not opts.objectOnly and opts.runtimeSource == "" {
+        problem = driverValidateLinkRuntime(driverLinkRuntime(prefix, opts.target), opts.target, opts.generated, opts.output)
+        if problem != "" { fmt.eprintln(problem)
+            return 1 }
+    }
+    temps := alloc([]string, len(assembly))
+    var status = 0
+    if not opts.objectOnly { status = cliAssemble(assembly, prefix, opts.target, &temps) }
+    if status == 0 {
+        built := cliLink(opts, code, prefix, temps)
+        if built.diagnostic != "" { fmt.eprintln(built.diagnostic) }
+        status = built.status
+    }
+    for temp in temps { cliRemoveTemp(temp) }
+    if status != 0 { return status }
+    return 0
+}
+
+fun nativeBuildObject(opts &CliBuild, module string, prefix string) int {
+    problem := ""
+    if opts.runLinker and not opts.objectOnly and opts.runtimeSource == "" {
+        problem = driverValidateLinkRuntime(driverLinkRuntime(prefix, opts.target), opts.target, opts.generated, opts.output)
+        if problem != "" { fmt.eprintln(problem)
+            return 1 }
+    }
+    opts.linkRuntime = driverLinkRuntime(prefix,opts.target)
+    triple := if opts.target == "" :: os.hostTarget() else opts.target
+    linux := triple == "x86_64-linux-gnu" or triple == "aarch64-linux-gnu"
+    mobile := cliIOS(triple) or cliAndroid(triple)
+    windows := triple == "x86_64-windows-gnu" or triple == "aarch64-windows-gnu"
+    direct := triple == "aarch64-macos" or triple == "x86_64-macos" or triple == "wasm32-freestanding"
+    if direct or ((windows or linux or mobile or triple == "wasm32-wasi") and (opts.objectOnly or opts.runtimeSource != "")) {
+        return machineBuild(opts, module, prefix, triple)
+    }
+    if opts.runtimeSource != "" {
+        fmt.eprintln("source runtime unavailable for " + triple)
+        return 1
+    }
+    if __builtin_is_wasm32() { fmt.eprintln("a source runtime is required on WASI")
+        return 1 }
+    var source = ""
+    switch os.writeTempFile(module) {
+        .ok(p) :: { source = p },
+        .err(e) :: { fmt.eprintln(e)
+            return 1 },
+    }
+    var object = opts.output
+    var status = 0
+    if not opts.objectOnly {
+        switch os.writeTempFile("") {
+            .ok(p) :: { object = p },
+            .err(e) :: { fmt.eprintln(e)
+                status = 1 },
+        }
+    }
+    if status == 0 {
+        cmd := exec.command(driverHelper(prefix,opts.target))
+        target := if opts.target == "" :: "native" else opts.target
+        exec.addArgsCmd(cmd,"run","native-object",target,source,object)
+        status = cliRunChild(cmd)
+        exec.freeCmd(cmd)
+        if not opts.objectOnly {
+            if status == 0 {
+                status = driverLinkObjects(prefix,opts.target,opts.shared,opts.output,driverLinkRuntime(prefix,opts.target),[]string{object})
+            }
+            switch os.remove(object) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
+                status = 1 } }
+        }
+    }
+    switch os.remove(source) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
+        status = 1 } }
+    return status
+}

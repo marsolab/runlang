@@ -1,0 +1,286 @@
+package main
+
+use "fmt"
+
+// The typed frontend owns the slot stream. Only consume it in memory, never
+// interpret an object or a user-supplied text file as compiler instructions.
+type MachineReader struct {
+    text string
+    pos int
+}
+
+type MachineInstruction struct {
+    op string
+    dst int
+    lhs int
+    rhs int
+    value int
+    first int
+    count int
+    name string
+}
+
+type MachineFunction struct {
+    name string
+    exported bool
+    inlineHint bool
+    params int
+    returns bool
+    slots int
+    outgoing int
+    body []MachineInstruction
+    args []int
+}
+
+fun machineEnd(r &MachineReader) bool {
+    for r.pos < len(r.text) and r.text[r.pos] == ' ' {
+        r.pos = r.pos + 1
+    }
+    return r.pos == len(r.text) or r.text[r.pos] == '\n'
+}
+
+fun machineToken(r &MachineReader) string {
+    if machineEnd(r) {
+        return ""
+    }
+    start := r.pos
+    for r.pos < len(r.text) and r.text[r.pos] != ' ' and r.text[r.pos] != '\n' {
+        r.pos = r.pos + 1
+    }
+    return r.text[start..r.pos]
+}
+
+fun machineNumber(r &MachineReader) int {
+    if machineEnd(r) {
+        machineFatal("missing numeric operand")
+    }
+    neg := r.text[r.pos] == '-'
+    if neg {
+        r.pos = r.pos + 1
+    }
+    n := 0
+    start := r.pos
+    for r.pos < len(r.text) {
+        c := r.text[r.pos]
+        if c < '0' or c > '9' {
+            break
+        }
+        // Accumulate negative values so INT64_MIN is representable.
+        n = n * 10 - (int(c) - 48)
+        r.pos = r.pos + 1
+    }
+    if r.pos == start {
+        machineFatal("invalid numeric operand")
+    }
+    if neg {
+        return n
+    }
+    return -n
+}
+
+fun machineSlot(r &MachineReader, slots int) int {
+    n := machineNumber(r)
+    if n < 0 or n >= slots {
+        machineFatal("invalid native slot")
+    }
+    return n
+}
+
+fun machineNextLine(r &MachineReader) {
+    if not machineEnd(r) {
+        machineFatal("trailing operand " + machineToken(r))
+    }
+    for r.pos < len(r.text) and r.text[r.pos] == '\n' {
+        r.pos = r.pos + 1
+    }
+}
+
+fun machineTable(image &MachineImage, r &MachineReader) int {
+    entries := alloc([]int, 8)
+    for not machineEnd(r) {
+        literal := machineLiteral(image, machineToken(r))
+        entries = append(entries, image.symbols[literal].offset)
+    }
+    machinePad(&image.constants, 8)
+    start := image.constants.used
+    id := machineDefine(image, fmt.sprintf(".Lrun.table.%d", start), 2, start, false)
+    for pos in entries {
+        machineWord(&image.constants, start - pos)
+    }
+    return id
+}
+
+fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunction, op string) {
+    var ins MachineInstruction
+    ins.op = op
+    ins.dst = -1
+    slots := f.slots
+    switch op {
+        "loc" :: {
+            ins.value = machineNumber(r)
+            ins.lhs = machineDebugFile(&image.debug, machineToken(r))
+        }
+        "ret" :: {
+            ins.count = machineNumber(r)
+            if ins.count != 0 {
+                ins.lhs = machineSlot(r, slots)
+            }
+            if (ins.count != 0) != f.returns {
+                image.diagnostic = "InvalidReturn"
+            }
+        }
+        "jump", "jump_zero" :: {
+            if op == "jump_zero" {
+                ins.lhs = machineSlot(r, slots)
+            }
+            ins.value = machineNumber(r)
+        }
+        "call", "indirect", "atomic", "assembly" :: {
+            if op == "indirect" {
+                ins.lhs = machineSlot(r, slots)
+            }
+            else {
+                ins.name = machineToken(r)
+            }
+            if machineNumber(r) != 0 {
+                ins.dst = machineSlot(r, slots)
+            }
+            ins.first = len(f.args)
+            for not machineEnd(r) {
+                f.args = append(f.args, machineSlot(r, slots))
+                ins.count = ins.count + 1
+            }
+            if ins.count > f.outgoing {
+                f.outgoing = ins.count
+            }
+        }
+        "imm", "f64const", "f32const", "addr", "literal", "literal_table" :: {
+            ins.dst = machineSlot(r, slots)
+            switch op {
+                "imm" :: {
+                    ins.value = machineNumber(r)
+                }
+                "addr" :: {
+                    ins.value = machineSymbol(image, machineToken(r))
+                }
+                "literal" :: {
+                    ins.value = machineLiteral(image, machineToken(r))
+                }
+                "literal_table" :: {
+                    ins.value = machineTable(image, r)
+                }
+                _ :: {
+                    ins.op = "imm"
+                    ins.value = machineFloatBits(machineToken(r), op == "f32const")
+                }
+            }
+        }
+        _ :: {
+            ins.dst = machineSlot(r, slots)
+            ins.lhs = machineSlot(r, slots)
+            if not machineEnd(r) {
+                ins.rhs = machineSlot(r, slots)
+                ins.count = 2
+            }
+            else {
+                ins.count = 1
+            }
+        }
+    }
+    f.body = append(f.body, ins)
+}
+
+fun machineReadFunction(image &MachineImage, r &MachineReader) MachineFunction {
+    var f MachineFunction
+    f.name = machineToken(r)
+    f.exported = machineNumber(r) == 1
+    f.params = machineNumber(r)
+    f.returns = machineNumber(r) == 1
+    f.slots = machineNumber(r)
+    f.inlineHint = not machineEnd(r)
+    if f.inlineHint and machineToken(r) != "inline" {
+        image.diagnostic = "invalid native function flag"
+        return f
+    }
+    machineNextLine(r)
+    f.body = alloc([]MachineInstruction, 128)
+    f.args = alloc([]int, 128)
+    for r.pos < len(r.text) {
+        op := machineToken(r)
+        if op == "end" {
+            machineNextLine(r)
+            break
+        }
+        machineReadInstruction(image, r, &f, op)
+        machineNextLine(r)
+    }
+    if len(f.body) == 0 or f.body[len(f.body) - 1].op != "ret" or f.params > f.slots {
+        image.diagnostic = "invalid native function " + f.name
+    }
+    return f
+}
+
+fun machineEmitFunction(image &MachineImage, f &MachineFunction) {
+    machineDefine(image, f.name, 1, image.text.used, f.exported)
+    if wasmTarget(image.target) {
+        wasmProcedure(image, f)
+    }
+    else if narrowTarget(image.target) {
+        narrowProcedure(image, f)
+    }
+    else if image.target[..6] == "x86_64" {
+        x64Procedure(image, f)
+    }
+    else {
+        armProcedure(image, f)
+    }
+}
+
+fun machineCompile(image &MachineImage, module string) {
+    first := len(image.symbols)
+    reader := MachineReader{text: module, pos: 0}
+    if machineToken(&reader) != "run-native" or machineNumber(&reader) != 1 {
+        image.diagnostic = "invalid native module"
+        return
+    }
+    bare := machineToken(&reader) == "freestanding"
+    image.wasm.hosted = image.target == "wasm32-wasi" and not bare
+    machineNextLine(&reader)
+    if image.wasm.hosted {
+        wasmProgramCalls(image, module, reader.pos)
+    }
+    kernels := bare and not wasmTarget(image.target) and not narrowTarget(image.target)
+    functions := alloc([]MachineFunction, 16)
+    for reader.pos < len(module) and image.diagnostic == "" {
+        if machineToken(&reader) != "fn" {
+            image.diagnostic = "expected native function"
+            return
+        }
+        f := machineReadFunction(image, &reader)
+        if image.diagnostic != "" {
+            return
+        }
+        if kernels {
+            functions = append(functions, f)
+        }
+        else {
+            machineEmitFunction(image, &f)
+        }
+    }
+    if kernels {
+        machineKernels(image, functions)
+    }
+    if bare {
+        for i in first..len(image.symbols) {
+            sym := image.symbols[i]
+            if sym.section == 0 {
+                image.diagnostic = "FreestandingExternalCall: " + sym.name
+                return
+            }
+            if sym.section == 2 {
+                image.diagnostic = "FreestandingString"
+                return
+            }
+        }
+    }
+}

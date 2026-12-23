@@ -47,38 +47,28 @@ pub fun main() {
 
 ### Prerequisites
 
-Run's compiler is written in Run. Install **Zig 0.16.0** to build the bootstrap C snapshot, native runtime and tool adapters.
+Run's compiler and runtime are written in Run. Start with a host C compiler on macOS or Linux, or use **Zig 0.16.0** for the first build. Python 3 runs the optional bootstrap wrapper and test tools.
 
 ### Build from Source
 
 ```bash
 git clone https://github.com/marsolab/runlang.git
 cd runlang
-zig build
+python3 bootstrap/native.py --prefix run-out
+export PATH="$PWD/run-out/bin:$PATH"
 ```
 
-This produces the `run` compiler binary.
+The wrapper verifies and compiles `bootstrap/run.c` once. Run builds the installed compiler from source with an empty `PATH`. See [the standalone instructions](bootstrap/README.md) for a build without Python or Zig.
 
 ### Usage
 
 ```bash
-# Compile and run a program
-zig build run -- run hello.run
-
-# Compile to a native binary
-zig build run -- build hello.run
-
-# Generate machine code and link with the installed Run tools
-zig-out/bin/run build --backend=native -o hello hello.run
-
-# Type-check without compiling
-zig build run -- check hello.run
-
-# Debug: dump lexer tokens
-zig build run -- tokens hello.run
-
-# Debug: dump parsed AST
-zig build run -- ast hello.run
+run run examples/hello
+run build -o hello examples/hello
+run check examples/hello
+run tokens examples/hello/main.run
+run ast examples/hello/main.run
+run install --prefix next .
 ```
 
 ### Run Tests
@@ -94,18 +84,18 @@ zig build test
 
 ## Current Status
 
-The default build installs the self-hosted Run compiler. It starts from the C snapshot in `bootstrap/run.c` and compiles the package in `stage1/`. The default backend uses `zig cc`. With an installed SDK, `run build --backend=native -o app main.run` generates instructions, writes an object and links it with Run. Use `--linker=run` on its own to link C-generated objects with Run. Desktop, WASI and mobile target names and examples are in the [compiler reference](website/src/content/docs/reference/compiler-status.md).
+The native backend and linker are the default. Each linked program includes a runtime built from Run sources for its target. An installation needs `bin/run` and `share/run`. For cross-compilation, ABI exports and mobile libraries see the [compiler reference](website/src/content/docs/reference/compiler-status.md).
 
 ```sh
 zig build
 zig-out/bin/run build -o hello tests/e2e/cases/fn_params.run
 ./hello    # prints 7
-zig build bootstrap verify-seed
-zig build test-stage1-parity
-zig build -Doptimize=ReleaseFast bootstrap-native test-native-corpus
+zig build -Doptimize=ReleaseFast bootstrap-native
+zig build test-source-runtime test-source-corpus test-source-wasm test-source-windows
+zig build bootstrap verify-seed test-stage1-parity
 ```
 
-The bootstrap gate compares the generated C across two compiler generations. The parity gate checks native behavior and diagnostics against fixture expectations, including package loading and lifetime checks. [Bootstrap instructions](bootstrap/README.md)
+The native bootstrap checks byte-for-byte agreement between generations 2 and 3, each rebuilt in isolation. The C and Zig comparison tools live under `tests/reference/`. See [the migration audit](bootstrap/MIGRATION.md) for the initial dependencies and verification results.
 
 | Component | Status |
 |---|---|
@@ -116,7 +106,7 @@ The bootstrap gate compares the generated C across two compiler generations. The
 | Type checking | In progress |
 | IR lowering and C code generation | Reproduces the compiler snapshot |
 | Direct code generation | Rebuilds the compiler and emits Mach-O, ELF, COFF and WebAssembly objects |
-| Runtime library | MVP |
+| Runtime library | Run sources with platform ABI bindings and context switching |
 | Standard library | In progress |
 
 This is a great time to get involved — the language design is taking shape, and there are significant pieces to build. See the [runtime design documentation](https://runlang.dev/runtime/overview/) on the website.
@@ -126,8 +116,7 @@ This is a great time to get involved — the language design is taking shape, an
 ```
 bootstrap/        C snapshot, checksum and reproduction tools
 stage1/           Run compiler, native driver and CLI commands
-src/              Shared syntax data, editor tooling and browser adapters
-src/runtime/      C runtime, scheduler, channels and runtime tests
+src/runtime/      Run runtime, system ABI bindings, generated SDK and tests
 stdlib/           Standard library packages shipped with the compiler
 tests/            Frontend, semantic, native, package and bootstrap tests
 tools/playground/ Browser reactor using the Run frontend

@@ -1,0 +1,249 @@
+package rtsystem
+
+use "unsafe"
+
+let borrowed = 0
+let rootAlias = 1
+let ownedRef = 2
+
+/// Allocation results can move across a return. Ordinary references borrow.
+pub fun runGenRefOwned(ptr CPtr) CRef {
+    ref := runGenRefCreate(ptr)
+    ref.ownership = ownedRef
+    return ref
+}
+
+pub fun runGenRefBorrow(value CRef) CRef {
+    ref := value
+    if ref.ownership == ownedRef { ref.ownership = rootAlias }
+    return ref
+}
+
+pub fun runGenRefTake(from &CRef, value CRef) CRef {
+    ref := value
+    if from.ownership == ownedRef and ref.ownership == rootAlias and int(from.ptr) == int(ref.ptr) and from.generation == ref.generation {
+        from.ownership = rootAlias
+        ref.ownership = ownedRef
+    }
+    return ref
+}
+
+pub fun runGenRefDrop(ref &CRef) {
+    if ref.ownership == ownedRef {
+        runGenFree(runGenRefDeref(ref.*))
+        ref.ownership = rootAlias
+    }
+}
+
+pub fun runVisitRunGenRefT(field CPtr, target &CTarget) bool {
+    ref := unsafe.pointer(CRef, int(field))
+    if unsafe.address(target) == 0 {
+        runGenRefDrop(ref)
+    } else if not target.isSlice {
+        value := unsafe.pointer(CRef, int(target.value))
+        value.* = runGenRefTake(ref, value.*)
+        return value.ownership == ownedRef
+    }
+    return false
+}
+
+pub fun runSliceOwner(slice @CSlice) CPtr {
+    if int(slice.backing) != 0 { return slice.backing }
+    return slice.ptr
+}
+
+pub fun runSliceBorrow(value CSlice) CSlice {
+    slice := value
+    slice.ownsStorage = false
+    return slice
+}
+
+pub fun runSliceDrop(slice &CSlice) {
+    if not slice.ownsStorage { return }
+    // A previous append through a copy may already have retired this epoch.
+    if int(slice.ptr) != 0 and runGenGet(runSliceOwner(slice)) == slice.generation {
+        runSliceFree(slice)
+    }
+    slice.ownsStorage = false
+}
+
+pub fun runSliceVisitChildren(slice &CSlice, target &CTarget) bool {
+    base := runSliceOwner(slice)
+    return slice.ownsStorage and int(base) != 0 and runGenGet(base) == slice.generation and runGenVisitElements(base, target)
+}
+
+pub fun runVisitRunSliceT(field CPtr, target &CTarget) bool {
+    slice := unsafe.pointer(CSlice, int(field))
+    if unsafe.address(target) == 0 {
+        runSliceDrop(slice)
+        return false
+    }
+    if target.isSlice {
+        value := unsafe.pointer(CSlice, int(target.value))
+        value.* = runSliceTake(slice, value.*)
+        if value.ownsStorage { return true }
+    }
+    return runSliceVisitChildren(slice, target)
+}
+
+pub fun runSliceTakeChildSlice(from &CSlice, value CSlice) CSlice {
+    result := value
+    if not result.ownsStorage and int(result.ptr) != 0 {
+        target := CTarget{value: CPtr(unsafe.address(&result)), isSlice: true, destination: CConstPtr(0)}
+        runSliceVisitChildren(from, &target)
+    }
+    return result
+}
+
+pub fun runSliceTakeChildRef(from &CSlice, value CRef) CRef {
+    result := value
+    if result.ownership == rootAlias {
+        target := CTarget{value: CPtr(unsafe.address(&result)), isSlice: false, destination: CConstPtr(0)}
+        runSliceVisitChildren(from, &target)
+    }
+    return result
+}
+
+// A stack projection borrows a lazily allocated token for its scope.
+/// The lifetime token protects addresses into stack slots without moving the
+/// slots. A scope allocates one lazily on its first address projection.
+pub fun runOwnerStackAddress(token &CPtr, ptr CPtr) CRef {
+    if int(token.*) == 0 { token.* = runGenAlloc(CSize(1)) }
+    return runGenRefProject(runGenRefCreate(token.*), ptr)
+}
+
+pub fun runOwnerStackEnd(token &CPtr) {
+    if int(token.*) != 0 { runGenFree(token.*) }
+}
+
+// A null target drops storage. A target with no value searches for a
+// destination without moving owners, preventing an owning back edge.
+/// Keep ownership acyclic when an aggregate stores a value that refers back
+/// to its own storage. The backward edge is a checked borrow. A search with
+/// no value only tests membership and never mutates any owner.
+pub fun runOwnerContains(base CPtr, slot CConstPtr) bool {
+    if int(slot) == 0 or int(base) == 0 { return false }
+    target := CTarget{value: CPtr(0), isSlice: false, destination: slot}
+    return runGenOwnsAddress(base, slot) or runGenVisitElements(base, &target)
+}
+
+pub fun runOwnerVisitSlice(slice &CSlice, target &CTarget) bool {
+    if unsafe.address(target) == 0 {
+        runSliceDrop(slice)
+        return false
+    }
+    base := runSliceOwner(slice)
+    if not slice.ownsStorage or int(base) == 0 or runGenGet(base) != slice.generation { return false }
+    if int(target.value) == 0 { return runOwnerContains(base, target.destination) }
+    if target.isSlice {
+        value := unsafe.pointer(CSlice, int(target.value))
+        if runSliceCanTake(slice, value) {
+            if runOwnerContains(base, target.destination) { return false }
+            value.* = runSliceTake(slice, value.*)
+            return true
+        }
+    }
+    return runGenVisitElements(base, target)
+}
+
+pub fun runOwnerVisitRef(ref &CRef, target &CTarget) bool {
+    if ref.ownership != ownedRef or int(ref.ptr) == 0 or runGenGet(ref.owner) != ref.generation { return false }
+    if unsafe.address(target) == 0 {
+        runGenRefDrop(ref)
+        return false
+    }
+    if int(target.value) == 0 { return runOwnerContains(ref.owner, target.destination) }
+    if not target.isSlice {
+        value := unsafe.pointer(CRef, int(target.value))
+        if int(value.ptr) == int(ref.ptr) and value.ownership == rootAlias and value.generation == ref.generation {
+            if runOwnerContains(ref.owner, target.destination) { return false }
+            value.* = runGenRefTake(ref, value.*)
+            return true
+        }
+    }
+    return runGenVisitElements(ref.owner, target)
+}
+
+pub fun runOwnerAppendLeafSlot(slice &CSlice, size CSize, alignment CSize, drop CVisit) CPtr {
+    slot := runSliceAppendSlot(slice, size, alignment, drop)
+    runGenMarkDropOnly(runSliceOwner(slice))
+    return slot
+}
+
+/// Native string producers return either static bytes or a malloc buffer.
+/// Only the latter are adopted. Value copies of dynamic bytes are independent.
+pub fun runStringAdopt(source CString) CString {
+    text := source
+    text.managed = int(text.ptr) != 0
+    return text
+}
+
+pub fun runOwnerStringDrop(text &CString) {
+    if text.managed { free(CPtr(int(text.ptr))) }
+    var empty CString
+    text.* = empty
+}
+
+pub fun runOwnerStringRange(text CString, lo u64, hi u64) CString {
+    view := runStringRange(text, lo, hi)
+    view.managed = text.managed
+    return runOwnerStringCopy(view)
+}
+
+pub fun runOwnerFromBytes(bytes CSlice) CString {
+    text := runStringFromBytes(bytes)
+    if bytes.len != 0 { return runStringAdopt(text) }
+    return text
+}
+
+pub fun runOwnerNameVisit(slot CPtr, target &CTarget) bool {
+    if unsafe.address(target) == 0 { runOwnerStringDrop(unsafe.pointer(CString, int(slot))) }
+    return false
+}
+
+pub fun runOwnerAdoptNames(input CSliceResult) CSliceResult {
+    result := input
+    if not result.isError and result.value.len != 0 {
+        ptr := result.value.ptr
+        size := unsafe.sizeOf(CString)
+        runGenSetElementVisitor(ptr, CSize(size), CVisit(unsafe.address(runOwnerNameVisit)))
+        runGenMarkDropOnly(ptr)
+        for i in 0..result.value.len {
+            item := unsafe.pointer(CString, int(ptr) + i * size)
+            item.* = runStringAdopt(item.*)
+        }
+    }
+    return result
+}
+
+pub fun runOwnerDirectoryNames(path CString) CSliceResult {
+    return runOwnerAdoptNames(runOsReadDirFileNames(path))
+}
+
+pub fun runOwnerPush(root &COwner, head & &COwner, slot CPtr, visit CVisit, depth i32, temporary bool) {
+    root.head = head
+    root.previous = head.*
+    root.slot = slot
+    root.visit = visit
+    root.depth = depth
+    root.temporary = temporary
+    head.* = root
+}
+
+pub fun runOwnerPop(root &COwner) {
+    root.visit(root.slot, unsafe.pointer(CTarget, 0))
+    root.head.* = root.previous
+}
+
+pub fun runOwnerFind(first &COwner, requested CTarget, depth i32) {
+    target := requested
+    root := first
+    for unsafe.address(root) != 0 {
+        if int(root.visit) == 0 {
+            target.destination = CConstPtr(int(root.slot))
+        } else if root.depth > depth or (root.temporary and root.depth == depth) {
+            if root.visit(root.slot, &target) { return }
+        }
+        root = root.previous
+    }
+}

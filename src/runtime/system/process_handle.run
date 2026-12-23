@@ -1,0 +1,107 @@
+package rtsystem
+
+use "unsafe"
+
+fun commandPtr(handle CRef) &Command {
+    if int(handle.ptr) == 0 { return unsafe.pointer(Command, 0) }
+    return unsafe.pointer(Command, int(runGenRefDeref(handle)))
+}
+
+pub fun runExecCmdCommand(name CString) CRef {
+    return runGenRefCreate(CPtr(unsafe.address(runExecCommand(name))))
+}
+
+pub fun runExecOwnedCommand(name CString) CRef {
+    ptr := CPtr(unsafe.address(runExecCommand(name)))
+    if int(ptr) == 0 {
+        var empty CRef
+        return empty
+    }
+    runGenSetElementVisitor(ptr, CSize(unsafe.sizeOf(Command)), CVisit(unsafe.address(dropCommand)))
+    return runGenRefOwned(ptr)
+}
+
+pub fun runExecCmdAddArg(cmd CRef, input CString) {
+    arg := input
+    runExecAddArgs(commandPtr(cmd), &arg, CSize(1))
+}
+
+pub fun runExecCmdSetDir(cmd CRef, dir CString) { runExecSetDir(commandPtr(cmd), dir) }
+
+pub fun runExecCmdSetEnv(cmd CRef, env CSlice) {
+    items := env
+    ptr := unsafe.pointer(CString, 0)
+    if items.len > 0 { ptr = unsafe.pointer(CString, int(runSliceGet(&items, CSize(0)))) }
+    runExecSetEnv(commandPtr(cmd), ptr, CSize(items.len))
+}
+
+fun execute(cmd CRef, mode int) CResult {
+    runEntersyscall()
+    raw := commandPtr(cmd)
+    var error CError
+    if mode == 0 { error = runExecRun(raw) }
+    else if mode == 1 { error = runExecStart(raw) }
+    else { error = runExecWait(raw) }
+    runExitsyscall()
+    if error.isError { return failVoid(runStringFromCstr(error.context)) }
+    var ok CResult
+    return ok
+}
+
+pub fun runExecCmdRun(cmd CRef) CResult { return execute(cmd, 0) }
+pub fun runExecCmdStart(cmd CRef) CResult { return execute(cmd, 1) }
+pub fun runExecCmdWait(cmd CRef) CResult { return execute(cmd, 2) }
+
+fun commandOutput(cmd CRef, combined bool) CSliceResult {
+    var error CError
+    runEntersyscall()
+    output := captureOutput(commandPtr(cmd), combined, &error)
+    runExitsyscall()
+    if error.isError {
+        runSliceDrop(&output)
+        return failSlice(runStringFromCstr(error.context))
+    }
+    var result CSliceResult
+    result.value = output
+    return result
+}
+
+pub fun runExecCmdOutput(cmd CRef) CSliceResult { return commandOutput(cmd, false) }
+pub fun runExecCmdCombinedOutput(cmd CRef) CSliceResult { return commandOutput(cmd, true) }
+
+fun pipeResult(cmd CRef, stream int) CIntResult {
+    var error CError
+    var result CIntResult
+    result.value = commandPipe(commandPtr(cmd), stream, &error)
+    if error.isError {
+        result.isError = true
+        result.errorMsg = runStringFromCstr(error.context)
+    }
+    return result
+}
+
+pub fun runExecCmdStdinPipe(cmd CRef) CIntResult { return pipeResult(cmd, 0) }
+pub fun runExecCmdStdoutPipe(cmd CRef) CIntResult { return pipeResult(cmd, 1) }
+pub fun runExecCmdStderrPipe(cmd CRef) CIntResult { return pipeResult(cmd, 2) }
+
+pub fun runExecFindPath(name CString) CTextResult {
+    var error CError
+    var result CTextResult
+    result.value = runExecLookPath(name, &error)
+    if error.isError { return failText(runStringFromCstr(error.context)) }
+    return result
+}
+
+pub fun runExecCmdState(cmd CRef) CExecState {
+    state := runExecProcessState(commandPtr(cmd))
+    return CExecState{pid: state.pid, _exitCode: state.exitCode, success: state.success}
+}
+
+pub fun runExecCmdExitStatus(handle CRef) int {
+    cmd := commandPtr(handle)
+    if unsafe.address(cmd) == 0 or not cmd.waited { return -1 }
+    if cmd.launch.signal != 0 { return 128 + cmd.launch.signal }
+    return cmd.launch.code
+}
+
+pub fun runExecCmdFree(cmd CRef) { runExecFree(commandPtr(cmd)) }

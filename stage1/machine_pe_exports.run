@@ -1,0 +1,65 @@
+package main
+
+// PE export tables use 32-bit RVAs even in PE32+. Only the ordinal table
+// has 16-bit entries. The loader binary-searches the sorted name pointers.
+fun peExports(image &MachineImage, out &MachineBytes, ids []int, dll string) int {
+    if len(ids) > 65535 {
+        image.diagnostic = "too many DLL exports"
+        return 0
+    }
+    machinePad(out, 4)
+    base := machineReserve(out, 40)
+    addresses := machineReserve(out, len(ids) * 4)
+    names := machineReserve(out, len(ids) * 4)
+    ordinals := machineReserve(out, len(ids) * 2)
+    machinePut32(out, base + 12, out.used)
+    machineText(out, dll)
+    machineByte(out, 0)
+    machinePut32(out, base + 16, 1)
+    machinePut32(out, base + 20, len(ids))
+    machinePut32(out, base + 24, len(ids))
+    machinePut32(out, base + 28, addresses)
+    machinePut32(out, base + 32, names)
+    machinePut32(out, base + 36, ordinals)
+    for i in 0..len(ids) {
+        machinePut32(out, names + 4 * i, out.used)
+        machinePut16(out, ordinals + 2 * i, i)
+        machineText(out, image.symbols[ids[i]].name)
+        machineByte(out, 0)
+    }
+    peDirectory(out, 0, base, out.used - base)
+    return addresses
+}
+
+// Short COFF imports are understood by both link.exe and LLD. A function
+// offers its callable thunk and its import pointer. Data has no thunk.
+fun peImportArchive(image &MachineImage, out &MachineBytes, dll string) {
+    ids := machineExports(image)
+    if len(ids) > 65535 {
+        image.diagnostic = "too many DLL exports"
+        return
+    }
+    members := alloc([]ArchiveMember, len(ids))
+    for i in 0..len(ids) {
+        sym := image.symbols[ids[i]]
+        var item ArchiveMember
+        item.name = "import.obj"
+        item.exports = alloc([]string, 2)
+        if sym.section == 1 {
+            item.exports = append(item.exports, sym.name)
+        }
+        item.exports = append(item.exports, "__imp_" + sym.name)
+        machineReserve(&item.data, 20)
+        machinePut16(&item.data, 2, 65535)
+        machinePut16(&item.data, 6, coffMachine(image.target[..6] == "x86_64"))
+        machinePut32(&item.data, 12, len(sym.name) + len(dll) + 2)
+        machinePut16(&item.data, 16, i)
+        machinePut16(&item.data, 18, if sym.section == 1 :: 4 else 5)
+        machineText(&item.data, sym.name)
+        machineByte(&item.data, 0)
+        machineText(&item.data, dll)
+        machineByte(&item.data, 0)
+        members = append(members, item)
+    }
+    archiveWrite(out, members, false)
+}

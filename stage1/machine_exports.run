@@ -1,0 +1,116 @@
+package main
+
+// Mach-O and PE require an export table sorted by name.
+// An edge in the dyld export trie spans a whole common prefix. Keeping
+// symbol indices in the same order makes each subtree a contiguous range.
+fun machBefore(a string, b string) bool {
+    for i in 0..len(a) {
+        if i >= len(b) {
+            return false
+        }
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+    }
+    return len(a) < len(b)
+}
+
+fun machineSortExports(image &MachineImage, ids []int, work []int, lo int, hi int) {
+    if hi - lo <= 1 {
+        return
+    }
+    mid := (lo + hi) / 2
+    machineSortExports(image, ids, work, lo, mid)
+    machineSortExports(image, ids, work, mid, hi)
+    left := lo
+    right := mid
+    for i in lo..hi {
+        if right == hi or (left < mid and machBefore(image.symbols[ids[left]].name, image.symbols[ids[right]].name)) {
+            work[i] = ids[left]
+            left = left + 1
+        } else {
+            work[i] = ids[right]
+            right = right + 1
+        }
+    }
+    for i in lo..hi {
+        ids[i] = work[i]
+    }
+}
+
+fun machineExports(image &MachineImage) []int {
+    ids := alloc([]int, len(image.frames))
+    work := alloc([]int, len(image.frames))
+    for i in 0..len(image.symbols) {
+        sym := image.symbols[i]
+        if sym.section != 0 and sym.exported {
+            ids = append(ids, i)
+            work = append(work, 0)
+        }
+    }
+    machineSortExports(image, ids, work, 0, len(ids))
+    return ids
+}
+
+// Child offsets are ULEB128 relative to the start of the trie. Reserve
+// five bytes so later children can be emitted without shifting ancestors.
+fun machChildOffset(out &MachineBytes, at int, value int) {
+    n := value
+    for i in 0..4 {
+        out.bytes[at + i] = byte(128 + n % 128)
+        n = n / 128
+    }
+    out.bytes[at + 4] = byte(n)
+}
+
+fun machTrieNode(image &MachineImage, out &MachineBytes, ids []int, addresses []int, lo int, hi int, depth int, root int) {
+    start := lo
+    terminal := machineReserve(out, 1)
+    if len(image.symbols[ids[lo]].name) == depth {
+        machineByte(out, 0)
+        machineUleb(out, addresses[ids[lo]])
+        out.bytes[terminal] = byte(out.used - terminal - 1)
+        start = start + 1
+    }
+    children := machineReserve(out, 1)
+    if start >= hi {
+        return
+    }
+    groups := alloc([]int, 12)
+    for start < hi {
+        name := image.symbols[ids[start]].name
+        end := start + 1
+        for end < hi and image.symbols[ids[end]].name[depth] == name[depth] {
+            end = end + 1
+        }
+        last := image.symbols[ids[end - 1]].name
+        common := depth + 1
+        for common < len(name) and common < len(last) and name[common] == last[common] {
+            common = common + 1
+        }
+        machineText(out, name[depth..common])
+        machineByte(out, 0)
+        groups = append(groups, machineReserve(out, 5))
+        groups = append(groups, start)
+        groups = append(groups, end)
+        groups = append(groups, common)
+        start = end
+    }
+    out.bytes[children] = byte(len(groups) / 4)
+    for i in 0..len(groups) / 4 {
+        slot := 4 * i
+        machChildOffset(out, groups[slot], out.used - root)
+        machTrieNode(image, out, ids, addresses, groups[slot + 1], groups[slot + 2], groups[slot + 3], root)
+    }
+}
+
+fun machExportTrie(image &MachineImage, out &MachineBytes, ids []int, addresses []int) int {
+    if len(ids) == 0 {
+        return 0
+    }
+    start := out.used
+    machineHex(out, "00015f0005")
+    machTrieNode(image, out, ids, addresses, 0, len(ids), 0, start)
+    machinePad(out, 8)
+    return start
+}

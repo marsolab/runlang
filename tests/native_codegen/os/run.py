@@ -110,6 +110,8 @@ pub fun main() {
                 cwd=work, env=empty if native else reference, capture_output=True, timeout=120)
             check("run run", cli, code=29,
                   stdout=b"['--data', 'a b', '']\nexec: non-zero exit\n")
+            build(HERE / "descriptors.run", native)
+            observe("descriptor round trip", stdout=b"131331\n")
             build(HERE / "files.run", native)
             observe("files", stdout=(
                 b"already exists\ntrue false 7 0\n2 a file z 1 sub\n"
@@ -157,7 +159,6 @@ pub fun main() {
             ("wasm32-wasi", 'exec.command("unused")'),
             ("aarch64-ios", 'exec.command("unused")'),
             ("wasm32-freestanding", "os.cwd()"),
-            ("x86_64-windows-gnu", 'exec.lookPath("unused")'),
         ]:
             invalid.write_text(f'package main\nuse "os"\nuse "os/exec"\npub fun main() {{ {stmt} }}\n')
             build(invalid, True, target=target, error=f"unavailable on {target}".encode())

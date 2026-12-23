@@ -1,5 +1,18 @@
 package main
 
+// Popping a loop must keep the owned backing slice. A range of that
+// slice is borrowed and cannot accept later branches from a sibling loop.
+type PendingBranches struct {
+    offsets []int
+    count int
+}
+
+fun pendingBranch(list &PendingBranches,offset int) {
+    if list.count == len(list.offsets) { list.offsets = append(list.offsets,offset) }
+    else { list.offsets[list.count] = offset }
+    list.count = list.count+1
+}
+
 // Resolve deferred arguments when leaving the scope, with precisely the
 // bindings visible at registration. Later assignments to those slots are live.
 fun nativeEmitDefers(b &Backend,m &NativeLower,mark int) {
@@ -25,8 +38,8 @@ fun nativeLoopBody(b &Backend,m &NativeLower,body int,continueTarget int,breakMa
     m.loopHead = outer
     m.sliceLoopDepth = outerDepth
     nativeTarget(b,nativeJump(b,-1),continueTarget)
-    for i in breakMark..len(m.breaks) { nativeTarget(b,m.breaks[i],nativeHere(b,m)) }
-    m.breaks = m.breaks[..breakMark]
+    for i in breakMark..m.breaks.count { nativeTarget(b,m.breaks.offsets[i],nativeHere(b,m)) }
+    m.breaks.count = breakMark
 }
 
 fun nativeForIn(b &Backend,m &NativeLower,id int) {
@@ -74,10 +87,10 @@ fun nativeRange(b &Backend,m &NativeLower,id int) {
     step := nativeHere(b,m)
     nativeCopy(b,counter,nativeBinary(b,m,"add",counter,one))
     nativeTarget(b,first,nativeHere(b,m))
-    mark := len(m.breaks)
+    mark := m.breaks.count
     more := nativeBinary(b,m,"lt",counter,limit)
-    m.breaks = append(m.breaks,nativeJump(b,more))
-    nativePoll(b,m)
+    pendingBranch(&m.breaks,nativeJump(b,more))
+    nativeLoopPoll(b,m)
     locals := b.localCount
     scope := b.scopeStart
     b.scopeStart = locals
@@ -96,10 +109,10 @@ fun nativeStringLoop(b &Backend,m &NativeLower,id int,source int,rawBytes bool) 
     limit := nativeInvoke(b,m,"run_native_str_len",true,[]int{text})
     offset := nativeConst(b,m,0)
     start := nativeHere(b,m)
-    mark := len(m.breaks)
+    mark := m.breaks.count
     more := nativeBinary(b,m,"lt",offset,limit)
-    m.breaks = append(m.breaks,nativeJump(b,more))
-    nativePoll(b,m)
+    pendingBranch(&m.breaks,nativeJump(b,more))
+    nativeLoopPoll(b,m)
     locals := b.localCount
     scope := b.scopeStart
     b.scopeStart = locals
@@ -147,10 +160,10 @@ fun nativeSliceLoop(b &Backend,m &NativeLower,id int,iterable int,ty string) {
     step := nativeHere(b,m)
     nativeCopy(b,index,nativeBinary(b,m,"add",index,one))
     nativeTarget(b,first,nativeHere(b,m))
-    mark := len(m.breaks)
+    mark := m.breaks.count
     more := nativeBinary(b,m,"lt",index,limit)
-    m.breaks = append(m.breaks,nativeJump(b,more))
-    nativePoll(b,m)
+    pendingBranch(&m.breaks,nativeJump(b,more))
+    nativeLoopPoll(b,m)
     locals := b.localCount
     scope := b.scopeStart
     b.scopeStart = locals
@@ -168,7 +181,8 @@ fun nativeSliceLoop(b &Backend,m &NativeLower,id int,iterable int,ty string) {
     b.scopeStart = scope
 }
 
-fun nativePattern(b &Backend,m &NativeLower,id int,subject int,ty string) int {
+fun nativePattern(b &Backend,m &NativeLower,pattern int,subject int,ty string) int {
+    id := namedLiteral(b,pattern)
     pat := b.nodes[id]
     if pat.tag == "tuple_literal" {
         count := listCount(b,pat.rhs)
@@ -215,6 +229,7 @@ fun nativeSwitch(b &Backend,m &NativeLower,id int) {
     if not nativeNumeric(ty) and not isFloat(ty) and ty != "bool" and ty != "string" { backendError(b,id,"native scalar switch does not support " + ty)
         return }
     subject := nativeExpr(b,m,n.lhs)
+    if ty == "int" and nativeLiteralSwitch(b,m,n.rhs,subject) { return }
     exits := alloc([]int,0)
     count := listCount(b,n.rhs)
     for i in 0..count {

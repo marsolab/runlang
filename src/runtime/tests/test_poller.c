@@ -1,4 +1,7 @@
+#include "../run_native_channels.h"
+#include "../run_native_value.h"
 #include "../run_poller.h"
+#include "../run_runtime_api.h"
 #include "../run_scheduler.h"
 #include "test_framework.h"
 
@@ -7,7 +10,6 @@
 #include <string.h>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
@@ -18,7 +20,7 @@
 #include <unistd.h>
 #endif
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <errno.h>
 #include <sys/socket.h>
 #endif
@@ -157,6 +159,34 @@ static void reader_fn(void *arg) {
     *(ctx->flag) = 1;
 }
 
+static void yield_while_reading(void *arg) {
+    bool *observed = arg;
+    for (unsigned i = 0; i < 65536 && !read_done; ++i)
+        run_yield();
+    *observed = read_done != 0;
+}
+
+// A perpetually runnable task must not starve a ready descriptor, even
+// when there is only one worker to service the poller.
+static void test_poller_yield_progress(void) {
+    if (run_scheduler_get_maxprocs() != 1)
+        return;
+    test_pipe_t pair;
+    RUN_ASSERT(test_pipe_open(&pair));
+    run_poll_desc_t pd = {.fd = pair.read_fd};
+    RUN_ASSERT_EQ(run_poll_open(&pd), 0);
+    RUN_ASSERT_EQ(test_pipe_write_byte(pair.write_fd, 'x'), 1);
+    read_done = 0;
+    reader_ctx_t ctx = {.pd = &pd, .flag = &read_done};
+    bool observed = false;
+    run_spawn(yield_while_reading, &observed);
+    run_spawn(reader_fn, &ctx);
+    run_scheduler_run();
+    run_poll_close(&pd);
+    test_pipe_close(&pair);
+    RUN_ASSERT(observed);
+}
+
 static void test_poller_pipe_read(void) {
     read_done = 0;
 
@@ -204,7 +234,7 @@ static DWORD WINAPI delayed_writer_thread(LPVOID arg) {
 #else
 static void *delayed_writer_thread(void *arg) {
     delayed_writer_thread_ctx_t *ctx = (delayed_writer_thread_ctx_t *)arg;
-    struct timespec ts = {.tv_sec = 0, .tv_nsec = 50 * 1000 * 1000};
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 50L * 1000 * 1000};
     nanosleep(&ts, NULL);
     int nw = test_pipe_write_byte(ctx->write_fd, 'd');
     if (nw == 1)
@@ -441,7 +471,7 @@ static void test_poller_write_park(void) {
         if (nw < 0)
             break;
         filled += (size_t)nw;
-        if (filled > 1024 * 1024)
+        if (filled > (size_t)1024 * 1024)
             break; /* safety cap */
     }
     RUN_ASSERT(filled > 0);
@@ -477,7 +507,7 @@ static void test_poller_write_park(void) {
 
 #endif
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 typedef struct {
     run_poll_desc_t pd;
     int peer;
@@ -520,6 +550,179 @@ static void test_poller_duplex_socket(void) {
 }
 #endif
 
+enum { shared_readers = 24 };
+typedef struct {
+    run_poll_desc_t pd;
+    _Atomic int started;
+    _Atomic int finished;
+    int write_fd;
+    bool cancel;
+} group_wait_t;
+
+static void observe_read(void *arg) {
+    group_wait_t *group = arg;
+    atomic_fetch_add(&group->started, 1);
+    run_poll_wait(&group->pd, RUN_POLL_READ);
+    atomic_fetch_add(&group->finished, 1);
+}
+
+static void signal_group(void *arg) {
+    group_wait_t *group = arg;
+    while (atomic_load(&group->started) != shared_readers)
+        run_yield();
+    run_yield();
+    if (group->cancel)
+        run_poll_close(&group->pd);
+    else
+        (void)test_pipe_write_byte(group->write_fd, 'x');
+}
+
+static void test_poller_shared_observers(void) {
+    for (int cancel = 0; cancel <= 1; ++cancel) {
+        test_pipe_t pipe_pair;
+        RUN_ASSERT(test_pipe_open(&pipe_pair));
+        group_wait_t group = {
+            .pd = {.fd = pipe_pair.read_fd}, .write_fd = pipe_pair.write_fd, .cancel = cancel != 0};
+        RUN_ASSERT_EQ(run_poll_open(&group.pd), 0);
+        run_spawn(signal_group, &group);
+        for (int i = 0; i < shared_readers; ++i)
+            run_spawn(observe_read, &group);
+        run_scheduler_run();
+        RUN_ASSERT_EQ(atomic_load(&group.finished), shared_readers);
+        RUN_ASSERT(group.pd.read_g == NULL && group.pd.write_g == NULL);
+        if (!cancel)
+            run_poll_close(&group.pd);
+        test_pipe_close(&pipe_pair);
+    }
+}
+
+#if defined(__linux__) || defined(__APPLE__)
+static void either_direction(void *arg) {
+    run_poll_desc_t *pd = arg;
+    for (int i = 0; i < 24; ++i)
+        run_poll_wait(pd, RUN_POLL_READ | RUN_POLL_WRITE);
+    read_done = 1;
+}
+
+static void test_poller_either_direction(void) {
+    int pair[2];
+    RUN_ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    run_poll_desc_t pd = {.fd = pair[0]};
+    RUN_ASSERT_EQ(run_poll_open(&pd), 0);
+    read_done = 0;
+    run_spawn(either_direction, &pd);
+    run_scheduler_run();
+    RUN_ASSERT_EQ(read_done, 1);
+    RUN_ASSERT(pd.read_g == NULL && pd.write_g == NULL);
+    RUN_ASSERT_EQ(write(pair[1], "a", 1), 1);
+    RUN_ASSERT_EQ(run_poller_poll(), 0);
+    run_poll_close(&pd);
+    close(pair[0]);
+    close(pair[1]);
+}
+#endif
+
+/* A VM without a real-time clock can boot at Unix second zero. Check the
+ * delivery interval instead of assuming a calendar date. */
+static bool timer_in_range(int64_t start, int64_t seconds, int64_t nanos) {
+    const int64_t end = run_runtime_wall_nanos();
+    if (nanos < 0 || nanos >= 1000000000)
+        return false;
+    const uint64_t stamp = (uint64_t)seconds * 1000000000 + (uint64_t)nanos;
+    if (end < start)
+        return stamp - (uint64_t)end <= (uint64_t)start - (uint64_t)end;
+    return stamp - (uint64_t)start <= (uint64_t)end - (uint64_t)start;
+}
+
+static void test_timer_queue(void) {
+    enum { count = 1031 };
+    run_chan_t *timers[count];
+    RUN_ASSERT(!run_poller_has_waiters());
+    for (int i = 0; i < count; ++i)
+        timers[i] = run_runtime_new_timer(INT64_MAX - (int64_t)i * 1000000);
+    RUN_ASSERT(run_poller_has_waiters());
+    bool valid = true;
+    for (int i = 0; i < count; ++i) {
+        const int j = (i * 37) % count;
+        run_runtime_timer_reset(timers[j], (int64_t)(2 * count - i) * 1000000000);
+    }
+    for (int i = 0; i < count; ++i) {
+        run_chan_t *timer = timers[(i * 263) % count];
+        switch (i % 4) {
+        case 0:
+            RUN_ASSERT(run_runtime_timer_stop(timer));
+            RUN_ASSERT(!run_runtime_timer_stop(timer));
+            break;
+        case 1: {
+            int64_t start = run_runtime_wall_nanos();
+            run_runtime_timer_reset(timer, INT64_MIN);
+            run_poller_poll();
+            RUN_ASSERT(!run_runtime_timer_stop(timer));
+            int64_t stamp[2] = {0};
+            run_chan_recv(timer, stamp);
+            valid &= timer_in_range(start, stamp[0], stamp[1]);
+            break;
+        }
+        case 2:
+            run_chan_close(timer);
+            RUN_ASSERT(!run_runtime_timer_stop(timer));
+            break;
+        default:
+            break; /* releasing the last reference cancels a pending timer */
+        }
+        run_chan_release(timer);
+    }
+    RUN_ASSERT(valid);
+    RUN_ASSERT(!run_poller_has_waiters());
+}
+
+static void test_timer_native_ownership(void) {
+    int64_t start = run_runtime_wall_nanos();
+    int64_t timer = run_native_runtime_new_timer(0);
+    for (int i = 0; i < 100; ++i) {
+        run_poller_poll();
+        RUN_ASSERT(!run_native_runtime_timer_stop(timer));
+        run_native_runtime_timer_reset(timer, 0);
+    }
+    run_poller_poll();
+    int64_t stamp = run_native_chan_recv(timer);
+    bool valid =
+        timer_in_range(start, run_native_object_get(stamp, 0), run_native_object_get(stamp, 1));
+    run_native_object_drop(stamp);
+    run_chan_release((run_chan_t *)(uintptr_t)timer);
+    RUN_ASSERT(valid);
+    int64_t ticker = run_native_runtime_new_ticker(1);
+    for (int i = 0; i < 100; ++i)
+        run_poller_poll();
+    RUN_ASSERT(run_poller_has_waiters());
+    run_chan_release((run_chan_t *)(uintptr_t)ticker);
+    RUN_ASSERT(!run_poller_has_waiters());
+}
+
+static void write_after_sleep(void *arg) {
+    test_pipe_t *pipe_pair = arg;
+    run_runtime_sleep(2000000);
+    (void)test_pipe_write_byte(pipe_pair->write_fd, 'w');
+}
+
+static void test_timer_wakes_poller(void) {
+    test_pipe_t pair;
+    RUN_ASSERT(test_pipe_open(&pair));
+    run_poll_desc_t pd = {.fd = pair.read_fd};
+    RUN_ASSERT_EQ(run_poll_open(&pd), 0);
+    read_done = 0;
+    reader_ctx_t ctx = {&pd, &read_done};
+    int64_t start = run_runtime_monotonic_nanos();
+    run_spawn(write_after_sleep, &pair);
+    run_spawn(reader_fn, &ctx);
+    run_scheduler_run();
+    RUN_ASSERT(run_runtime_monotonic_nanos() - start >= 2000000);
+    RUN_ASSERT_EQ(read_done, 1);
+    run_poll_close(&pd);
+    test_pipe_close(&pair);
+    RUN_ASSERT(!run_poller_has_waiters());
+}
+
 /* --- Suite entry point --- */
 
 void run_test_poller(void) {
@@ -527,13 +730,19 @@ void run_test_poller(void) {
     RUN_TEST(test_poller_has_waiters);
     RUN_TEST(test_poller_open_close);
     RUN_TEST(test_poller_pipe_read);
+    RUN_TEST(test_poller_yield_progress);
     RUN_TEST(test_poller_pipe_read_delayed);
     RUN_TEST(test_poller_multiple_fds);
+    RUN_TEST(test_poller_shared_observers);
+    RUN_TEST(test_timer_queue);
+    RUN_TEST(test_timer_native_ownership);
+    RUN_TEST(test_timer_wakes_poller);
 #ifndef _WIN32
     RUN_TEST(test_poller_close_while_waiting);
     RUN_TEST(test_poller_write_park);
 #endif
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     RUN_TEST(test_poller_duplex_socket);
+    RUN_TEST(test_poller_either_direction);
 #endif
 }

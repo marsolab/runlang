@@ -1,0 +1,313 @@
+package main
+
+// Keep nodes in wire order, with a jump past each subtree. A request may
+// contain nested objects with the same keys, including another "id".
+type EditorField struct {
+    key string
+    value string
+    start int
+    end int
+    next int
+}
+
+type EditorMessage struct {
+    source string
+    pos int
+    fields []EditorField
+    mi bool
+}
+
+fun editorNewMessage(text string, mi bool) EditorMessage {
+    data := alloc([]EditorField, 32)
+    var absent EditorField
+    data = append(data, absent)
+    return EditorMessage{source: text, pos: 0, fields: data, mi: mi}
+}
+
+fun editorPeek(m &EditorMessage) byte {
+    if m.pos >= len(m.source) {
+        return 0
+    }
+    return m.source[m.pos]
+}
+
+fun editorSpace(m &EditorMessage) {
+    for m.pos < len(m.source) {
+        c := m.source[m.pos]
+        if c != ' ' and c != '\n' and c != '\t' and c != '\r' {
+            break
+        }
+        m.pos = m.pos + 1
+    }
+}
+
+fun editorTake(m &EditorMessage, c byte) bool {
+    if editorPeek(m) != c {
+        return false
+    }
+    m.pos = m.pos + 1
+    return true
+}
+
+fun editorCodeUnit(m &EditorMessage) int {
+    value := 0
+    for i in 0..4 {
+        digit := digitValue(editorPeek(m))
+        if digit == 16 {
+            return -1
+        }
+        value = value * 16 + digit
+        m.pos = m.pos + 1
+    }
+    return value
+}
+
+fun editorCodePoint(m &EditorMessage) int {
+    value := editorCodeUnit(m)
+    if value < 55296 or value > 57343 {
+        return value
+    }
+    if value >= 56320 or not editorTake(m, '\\') or not editorTake(m, 'u') {
+        return -1
+    }
+    low := editorCodeUnit(m)
+    if low < 56320 or low > 57343 {
+        return -1
+    }
+    return 65536 + (value - 55296) * 1024 + low - 56320
+}
+
+fun editorUtf8(data []byte, value int) []byte {
+    result := data
+    if value < 128 {
+        return append(result, byte(value))
+    }
+    if value < 2048 {
+        result = append(result, byte(192 + value / 64))
+    } else {
+        if value < 65536 {
+            result = append(result, byte(224 + value / 4096))
+        }
+        else {
+            result = append(result, byte(240 + value / 262144))
+            result = append(result, byte(128 + value / 4096 % 64))
+        }
+        result = append(result, byte(128 + value / 64 % 64))
+    }
+    return append(result, byte(128 + value % 64))
+}
+
+fun editorDecode(m &EditorMessage, result &string) bool {
+    if not editorTake(m, '"') {
+        return false
+    }
+    out := alloc([]byte, 32)
+    complete := false
+    for m.pos < len(m.source) {
+        c := m.source[m.pos]
+        m.pos = m.pos + 1
+        if c == '"' {
+            complete = true
+            break
+        }
+        if c < 32 {
+            return false
+        }
+        if c != '\\' {
+            out = append(out, c)
+            continue
+        }
+        esc := editorPeek(m)
+        m.pos = m.pos + 1
+        switch esc {
+            '"', '\\', '/' :: {
+                out = append(out, esc)
+            }
+            'b' :: {
+                out = append(out, 8)
+            }
+            'f' :: {
+                out = append(out, 12)
+            }
+            'n' :: {
+                out = append(out, '\n')
+            }
+            'r' :: {
+                out = append(out, '\r')
+            }
+            't' :: {
+                out = append(out, '\t')
+            }
+            'u' :: {
+                value := editorCodePoint(m)
+                if value < 0 {
+                    return false
+                }
+                out = editorUtf8(out, value)
+            }
+            _ :: {
+                // Debuggers use C-style octal escapes for non-ASCII bytes.
+                if not m.mi or esc < '0' or esc > '7' {
+                    return false
+                }
+                v := int(esc) - 48
+                for i in 0..2 {
+                    next := editorPeek(m)
+                    if next < '0' or next > '7' {
+                        break
+                    }
+                    m.pos = m.pos + 1
+                    v = v * 8 + int(next) - 48
+                }
+                out = append(out, byte(v))
+            }
+        }
+    }
+    if complete {
+        result.* = out
+    }
+    return complete
+}
+
+fun editorDigits(m &EditorMessage) bool {
+    start := m.pos
+    for isDigit(editorPeek(m)) {
+        m.pos = m.pos + 1
+    }
+    return m.pos > start
+}
+
+fun editorScalar(m &EditorMessage) bool {
+    if isLetter(editorPeek(m)) {
+        start := m.pos
+        for isLetter(editorPeek(m)) {
+            m.pos = m.pos + 1
+        }
+        value := m.source[start..m.pos]
+        return value == "true" or value == "false" or value == "null"
+    }
+    editorTake(m, '-')
+    if not editorTake(m, '0') and not editorDigits(m) {
+        return false
+    }
+    if editorTake(m, '.') and not editorDigits(m) {
+        return false
+    }
+    if editorTake(m, 'e') or editorTake(m, 'E') {
+        if not editorTake(m, '+') {
+            editorTake(m, '-')
+        }
+        if not editorDigits(m) {
+            return false
+        }
+    }
+    return true
+}
+
+fun editorFields(m &EditorMessage, depth int, close byte) bool {
+    editorSpace(m)
+    if editorTake(m, close) {
+        return true
+    }
+    for m.pos < len(m.source) {
+        key := ""
+        if m.mi and isLetter(editorPeek(m)) {
+            start := m.pos
+            for isLetter(editorPeek(m)) or isDigit(editorPeek(m)) or editorPeek(m) == '-' {
+                m.pos = m.pos + 1
+            }
+            key = m.source[start..m.pos]
+            if not editorTake(m, '=') {
+                return false
+            }
+        } else if close == '}' {
+            if not editorDecode(m, &key) {
+                return false
+            }
+            editorSpace(m)
+            if not editorTake(m, ':') {
+                return false
+            }
+            editorSpace(m)
+        }
+        if not editorValue(m, depth + 1, key) {
+            return false
+        }
+        editorSpace(m)
+        if editorTake(m, close) {
+            return true
+        }
+        if not editorTake(m, ',') {
+            return false
+        }
+        editorSpace(m)
+    }
+    return false
+}
+
+fun editorValue(m &EditorMessage, depth int, key string) bool {
+    if depth > 128 or len(m.fields) > 1000000 {
+        return false
+    }
+    start := m.pos
+    id := len(m.fields)
+    var empty EditorField
+    m.fields = append(m.fields, empty)
+    value := ""
+    if editorTake(m, '{') {
+        if not editorFields(m, depth, '}') {
+            return false
+        }
+    } else if editorTake(m, '[') {
+        if not editorFields(m, depth, ']') {
+            return false
+        }
+    } else if editorPeek(m) == '"' {
+        if not editorDecode(m, &value) {
+            return false
+        }
+    } else {
+        if not editorScalar(m) {
+            return false
+        }
+        value = m.source[start..m.pos]
+    }
+    m.fields[id] = EditorField{key: key, value: value, start: start, end: m.pos, next: len(m.fields)}
+    return true
+}
+
+fun editorParse(m &EditorMessage) bool {
+    editorSpace(m)
+    if editorPeek(m) != '{' or not editorValue(m, 0, "") {
+        return false
+    }
+    editorSpace(m)
+    return m.pos == len(m.source)
+}
+
+fun editorField(m &EditorMessage, parent int, key string) int {
+    end := m.fields[parent].next
+    i := parent + 1
+    for i < end {
+        if m.fields[i].key == key {
+            return i
+        }
+        i = m.fields[i].next
+    }
+    return 0
+}
+
+fun editorRaw(m &EditorMessage, id int) string {
+    if id == 0 {
+        return ""
+    }
+    return m.source[m.fields[id].start..m.fields[id].end]
+}
+
+fun editorString(m &EditorMessage, parent int, key string) string {
+    return m.fields[editorField(m, parent, key)].value
+}
+
+fun editorInt(m &EditorMessage, parent int, key string, fallback int) int {
+    return editorDecimal(editorString(m, parent, key), fallback)
+}

@@ -1,246 +1,113 @@
 ---
-title: "Memory Allocation Design"
+title: "Runtime Memory and Ownership"
 sidebar:
   order: 3
 ---
 
-## Overview
-
-Run's memory system provides safety through **generational references** — a lightweight alternative to garbage collection and borrow checking. Every heap allocation carries a generation counter. When memory is freed, the generation is incremented. Any subsequent access through a stale reference detects the mismatch and traps.
-
-The allocator is layered:
-
-```
-User code
-    │
-    ├── run_gen_alloc / run_gen_free / run_gen_check  (generational API)
-    │       │
-    │       ├── Slab allocator (< 4 KB)               (size-class free lists)
-    │       │       │
-    │       └── Large allocator (>= 4 KB)              (direct mmap)
-    │               │
-    │           run_vmem (platform virtual memory)
-    │
-    ├── run_arena (bump allocator for batch allocation)
-    │       │
-    │       └── run_vmem
-    │
-    └── run_allocator_t (custom allocator interface)
-```
-
-## Current Implementation
-
-The current allocator (`run_alloc.c`) uses `malloc` with a 16-byte header prepended to every allocation:
-
-```c
-typedef struct {
-    uint64_t generation;    // incremented on free
-    size_t   alloc_size;    // original allocation size
-} run_alloc_header_t;
-```
-
-- `run_gen_alloc(size)` — `malloc(16 + size)`, zero-init generation and user memory
-- `run_gen_free(ptr)` — increment generation, then `free`
-- `run_gen_check(ptr, expected_gen)` — compare generation, abort on mismatch
-- `run_gen_get(ptr)` — return current generation
-
-This is functional but has limitations: high per-allocation overhead, no thread-local caching, and fragmentation under concurrent workloads.
-
-## Planned: Platform Virtual Memory Layer (`run_vmem`)
-
-A thin abstraction over OS virtual memory primitives.
-
-### API
-
-```c
-// Allocate `size` bytes of virtual memory (page-aligned).
-// Returns NULL on failure.
-void *run_vmem_alloc(size_t size);
-
-// Free `size` bytes starting at `ptr` (must match a previous alloc).
-void run_vmem_free(void *ptr, size_t size);
-
-// Change protection on a memory region.
-// prot: RUN_VMEM_NONE, RUN_VMEM_READ, RUN_VMEM_READWRITE
-void run_vmem_protect(void *ptr, size_t size, int prot);
-
-// Advise the OS that pages can be reclaimed without unmapping.
-void run_vmem_release(void *ptr, size_t size);
-```
-
-### Platform Implementation
-
-```c
-#if defined(__linux__) || defined(__APPLE__)
-
-void *run_vmem_alloc(size_t size) {
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return (p == MAP_FAILED) ? NULL : p;
-}
-
-void run_vmem_free(void *ptr, size_t size) {
-    munmap(ptr, size);
-}
-
-void run_vmem_protect(void *ptr, size_t size, int prot) {
-    int mp = PROT_NONE;
-    if (prot & RUN_VMEM_READ)      mp |= PROT_READ;
-    if (prot & RUN_VMEM_READWRITE) mp |= PROT_READ | PROT_WRITE;
-    mprotect(ptr, size, mp);
-}
-
-void run_vmem_release(void *ptr, size_t size) {
-    madvise(ptr, size, MADV_DONTNEED);
-}
-
-#elif defined(_WIN32)
-
-void *run_vmem_alloc(size_t size) {
-    return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-}
-
-void run_vmem_free(void *ptr, size_t size) {
-    (void)size;
-    VirtualFree(ptr, 0, MEM_RELEASE);
-}
-
-void run_vmem_protect(void *ptr, size_t size, int prot) {
-    DWORD old, np = PAGE_NOACCESS;
-    if (prot & RUN_VMEM_READWRITE) np = PAGE_READWRITE;
-    else if (prot & RUN_VMEM_READ) np = PAGE_READONLY;
-    VirtualProtect(ptr, size, np, &old);
-}
-
-void run_vmem_release(void *ptr, size_t size) {
-    VirtualFree(ptr, size, MEM_DECOMMIT);
-}
-
-#endif
-```
-
-## Planned: Slab Allocator
-
-For small allocations (under 4 KB), a size-class slab allocator replaces raw `malloc`:
-
-### Size Classes
-
-| Class | Size (bytes) |
-| ----- | ------------ |
-| 0     | 16           |
-| 1     | 32           |
-| 2     | 64           |
-| 3     | 128          |
-| 4     | 256          |
-| 5     | 512          |
-| 6     | 1024         |
-| 7     | 2048         |
-| 8     | 4096         |
-
-### Design
-
-- Each size class maintains a **free list** of available slots
-- Slots are allocated from **slab pages** — 64 KB blocks obtained from `run_vmem`
-- Each slab page is divided into fixed-size slots for one size class
-- **Thread-local caches** (one per P in the GMP model) hold per-size-class free lists, avoiding lock contention for most allocations
-- When a thread-local cache is empty, it refills from a central (locked) free list
-- When the central free list is empty, a new slab page is allocated via `run_vmem`
-
-### Generational Header
-
-The generation counter moves from a per-allocation header to slab metadata:
-
-```c
-typedef struct {
-    uint64_t generation;   // incremented on free
-} run_slab_slot_header_t;  // 8 bytes (down from 16)
-```
-
-The `alloc_size` is implicit from the size class, saving 8 bytes per allocation.
-
-### Large Allocations
-
-Allocations >= 4 KB bypass the slab allocator and use `run_vmem` directly, with the generation header prepended to the mmap'd region.
-
-## Planned: Arena Allocator (`run_arena`)
-
-A bump-pointer allocator for batch allocation patterns where many allocations share a lifetime.
-
-### API
-
-```c
-typedef struct run_arena run_arena_t;
-
-// Create a new arena. blockSize is the size of each backing block (default 64 KB).
-run_arena_t *run_arena_create(size_t blockSize);
-
-// Allocate `size` bytes with `align` alignment from the arena.
-// Never fails (aborts on OOM). Memory is zero-initialized.
-void *run_arena_alloc(run_arena_t *arena, size_t size, size_t align);
-
-// Reset the arena — reuse all blocks without unmapping.
-// All previous allocations are invalidated.
-void run_arena_reset(run_arena_t *arena);
-
-// Destroy the arena — munmap all blocks.
-void run_arena_destroy(run_arena_t *arena);
-```
-
-### Internal Structure
-
-```c
-typedef struct run_arena_block {
-    struct run_arena_block *next;
-    size_t capacity;
-    size_t used;
-    char data[];   // flexible array member
-} run_arena_block_t;
-
-struct run_arena {
-    run_arena_block_t *current;
-    run_arena_block_t *head;
-    size_t blockSize;
-};
-```
-
-Allocation bumps `current->used`. When a block is full, a new block is allocated via `run_vmem` and linked into the list.
-
-### Use Cases
-
-- Per-green-thread scratch allocation (each G gets its own arena)
-- Compiler passes (allocate during a pass, free everything after)
-- Request-scoped allocation in server programs
-
-## Planned: Custom Allocator Interface (`run_allocator_t`)
-
-A vtable-based allocator interface that allows user code to swap allocators.
-
-```c
-typedef struct {
-    void *(*alloc)(void *ctx, size_t size, size_t align);
-    void (*free)(void *ctx, void *ptr, size_t size);
-    void *ctx;
-} run_allocator_t;
-
-// The global default allocator (generational slab allocator).
-extern run_allocator_t run_default_allocator;
-```
-
-In the Run language, `alloc(type, capacity, allocator: my_alloc)` lowers to C code that passes a `run_allocator_t*` parameter to the allocation function.
-
-## Green Thread Stack Allocation
-
-Green thread stacks require special allocation strategies. See [scheduler.md](scheduler.md) for details.
-
-### Phase 1: Fixed-Size Stacks
-
-- Allocate 64 KB via `run_vmem_alloc`
-- Mark the bottom page (4 KB) as `PROT_NONE` as a guard page
-- Stack overflow hits the guard page, causing SIGSEGV (caught by the runtime for a clean error)
-
-### Phase 2: Growable Stacks
-
-- Reserve 8 MiB of usable address space plus a permanent guard page on native POSIX targets.
-- Commit the top 8 KiB or one system page, whichever is larger.
-- Generated native code probes large frames page by page. Faults inside the reservation grow the stack. Touching the guard terminates the process with a stack overflow diagnostic.
-- Set `RUN_STACK_MAX` to a byte limit. The runtime rounds down to a whole page.
+## Allocation and generations
+
+A generational reference identifies an allocation by both address and
+generation. Its owner is responsible for releasing the allocation. Other
+references can borrow it. Reusing a slot for a different object must not
+make an old reference valid again.
+
+`system/alloc.run` keeps a header immediately before the payload. The
+header stores the generation, requested size, capacity, pool slot and an
+optional element visitor.
+
+1. Allocation rounds up the requested alignment, checks overflow and
+   finds a reusable block that meets the alignment and capacity requirements.
+   A new block comes from the host allocator.
+2. Each lifetime gets a fresh generation. The allocator clears the requested
+   range. Slice relocation can supply a live prefix directly and clear only
+   the remaining bytes.
+3. A checked dereference compares the stored generation against the live
+   header. A mismatch or a freed generation reports an invalid access.
+4. Freeing a block runs its visitor, invalidates its generation and makes
+   it available for reuse. Its header remains readable.
+
+There are 17 power-of-two classes from 16 bytes to 1 MiB. Larger blocks
+use a first-fit list. Recent frees use an atomic exchange slot. Additional
+blocks spill to a shared free list. Contention activates separate slots
+for the small classes. Storage retained in these pools can keep the
+process's resident memory above the current live byte count.
+
+`runtime.memStats()` exposes allocation, free, byte and generation-check
+counts. Counters are advisory during concurrent updates. The
+`runtime.gcDisable()` and `runtime.gcEnable()` functions control generation
+checks. Ownership and destructor calls continue in either mode.
+
+## Ownership transfer
+
+A borrowed reference can be returned to its owner. Transfer requires a
+matching root address and generation. A successful transfer removes
+ownership from the donor before cleanup. The same rule applies to slice
+views, including views into the middle of an allocation.
+
+Visitors walk the owning fields of nested values. They allow the runtime
+to find a value that must survive a return and to drop the other fields
+when a scope exits. A reference to a stack slot has a separate
+representation. The stack slot must stay live for the duration of the borrow.
+
+## Strings
+
+Strings have byte length and can contain embedded NUL bytes. The C ABI
+uses a descriptor. The native ABI represents the empty string with zero
+and stores a reference count, length and immutable payload together for
+other strings. Concatenation checks the total length before allocation.
+Converting between a string and a byte slice copies its contents.
+
+On 64-bit targets with static string support, the compiler stores literal
+bytes in read-only object data. A zero reference count identifies that
+storage. Copies of a literal can cross a function boundary without allocating
+a buffer. A call with even one computed return still uses the ordinary
+ownership protocol. A local that can be reassigned or borrowed by address
+keeps its cleanup so a later owned value is released on scope exit.
+
+String indices and ranges use byte offsets. A UTF-8 decoder result packs
+the scalar and byte width into one word. A malformed sequence yields U+FFFD
+and consumes one byte. A valid encoding of U+FFFD consumes three bytes.
+
+## Slices
+
+An append that needs space starts with capacity four or doubles the current
+capacity. Before reserving storage it checks the target byte limit and
+whether the slice can grow. An input element may point into the old buffer.
+The runtime copies it and the visible range before retiring that buffer.
+
+For elements with destructors, relocation clears only the transferred slots.
+An owner of a subrange can then drop the excluded prefix and suffix exactly
+once. A borrowed or read-only view retains its restrictions.
+
+Copying between slices transfers at most the shorter length and leaves
+both lengths unchanged. Plain elements use an overlapping move. Managed
+elements need an additional step. The runtime stages incoming values
+before dropping overwritten owners, since nested slices can share storage
+even when the outer ranges appear disjoint.
+
+## Maps
+
+The hash table uses Robin Hood probing. Each bucket contains a hash and a
+one-based entry index. Zero denotes an empty bucket. Key and value storage
+is separate, so displacing a bucket moves only its metadata. A deleted slot
+can be reused. On growth the runtime can redistribute the stored hashes
+without calling the key hash function again. Typed key handling and
+ownership visitors cover string keys and nested values.
+
+## Raw byte operations
+
+| Operation | Contract |
+| --- | --- |
+| `memcpy` | Copy disjoint byte ranges and return the destination. |
+| `memmove` | Copy ranges that may overlap, preserving the original source bytes. Return the destination. |
+| `memset` | Fill with the low eight bits of the value and return the destination. |
+| `memcmp` | Return the difference of the first unequal unsigned bytes, or zero for equal ranges. |
+
+The public C names have a `run_` prefix. A zero count allows null addresses.
+The Run API treats nonpositive counts as empty. Raw addresses do not keep
+owners alive. An address borrowed through `unsafe.sliceData` must be
+reacquired after the slice relocates. See the
+[unsafe memory package](/stdlib/packages/#raw-memory-operations) for examples.
+
+Virtual address reservations, page protection and stack mappings are
+described in [Platform](/runtime/platform/).

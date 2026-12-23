@@ -1,0 +1,210 @@
+package main
+
+use "unsafe"
+
+fun machinePut16(out &MachineBytes, at int, value int) {
+    if at < 0 or at > out.used - 2 {
+        machineFatal("invalid 16-bit output offset")
+    }
+    unsafe.store16(unsafe.sliceData(out.bytes) + at, value)
+}
+
+fun coffMachine(intel bool) int {
+    return if intel :: 0x8664 else 0xaa64
+}
+
+fun coffSection(out &MachineBytes, at int, name string, start int, size int, flags int) {
+    machineTextAt(out, at, name)
+    machinePut32(out, at + 16, size)
+    machinePut32(out, at + 20, start)
+    machinePut32(out, at + 36, flags)
+}
+
+fun coffRelocation(out &MachineBytes, offset int, symbol int, kind int) {
+    machineWord(out, offset)
+    machineWord(out, symbol)
+    machinePut16(out, machineReserve(out, 2), kind)
+}
+
+fun coffObject(image &MachineImage, out &MachineBytes) {
+    intel := image.target[..6] == "x86_64"
+    debug := len(image.debug.rows) != 0
+    sections := if debug :: 8 else 5
+    machineReserve(out, 20 + sections * 40)
+    machinePut32(out, 0, coffMachine(intel) + sections * 65536)
+    machinePad(out, 16)
+    text := machineAppend(out, &image.text)
+    coffSection(out, 20, ".text", text, image.text.used, 0x60500020)
+    machinePad(out, 16)
+    constants := machineAppend(out, &image.constants)
+    coffSection(out, 60, ".rdata", constants, image.constants.used, 0x40500040)
+    machinePad(out, 16)
+    data := machineAppend(out, &image.data)
+    coffSection(out, 100, ".data", data, image.data.used, 0xc0500040)
+    machinePad(out, 4)
+    // COFF represents an overridable definition as a weak external
+    // with an auxiliary record naming its fallback. Existing symbol
+    // indices, including .xdata references, remain stable.
+    aliases := alloc(map[int]int)
+    total := len(image.symbols) + 1
+    for i in 0..len(image.symbols) {
+        if image.symbols[i].weak and image.symbols[i].section != 0 {
+            aliases[i] = total
+            total = total + 2
+        }
+    }
+    start := out.used
+    count := len(image.fixups) / 3
+    if not intel {
+        for i in 0..len(image.fixups) / 3 {
+            if image.fixups[3 * i + 2] == 2 {
+                count = count + 1
+            }
+        }
+    }
+    if count > 0 {
+        machinePut32(out, 20 + 24, start)
+        if count >= 65535 {
+            machinePut16(out, 20 + 32, 65535)
+            machinePut32(out, 20 + 36, 0x61500020)
+            coffRelocation(out, count + 1, 0, 0)
+        } else {
+            machinePut16(out, 20 + 32, count)
+        }
+    }
+    for i in 0..len(image.fixups) / 3 {
+        fix := machineFixup(image, i)
+        if aliases[fix.symbol] != 0 {
+            fix.symbol = aliases[fix.symbol]
+        }
+        if intel {
+            coffRelocation(out, fix.at, fix.symbol, 4)
+        }
+        else if fix.kind == 1 {
+            coffRelocation(out, fix.at, fix.symbol, 3)
+        }
+        else if fix.kind == 2 {
+            coffRelocation(out, fix.at, fix.symbol, 4)
+            coffRelocation(out, fix.at + 4, fix.symbol, 6)
+        } else {
+            image.diagnostic = "unsupported COFF relocation"
+            return
+        }
+    }
+    machinePad(out, 4)
+    var pdata MachineBytes
+    var xdata MachineBytes
+    var relocs MachineBytes
+    coffFrames(image, intel, 0, 0, &pdata, &xdata, &relocs)
+    if relocs.used / 10 >= 65535 {
+        image.diagnostic = "too many COFF unwind relocations"
+        return
+    }
+    coffSection(out, 140, ".xdata", machineAppend(out, &xdata), xdata.used, 0x40300040)
+    coffSection(out, 180, ".pdata", machineAppend(out, &pdata), pdata.used, 0x40300040)
+    if relocs.used > 0 {
+        machinePut32(out, 180 + 24, machineAppend(out, &relocs))
+        machinePut16(out, 180 + 32, relocs.used / 10)
+    }
+    machinePad(out, 4)
+    if debug {
+        var d Dwarf
+        dwarfAppend(image, out, &d, 0)
+        coffSection(out, 220, "/4", d.infoAt, d.info.used, 0x42100040)
+        coffSection(out, 260, "/16", d.abbrevAt, d.abbrev.used, 0x42100040)
+        coffSection(out, 300, "/30", d.lineAt, d.line.used, 0x42100040)
+        machinePad(out, 4)
+    }
+    base := machineReserve(out, total * 18)
+    machinePut32(out, 8, base)
+    machinePut32(out, 12, total)
+    xstart := base + len(image.symbols) * 18
+    machineTextAt(out, xstart, ".xdata")
+    machinePut16(out, xstart + 12, 4)
+    out.bytes[xstart + 16] = 3
+    strings := machineReserve(out, 4)
+    if debug {
+        dwarfCoffStrings(out)
+    }
+    for i in 0..len(image.symbols) {
+        sym := image.symbols[i]
+        at := base + i * 18
+        name := sym.name
+        if aliases[i] != 0 {
+            alias := base + aliases[i] * 18
+            coffSymbolName(out, alias, strings, name)
+            out.bytes[alias + 16] = 105
+            out.bytes[alias + 17] = 1
+            machinePut32(out, alias + 18, i)
+            machinePut32(out, alias + 22, 3)
+            name = ".weak." + name + ".default"
+        }
+        coffSymbolName(out, at, strings, name)
+        machinePut32(out, at + 8, sym.offset)
+        machinePut16(out, at + 12, sym.section)
+        if sym.section == 1 or sym.section == 0 {
+            machinePut16(out, at + 14, 0x20)
+        }
+        out.bytes[at + 16] = byte(if sym.section == 0 or sym.exported :: 2 else 3)
+    }
+    machinePut32(out, strings, out.used - strings)
+}
+
+fun coffSymbolName(out &MachineBytes, at int, strings int, name string) {
+    if len(name) <= 8 {
+        machineTextAt(out, at, name)
+    }
+    else {
+        machinePut32(out, at + 4, out.used - strings)
+        machineText(out, name)
+        machineByte(out, 0)
+    }
+}
+
+// Both x64 and ARM64 restore SP from the frame pointer. The variable
+// stack allocation after that instruction needs no unwind record. The
+// register-switch trampolines do not have a standard caller frame.
+fun coffFrames(image &MachineImage, intel bool, text int, xdata int, pdata &MachineBytes, unwind &MachineBytes, relocs &MachineBytes) {
+    if intel {
+        machineHex(unwind, "0104020504030150")
+    }
+    for i in 0..len(image.frames) {
+        id := image.frames[i]
+        sym := image.symbols[id]
+        if sym.name == "run_context_init" or sym.name == "run_context_switch" {
+            continue
+        }
+        end := image.text.used
+        if i + 1 < len(image.frames) {
+            end = image.symbols[image.frames[i + 1]].offset
+        }
+        length := end - sym.offset
+        off := 0
+        if not intel {
+            if length % 4 != 0 or length >= 1048576 {
+                image.diagnostic = "invalid ARM64 unwind length"
+                return
+            }
+            off = unwind.used
+            // One code word, set_fp, save_fplr_x, end, nop.
+            machineWord(unwind, 0x08000000 + length / 4)
+            home := image.text.bytes[sym.offset + 2] == 0xbb
+            machineHex(unwind, if home :: "e189e4e3" else "e181e4e3")
+        }
+        start := text + sym.offset
+        if text == 0 {
+            kind := if intel :: 3 else 2
+            coffRelocation(relocs, pdata.used, id, kind)
+            if intel {
+                coffRelocation(relocs, pdata.used + 4, id, kind)
+            }
+            coffRelocation(relocs, pdata.used + (if intel :: 8 else 4), len(image.symbols), kind)
+            start = 0
+        }
+        machineWord(pdata, start)
+        if intel {
+            machineWord(pdata, start + length)
+        }
+        machineWord(pdata, xdata + off)
+    }
+}

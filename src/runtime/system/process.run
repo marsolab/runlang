@@ -1,0 +1,216 @@
+package rtsystem
+
+use "unsafe"
+
+type CError struct {
+    isError bool
+    context CChars
+}
+/// Process state returned after a command completes.
+type CProcessState struct {
+    pid int
+    exitCode int
+    success bool
+}
+type CSpawnActions struct {}
+/// Process creation parameters. The command owns all storage, including the platform state.
+type CLaunch struct {
+    argv CArgv
+    envp CArgv
+    dir CChars
+    pid int
+    input i32
+    output i32
+    errorFd i32
+    reader i32
+    quiet bool
+    code int
+    signal i32
+    process CPtr
+    actions CSpawnActions
+}
+type Command struct {
+    launch CLaunch
+    argc int
+    capacity int
+    envc int
+    configError CChars
+    started bool
+    waited bool
+}
+
+fun abiPosixSpawn() bool { return unsafe.defined(RUN_POSIX_SPAWN) }
+fun abiForbidden() i32 { return i32(unsafe.constant(EPERM)) }
+fun abiNotSupported() i32 { return i32(unsafe.constant(ENOTSUP)) }
+fun abiExecFormat() i32 { return i32(unsafe.constant(ENOEXEC)) }
+fun abiInvalidEncoding() i32 { return i32(unsafe.constant(EILSEQ)) }
+fun abiInterrupted() i32 { return i32(unsafe.constant(EINTR)) }
+fun runHostPrepare(launch &CLaunch) i32
+fun runHostFinish(launch &CLaunch)
+fun runHostSpawn(launch &CLaunch, name CChars) i32
+fun runHostWait(launch &CLaunch) i32
+fun runHostProcessClose(launch &CLaunch)
+fun runHostPipe(rd &i32, wr &i32) i32
+fun runHostRead(fd i32, data CPtr, count CSize) int
+fun runHostClose(fd i32)
+fun runHostExecutable(name CChars) i32
+fun runHostFindExecutable(name CChars, found &CChars) i32
+
+fun processOk() CError { return CError{isError: false, context: CChars(0)} }
+fun processFailure(context CChars) CError { return CError{isError: true, context: context} }
+fun processError(msg CString) CError { return processFailure(msg.ptr) }
+
+fun launchError(code i32) CError {
+    if code == 0 { return processOk() }
+    if code == abiMissing() or code == abiNotDir() { return processError(CString("exec: not found")) }
+    if code == abiPermission() or code == abiForbidden() { return processError(CString("exec: permission denied")) }
+    if code == abiNotSupported() { return processError(CString("exec: working directory unavailable on this platform")) }
+    if code == abiExecFormat() { return processError(CString("exec: invalid executable format")) }
+    if code == abiOom() { return processError(CString("exec: out of memory")) }
+    if code == abiInvalidEncoding() { return processError(CString("exec: invalid UTF-8 or out of memory")) }
+    return processError(CString("exec: could not start process"))
+}
+
+fun unavailable() CError {
+    if abiWasi() { return processError(CString("exec: subprocesses unavailable on WASI")) }
+    return processError(CString("exec: subprocesses unavailable on iOS"))
+}
+
+fun argumentSlot(argv CArgv, i int) &CBuffer {
+    return unsafe.pointer(CBuffer, int(argv) + i * unsafe.sizeOf(CBuffer))
+}
+
+fun copyArgument(text CString, code &i32) CBuffer {
+    if text.len == 0 {
+        ptr := calloc(CSize(1), CSize(1))
+        if int(ptr) == 0 { code.* = abiOom() }
+        return CBuffer(int(ptr))
+    }
+    return CBuffer(int(copyPath(text, code)))
+}
+
+fun dropArguments(argv CArgv, count int) {
+    if int(argv) == 0 { return }
+    for i in 0..count { free(CPtr(int(abiArg(argv, i)))) }
+    free(CPtr(int(argv)))
+}
+
+/// Create a command handle for the named program.
+pub fun runExecCommand(name CString) &Command {
+    raw := runGenAlloc(CSize(unsafe.sizeOf(Command)))
+    cmd := unsafe.pointer(Command, int(raw))
+    cmd.capacity = 8
+    cmd.launch.argv = CArgv(int(calloc(CSize(cmd.capacity), CSize(unsafe.sizeOf(CBuffer)))))
+    if int(cmd.launch.argv) == 0 {
+        runGenFree(raw)
+        return unsafe.pointer(Command, 0)
+    }
+    var code i32
+    argumentSlot(cmd.launch.argv, 0).* = CBuffer(int(copyPath(name, &code)))
+    if code == abiOom() { cmd.configError = CString("exec: out of memory").ptr }
+    else if code != 0 { cmd.configError = CString("exec: invalid executable").ptr }
+    cmd.argc = 1
+    cmd.launch.input = -1
+    cmd.launch.output = -1
+    cmd.launch.errorFd = -1
+    cmd.launch.reader = -1
+    return cmd
+}
+
+/// Add arguments to the command.
+pub fun runExecAddArgs(cmd &Command, args &CString, count CSize) {
+    if unsafe.address(cmd) == 0 or int(cmd.configError) != 0 or unsafe.address(args) == 0 { return }
+    for i in 0..int(count) {
+        if cmd.argc + 1 >= cmd.capacity {
+            if cmd.capacity > 1073741823 or cmd.capacity > abiLimit() / unsafe.sizeOf(CBuffer) / 2 {
+                cmd.configError = CString("exec: too many arguments").ptr
+                return
+            }
+            grown := realloc(CPtr(int(cmd.launch.argv)), CSize(cmd.capacity * 2 * unsafe.sizeOf(CBuffer)))
+            if int(grown) == 0 {
+                cmd.configError = CString("exec: out of memory").ptr
+                return
+            }
+            cmd.capacity = cmd.capacity * 2
+            cmd.launch.argv = CArgv(int(grown))
+        }
+        var code i32
+        item := unsafe.pointer(CString, unsafe.address(args) + i * unsafe.sizeOf(CString))
+        arg := copyArgument(item.*, &code)
+        if code != 0 {
+            if code == abiRootError() { cmd.configError = CString("exec: invalid argument").ptr }
+            else { cmd.configError = CString("exec: out of memory").ptr }
+            return
+        }
+        argumentSlot(cmd.launch.argv, cmd.argc).* = arg
+        cmd.argc = cmd.argc + 1
+        argumentSlot(cmd.launch.argv, cmd.argc).* = CBuffer(0)
+    }
+}
+
+/// Set the working directory for the command.
+pub fun runExecSetDir(cmd &Command, dir CString) {
+    if unsafe.address(cmd) == 0 { return }
+    free(CPtr(int(cmd.launch.dir)))
+    cmd.launch.dir = CChars(0)
+    if dir.len == 0 { return }
+    var code i32
+    cmd.launch.dir = copyPath(dir, &code)
+    if code != 0 { cmd.configError = CString("exec: invalid directory or out of memory").ptr }
+}
+
+/// Set environment variables (slice of "KEY=VALUE" run_string_t).
+pub fun runExecSetEnv(cmd &Command, env &CString, count CSize) {
+    if unsafe.address(cmd) == 0 { return }
+    dropArguments(cmd.launch.envp, cmd.envc)
+    cmd.launch.envp = CArgv(0)
+    cmd.envc = 0
+    if int(count) == 0 or unsafe.address(env) == 0 { return }
+    if int(count) < 0 or int(count) >= abiLimit() / unsafe.sizeOf(CBuffer) {
+        cmd.configError = CString("exec: environment too large").ptr
+        return
+    }
+    cmd.launch.envp = CArgv(int(calloc(CSize(int(count) + 1), CSize(unsafe.sizeOf(CBuffer)))))
+    if int(cmd.launch.envp) == 0 {
+        cmd.configError = CString("exec: out of memory").ptr
+        return
+    }
+    cmd.envc = int(count)
+    for i in 0..cmd.envc {
+        var code i32
+        item := unsafe.pointer(CString, unsafe.address(env) + i * unsafe.sizeOf(CString))
+        argumentSlot(cmd.launch.envp, i).* = copyArgument(item.*, &code)
+        if code != 0 { cmd.configError = CString("exec: invalid environment or out of memory").ptr }
+    }
+}
+
+fun closeChild(launch &CLaunch) {
+    if unsafe.defined(RUN_HAS_EXEC) {
+        if launch.input >= 0 { runHostClose(launch.input) }
+        if launch.output >= 0 { runHostClose(launch.output) }
+        if launch.errorFd >= 0 and launch.errorFd != launch.output { runHostClose(launch.errorFd) }
+    }
+    launch.input = -1
+    launch.output = -1
+    launch.errorFd = -1
+}
+
+fun dropCommand(slot CPtr, target &CTarget) bool {
+    if unsafe.address(target) != 0 { return false }
+    cmd := unsafe.pointer(Command, int(slot))
+    dropArguments(cmd.launch.argv, cmd.argc)
+    dropArguments(cmd.launch.envp, cmd.envc)
+    free(CPtr(int(cmd.launch.dir)))
+    closeChild(&cmd.launch)
+    if unsafe.defined(RUN_HAS_EXEC) { if cmd.launch.reader >= 0 { runHostClose(cmd.launch.reader) } }
+    if unsafe.defined(_WIN32) { runHostProcessClose(&cmd.launch) }
+    return false
+}
+
+/// Free all resources associated with a command handle.
+pub fun runExecFree(cmd &Command) {
+    if unsafe.address(cmd) == 0 { return }
+    ptr := CPtr(unsafe.address(cmd))
+    runGenSetElementVisitor(ptr, CSize(unsafe.sizeOf(Command)), CVisit(unsafe.address(dropCommand)))
+    runGenFree(ptr)
+}

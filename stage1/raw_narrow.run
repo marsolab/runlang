@@ -1,0 +1,166 @@
+package main
+
+// System headers narrow Run integers at these POSIX call boundaries. The
+// imported handle and size_t aliases already carry their target sizes.
+// The public Run word ABI (including run_rtcore functions) stays 64-bit.
+fun rawPosix32(rt &RawTarget, name string, ty string, shape RawShape, result bool) RawShape {
+    if ty != "int" and ty != "u64" {
+        return shape
+    }
+    switch name {
+        "run_thread_seed", "strlen", "fread", "fwrite", "calloc", "pthread_getspecific", "pthread_setspecific", "pthread_key_create" :: {
+            return rt.shapes["u32"]
+        }
+        "mmap", "mprotect", "madvise", "nl_langinfo", "clock_gettime", "mkdir", "chmod",
+        "run_cpu_count", "syscall", "sysconf", "pthread_condattr_setclock", "waitpid" :: {
+            return rt.shapes["i32"]
+        }
+        "read", "write" :: {
+            if result {
+                return rt.shapes["i32"]
+            }
+        }
+    }
+    return shape
+}
+
+fun rawNarrowOffset(rt &RawTarget, state &RawAbi, shape RawShape) int {
+    alignment := if not rt.intel and shape.alignment >= 8 :: 8 else 4
+    start := machineAlign(state.stack, alignment)
+    state.stack = start + machineAlign(shape.size, 4)
+    return start
+}
+
+fun rawNarrowParam(rt &RawTarget, shape RawShape, at int) int {
+    slot := rawTemp(rt, shape.size)
+    if shape.kind == "record" {
+        for i in 0..(shape.size + 3) / 4 {
+            rawMemory(rt, true, 0, 29, 8 + at + 4 * i, 4, false)
+            rawMemory(rt, false, 0, 31, slot * 8 + 4 * i, 4, false)
+        }
+    } else {
+        rawMemory(rt, true, 0, 29, 8 + at, if shape.size <= 4 :: 4 else 8, false)
+        rawExtend(rt, shape)
+        rawSave(rt, 0, slot)
+    }
+    return slot
+}
+
+fun rawNarrowPass(rt &RawTarget, arg RawArgument) {
+    for i in 0..(arg.shape.size + 3) / 4 {
+        rawMemory(rt, true, 9, 31, arg.source * 8 + i * 4, 4, false)
+        rawMemory(rt, false, 9, 31, arg.location + i * 4, 4, false)
+    }
+}
+
+fun rawNarrowCall(rt &RawTarget, name string, address int, sret bool) {
+    out := &rt.image.text
+    // All arguments have been staged consecutively at SP. Transfer
+    // the register prefix atomically before entering an AAPCS function.
+    if not rt.intel {
+        machineWord(out, 0xe8bd000f)
+    }
+    if address != 0 {
+        if rt.intel {
+            machineHex(out, "ffd6")
+        }
+        else {
+            machineWord(out, 0xe12fff36)
+        }
+    } else if name == "__builtin_debugtrap" or name == "__builtin_trap" {
+        if rt.intel {
+            machineHex(out, "0f0b")
+        }
+        else {
+            machineWord(out, 0xe7f000f0)
+        }
+    } else {
+        narrowRelocate(&rt.image, rt.intel, machineSymbol(&rt.image, name), 1)
+    }
+    if not rt.intel {
+        machineWord(out, 0xe24dd010)
+    }
+    else if sret {
+        machineHex(out, "83ec04")
+    }
+}
+
+fun rawNarrowWords(rt &RawTarget, name string, count int) {
+    for i in 0..count {
+        rawMemory(rt, false, i, 31, i * 8, 8, false)
+    }
+    rawNarrowCall(rt, name, 0, false)
+}
+
+fun rawNarrowFloatResult(rt &RawTarget, size int, fromCall bool) {
+    if not rt.intel {
+        return
+    }
+    out := &rt.image.text
+    // SysV i386 returns floating point in ST(0). Keep all expression
+    // operands in word pairs, so the x87 stack is empty between calls.
+    if fromCall {
+        machineHex(out, if size == 4 :: "83ec04d91c245831d2" else "83ec08dd1c24585a")
+    } else {
+        machineHex(out, if size == 4 :: "50d9042483c404" else "5250dd042483c408")
+    }
+}
+
+fun rawNarrowConvert(rt &RawTarget, from string, to string, unsigned bool) {
+    // These are ordinary Run word-ABI functions in the source runtime.
+    // Preserve the other operand of a mixed integer / floating binary op.
+    mark := rt.cursor
+    saved := rawTemp(rt, 8)
+    rawSave(rt, 1, saved)
+    rawImmediate(rt, 1, if from == "f32" or to == "f32" :: 23 else 52)
+    if isFloat(to) {
+        rawImmediate(rt, 2, if unsigned :: 1 else 0)
+        rawNarrowWords(rt, "run_word_to_float", 3)
+    } else {
+        rawNarrowWords(rt, "run_float_to_word", 2)
+    }
+    rawLoad(rt, 1, saved)
+    rt.cursor = mark
+}
+
+fun rawNarrowContext(rt &RawTarget) {
+    image := &rt.image
+    out := &image.text
+    end := machineSymbol(image, "run_g_exit")
+    machineDefine(image, "run_context_switch", 1, out.used, true)
+    if rt.intel {
+        if rt.offsets["run_context_t.mxcsr"] != 25 or rt.shapes["run_context_t"].size != 32 {
+            image.diagnostic = "incompatible i386 context ABI"
+            return
+        }
+        machineHex(out, "8b4424048b5424088d4c240489088b0c2489480489580889680c897010897814")
+        machineHex(out, "0fae58180fae5218d9781cd96a1c8b5a088b6a0c8b72108b7a148b22ff6204")
+        machineDefine(image, "run_context_init", 1, out.used, true)
+        machineHex(out, "8b4424048b4c240883e1f08908e800000000")
+        pc := out.used
+        machineHex(out, "5a8d8a")
+        entry := machineReserve(out, 4)
+        machineHex(out, "89480431d289500889500c8b4c240c8948108b4c24108948140fae5818d9781cc3")
+        machinePut32(out, entry, out.used - pc)
+        machineHex(out, "83ec0c57ffd683c410")
+        narrowRelocate(image, true, end, 1)
+        machineHex(out, "0f0b")
+    } else {
+        if rt.offsets["run_context_t.fpscr"] != 105 or rt.shapes["run_context_t"].size != 112 {
+            image.diagnostic = "incompatible ARMv7 context ABI"
+            return
+        }
+        for op in []int{0xe8806000, 0xe280c008, 0xe8ac0ff0, 0xecac8b10, 0xeef12a10, 0xe58c2000,
+        0xe281c008, 0xe8bc0ff0, 0xecbc8b10, 0xe59c2000, 0xeee12a10, 0xe8916000, 0xe12fff1e} {
+            machineWord(out, op)
+        }
+        machineDefine(image, "run_context_init", 1, out.used, true)
+        for op in []int{0xe3c11007, 0xe5801000, 0xe28fc038, 0xe580c004, 0xe5802008, 0xe580300c,
+        0xe3a0c000, 0xe580c010, 0xe580c014, 0xe580c018, 0xe580901c, 0xe580c020, 0xe580c024,
+        0xe280c028, 0xecac8b10, 0xeef11a10, 0xe58c1000, 0xe12fff1e, 0xe1a00005, 0xe12fff34} {
+            machineWord(out, op)
+        }
+        narrowRelocate(image, false, end, 1)
+        machineWord(out, 0xe7f000f0)
+    }
+}

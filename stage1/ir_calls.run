@@ -78,15 +78,22 @@ fun irFormat(b &Backend, m &IrModule, id int, name string) int {
 }
 
 fun irNativeName(b &Backend, id int, pkg string, name string) string {
+    if pkg == "unsafe" and atomicSignature(name) != "" { return "run_" + abiName(name) }
     if pkg == "os" {
         switch name {
             "args", "exit", "remove" :: { return "run_os_" + name }
+            "hostTarget" :: { return "run_os_host_target" }
             "isFile" :: { return "run_os_is_file" }
             "readDirFileNames" :: { return "run_os_read_dir_file_names" }
             "requireDistinctFiles" :: { return "run_os_require_distinct_files" }
+            "readFd" :: { return "run_os_read_fd" }
+            "writeFd" :: { return "run_os_write_fd" }
+            "closeFd" :: { return "run_os_close_fd" }
             "readFile" :: { return "run_os_read_file" }
             "writeTempFile" :: { return "run_os_write_temp_file" }
             "fillRandom" :: { return "run_os_fill_random" }
+            "writeObject" :: { return "run_os_write_object" }
+            "writeExecutable" :: { return "run_os_write_executable" }
             "writeFile" :: {
                 if irExprType(b, b.extra[b.nodes[id].rhs + 1]) == "string" { return "run_os_write_string" }
                 return "run_os_write_file"
@@ -152,8 +159,10 @@ fun irCallExpr(b &Backend, m &IrModule, id int, op string, node int) int {
                     arg := irCoerced(b, m, b.extra[n.rhs], "string")
                     return irCall(m, "call", "run_string_to_bytes", "run_slice_t", irArg(arg), false, 0, 0)
                 }
+                if name == "copy" { return irSliceCopy(b, m, n.rhs) }
                 if name == "append" { return irAppend(b, m, n.rhs) }
                 if name == "len" { return irLen(b, m, b.extra[n.rhs]) }
+                if runtimeSignature(b, id, name) != "" { name = "run_" + name[10..] }
                 if name == "close" { name = "run_chan_close" }
                 if name == "delete" or name == "hasKey" {
                     mapId := b.extra[n.rhs]
@@ -176,6 +185,25 @@ fun irCallExpr(b &Backend, m &IrModule, id int, op string, node int) int {
             pkg := backendText(b, b.nodes[callee.lhs].mainToken)
             if lookupLocal(b, pkg) < 0 and backendGlobalId(b, id, pkg) == 0 {
                 if pkg == "simd" { return irSimd(b, m, id, name) }
+                if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 {
+                    if name == "sliceData" {
+                        bytes := irExpr(b, m, b.extra[n.rhs])
+                        return irCall(m, "call", "run_slice_byte_address", "int64_t", irArg(bytes), false, 0, 0)
+                    }
+                    op := memoryOpcode(name)
+                    if op != "" {
+                        address := irExpr(b, m, b.extra[n.rhs])
+                        if name == "zeroBlock" {
+                            irEmit(m, op, 0, address, 0)
+                            return 0
+                        }
+                        if memoryUnary(name) { return irValue(m, op, address, 0) }
+                        value := irExpr(b, m, b.extra[n.rhs+1])
+                        if memoryBinaryResult(name) { return irValue(m, op, address, value) }
+                        irEmit(m, op, 0, address, value)
+                        return 0
+                    }
+                }
                 if pkg == "unsafe" and name == "alignof" {
                     operandTy := backendText(b, b.nodes[b.extra[n.rhs]].mainToken)
                     return irValue(m, "type_alignment", irTypeId(m, irType(b, operandTy)), 0)
@@ -220,6 +248,8 @@ fun irCallExpr(b &Backend, m &IrModule, id int, op string, node int) int {
     else { indirect = true }
     if target != 0 {
         args = args + irArguments(b, m, target, n.rhs, count)
+        kernel := hostedMemorySymbol(b, target)
+        if kernel != "" { return irCall(m, op, kernel, "int64_t", args, false, 0, node) }
         return irCall(m, op, irTarget(b, target), irType(b, functionResult(b, target)), args, false, target, node)
     }
     if indirect {

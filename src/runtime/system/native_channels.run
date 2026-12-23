@@ -1,0 +1,79 @@
+package rtsystem
+
+use "unsafe"
+
+fun channelPtr(value int) &Channel {
+    if value == 0 { failRuntime(CString("operation on a null channel")) }
+    return unsafe.pointer(Channel, value)
+}
+
+fun dropMessage(slot CPtr) {
+    runNativeCellVisit(unsafe.pointer(CCell, int(slot)), unsafe.pointer(CTarget, 0))
+}
+
+/// Channels carry owned native cells. Send borrows the argument and makes
+/// one transferable copy. Receive transfers ownership to the caller.
+pub fun runNativeChanNew(capacity int) int {
+    size := unsafe.sizeOf(CCell)
+    if capacity < 0 or capacity > abiLimit() / size { failRuntime(CString("failed to allocate channel buffer")) }
+    return unsafe.address(runChanNewManaged(CSize(size), CSize(capacity), dropMessage))
+}
+
+// A queued message must never outlive its slot and a receiver must never
+// read an unfilled slot, including on a single-stack WASI embedding.
+fun requireResumed() {
+    if abiWasi() {
+        task := runCurrentG()
+        if unsafe.address(task) != 0 and loadStatus(task) == waiting {
+            failRuntime(CString("blocking channel operations are unsupported on WASI"))
+        }
+    }
+}
+
+pub fun runNativeChanSend(channel int, kind int, value int) {
+    message := runNativeCellCopy(CCell{kind: kind, word: value}, false)
+    ch := channelPtr(channel)
+    if unsafe.atomicLoad(&ch.abi, acquire) != 0 and not ch.cells {
+        ch.convert(CPtr(channel), CPtr(unsafe.address(&message)), true)
+    } else { sendChannel(ch, CConstPtr(unsafe.address(@message)), true) }
+    requireResumed()
+}
+
+pub fun runNativeChanRecv(channel int) int {
+    var message CCell
+    ch := channelPtr(channel)
+    if unsafe.atomicLoad(&ch.abi, acquire) != 0 and not ch.cells {
+        ch.convert(CPtr(channel), CPtr(unsafe.address(&message)), false)
+    } else { receiveChannel(ch, CPtr(unsafe.address(&message))) }
+    requireResumed()
+    return message.word
+}
+
+pub fun runNativeChanClose(channel int) { runChanClose(channelPtr(channel)) }
+
+pub fun runNativeTaskCheckAny(value int) {
+    if runNativeObjectGet(value, 0) >= 256 or runNativeObjectGet(value, 2) != 0 or runNativeObjectGet(value, 3) != 0 {
+        failRuntime(CString("cannot send a boxed receiver across tasks"))
+    }
+}
+
+type CNativeEntry = fun(int)
+
+// The scheduler passes a pointer even on 32-bit targets. Native code
+// always uses an i64 word for a packet.
+fun taskEntry(raw CPtr) {
+    packet := int(raw)
+    entry := CNativeEntry(runNativeObjectGet(packet, 0))
+    entry(packet)
+    runNativeObjectDrop(packet)
+}
+
+/// Both entry points consume a packet. Its first field is a generated
+/// void(i64) function address. The remaining fields are borrowed by it.
+pub fun runNativeSpawn(packet int) {
+    runSpawn(taskEntry, CPtr(packet))
+}
+
+pub fun runNativeSpawnOnNode(packet int, node int) {
+    runSpawnOnNode(taskEntry, CPtr(packet), i32(node))
+}

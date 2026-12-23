@@ -1,0 +1,18 @@
+package main
+
+use "asm"
+use "fmt"
+
+pub fun main() {
+    b := byte(9)
+    asm.prefetch(&b)
+    asm.storeFence()
+    asm.flushCacheLine(&b)
+    asm.loadFence()
+    asm.fence()
+    fmt.println(int(b), asm.hasNeon() == __builtin_has_neon() and (not asm.isAarch64 or asm.hasNeon()), asm.cacheLineSize() > 0)
+    fmt.println(not asm.hasAvx2() or asm.hasAvx(), not asm.hasAvx512() or asm.hasAvx())
+    fmt.println(asm.isX8664 or asm.isX86 or not asm.hasSse42(), asm.isAarch64 or not asm.hasSve())
+    fmt.println(__builtin_has_avx() == asm.hasAvx(), not (asm.isX86 or asm.isX8664) or __builtin_has_sse2())
+    fmt.println(not __builtin_cpu_has_feature("unknown"))
+}

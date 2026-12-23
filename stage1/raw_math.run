@@ -1,0 +1,197 @@
+package main
+
+fun rawConvert(b &Backend, rt &RawTarget, from string, to string) {
+    if from == to or b.diagnostic != "" {
+        return
+    }
+    if isFloat(from) and isFloat(to) {
+        rawOp(rt, if from == "f32" :: "stof" else "ftos")
+        return
+    }
+    if rt.wasm and (isFloat(to) or isFloat(from)) {
+        wasmRawCast(rt, from, to, rawLayout(b, rt, if isFloat(to) :: from else to))
+        return
+    }
+    if rt.narrow and (isFloat(to) or isFloat(from)) {
+        ty := if isFloat(to) :: from else to
+        rawNarrowConvert(rt, from, to, rawLayout(b, rt, ty).kind == "unsigned")
+        if not isFloat(to) {
+            rawExtend(rt, rawLayout(b, rt, to))
+        }
+        return
+    }
+    if isFloat(to) {
+        unsigned := rawLayout(b, rt, from).kind == "unsigned"
+        if rt.intel {
+            rawX64ToFloat(rt, to, unsigned)
+            return
+        }
+        code := if to == "f32" :: 0x9e220000 else 0x9e620000
+        machineWord(&rt.image.text, code + (if unsigned :: 65536 else 0))
+        rawFloatBits(rt, 0, 0, if to == "f32" :: 4 else 8, false)
+        return
+    }
+    shape := rawLayout(b, rt, to)
+    if isFloat(from) and rt.intel {
+        rawX64FromFloat(rt, from, shape.kind == "unsigned" and shape.size == 8)
+    }
+    else if isFloat(from) {
+        rawFloatBits(rt, 0, 0, if from == "f32" :: 4 else 8, true)
+        code := if from == "f32" :: 0x9e380000 else 0x9e780000
+        machineWord(&rt.image.text, code + (if shape.kind == "unsigned" :: 65536 else 0))
+    }
+    rawExtend(rt, shape)
+}
+
+fun rawBinary(b &Backend, rt &RawTarget, id int) string {
+    n := b.nodes[id]
+    op := rawName(b, id)
+    if op == "and" or op == "or" {
+        guard := rawGuard(b, rt, n.lhs)
+        if guard >= 0 {
+            if (guard == 1) == (op == "or") {
+                rawImm(rt, guard)
+            }
+            else {
+                rawExpr(b, rt, n.rhs)
+            }
+            return "bool"
+        }
+        rawExpr(b, rt, n.lhs)
+        done := rawBranch(rt, if op == "and" :: 1 else 2)
+        rawExpr(b, rt, n.rhs)
+        rawEnd(rt, done)
+        return "bool"
+    }
+    mark := rt.cursor
+    left := rawExpr(b, rt, n.lhs)
+    var right = ""
+    if not isFloat(left) {
+        right = rawSimpleOperand(b, rt, n.rhs, 1)
+    }
+    ready := right != ""
+    saved := 0
+    if not ready {
+        saved = rawSpill(rt)
+        right = rawExpr(b, rt, n.rhs)
+    }
+    if b.diagnostic != "" {
+        return "invalid"
+    }
+    code := irOpcode(op)
+    comparison := code == "lt" or code == "gt" or code == "le" or code == "ge" or code == "eq" or code == "ne"
+    if isFloat(left) or isFloat(right) {
+        ty := if left == "f64" or right == "f64" :: "f64" else "f32"
+        rawConvert(b, rt, right, ty)
+        rawMove(rt, 1, 0)
+        rawLoad(rt, 0, saved)
+        rawConvert(b, rt, left, ty)
+        rawOp(rt, (if ty == "f32" :: "s" else "f") + code)
+        rt.cursor = mark
+        if comparison {
+            return "bool"
+        }
+        if ty == "f32" {
+            rawOp(rt, "stof")
+        }
+        return "f64"
+    }
+    unsigned := wideUnsigned(left) or wideUnsigned(right)
+    if unsigned and (code == "gt" or code == "le") {
+        if ready {
+            rawMove(rt, 9, 1)
+            rawMove(rt, 1, 0)
+            rawMove(rt, 0, 9)
+        } else {
+            rawLoad(rt, 1, saved)
+        }
+        code = if code == "gt" :: "ult" else "uge"
+    } else {
+        if not ready {
+            rawMove(rt, 1, 0)
+            rawLoad(rt, 0, saved)
+        }
+        if unsigned and (code == "lt" or code == "ge") {
+            code = "u" + code
+        }
+    }
+    if code == "div" {
+        code = if unsigned :: "udiv" else "idiv"
+    }
+    if code == "mod" {
+        code = if unsigned :: "urem" else "irem"
+    }
+    if code == "" {
+        backendError(b, id, "unsupported native operator " + op)
+        return "invalid"
+    }
+    rawOp(rt, code)
+    rt.cursor = mark
+    return if comparison :: "bool" else "int"
+}
+
+fun rawInvokeExpr(b &Backend, rt &RawTarget, id int) string {
+    n := b.nodes[id]
+    target := b.nodes[n.lhs]
+    if target.tag == "field_access" and b.nodes[target.lhs].tag == "ident" {
+        module := rawName(b, target.lhs)
+        name := rawDeclName(b, n.lhs)
+        if module == "unsafe" {
+            return rawUnsafe(b, rt, id, name)
+        }
+        if module == "memory" {
+            symbol := "run_rtcore__" + name
+            if rt.image.names[symbol] == 0 or listCount(b, n.rhs) != 3 {
+                backendError(b, id, "unknown three-word memory operation " + name)
+                return "invalid"
+            }
+            mark := rt.cursor
+            slots := rawTemp(rt, 24)
+            for i in 0..3 {
+                rawExpr(b, rt, b.extra[n.rhs + i])
+                rawSave(rt, 0, slots + i)
+            }
+            for i in 0..3 {
+                rawLoad(rt, i, slots + i)
+            }
+            rawCallWords(rt, symbol, 3)
+            rt.cursor = mark
+            return "int"
+        }
+    }
+    if target.tag == "ident" {
+        name := rawName(b, n.lhs)
+        if name == "len" and listCount(b, n.rhs) == 1 {
+            ty := rawExpr(b, rt, b.extra[n.rhs])
+            if not isFixedArray(ty) {
+                backendError(b, id, "expected fixed array for len")
+                return "invalid"
+            }
+            rawImm(rt, arrayLength(arrayLengthText(ty)))
+            return "int"
+        }
+        if b.functions[name] != 0 and rawFind(rt, name) < 0 {
+            return rawInvoke(b, rt, id, b.functions[name], rawSymbol(b, rt, name), 0)
+        }
+        if rt.decls[name] != 0 or isNumber(name) or name == "bool" {
+            if listCount(b, n.rhs) != 1 {
+                backendError(b, id, "invalid conversion to " + name)
+                return "invalid"
+            }
+            arg := b.extra[n.rhs]
+            if b.nodes[arg].tag == "string_literal" {
+                return rawString(b, rt, arg, name)
+            }
+            from := rawExpr(b, rt, arg)
+            rawConvert(b, rt, from, name)
+            return name
+        }
+    }
+    ty := rawExpr(b, rt, n.lhs)
+    alias := b.calls.aliases[ty]
+    if alias == 0 or b.nodes[b.nodes[alias].lhs].tag != "type_fn" {
+        backendError(b, id, "expected callback, got " + ty)
+        return "invalid"
+    }
+    return rawInvoke(b, rt, id, b.nodes[alias].lhs, ty, rawSpill(rt))
+}

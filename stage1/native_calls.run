@@ -10,7 +10,7 @@ fun nativeAddressOfFunction(b &Backend,m &NativeLower,symbol string) int {
 
 fun nativeFunctionValue(b &Backend,m &NativeLower,fid int) int {
     nativeEnqueue(m,fid)
-    return nativeAddressOfFunction(b,m,nativeSymbol(b,fid))
+    return nativeAddressOfFunction(b,m,nativeSymbol(b,m,fid))
 }
 
 fun nativeIndirect(b &Backend,m &NativeLower,pointer int,ty string,args []int) int {
@@ -58,6 +58,11 @@ fun nativeDirectCall(b &Backend,m &NativeLower,id int,fid int,recv int) int {
         backendError(b,id,"unsupported external function in native code")
         return -1
     }
+    kernel := hostedMemorySymbol(b, fid)
+    if kernel != "" {
+        words := nativeArguments(b,m,id,fid,recv)
+        return nativeInvoke(b,m,kernel,true,words)
+    }
     nativeEnqueue(m,fid)
     args := nativeArguments(b,m,id,fid,recv)
     if recv >= 0 {
@@ -68,15 +73,41 @@ fun nativeDirectCall(b &Backend,m &NativeLower,id int,fid int,recv int) int {
         }
     }
     result := functionResult(b,fid)
-    slot := nativeInvoke(b,m,nativeSymbol(b,fid),result != "void",args)
+    slot := nativeInvoke(b,m,nativeSymbol(b,m,fid),result != "void",args)
+    if b.sdk.staticStrings and result == "string" {
+        kind := stringResultClass(b,fid)
+        if kind >= 2 { return nativeLiteralSlot(m,slot,kind) }
+    }
     return nativeResult(b,m,result,slot)
 }
 
 fun nativeMethod(b &Backend,m &NativeLower,id int,base int,fid int) int {
     ty := nativeValueType(b,base)
     want := backendType(b,b.nodes[receiverId(b,fid)].lhs)
+    if b.sdk.atomicCells and b.atomicMethods[fid] and not isRef(ty) and b.nodes[base].tag == "ident" {
+        cell := nativeAtomicCell(b,m,base)
+        if cell >= 0 {
+            if not m.borrowSeen[fid] {
+                m.borrowSeen[fid] = true
+                m.borrowQueue = append(m.borrowQueue,fid)
+            }
+            args := nativeArguments(b,m,id,fid,cell)
+            result := functionResult(b,fid)
+            slot := nativeInvoke(b,m,"borrow_" + nativeSymbol(b,m,fid),result != "void",args)
+            return nativeResult(b,m,result,slot)
+        }
+    }
     var receiver = -1
-    if isRef(want) and not isRef(ty) {
+    if isNullable(pointee(ty)) {
+        if isRef(want) {
+            parent := if isRef(ty) :: nativeExpr(b,m,base) else nativeAddress(b,m,base,constRef(want))
+            receiver = nativeOptionalRef(b,m,parent,constRef(want) or constRef(ty))
+        } else {
+            box := nativeExpr(b,m,base)
+            if isRef(ty) { box = nativeReferenceLoad(b,m,box,pointee(ty)) }
+            receiver = nativeSnapshot(b,m,want,nativeSomeValue(b,m,box),false)
+        }
+    } else if isRef(want) and not isRef(ty) {
         receiver = nativeAddress(b,m,base,constRef(want))
     } else {
         receiver = nativeExpr(b,m,base)
@@ -92,6 +123,7 @@ fun nativeResolvedCall(b &Backend,m &NativeLower,id int,key string) int {
     if key != "" and b.functions[key] != 0 { return nativeDirectCall(b,m,id,b.functions[key],-1) }
     if c.tag == "field_access" {
         ty := pointee(nativeValueType(b,c.lhs))
+        if isNullable(ty) { ty = ty[1..] }
         member := backendText(b,c.mainToken+1)
         if b.interfaces[ty] != 0 { return nativeInterfaceCall(b,m,id,c.lhs,ty,member) }
         method := b.methods[ty+"."+member]
@@ -101,6 +133,9 @@ fun nativeResolvedCall(b &Backend,m &NativeLower,id int,key string) int {
     if sig != 0 {
         pointer := nativeExpr(b,m,n.lhs)
         args := nativeArguments(b,m,id,sig,-1)
+        if m.publicAbi and nativeAdapterRequired(b,sig) {
+            return nativeCallbackCall(b,m,sig,pointer,args)
+        }
         return nativeIndirect(b,m,pointer,functionResult(b,sig),args)
     }
     backendError(b,id,"native call target is not supported: " + key)

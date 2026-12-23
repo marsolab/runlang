@@ -1,0 +1,210 @@
+package rtsystem
+
+use "unsafe"
+
+// A frame has fixed storage for slots but only active slots take part in
+// owner searches. Entries are linked in reverse activation order.
+type ValueRoot struct {
+    value CCell
+    next &ValueRoot
+    depth int
+    active bool
+    temporary bool
+}
+
+type ValueFrame struct {
+    count int
+    active &ValueRoot
+}
+
+type Transfer struct {
+    frame int
+    depth int
+    outgoing &CCell
+    destination CConstPtr
+    window CPtr
+}
+
+// A range or self-assignment may take storage directly from the outgoing
+// value. Otherwise search temporaries and bindings in deeper scopes.
+fun claimTarget(move &Transfer, ptr int, slice bool) {
+    target := CTarget{value: CPtr(ptr), isSlice: slice, destination: move.destination}
+    if unsafe.address(move.outgoing) != 0 and runNativeCellVisit(move.outgoing, &target) { return }
+    if int(move.window) != 0 and visitCopyWindow(move.window, &target) { return }
+    if move.frame == 0 { return }
+    root := frameAt(move.frame).active
+    for unsafe.address(root) != 0 {
+        if root.temporary or root.depth > move.depth {
+            kind := root.value.kind
+            if (kind == sliceKind or kind == refKind or kind == objectKind) and runNativeCellVisit(&root.value, &target) { return }
+        }
+        root = root.next
+    }
+}
+
+fun claimRef(move &Transfer, ref &CRef) {
+    if int(ref.ptr) != 0 and ref.ownership == rootAlias { claimTarget(move, unsafe.address(ref), false) }
+}
+
+fun claim(move &Transfer, cell &CCell) {
+    if cell.word == 0 { return }
+    if cell.kind == sliceKind {
+        slice := runNativeSlicePtr(cell.word)
+        if int(slice.ptr) != 0 and not slice.ownsStorage { claimTarget(move, unsafe.address(slice), true) }
+    } else if cell.kind == refKind {
+        ref := referenceAt(cell.word)
+        claimRef(move, &ref.root)
+    } else if cell.kind == objectKind {
+        obj := objectAt(cell.word)
+        if int(obj.resource.ptr) != 0 { claimRef(move, &obj.resource) }
+        cells := unsafe.pointer(CCell, unsafe.address(obj) + unsafe.sizeOf(Object))
+        for i in 0..obj.count {
+            item := unsafe.offset(cells, i)
+            if item.kind == sliceKind or item.kind == refKind or item.kind == objectKind { claim(move, item) }
+        }
+    }
+}
+
+pub fun runNativeCellTake(from &CCell, to &CCell, dest CConstPtr) {
+    move := Transfer{window: CPtr(0), frame: 0, depth: 0, outgoing: from, destination: dest}
+    claim(&move, to)
+}
+
+pub fun runNativeCellClaim(frame int, value &CCell, depth int, dest CConstPtr) {
+    move := Transfer{window: CPtr(0), frame: frame, depth: depth, outgoing: unsafe.pointer(CCell, 0), destination: dest}
+    claim(&move, value)
+}
+
+// Replacing a descriptor in its own slot cannot add an ownership edge
+// when the new view has the very same live owner. The usual containment
+// search would walk the full backing allocation on every in-place append.
+// Transfers between different slots still need the cycle check.
+fun claimReplacement(move &Transfer, cell &CCell) {
+    old := move.outgoing
+    if cell.kind == sliceKind and old.kind == sliceKind and cell.word != 0 and old.word != 0 {
+        from := runNativeSlicePtr(old.word)
+        to := runNativeSlicePtr(cell.word)
+        if not to.ownsStorage and int(to.ptr) != 0 and runSliceCanTake(from, to) {
+            if runGenGet(runSliceOwner(from)) == from.generation {
+                to.* = runSliceTake(from, to.*)
+                return
+            }
+        }
+    }
+    claim(move, cell)
+}
+
+fun storeCopy(frame int, dst &CCell, src CCell, depth int, dest CConstPtr) {
+    copy := runNativeCellCopy(src, false)
+    move := Transfer{window: CPtr(0), frame: frame, depth: depth, outgoing: dst, destination: dest}
+    claimReplacement(&move, &copy)
+    runNativeCellVisit(dst, unsafe.pointer(CTarget, 0))
+    dst.* = copy
+}
+
+pub fun runNativeCellStore(frame int, dst &CCell, src CCell, depth int) {
+    storeCopy(frame, dst, src, depth, CConstPtr(unsafe.address(dst)))
+}
+
+pub fun runNativeSliceFrameOpen(slots int) int {
+    size := allocationSize(unsafe.sizeOf(ValueFrame), slots, unsafe.sizeOf(ValueRoot))
+    value := int(calloc(CSize(1), CSize(size)))
+    if value == 0 { failRuntime(CString("out of memory allocating native frame")) }
+    frame := frameAt(value)
+    frame.count = slots
+    return value
+}
+
+fun frameAt(value int) &ValueFrame {
+    if value == 0 { failRuntime(CString("missing native value frame")) }
+    return unsafe.pointer(ValueFrame, value)
+}
+
+fun rootAt(frame int, slot int) &ValueRoot {
+    owner := frameAt(frame)
+    if u64(slot) >= u64(owner.count) { failRuntime(CString("invalid native frame slot")) }
+    root := unsafe.pointer(ValueRoot, frame + unsafe.sizeOf(ValueFrame) + slot * unsafe.sizeOf(ValueRoot))
+    if not root.active {
+        root.active = true
+        root.next = owner.active
+        owner.active = root
+    }
+    return root
+}
+
+/// One ledger per activation shared with the native slice ABI. An adopt
+/// consumes a fresh result. A store copies, then claims escaping storage.
+pub fun runNativeValueAdopt(frame int, slot int, kind int, owned int, depth int) int {
+    root := rootAt(frame, slot)
+    next := CCell{kind: kind, word: owned}
+    // Reference-counted handles can transfer another reference to the same address.
+    if owned != 0 and root.value.kind == kind and root.value.word == owned and kind >= sliceKind and kind != channelKind {
+        failRuntime(CString("native value already adopted"))
+    }
+    if root.value.word != 0 {
+        runNativeCellTake(&root.value, &next, CConstPtr(0))
+        runNativeCellVisit(&root.value, unsafe.pointer(CTarget, 0))
+    }
+    root.value = next
+    root.temporary = true
+    root.depth = depth
+    return owned
+}
+
+pub fun runNativeValueStore(frame int, slot int, kind int, value int, depth int) int {
+    root := rootAt(frame, slot)
+    storeCopy(frame, &root.value, CCell{kind: kind, word: value}, depth, CConstPtr(0))
+    root.temporary = false
+    root.depth = depth
+    return root.value.word
+}
+
+pub fun runNativeValueEscape(frame int, kind int, value int) int {
+    copy := runNativeCellCopy(CCell{kind: kind, word: value}, false)
+    runNativeCellClaim(frame, &copy, -9223372036854775808, CConstPtr(0))
+    return copy.word
+}
+
+/// adopt consumes a fresh descriptor. store and borrow copy the header before
+/// replacing the destination. All three return the destination's tracked handle.
+/// depth is always lexical, including for adopted expression temporaries.
+pub fun runNativeSliceAdopt(frame int, slot int, owned int, depth int) int {
+    return runNativeValueAdopt(frame, slot, sliceKind, owned, depth)
+}
+
+pub fun runNativeSliceStore(frame int, slot int, src int, depth int) int {
+    return runNativeValueStore(frame, slot, sliceKind, src, depth)
+}
+
+pub fun runNativeSliceBorrow(frame int, slot int, src int, depth int) int {
+    value := runNativeSliceCopy(src, false)
+    root := rootAt(frame, slot)
+    runNativeCellVisit(&root.value, unsafe.pointer(CTarget, 0))
+    root.value = CCell{kind: sliceKind, word: value}
+    root.temporary = false
+    root.depth = depth
+    return value
+}
+
+pub fun runNativeSliceEscape(frame int, src int) int {
+    return runNativeValueEscape(frame, sliceKind, src)
+}
+
+pub fun runNativeSliceFrameLeave(frame int, depth int) {
+    owner := frameAt(frame)
+    link := &owner.active
+    for unsafe.address(link.*) != 0 {
+        root := link.*
+        if root.depth >= depth {
+            link.* = root.next
+            runNativeCellVisit(&root.value, unsafe.pointer(CTarget, 0))
+            var empty ValueRoot
+            root.* = empty
+        } else { link = &root.next }
+    }
+}
+
+pub fun runNativeSliceFrameClose(frame int) {
+    runNativeSliceFrameLeave(frame, -9223372036854775808)
+    free(CPtr(frame))
+}

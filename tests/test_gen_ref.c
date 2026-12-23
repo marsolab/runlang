@@ -10,7 +10,7 @@
  * 6. Double-free detection (via child process)
  * 7. Use-after-free detection (via child process)
  *
- * Compile: zig cc -o test_gen_ref tests/test_gen_ref.c src/runtime/run_alloc.c -Isrc/runtime
+ * Compile: zig cc -o test_gen_ref tests/test_gen_ref.c -Izig-out/include/run -Lzig-out/lib -lrunrt -lrunxev
  */
 
 #include "run_alloc.h"

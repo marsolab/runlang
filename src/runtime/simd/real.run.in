@@ -1,0 +1,23 @@
+inline pub fun ${api}Sqrt(value $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = sqrt${suffix}(value[i]) }
+    return result
+}
+
+inline pub fun ${api}Abs(value $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = fabs${suffix}(value[i]) }
+    return result
+}
+
+inline pub fun ${api}Floor(value $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = floor${suffix}(value[i]) }
+    return result
+}
+
+inline pub fun ${api}Ceil(value $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = ceil${suffix}(value[i]) }
+    return result
+}

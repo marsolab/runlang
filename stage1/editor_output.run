@@ -1,0 +1,35 @@
+package main
+
+fun editorQuote(text string) string {
+    hex := "0123456789abcdef"
+    out := alloc([]byte, len(text) + 2)
+    out = append(out, '"')
+    for i in 0..len(text) {
+        c := text[i]
+        if c == '"' or c == '\\' {
+            out = append(out, '\\')
+            out = append(out, c)
+        } else if c < 32 {
+            out = append(out, '\\')
+            out = append(out, 'u')
+            out = append(out, '0')
+            out = append(out, '0')
+            out = append(out, hex[int(c) / 16])
+            out = append(out, hex[int(c) % 16])
+        } else {
+            out = append(out, c)
+        }
+    }
+    out = append(out, '"')
+    return out
+}
+
+fun editorArray(items []string) string {
+    if len(items) == 0 {
+        return "[]"
+    }
+    for i in 1..len(items) {
+        items[i] = "," + items[i]
+    }
+    return "[" + toolsJoin(items, 0, len(items)) + "]"
+}

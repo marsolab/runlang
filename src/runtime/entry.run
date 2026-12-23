@@ -1,0 +1,31 @@
+package rtentry
+
+use "unsafe"
+
+abi {
+    header("stdint.h")
+    bind(CArgv, ptr(ptr(char)))
+    callback(CEntry)
+    prototype(runStartProgram)
+    prototype(_run_main__main)
+    weak(runInitGlobals)
+}
+
+// The loader supplies main. Keep this entry in its own archive
+// member so embedding a library never pulls in an application main.
+type CArgv int
+type CEntry = fun()
+fun runStartProgram(argc i32, argv CArgv, entry CEntry) i32
+// Native programs override this weak default. Hand-written clients can
+// provide just run_main__main without an initializer.
+pub fun runInitGlobals() {}
+fun _run_main__main()
+
+fun userEntry() {
+    runInitGlobals()
+    _run_main__main()
+}
+
+pub fun _main(argc i32, argv CArgv) i32 {
+    return runStartProgram(argc, argv, CEntry(unsafe.address(userEntry)))
+}

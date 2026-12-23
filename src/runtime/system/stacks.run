@@ -1,0 +1,167 @@
+package rtsystem
+
+use "unsafe"
+
+let initialCommit = 8192
+let stackHeadroom = 32768
+let defaultStackMax = 8388608
+
+var pageSize int
+var stackLimit int
+
+fun invalidStackSize() {
+    text := CString("run: invalid RUN_STACK_MAX\n")
+    abiWrite(1, text.ptr, text.len)
+    exit(1)
+}
+
+pub fun runStackMaxSize() CSize {
+    if abiWasi() { return CSize(0) }
+    if stackLimit != 0 { return CSize(stackLimit) }
+    page := int(runVmemPageSize())
+    env := getenv(CString("RUN_STACK_MAX").ptr)
+    size := defaultStackMax
+    if not emptyPath(env) {
+        size = 0
+        p := int(env)
+        for true {
+            c := unsafe.loadByte(p)
+            if c == 0 { break }
+            digit := c - '0'
+            if digit < 0 or digit > 9 or size > (abiLimit() - page - digit) / 10 { invalidStackSize() }
+            size = size * 10 + digit
+            p = p + 1
+        }
+        if size < page { invalidStackSize() }
+        size = size - size % page
+    }
+    stackLimit = size
+    return CSize(size)
+}
+
+fun allocateStack(task &CGoroutine) {
+    // The first page stays inaccessible for the lifetime of the mapping.
+    size := int(runStackMaxSize())
+    start := int(runVmemReserve(CSize(pageSize + size)))
+    if start == 0 { failRuntime(CString("failed to reserve green stack")) }
+    initial := if initialCommit < pageSize :: pageSize else initialCommit
+    if initial > size { initial = size }
+    task.stackBase = CPtr(start + pageSize)
+    task.stackSize = size
+    task.stackCommitted = initial
+    task.stackLo = CPtr(start + pageSize + size - initial)
+    runVmemProtect(task.stackLo, CSize(initial), 3)
+}
+
+fun stackTop(task &CGoroutine) int { return int(task.stackBase) + task.stackSize }
+
+fun recordStack(task &CGoroutine, address int) int {
+    used := stackTop(task) - address
+    if used < 0 or used > task.stackSize { return 0 }
+    if used > task.stackWatermark { task.stackWatermark = used }
+    return used
+}
+
+// The fault path cannot allocate, acquire a lock, log or yield.
+fun growStack(task &CGoroutine, address int) {
+    top := stackTop(task)
+    needed := alignedSize(top - address, pageSize)
+    current := task.stackCommitted
+    if needed <= current { return }
+    if needed > task.stackSize { runStackOverflow() }
+    next := current
+    for next < needed {
+        next = if next > task.stackSize / 2 :: task.stackSize else next * 2
+    }
+    lo := CPtr(top - next)
+    runVmemProtect(lo, CSize(next - current), 3)
+    task.stackCommitted = next
+    task.stackLo = lo
+}
+
+pub fun runHandleStackFault(ptr CPtr) bool {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 { return false }
+    address := int(ptr)
+    base := int(task.stackBase)
+    if address < base and base - address <= pageSize { runStackOverflow() }
+    if address >= base and address < int(task.stackLo) {
+        growStack(task, address)
+        return true
+    }
+    return false
+}
+
+fun trimStack(task &CGoroutine, used int) {
+    current := task.stackCommitted
+    if current <= initialCommit { return }
+    high := task.stackWatermark
+    task.stackWatermark = used
+    // A single committed page can never be trimmed. Avoid division for
+    // the common small stack while keeping the watermark for this turn.
+    if current <= pageSize or current / 4 < initialCommit { return }
+    if alignedSize(high, pageSize) > current / 4 { return }
+    target := alignedSize(current / 2, pageSize)
+    if target >= current { return }
+    size := CSize(current - target)
+    runVmemRelease(task.stackLo, size)
+    runVmemProtect(task.stackLo, size, 0)
+    task.stackCommitted = target
+    task.stackLo = CPtr(stackTop(task) - target)
+}
+
+fun reserveHeadroom(task &CGoroutine, address int) {
+    if address - int(task.stackLo) < stackHeadroom {
+        base := int(task.stackBase)
+        target := if address - base > stackHeadroom :: address - stackHeadroom else base
+        growStack(task, target)
+    }
+}
+
+// pthread_create can block all signals, including synchronous faults.
+// Commit before entering libc. Do not yield here, as the caller can be
+// holding the timer or signal lock. Reserve space for SIGURG in compute
+// sections too, where the signal frame lives on the task's own stack.
+fun prepareSignalStack() {
+    if unsafe.defined(RUN_POSIX_SIGNALS) {
+        task := runCurrentG()
+        if unsafe.address(task) == 0 or task.id == 0 { return }
+        var marker byte
+        address := unsafe.address(&marker)
+        // An instrumented build can put locals on ASan's fake stack.
+        // In that case reserve below the entire committed region.
+        if address < int(task.stackBase) or address >= stackTop(task) { address = int(task.stackLo) }
+        reserveHeadroom(task, address)
+    }
+}
+
+pub fun runStackCheck(ptr CPtr) {
+    address := int(ptr)
+    if unsafe.defined(RUN_WASM_CONTINUATIONS) {
+        task := runCurrentG()
+        if unsafe.address(task) != 0 and (address < int(task.stackBase) or address >= stackTop(task)) { runStackOverflow() }
+    } else if unsafe.defined(__wasi__) {
+        low := unsafe.address(unsafe.hostPointer(byte, __stack_low))
+        high := unsafe.address(unsafe.hostPointer(byte, __stack_high))
+        if address < low or address >= high { runStackOverflow() }
+    } else {
+        task := runCurrentG()
+        if unsafe.address(task) == 0 or task.id == 0 { return }
+        base := int(task.stackBase)
+        if address < base or address - base >= task.stackSize { runStackOverflow() }
+        recordStack(task, address)
+        reserveHeadroom(task, address)
+    }
+    runPreemptionCheck()
+}
+
+pub fun runMorestack() {
+    if abiWasi() { failRuntime(CString("stack growth is unavailable on WASI")) }
+    var marker byte
+    runStackCheck(CPtr(unsafe.address(&marker)))
+}
+
+pub fun runWasiSafepoint() {
+    var marker byte
+    runStackCheck(CPtr(unsafe.address(&marker)))
+}

@@ -14,10 +14,20 @@ type PackageGraph struct {
     debug bool
     checking bool
     nativeTarget string
+    sourceAbi bool
+    adapters string
+    sdk SdkFeatures
+    freestanding bool
+    unsafeAbi bool
+    prototypes bool
     contracts map[int]bool
     root string
     stdlib string
     catalog map[string]int
+    // An embedded package set (the web editor) resolves imports without
+    // opening directories or falling back to the caller's filesystem.
+    embeddedPaths []string
+    embeddedFiles map[string]string
     targets map[string]int
     active map[string]int
     names map[int]string
@@ -49,24 +59,27 @@ fun validPackagePath(path string) bool {
 // selects shipped Run source and overrides the corresponding plain entry.
 fun loadPackageCatalog(g &PackageGraph) {
     path := driverJoin(g.stdlib, "packages.txt")
-    switch os.readFile(path) {
-        .ok(bytes) :: {
-            var catalog string = bytes
-            var start = 0
-            for i in 0..len(catalog) + 1 {
-                if i == len(catalog) or catalog[i] == '\n' {
-                    var end = i
-                    if end > start and catalog[end - 1] == '\r' { end = end - 1 }
-                    if start < end {
-                        if catalog[start] == '+' {
-                            g.catalog[catalog[start + 1..end]] = 1
-                        } else { g.catalog[catalog[start..end]] = -1 }
-                    }
-                    start = i + 1
-                }
+    var catalog string
+    if len(g.embeddedPaths) > 0 { catalog = g.embeddedFiles[path] }
+    else {
+        switch os.readFile(path) {
+            .ok(bytes) :: { catalog = bytes },
+            .err(e) :: { g.diagnostic = path + ": " + e
+                return },
+        }
+    }
+    var start = 0
+    for i in 0..len(catalog) + 1 {
+        if i == len(catalog) or catalog[i] == '\n' {
+            var end = i
+            if end > start and catalog[end - 1] == '\r' { end = end - 1 }
+            if start < end {
+                if catalog[start] == '+' {
+                    g.catalog[catalog[start + 1..end]] = 1
+                } else { g.catalog[catalog[start..end]] = -1 }
             }
-        },
-        .err(e) :: { g.diagnostic = path + ": " + e },
+            start = i + 1
+        }
     }
 }
 
@@ -87,8 +100,13 @@ fun loadPackageImport(g &PackageGraph, path string, location string) {
     }
     dir := driverJoin(if kind != 0 :: g.stdlib else g.root, path)
     var issue = DriverInputError{diagnostic: ""}
-    paths := driverSourcePaths(dir, &issue)
-    if issue.diagnostic != "" or os.isFile(dir) {
+    paths := alloc([]string, 0)
+    if len(g.embeddedPaths) > 0 {
+        for file in g.embeddedPaths {
+            if driverDir(file) == dir and driverPackageFile(file) { paths = append(paths, file) }
+        }
+    } else if not os.isFile(dir) { paths = driverSourcePaths(dir, &issue) }
+    if issue.diagnostic != "" or len(paths) == 0 {
         // Some runtime aliases have no source contract. When one is present,
         // accept any package file name, just as for ordinary source imports.
         if kind < 0 { g.targets[path] = -1
@@ -108,7 +126,10 @@ fun loadPackageImport(g &PackageGraph, path string, location string) {
 
 fun loadPackageFiles(g &PackageGraph, packageId int, paths []string) {
     var issue = DriverInputError{diagnostic: ""}
-    sources := driverReadSources(paths, &issue)
+    sources := alloc([]string, 0)
+    if len(g.embeddedPaths) > 0 {
+        for path in paths { sources = append(sources, g.embeddedFiles[path]) }
+    } else { sources = driverReadSources(paths, &issue) }
     if issue.diagnostic != "" { g.diagnostic = issue.diagnostic
         return }
     // Discover imports with the same lexer as the parser. Quoted strings and
@@ -140,12 +161,18 @@ fun loadPackageGraph(input string, prefix string) PackageGraph {
     return loadGraphForMode(input, prefix, false)
 }
 
-fun loadGraphForMode(input string, prefix string, checking bool) PackageGraph {
-    dir := if os.isFile(input) :: driverDir(input) else input
-    g := PackageGraph{checkStyle: CheckStyle{rich: false, color: false}, debug: false, nativeTarget: "", checking: checking, contracts: alloc(map[int]bool), root: dir, stdlib: driverJoin(prefix, "share/run/stdlib"), catalog: alloc(map[string]int),
+fun newPackageGraph(dir string, prefix string, checking bool) PackageGraph {
+    var sdk SdkFeatures
+    g := PackageGraph{embeddedPaths: alloc([]string,0), embeddedFiles: alloc(map[string]string), sourceAbi:false, adapters:"", sdk: sdk, prototypes: false, checkStyle: CheckStyle{rich: false, color: false}, debug: false, nativeTarget: "", freestanding: false, unsafeAbi: false, checking: checking, contracts: alloc(map[int]bool), root: dir, stdlib: driverJoin(prefix, "share/run/stdlib"), catalog: alloc(map[string]int),
         targets: alloc(map[string]int), active: alloc(map[string]int), names: alloc(map[int]string),
         files: alloc(map[int]PackageFile), fileCount: 0, nextPackage: 1, diagnostic: ""}
     g.names[0] = "main"
+    return g
+}
+
+fun loadGraphForMode(input string, prefix string, checking bool) PackageGraph {
+    dir := if os.isFile(input) :: driverDir(input) else input
+    g := newPackageGraph(dir, prefix, checking)
     var issue = DriverInputError{diagnostic: ""}
     paths := driverSourcePaths(input, &issue)
     if issue.diagnostic != "" { g.diagnostic = issue.diagnostic
@@ -211,8 +238,14 @@ fun collectPackageNames(b &Backend) {
         var id = b.extra[root.lhs + i]
         var n = b.nodes[id]
         var visibility = -1
-        if n.tag == "inline_decl" { id = n.lhs
-            n = b.nodes[id] }
+        if n.tag == "inline_decl" {
+            // Normalize the backend's private declaration list once, before
+            // any of the name, method, layout and function passes run.
+            b.inlineDecls[checkDecl(b, id)] = true
+            id = n.lhs
+            b.extra[root.lhs + i] = id
+            n = b.nodes[id]
+        }
         if n.tag == "pub_decl" { id = n.lhs
             n = b.nodes[id]
             visibility = 1 }
@@ -241,5 +274,9 @@ fun collectPackageNames(b &Backend) {
         }
         b.imports[key] = b.targets[path]
         b.importPaths[key] = path
+    }
+    for i in 0..root.rhs {
+        id := checkDecl(b, b.extra[root.lhs + i])
+        if atomicMethod(b, id) { b.atomicMethods[id] = true }
     }
 }

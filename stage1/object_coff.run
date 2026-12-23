@@ -1,0 +1,272 @@
+package main
+
+use "unsafe"
+
+fun objectCoffRelocs(image &MachineImage, obj &LinkObject, bytes []byte, s ObjectSection, intel bool) string {
+    for i in 0..s.count {
+        at := s.relocs + 10 * i
+        offset := objectWord(bytes, at)
+        index := objectWord(bytes, at + 4)
+        kind := objectHalf(bytes, at + 8)
+        if kind == 0 {
+            continue
+        }
+        if index >= len(obj.symbols) {
+            return "BadRelocationSymbol"
+        }
+        symbol := obj.symbols[index]
+        got := obj.indirect[index]
+        absolute := kind == (if intel :: 1 else 14)
+        width := if absolute :: 8 else 4
+        if offset > s.size - width or not objectRange(bytes, s.start + offset, width) {
+            return "BadRelocationOffset"
+        }
+        word := objectWord(bytes, s.start + offset)
+        addend := objectSigned(word, 4294967296)
+        op := 0
+        if absolute {
+            op = 257
+            addend = objectQuad(bytes, s.start + offset)
+        } else if kind == (if intel :: 3 else 2) {
+            op = 258
+        }
+        else if intel {
+            if kind < 4 or kind > 9 {
+                return "UnsupportedAmd64Relocation"
+            }
+            op = 261
+            addend = addend - kind
+        } else {
+            addend = 0
+            switch kind {
+                3 :: {
+                    op = 283
+                    addend = objectSigned(word % 67108864, 67108864) * 4
+                }
+                4, 5 :: {
+                    op = if kind == 4 :: 275 else 274
+                    // COFF stores a signed byte addend even in ADRP. Apply
+                    // it to the symbol before computing the page delta.
+                    addend = objectSigned((word / 32 % 524288) * 4 + word / 536870912 % 4, 2097152)
+                }
+                6, 7 :: {
+                    op = objectMachPage(word)
+                    if op == 0 {
+                        return "UnsupportedArm64Relocation"
+                    }
+                    scale := if op == 299 :: 16 else if op >= 284 :: unsafe.shiftLeft(1, op - 283) else 1
+                    addend = word / 1024 % 4096 * scale
+                }
+                17 :: {
+                    op = 261
+                    addend = objectSigned(word, 4294967296) - 4
+                }
+                _ :: {
+                    return "UnsupportedArm64Relocation"
+                }
+            }
+        }
+        problem := objectPatch(image, s, offset, symbol, op, addend, -1, got)
+        if problem != "" {
+            return problem
+        }
+    }
+    return ""
+}
+
+fun objectCoff(image &MachineImage, obj &LinkObject, bytes []byte) string {
+    intel := image.target[..6] == "x86_64"
+    if len(bytes) < 20 {
+        return "TruncatedInput"
+    }
+    if objectWord(bytes, 0) == 0xffff0000 {
+        return peShortImport(image, bytes, intel)
+    }
+    if objectHalf(bytes, 0) != coffMachine(intel) {
+        return "TargetMachineMismatch"
+    }
+    count := objectHalf(bytes, 2)
+    table := objectWord(bytes, 8)
+    total := objectWord(bytes, 12)
+    strings := table + 18 * total
+    if objectHalf(bytes, 16) != 0 or not objectRange(bytes, 20, count * 40) or not objectRange(bytes, strings, 4) {
+        return "TruncatedInput"
+    }
+    end := strings + objectWord(bytes, strings)
+    if end < strings + 4 or end > len(bytes) {
+        return "BadStringTable"
+    }
+    for i in 0..count {
+        at := 20 + 40 * i
+        name := objectString(bytes, at, at + 8, true)
+        if len(name) > 1 and name[0] == '/' {
+            n := objectNumber(bytes, at + 1, at + len(name))
+            if n < 4 {
+                return "BadSectionName"
+            }
+            name = objectString(bytes, strings + n, end, false)
+        }
+        flags := objectWord(bytes, at + 36)
+        align := flags / 1048576 % 16
+        var s ObjectSection
+        s.size = objectWord(bytes, at + 16)
+        s.start = objectWord(bytes, at + 20)
+        s.relocs = objectWord(bytes, at + 24)
+        s.count = objectHalf(bytes, at + 32)
+        if unsafe.bitAnd(flags, 0x1000000) != 0 {
+            if s.count != 65535 or not objectRange(bytes, s.relocs, 10) {
+                return "BadRelocationCount"
+            }
+            s.count = objectWord(bytes, s.relocs) - 1
+            s.relocs = s.relocs + 10
+        }
+        if not objectRange(bytes, s.relocs, s.count * 10) {
+            return "BadRelocationTable"
+        }
+        if len(name) >= 4 and name[..4] == ".tls" {
+            return "UnsupportedCoffSection"
+        }
+        if unsafe.bitAnd(flags, 0x02000800) != 0 or name == ".drectve" {
+            s.segment = 0
+        }
+        else if name == ".pdata" {
+            s.segment = 4
+        }
+        else if unsafe.bitAnd(flags, 0x20) != 0 {
+            s.segment = 1
+        }
+        else if unsafe.bitAnd(flags, 0x80000000) != 0 {
+            s.segment = 3
+        }
+        else if unsafe.bitAnd(flags, 0xc0) != 0 {
+            s.segment = 2
+        }
+        if s.segment == 2 and s.count > 0 and name != ".xdata" {
+            s.segment = 3
+        }
+        problem := objectSection(image, obj, bytes, &s, if align > 0 :: unsafe.shiftLeft(1, align - 1) else 1,
+        unsafe.bitAnd(flags, 0x80) != 0 and s.start == 0)
+        if problem != "" {
+            return problem
+        }
+    }
+    i := 0
+    for i < total {
+        at := table + i * 18
+        name := objectString(bytes, at, at + 8, true)
+        if objectWord(bytes, at) == 0 {
+            name = objectString(bytes, strings + objectWord(bytes, at + 4), end, false)
+        }
+        section := objectHalf(bytes, at + 12)
+        value := objectWord(bytes, at + 8)
+        storage := int(bytes[at + 16])
+        aux := int(bytes[at + 17])
+        id := -1
+        if section < 65534 {
+            if section == 0 and value > 0 {
+                return "UnsupportedCommonSymbol"
+            }
+            if section == 0 and len(name) > 6 and name[..6] == "__imp_" {
+                name = name[6..]
+                obj.indirect[i] = true
+            }
+            // Preserve the object's own unwind records instead of guessing
+            // the stack layout of foreign code from its symbol names.
+            id = objectSymbol(image, obj, name, section, value, storage == 2 or storage == 105, storage == 105, false)
+            if image.diagnostic != "" {
+                return image.diagnostic
+            }
+        }
+        obj.symbols = append(obj.symbols, id)
+        i = i + aux + 1
+        if i > total {
+            return "BadAuxSymbolCount"
+        }
+        for j in 0..aux {
+            obj.symbols = append(obj.symbols, -1)
+        }
+    }
+    if not obj.scan {
+        // A weak alias may refer to a later symbol. Resolve it only after
+        // the entire index table exists and keep any stronger definition.
+        i = 0
+        for i < total {
+            at := table + i * 18
+            aux := int(bytes[at + 17])
+            if bytes[at + 16] == 105 and aux > 0 and objectWord(bytes, at + 22) == 3 {
+                alternate := objectWord(bytes, at + 18)
+                if alternate >= total or obj.symbols[alternate] < 0 or obj.symbols[i] < 0 {
+                    return "BadWeakExternal"
+                }
+                id := obj.symbols[i]
+                fallback := image.symbols[obj.symbols[alternate]]
+                if image.symbols[id].section == 0 and fallback.section != 0 {
+                    image.symbols[id].section = fallback.section
+                    image.symbols[id].offset = fallback.offset
+                    image.objects.weak[image.symbols[id].name] = true
+                }
+            }
+            i = i + aux + 1
+        }
+        for section in obj.sections {
+            if section.segment == 0 {
+                continue
+            }
+            problem := objectCoffRelocs(image, obj, bytes, section, intel)
+            if problem != "" {
+                return problem
+            }
+        }
+    }
+    return ""
+}
+
+fun objectCrt(image &MachineImage) {
+    // MinGW calls __main for its constructor list, even in a translation
+    // unit with no constructors.
+    if image.names["__main"] != 0 and not objectDefined(image, "__main") {
+        id := image.names["__main"] - 1
+        image.symbols[id].section = 1
+        image.symbols[id].offset = image.text.used
+        if image.target[..6] == "x86_64" {
+            machineByte(&image.text, 0xc3)
+        }
+        else {
+            machineWord(&image.text, 0xd65f03c0)
+        }
+    }
+}
+
+// The host UCRT owns argv, environment initialization and process exit.
+fun objectPeStart(out &MachineBytes, intel bool, main int, configure int, argc int, argv int, exit int) int {
+    machinePad(out, 16)
+    at := out.used
+    if intel {
+        x64Enter(out, 48)
+        machineHex(out, "b901000000e8")
+        machineWord(out, configure - out.used - 4)
+        machineByte(out, 0xe8)
+        machineWord(out, argc - out.used - 4)
+        machineHex(out, "8b008945f8e8")
+        machineWord(out, argv - out.used - 4)
+        machineHex(out, "488b108b4df8e8")
+        machineWord(out, main - out.used - 4)
+        machineHex(out, "89c1e8")
+        machineWord(out, exit - out.used - 4)
+        machineHex(out, "0f0b")
+    } else {
+        armEnter(out, 16)
+        armImmediate(out, 0, 1)
+        machineWord(out, armBranch(out.used, configure, true))
+        machineWord(out, armBranch(out.used, argc, true))
+        machineWord(out, 0xb9400000)
+        machineWord(out, 0xb90003e0)
+        machineWord(out, armBranch(out.used, argv, true))
+        machineWord(out, 0xf9400001)
+        machineWord(out, 0xb94003e0)
+        machineWord(out, armBranch(out.used, main, true))
+        machineWord(out, armBranch(out.used, exit, true))
+        machineWord(out, 0xd4200000)
+    }
+    return at
+}

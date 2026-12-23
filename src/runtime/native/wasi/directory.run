@@ -1,0 +1,163 @@
+package rtwasi
+
+use "unsafe"
+
+use "unsafe/memory"
+
+abi {
+    bind(CStat, record(stat))
+    bind(DirEntry, record(dirent))
+}
+
+type CStat struct {
+    stDev u64
+    stIno u64
+    stMode u32
+    stSize int
+    stMtime int
+}
+
+type DirEntry struct {
+    dName CChars
+    dType byte
+}
+
+type Directory struct {
+    fd i32
+    cookie u64
+    offset int
+    used int
+    entries [8192]byte
+    name [4096]byte
+}
+
+type FileStat struct {
+    dev u64
+    ino u64
+    kind byte
+    links u64
+    size u64
+    accessed u64
+    modified u64
+    changed u64
+}
+
+fun mode(kind byte) int {
+    switch kind {
+        1 :: {
+            return unsafe.constant(S_IFBLK)
+        },
+        2 :: {
+            return unsafe.constant(S_IFCHR)
+        },
+        3 :: {
+            return unsafe.constant(S_IFDIR)
+        },
+        5, 6 :: {
+            return unsafe.constant(S_IFSOCK)
+        },
+        7 :: {
+            return unsafe.constant(S_IFLNK)
+        },
+    }
+    return unsafe.constant(S_IFREG)
+}
+
+pub fun fstatat(fd i32, path CChars, info &CStat, flags i32) i32 {
+    var st FileStat
+    follow := if flags == unsafe.constant(AT_SYMLINK_NOFOLLOW) :: 0 else 1
+    err := _wasi_path_filestat_get(fd, i32(follow), path, CSize(strlen(path)), &st)
+    if err != 0 {
+        return checked(err)
+    }
+    info.stDev = st.dev
+    info.stIno = st.ino
+    info.stMode = u32(mode(st.kind))
+    info.stSize = int(st.size)
+    info.stMtime = int(st.modified / 1000000000)
+    return 0
+}
+
+pub fun stat(name CChars, info &CStat) i32 {
+    var loc Location
+    if not locate(name, &loc) {
+        return -1
+    }
+    return fstatat(loc.fd, loc.path, info, 0)
+}
+
+pub fun lstat(name CChars, info &CStat) i32 {
+    var loc Location
+    if not locate(name, &loc) {
+        return -1
+    }
+    return fstatat(loc.fd, loc.path, info, i32(unsafe.constant(AT_SYMLINK_NOFOLLOW)))
+}
+
+pub fun opendir(name CChars) &Directory {
+    // OFLAGS_DIRECTORY and rights FD_READDIR | PATH_FILESTAT_GET.
+    fd := openPath(name, 2, 278528)
+    if fd < 0 {
+        return unsafe.pointer(Directory, 0)
+    }
+    dir := unsafe.pointer(Directory, int(calloc(CSize(1), CSize(unsafe.sizeOf(Directory)))))
+    if unsafe.address(dir) == 0 {
+        close(fd)
+        runWasmErrno = i32(unsafe.constant(ENOMEM))
+    } else {
+        dir.fd = fd
+    }
+    return dir
+}
+
+pub fun dirfd(dir &Directory) i32 {
+    return dir.fd
+}
+
+pub fun closedir(dir &Directory) i32 {
+    rc := close(dir.fd)
+    free(CPtr(unsafe.address(dir)))
+    return rc
+}
+
+// A trailing partial record must be retried from the last complete
+// cookie. The 24-byte Preview 1 header is followed by an unterminated name.
+pub fun readdir(dir &Directory) &DirEntry {
+    base := unsafe.address(&dir.entries[0])
+    for true {
+        if dir.offset == dir.used {
+            var used u32
+            err := _wasi_fd_readdir(dir.fd, CPtr(base), CSize(8192), dir.cookie, &used)
+            if err != 0 or used == 0 {
+                runWasmErrno = err
+                return unsafe.pointer(DirEntry, 0)
+            }
+            dir.used = int(used)
+            dir.offset = 0
+        }
+        p := base + dir.offset
+        left := dir.used - dir.offset
+        if left < 24 or unsafe.load32(p + 16) > left - 24 {
+            if dir.offset == 0 {
+                break
+            }
+            dir.offset = dir.used
+            continue
+        }
+        n := unsafe.load32(p + 16)
+        offset := unsafe.fieldOffset(DirEntry, dName)
+        if offset + n >= 4096 {
+            break
+        }
+        dir.cookie = u64(unsafe.loadWord(p))
+        dir.offset = dir.offset + 24 + n
+        record := unsafe.address(&dir.name[0])
+        out := unsafe.pointer(DirEntry, record)
+        out.dType = byte(unsafe.loadByte(p + 20))
+        memory.memcpy(record + offset, p + 24, n)
+        unsafe.storeByte(record + offset + n, 0)
+        return out
+    }
+    runWasmErrno = i32(unsafe.constant(EIO))
+    return unsafe.pointer(DirEntry, 0)
+}

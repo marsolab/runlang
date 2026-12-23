@@ -1,0 +1,11 @@
+package main
+
+use "fmt"
+use "runtime"
+
+fun capture() {
+    fmt.println(runtime.caller(0).ok)
+    fmt.println(runtime.stack())
+}
+
+pub fun main() { capture() }

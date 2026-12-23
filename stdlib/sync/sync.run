@@ -1,152 +1,129 @@
 package sync
 
-// Mutex is a mutual exclusion lock.
+use "unsafe"
+
+// All synchronization values start ready to use. Keep each value in one
+// location after first use. A parked task waits on that location's address.
 pub Mutex struct {
-    locked bool
+    state int
 }
 
-// lock acquires the mutex, blocking until it is available.
-pub fun (m &Mutex) lock() {
-    m.locked = true
+// 0 is unlocked, 1 locked, and every larger value signals possible
+// waiters. An increment keeps that signal until the slow path restores
+// state 2. A slow acquirer passes the wake to the next waiting task.
+inline pub fun (m &Mutex) lock() {
+    if unsafe.atomicAdd(&m.state, 1) == 1 { return }
+    for unsafe.atomicSwap(&m.state, 2) != 0 { unsafe.atomicWait(&m.state, 2) }
 }
 
-// unlock releases the mutex.
-pub fun (m &Mutex) unlock() {
-    m.locked = false
+inline pub fun (m &Mutex) unlock() {
+    if unsafe.atomicSwap(&m.state, 0) > 1 { unsafe.atomicWake(&m.state, false) }
 }
 
-// tryLock attempts to acquire the mutex without blocking.
-// Returns true if the lock was acquired.
-pub fun (m &Mutex) tryLock() bool {
-    if m.locked {
-        return false
-    }
-    m.locked = true
-    return true
+inline pub fun (m &Mutex) tryLock() bool {
+    return unsafe.atomicCompareAndSwap(&m.state, 0, 1)
 }
 
-// RwMutex is a reader/writer mutual exclusion lock.
-// Multiple readers can hold the lock simultaneously, but only one writer.
+// The gate serializes writers. Subtracting writerBias closes admission
+// while the writer drains existing readers. Both readers and the writer
+// wait on the count, so the last reader must wake the entire wait set.
+let writerBias = 4611686018427387904
+
 pub RwMutex struct {
+    gate Mutex
     readers int
-    writing bool
 }
 
-// readLock acquires the read lock.
-pub fun (rw &RwMutex) readLock() {
-    rw.readers = rw.readers + 1
-}
-
-// readUnlock releases the read lock.
-pub fun (rw &RwMutex) readUnlock() {
-    if rw.readers > 0 {
-        rw.readers = rw.readers - 1
+inline pub fun (rw &RwMutex) readLock() {
+    for {
+        count := unsafe.atomicLoad(@rw.readers)
+        if count < 0 { unsafe.atomicWait(&rw.readers, count) }
+        else if unsafe.atomicCompareAndSwap(&rw.readers, count, count + 1) { return }
     }
 }
 
-// writeLock acquires the write lock.
+inline pub fun (rw &RwMutex) readUnlock() {
+    if unsafe.atomicAdd(&rw.readers, -1) == -writerBias { unsafe.atomicWake(&rw.readers, true) }
+}
+
 pub fun (rw &RwMutex) writeLock() {
-    rw.writing = true
+    rw.gate.lock()
+    count := unsafe.atomicAdd(&rw.readers, -writerBias)
+    for count != -writerBias {
+        unsafe.atomicWait(&rw.readers, count)
+        count = unsafe.atomicLoad(@rw.readers)
+    }
 }
 
-// writeUnlock releases the write lock.
 pub fun (rw &RwMutex) writeUnlock() {
-    rw.writing = false
+    unsafe.atomicAdd(&rw.readers, writerBias)
+    unsafe.atomicWake(&rw.readers, true)
+    rw.gate.unlock()
 }
 
-// WaitGroup waits for a collection of tasks to finish.
+// Register work before starting the tasks. Reuse the group only after
+// every waiter from the previous batch has returned.
 pub WaitGroup struct {
     count int
 }
 
-// add adds delta to the WaitGroup counter.
-pub fun (wg &WaitGroup) add(delta int) {
-    wg.count = wg.count + delta
+inline pub fun (wg &WaitGroup) add(delta int) {
+    if unsafe.atomicAdd(&wg.count, delta) == 0 { unsafe.atomicWake(&wg.count, true) }
 }
 
-// done decrements the WaitGroup counter by one.
-pub fun (wg &WaitGroup) done() {
-    if wg.count > 0 {
-        wg.count = wg.count - 1
+inline pub fun (wg &WaitGroup) done() {
+    for {
+        n := unsafe.atomicLoad(@wg.count)
+        if n <= 0 { return }
+        if unsafe.atomicCompareAndSwap(&wg.count, n, n - 1) {
+            if n == 1 { unsafe.atomicWake(&wg.count, true) }
+            return
+        }
     }
 }
 
-// wait blocks until the WaitGroup counter is zero.
-// In single-threaded mode this is a no-op; the runtime will
-// provide real blocking when concurrency is available.
-pub fun (wg &WaitGroup) wait() {
+inline pub fun (wg &WaitGroup) wait() {
+    for {
+        n := unsafe.atomicLoad(@wg.count)
+        if n <= 0 { return }
+        unsafe.atomicWait(&wg.count, n)
+    }
 }
 
-// Once ensures a function is executed only once.
+// do returns only after the winning caller has finished the callback.
 pub Once struct {
-    done bool
+    state int
 }
 
-// do calls the function f if and only if do is being called for
-// the first time for this instance of Once.
-pub fun (o &Once) do(f fun()) {
-    if !o.done {
-        o.done = true
+inline pub fun (o &Once) do(f fun()) {
+    if unsafe.atomicLoad(@o.state) == 2 { return }
+    if unsafe.atomicCompareAndSwap(&o.state, 0, 1) {
         f()
+        unsafe.atomicStore(&o.state, 2)
+        unsafe.atomicWake(&o.state, true)
+    } else {
+        for unsafe.atomicLoad(@o.state) != 2 { unsafe.atomicWait(&o.state, 1) }
     }
 }
 
-// Atomic provides atomic operations on a value.
+// Atomic operations are sequentially consistent. add returns the new
+// value, swap the old one. Arithmetic wraps like a Run int.
 pub Atomic struct {
     value int
 }
 
-// load atomically loads and returns the value.
-pub fun (a &Atomic) load() int {
-    return a.value
+inline pub fun (a &Atomic) load() int { return unsafe.atomicLoad(@a.value) }
+inline pub fun (a &Atomic) store(val int) { unsafe.atomicStore(&a.value, val) }
+inline pub fun (a &Atomic) add(delta int) int { return unsafe.atomicAdd(&a.value, delta) }
+inline pub fun (a &Atomic) swap(new int) int { return unsafe.atomicSwap(&a.value, new) }
+inline pub fun (a &Atomic) compareAndSwap(old int, new int) bool {
+    return unsafe.atomicCompareAndSwap(&a.value, old, new)
 }
 
-// store atomically stores the value.
-pub fun (a &Atomic) store(val int) {
-    a.value = val
-}
-
-// add atomically adds delta to the value and returns the new value.
-pub fun (a &Atomic) add(delta int) int {
-    a.value = a.value + delta
-    return a.value
-}
-
-// swap atomically stores new and returns the previous value.
-pub fun (a &Atomic) swap(new int) int {
-    let old = a.value
-    a.value = new
-    return old
-}
-
-// compareAndSwap executes the compare-and-swap operation.
-// Returns true if the swap was performed.
-pub fun (a &Atomic) compareAndSwap(old int, new int) bool {
-    if a.value == old {
-        a.value = new
-        return true
-    }
-    return false
-}
-
-// AtomicBool provides atomic operations on a boolean value.
 pub AtomicBool struct {
     value bool
 }
 
-// load atomically loads and returns the value.
-pub fun (a &AtomicBool) load() bool {
-    return a.value
-}
-
-// store atomically stores the value.
-pub fun (a &AtomicBool) store(val bool) {
-    a.value = val
-}
-
-// swap atomically stores new and returns the previous value.
-pub fun (a &AtomicBool) swap(new bool) bool {
-    let old = a.value
-    a.value = new
-    return old
-}
+inline pub fun (a &AtomicBool) load() bool { return unsafe.atomicLoadBool(@a.value) }
+inline pub fun (a &AtomicBool) store(val bool) { unsafe.atomicStoreBool(&a.value, val) }
+inline pub fun (a &AtomicBool) swap(new bool) bool { return unsafe.atomicSwapBool(&a.value, new) }

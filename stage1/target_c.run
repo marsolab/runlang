@@ -51,6 +51,15 @@ type Backend struct {
     checkMove map[int]int
     checking bool
     objectOnly bool
+    unsafeAbi bool
+    prototypeTypes map[string]string
+    abiLayouts []int
+    abiArrays map[string]int
+    abiCleanup string
+    kernelPrefix string
+    memoryPackage int
+    memoryPrelude int
+    wordPrelude int
     noDce bool
     debug SourceMap
     calls CallState
@@ -63,6 +72,12 @@ type Backend struct {
     functions map[string]int
     methods map[string]int
     publicMethods map[int]int
+    inlineDecls map[int]bool
+    coldDecls map[int]bool
+    sdk SdkFeatures
+    atomicMethods map[int]bool
+    borrowAtomic bool
+    strings StringFacts
     constExprs map[int]int
     records map[string]int
     shapes map[string]int
@@ -99,6 +114,7 @@ type Backend struct {
     ownerTypes map[int]string
     ownerCount int
     ownerDepth int
+    lifetimeLines map[int]int
     diagnostic string
 }
 
@@ -189,9 +205,14 @@ fun mapSplit(ty string) int {
 fun backendType(b &Backend, id int) string {
     if id == 0 { return "void" }
     n := b.nodes[id]
+    if b.unsafeAbi and (n.tag == "type_slice" or n.tag == "type_chan" or n.tag == "type_map" or n.tag == "type_nullable" or n.tag == "type_error_union") {
+        backendError(b, id, "managed and variant types are unsupported in the unsafe C ABI")
+        return "invalid"
+    }
     if n.tag == "type_fn" { return rawSignature(b, id) }
     if n.tag == "type_name" {
         s := backendText(b, n.mainToken)
+        if b.unsafeAbi and s == "any" { backendError(b, id, "any is unsupported in the unsafe C ABI") }
         if simdElement(s) != "" or isNumber(s) or s == "bool" or s == "string" or s == "void" or s == "any" { return s }
         if backendPackage(b, id) < 0 { return contractLocalType(b, id, s) }
         key := backendSymbol(b, id, s)
@@ -327,9 +348,20 @@ fun coerceTypedValue(b &Backend, id int, v CValue, ty string, argument int) CVal
     }
     if isNullable(ty) { return nullableValue(b, id, v, ty) }
     if (rawFunctionType(ty) or rawFunctionType(v.ty)) and b.calls.signature[ty] != 0 and b.calls.signature[ty] == b.calls.signature[v.ty] {
+        // A callback passed to a host declaration must use the imported
+        // prototype. The erased stage1_fn is only its internal transport.
+        if b.unsafeAbi { return CValue{ty: ty, code: "(" + cStorageType(b, ty) + ")(" + v.code + ")"} }
         return CValue{ty: ty, code: v.code}
     }
-    if isNumber(ty) and isNumber(v.ty) { return tempValue(b, ty, "(" + backendCType(ty) + ")(" + v.code + ")") }
+    if isNumber(ty) and isNumber(v.ty) {
+        cast := "(" + backendCType(ty) + ")(" + v.code + ")"
+        // SDK intrinsics such as vget_lane_f32 require a constant operand
+        // even when the literal has to be narrowed to the host parameter.
+        if b.unsafeAbi and argument > 0 and b.nodes[id].tag == "int_literal" {
+            return CValue{ty: ty, code: cast}
+        }
+        return tempValue(b, ty, cast)
+    }
     if ty == "string" and v.ty == "[]byte" { return tempValue(b, ty, "run_owner_from_bytes(" + v.code + ")") }
     if ty == "[]byte" and v.ty == "string" { return tempValue(b, ty, "run_string_to_bytes(" + v.code + ")") }
     if argument > 0 {
@@ -353,42 +385,109 @@ fun functionHead(b &Backend, id int) string {
         backendName(b, receiver, recvName, false)
         bindLocal(b, receiver, recvName, CValue{ty: ty, code: "self"}, false)
         params = backendCType(ty) + " self"
+        if b.borrowAtomic { params = backendCType(pointee(ty)) + " *self" }
         symbol = methodSymbol(b, receiver)
     }
     for i in 0..count {
         p := b.nodes[b.extra[n.lhs + i]]
         paramName := backendText(b, p.mainToken)
         if paramName != "_" { backendName(b, id, paramName, false) }
+        if b.unsafeAbi and p.tag == "variadic_param" {
+            if i == 0 or i + 1 != count or n.rhs == 0 or b.inlineDecls[id] or backendType(b, p.lhs) != "CVaList" or b.records["CVaList"] == 0 {
+                backendError(b, id, "raw variadic functions require a non-inline body and a final ...CVaList after a fixed parameter")
+                return ""
+            }
+            last := b.nodes[b.extra[n.lhs + i - 1]]
+            if abiPromoted(backendType(b, last.lhs)) { backendError(b, id, "last fixed parameter undergoes C default argument promotions") }
+            params = params + ", ..."
+            if paramName != "_" { bindLocal(b, id, paramName, CValue{ty: "&CVaList", code: "(&run_arguments)"}, false) }
+            continue
+        }
         ty := parameterType(b, b.extra[n.lhs + i], i, count)
         if ty == "void" { backendError(b, id, "void parameter") }
+        if b.kernelPrefix != "" and not kernelType(ty) { backendError(b, id, "freestanding C output requires scalar parameters") }
         if params != "" { params = params + ", " }
         var varName string = fmt.sprintf("p%d", i)
-        params = params + backendCType(ty) + " " + varName
+        params = params + cStorageType(b, ty) + " " + varName
+        if b.unsafeAbi and paramName == "_" { params = params + " __attribute__((unused))" }
         if paramName != "_" { bindLocal(b, id, paramName, CValue{ty: ty, code: varName}, false) }
     }
     if params == "" { params = "void" }
     b.returnType = functionResult(b, id)
+    if b.kernelPrefix != "" and not kernelType(b.returnType) { backendError(b, id, "freestanding C output requires a scalar result") }
     var linkage = "static "
     if b.objectOnly and n.tag == "fn_decl" and backendPackage(b, id) == 0 {
         if receiver == 0 and b.exports[name] == 1 { linkage = ""
-            symbol = "run_main__" + name
+            symbol = librarySymbol(b, name)
         } else if receiver != 0 and b.publicMethods[id] == 1 { linkage = ""
             symbol = "run_main__" + pointee(backendType(b,b.nodes[receiver].lhs)) + "__" + methodName(b,receiver)
         }
     }
+    if b.borrowAtomic {
+        linkage = "static "
+        symbol = "borrow_" + methodSymbol(b, receiver)
+    }
+    // Keep exported definitions out of C99 extern-inline rules. An explicit
+    // Run inline modifier requests inlining for direct calls in this unit.
+    if b.inlineDecls[id] {
+        // Raw ABI fragments are included after their host declarations.
+        // Explicitly inline raw definitions can live in more than one TU.
+        if b.unsafeAbi or linkage == "static " { linkage = "static inline " }
+        linkage = linkage + "__attribute__((always_inline)) "
+    }
+    if b.unsafeAbi and b.coldDecls[id] { linkage = linkage + "__attribute__((cold, noinline)) " }
     if b.noDce { linkage = linkage + "__attribute__((used)) " }
-    return linkage + backendCType(b.returnType) + " " + symbol + "(" + params + ")"
+    return linkage + cStorageType(b,b.returnType) + " " + symbol + "(" + params + ")"
 }
 
 fun emitCallBody(b &Backend, id int, head string) {
     n := b.nodes[id]
+    b.strings.body = n.rhs
+    b.strings.firstParam = 0
+    if n.tag == "fn_decl" and listCount(b, n.lhs) > 0 { b.strings.firstParam = b.extra[n.lhs] }
     b.outlineSlot = b.lineCount
     backendLine(b, "")
     if b.debug.enabled { b.debug.node = id }
     backendLine(b, head + " {")
-    backendLine(b, "run_owner_root_t *owners = NULL;")
-    backendLine(b, "{ char probe; run_stack_check(&probe); }")
-    ownerScope(b)
+    if b.unsafeAbi { abiVaStart(b, id) }
+    if not b.unsafeAbi and b.kernelPrefix == "" {
+        backendLine(b, "run_owner_root_t *owners = NULL;")
+        if not b.borrowAtomic and not memoryForwarder(b,id) {
+            bounded := smallLeaf(b,id,true)
+            if bounded { backendLine(b, "#if defined(__wasm__) || UINTPTR_MAX < UINT64_MAX") }
+            backendLine(b, "{ char probe; run_stack_check(&probe); }")
+            if bounded { backendLine(b, "#endif") }
+        }
+        ownerScope(b)
+        // A by-value string parameter borrows the caller's payload. Taking
+        // its mutable address can replace and drop that payload, so give the
+        // callee an independent owned slot before executing the body.
+        for i in b.localFloor..b.localCount {
+            local := b.locals[i]
+            ty := local.value.ty
+            leafRecord := ownerKind(b, ty) == "aggregate" and not ownerHasUniqueStorage(b, ty)
+            if ty != "string" and not leafRecord { continue }
+            var addressed = false
+            for j in b.extra[n.lhs]..n.rhs {
+                candidate := b.nodes[j]
+                if candidate.tag != "addr_of" { continue }
+                target := b.nodes[candidate.lhs]
+                for target.tag == "field_access" { target = b.nodes[target.lhs] }
+                if target.tag == "ident" and backendText(b, target.mainToken) == local.name { addressed = true }
+            }
+            if addressed {
+                if ty == "string" {
+                    slot := freshName(b)
+                    backendLine(b, "run_string_t " + slot + " __attribute__((cleanup(run_owner_string_drop))) = run_owner_string_copy(" + local.value.code + ");")
+                    local.value.code = slot
+                } else {
+                    value := ownerTemp(b, ty, ownerCopy(b, ty, local.value.code), false)
+                    local.value.code = value.code
+                }
+                b.locals[i] = local
+            }
+        }
+    }
     returns := backendStmt(b, n.rhs)
     if not returns {
         if b.returnType == "!void" { backendLine(b, "return (run_err_void){0};") } else if b.returnType != "void" { backendError(b, id, "missing return") }
@@ -411,10 +510,24 @@ fun defineRecord(b &Backend, id int) {
 fun backendUnit(b &Backend) {
     root := b.nodes[0]
     var mainId = 0
-    backendLine(b, "#include \"run_owner.h\"")
-    backendLine(b, "typedef void (*stage1_fn)(void);")
-    backendLine(b, "typedef struct { bool is_error; run_string_t error_msg; int64_t value; } result_int;")
-    backendLine(b, "typedef struct { bool is_error; run_string_t error_msg, value; } result_string;")
+    var abiSlot = 0
+    var declarationsOnly = true
+    if b.kernelPrefix != "" {
+        backendLine(b, "// Generated by Run --freestanding. No runtime headers or services.")
+        backendLine(b, "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>")
+    } else if b.unsafeAbi {
+        backendLine(b, "// Generated by Run --unsafe-c-abi.")
+        abiSlot = b.lineCount
+        backendLine(b, "")
+        backendLine(b, "typedef void (*stage1_fn)(void);")
+    } else {
+        backendLine(b, "#include \"run_owner.h\"")
+        backendLine(b, "typedef void (*stage1_fn)(void);")
+        backendLine(b, "typedef struct { bool is_error; run_string_t error_msg; int64_t value; } result_int;")
+        backendLine(b, "typedef struct { bool is_error; run_string_t error_msg, value; } result_string;")
+    }
+    b.memoryPrelude = b.lineCount
+    backendLine(b, "")
     for i in 0..root.rhs {
         var id = b.extra[root.lhs + i]
         var n = b.nodes[id]
@@ -425,9 +538,23 @@ fun backendUnit(b &Backend) {
         }
         if n.tag == "package_decl" or n.tag == "import_decl" {
             continue
+        } else if n.tag == "abi_decl" {
+            if not b.unsafeAbi or backendPackage(b, id) != 0 {
+                backendError(b, id, "abi declarations require --unsafe-c-abi in the root package")
+                return
+            }
+            continue
+        }
+        if b.kernelPrefix != "" and n.tag != "fn_decl" and n.tag != "let_decl" {
+            backendError(b, id, "freestanding C output requires scalar functions or constants")
+            return
+        } else if b.unsafeAbi and n.tag != "fn_decl" and n.tag != "type_decl" and n.tag != "let_decl" and n.tag != "var_decl" {
+            backendError(b, id, "unsafe C ABI supports functions and named data types only")
+            return
         } else if n.tag == "interface_decl" {
             registerInterface(b, id)
         } else if n.tag == "let_decl" or n.tag == "var_decl" {
+            declarationsOnly = false
             name := globalName(b, id)
             backendName(b, id, backendText(b, n.mainToken + 1), false)
             if b.functions[name] != 0 or b.records[name] != 0 or b.globals.byName[name] != 0 { backendError(b, id, "duplicate definition of '" + name + "'") }
@@ -435,6 +562,7 @@ fun backendUnit(b &Backend) {
             b.globals.order = append(b.globals.order, id)
         } else if n.tag == "fn_decl" or n.tag == "type_decl" or n.tag == "struct_decl" or n.tag == "type_alias" {
             if n.tag == "fn_decl" and receiverId(b, id) != 0 {
+                if b.unsafeAbi { backendError(b, id, "methods are unsupported in the unsafe C ABI") }
                 if n.rhs == 0 { backendError(b, id, "method requires a body") }
                 continue
             }
@@ -443,20 +571,38 @@ fun backendUnit(b &Backend) {
             name := backendSymbol(b, id, raw)
             if b.functions[name] != 0 or b.records[name] != 0 { backendError(b, id, "duplicate definition of '" + name + "'") }
             if n.tag == "fn_decl" {
-                if raw == "(" or n.rhs == 0 { backendError(b, id, "method or bodyless function unsupported") }
+                if n.rhs != 0 { declarationsOnly = false }
+                if raw == "(" or (n.rhs == 0 and not b.unsafeAbi) { backendError(b, id, "method or bodyless function unsupported") }
+                if b.unsafeAbi and n.rhs == 0 {
+                    if exported or backendPackage(b, id) != 0 { backendError(b,id,"ABI imports must be private root declarations") }
+                    for index in 0..listCount(b, n.lhs) {
+                        if b.nodes[b.extra[n.lhs + index]].tag == "variadic_param" {
+                            backendError(b, id, "raw variadic functions require a body")
+                        }
+                    }
+                    backendLine(b, "#define f_" + name + " " + abiName(name))
+                }
                 b.functions[name] = id
                 if name == "main" and exported { mainId = id }
             } else {
                 backendName(b, id, raw, true)
-                if n.tag == "type_decl" and (b.nodes[n.lhs].tag == "type_name" or b.nodes[n.lhs].tag == "type_fn") {
-                    b.calls.aliases[name] = id
-                    continue
+                if not abiImported(name) { declarationsOnly = false }
+                if n.tag == "type_decl" {
+                    kind := b.nodes[n.lhs].tag
+                    if kind == "type_name" or kind == "type_fn" or (b.unsafeAbi and abiImported(name) and (kind == "type_ptr" or kind == "type_const_ptr")) {
+                        b.calls.aliases[name] = id
+                        continue
+                    }
                 }
                 if n.tag == "type_decl" and b.nodes[n.lhs].tag != "type_anon_struct" { backendError(b, id, "unsupported type declaration") }
                 b.records[name] = id
-                backendLine(b, "typedef struct s_" + name + " s_" + name + ";")
+                if not b.unsafeAbi or not abiImported(name) { backendLine(b, "typedef struct s_" + name + " s_" + name + ";") }
             }
         } else { backendError(b, id, "unsupported declaration " + n.tag) }
+        if b.diagnostic != "" { return }
+    }
+    if b.unsafeAbi {
+        emitAbiDeclarations(b, abiSlot, declarationsOnly)
         if b.diagnostic != "" { return }
     }
     for i in 0..root.rhs {
@@ -481,6 +627,10 @@ fun backendUnit(b &Backend) {
         if b.diagnostic != "" { return }
     }
     if b.objectOnly { librarySymbols(b) }
+    if b.unsafeAbi and b.records["CVaList"] != 0 {
+        backendLine(b, "#ifndef RUN_ABI_VA_END\n#define RUN_ABI_VA_END")
+        backendLine(b, "static inline void run_abi_va_end(s_CVaList *args) { va_end(*args); }\n#endif")
+    }
     ownerSlot := b.lineCount
     backendLine(b, "")
     closureSlot := b.lineCount
@@ -513,13 +663,21 @@ fun backendUnit(b &Backend) {
             if b.nodes[id].tag == "pub_decl" { id = b.nodes[id].lhs }
             n := b.nodes[id]
             if pass == 0 { validateImplements(b, id) }
-            if n.tag != "fn_decl" { continue }
+            if n.tag != "fn_decl" or n.rhs == 0 { continue }
             b.globals.current = id
             b.localCount = 0
             b.scopeStart = 0
             head := functionHead(b, id)
             if pass == 0 { backendLine(b, head + ";") } else {
                 emitCallBody(b, id, head)
+            }
+            if b.atomicMethods[id] and b.diagnostic == "" {
+                b.borrowAtomic = true
+                b.localCount = 0
+                b.scopeStart = 0
+                borrowed := functionHead(b, id)
+                if pass == 0 { backendLine(b, borrowed + ";") } else { emitCallBody(b, id, borrowed) }
+                b.borrowAtomic = false
             }
             if b.diagnostic != "" { return }
         }
@@ -549,12 +707,18 @@ fun backendUnit(b &Backend) {
     for i in 0..b.layoutCount { layouts = layouts + b.layouts[i] + "\n" }
     b.lines[layoutSlot] = layouts
     if b.objectOnly {
-        if len(b.globals.order) > 0 {
+        if not b.unsafeAbi and b.kernelPrefix == "" and len(b.globals.order) > 0 {
             backendLine(b, "__attribute__((constructor)) static void run_library_init(void) {")
             initializeGlobals(b)
             backendLine(b, "}")
         }
         emitOwnerTypes(b, ownerSlot)
+        if b.unsafeAbi and declarationsOnly {
+            // After normal validation, retain only the header declarations.
+            // Internal function aliases must never shadow a client's macros.
+            b.lineCount = abiSlot + 1
+            if b.abiCleanup != "" { backendLine(b, b.abiCleanup) }
+        } else if b.unsafeAbi or b.kernelPrefix != "" { abiEndAliases(b) }
         return
     }
     if mainId == 0 and b.irMode and irLibrary(b) {
@@ -608,6 +772,11 @@ fun backendCompileIR(paths []string, graph &PackageGraph, noDce bool) BackendRes
 }
 
 fun analyzePackageIR(paths []string, graph &PackageGraph, objectOnly bool, noDce bool, checking bool, irMode bool) BackendResult {
+    var unused RawTarget
+    return analyzePackageTarget(paths, graph, objectOnly, noDce, checking, irMode, &unused)
+}
+
+fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, noDce bool, checking bool, irMode bool, raw &RawTarget) BackendResult {
     var rootName = ""
     packageIds := alloc([]int, len(paths))
     starts := alloc([]int, len(paths))
@@ -668,13 +837,24 @@ fun analyzePackageIR(paths []string, graph &PackageGraph, objectOnly bool, noDce
     start := parser.extraCount
     appendExtra(&parser, decls)
     parser.nodes[0] = AstNode{tag: "root", mainToken: 0, lhs: start, rhs: len(decls)}
-    b := Backend{checkStyle: graph.checkStyle, checkErrorCount: 0, checkErrors: "", checkMove: alloc(map[int]int), debug: debugSourceMap(graph, tokens, ends), irMode: irMode, irTypes: alloc(map[int]string), checking: checking, objectOnly: objectOnly, noDce: noDce, calls: newCallState(), source: source, starts: starts, paths: paths, tokens: tokens, nodes: parser.nodes, extra: parser.extra,
-        methods: alloc(map[string]int), publicMethods: alloc(map[int]int), constExprs: alloc(map[int]int),
+    b := Backend{abiLayouts: alloc([]int, 0), abiArrays: alloc(map[string]int), prototypeTypes: alloc(map[string]string), abiCleanup: "", memoryPackage: 0, memoryPrelude: 0, wordPrelude: 0, kernelPrefix: "", unsafeAbi: graph.unsafeAbi, checkStyle: graph.checkStyle, checkErrorCount: 0, checkErrors: "", checkMove: alloc(map[int]int), debug: debugSourceMap(graph, tokens, ends), irMode: irMode, irTypes: alloc(map[int]string), checking: checking, objectOnly: objectOnly, noDce: noDce, calls: newCallState(), source: source, starts: starts, paths: paths, tokens: tokens, nodes: parser.nodes, extra: parser.extra,
+        methods: alloc(map[string]int), publicMethods: alloc(map[int]int), inlineDecls: alloc(map[int]bool), coldDecls: alloc(map[int]bool), constExprs: alloc(map[int]int),
+        sdk: graph.sdk, atomicMethods: alloc(map[int]bool), borrowAtomic: false, strings: newStringFacts(),
         pendingLayouts: alloc(map[int]string), layoutOrigins: alloc(map[string]int), tupleElements: alloc(map[int]string),
         shapes: alloc(map[string]int), layouts: alloc(map[int]string), layoutCount: 0, forwards: "",
         functions: alloc(map[string]int), records: alloc(map[string]int), expandingDefaults: alloc(map[int]bool), recordState: alloc(map[string]int),
-        interfaces: alloc(map[string]int), dispatch: newDispatchState(), loopBreaks: alloc(map[int]bool), packageIds: packageIds, targets: graph.targets, exports: alloc(map[string]int), stdlib: graph.stdlib, importPaths: alloc(map[string]string), contracts: newRuntimeContracts(graph), imports: alloc(map[string]int), locals: alloc(map[int]Local), lines: alloc(map[int]string), localCount: 0, localFloor: 0, scopeStart: 0, loopDepth: 0, returnType: "", lineCount: 0, globals: newGlobalState(), outlineSlot: 0, serial: 0, ownerIds: alloc(map[string]int), ownerTypes: alloc(map[int]string), ownerCount: 0, ownerDepth: 0, diagnostic: ""}
+        interfaces: alloc(map[string]int), dispatch: newDispatchState(), loopBreaks: alloc(map[int]bool), packageIds: packageIds, targets: graph.targets, exports: alloc(map[string]int), stdlib: graph.stdlib, importPaths: alloc(map[string]string), contracts: newRuntimeContracts(graph), imports: alloc(map[string]int), locals: alloc(map[int]Local), lines: alloc(map[int]string), localCount: 0, localFloor: 0, scopeStart: 0, loopDepth: 0, returnType: "", lineCount: 0, globals: newGlobalState(), outlineSlot: 0, serial: 0, ownerIds: alloc(map[string]int), ownerTypes: alloc(map[int]string), ownerCount: 0, ownerDepth: 0, lifetimeLines: alloc(map[int]int), diagnostic: ""}
+    // Only lower calls to the SDK package. The freestanding object and
+    // runtime itself compile those exact Run definitions from source.
+    if graph.catalog["unsafe/memory"] > 0 and not graph.freestanding and graph.nativeTarget != "wasm32-freestanding" and not graph.unsafeAbi {
+        b.memoryPackage = graph.targets["unsafe/memory"]
+    }
+    if graph.freestanding and graph.nativeTarget == "" { b.kernelPrefix = "run_" + graph.names[0] + "__" }
     collectPackageNames(&b)
+    if graph.unsafeAbi and graph.nativeTarget != "" {
+        if b.diagnostic == "" { rawUnit(&b,raw) }
+        return BackendResult{code:"", diagnostic:b.diagnostic}
+    }
     if checking {
         if b.diagnostic == "" { checkUnit(&b, graph) }
         checkRecordError(&b)
@@ -683,6 +863,15 @@ fun analyzePackageIR(paths []string, graph &PackageGraph, objectOnly bool, noDce
         return BackendResult{code: "", diagnostic: report}
     }
     if b.diagnostic == "" { backendUnit(&b) }
+    if b.diagnostic == "" {
+        if graph.prototypes { emitPublicPrototypes(&b) }
+        else if len(b.abiLayouts) > 0 {
+            // Check storage declarations even without writing the SDK.
+            saved := b.lineCount
+            emitAbiLayouts(&b)
+            b.lineCount = saved
+        }
+    }
     if b.diagnostic != "" { return BackendResult{code: "", diagnostic: b.diagnostic} }
     if irMode { return irLowerPackage(&b, not noDce) }
     return BackendResult{code: backendJoin(&b, 0, b.lineCount), diagnostic: ""}

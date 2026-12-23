@@ -1,0 +1,51 @@
+// expect: 0 3 0 195 169
+// expect: fixed left right fixed 4
+// expect: fixed! fixed changed
+// expect: 3072 4 3072
+package main
+
+use "fmt"
+
+var calls int
+
+fun maybe(n int) string {
+    if n == 0 { return "" }
+    return "\0é"
+}
+
+fun label(n int) string {
+    calls = calls + 1
+    if n == 1 { return "left" }
+    if n == 2 { return "right" }
+    return "fixed"
+}
+
+fun mixed(word string, add bool) string {
+    if add { return word + "!" }
+    return "fixed"
+}
+
+fun change(word &string) { word.* = "chan" + "ged" }
+
+fun accumulate(n int) int {
+    var total = 0
+    for i in 0..n {
+        var s = maybe(i % 2)
+        if i % 2 == 0 { s = mixed("x", true) }
+        total = total + len(s)
+        if s[0] == 0 { total = total + 1 }
+    }
+    return total
+}
+
+pub fun main() {
+    empty := maybe(0)
+    bytes := maybe(1)
+    fmt.println(len(empty), len(bytes), bytes[0], bytes[1], bytes[2])
+    a := label(0)
+    fmt.println(a, label(1), label(2), label(3), calls)
+    var slot = a
+    change(&slot)
+    fmt.println(mixed(a, true), mixed(slot, false), slot)
+    fmt.println(accumulate(1024), calls, accumulate(1024))
+}

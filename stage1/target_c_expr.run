@@ -9,6 +9,13 @@ fun backendLiteral(b &Backend, id int) CValue {
     if n.tag == "char_literal" { return CValue{ty: "int", code: fmt.sprintf("INT64_C(%d)", n.lhs)} }
     if n.tag == "int_literal" { return integerConstant(b, id, s) }
     if n.tag == "float_literal" { return CValue{ty: "f64", code: floatSpelling(b, id, s)} }
+    return backendStringLiteral(b, id, "string")
+}
+
+// In raw ABI units, CChars and CString import a const char pointer and
+// a borrowed {ptr,len} view. Both refer to the same static literal bytes.
+fun backendStringLiteral(b &Backend, id int, ty string) CValue {
+    s := backendText(b, b.nodes[id].mainToken)
     // Fixed-width octal prevents a following digit from extending an escape.
     var bytes = alloc([]byte, len(s))
     var length = 0
@@ -32,6 +39,9 @@ fun backendLiteral(b &Backend, id int) CValue {
         length = length + 1
     }
     var quoted string = bytes
+    if ty == "CChars" { return CValue{ty: ty, code: "\"" + quoted + "\""} }
+    if ty == "CString" { return CValue{ty: ty, code: fmt.sprintf("((s_CString){.ptr=\"%s\", .len=%d})", quoted, length)} }
+    if b.unsafeAbi { return CValue{ty: "string", code: fmt.sprintf("((run_string_t){\"%s\", %d, false})", quoted, length)} }
     return CValue{ty: "string", code: fmt.sprintf("(run_string_t){\"%s\", %d}", quoted, length)}
 }
 
@@ -67,8 +77,8 @@ fun backendField(b &Backend, id int, base CValue) CValue {
         if field == "success" { return CValue{ty: "bool", code: base.code + ".success"} }
         return badValue(b, id, "unknown process state field " + field)
     }
-    if isRef(base.ty) { return backendField(b, id, checkedStorage(base).value) }
-    return CValue{ty: fieldType(b, id, base.ty, field), code: "(" + base.code + ").m_" + field}
+    if isRef(base.ty) { return backendField(b, id, checkedStorage(b, base).value) }
+    return CValue{ty: fieldType(b, id, base.ty, field), code: "(" + base.code + ")." + cField(b,field)}
 }
 
 fun backendBinary(b &Backend, id int) CValue {
@@ -119,35 +129,28 @@ fun backendBinary(b &Backend, id int) CValue {
     return badValue(b, id, "unsupported " + left.ty + " " + op + " " + right.ty)
 }
 
-// Reading a length or byte cannot let the string escape. Only borrow a local
-// when evaluating the index cannot replace its owner through an alias.
+// Length, byte reads and map lookups cannot retain the string.
+// Borrow the source only if evaluating the bounds cannot replace its owner.
 fun simpleIndex(b &Backend, id int) bool {
     if id == 0 { return true }
     n := b.nodes[id]
-    if n.tag == "ident" or n.tag == "int_literal" or n.tag == "char_literal" { return true }
+    if n.tag == "ident" or n.tag == "int_literal" or n.tag == "char_literal" or n.tag == "string_literal" { return true }
+    if n.tag == "field_access" { return simpleIndex(b, n.lhs) }
     if n.tag == "binary_op" or n.tag == "range" { return simpleIndex(b, n.lhs) and simpleIndex(b, n.rhs) }
     return false
 }
 
-fun stringReadOperand(b &Backend, id int, index int) CValue {
-    n := b.nodes[id]
-    if n.tag == "ident" {
-        local := lookupLocal(b, backendText(b, n.mainToken))
-        if local >= 0 and b.locals[local].value.ty == "string" and simpleIndex(b, index) {
-            if b.irMode { b.irTypes[id] = "string" }
-            return b.locals[local].value
-        }
-    }
-    return backendExpr(b, id)
+fun readOperand(b &Backend, id int, index int) CValue {
+    return backendExprMode(b, id, simpleIndex(b, index))
 }
 
-fun backendIndex(b &Backend, id int) CValue {
+fun backendIndex(b &Backend, id int, borrow bool) CValue {
     n := b.nodes[id]
-    base := stringReadOperand(b, n.lhs, n.rhs)
-    return backendIndexValue(b, id, base)
+    base := readOperand(b, n.lhs, n.rhs)
+    return backendIndexValue(b, id, base, borrow)
 }
 
-fun backendIndexValue(b &Backend, id int, base CValue) CValue {
+fun backendIndexValue(b &Backend, id int, base CValue, borrow bool) CValue {
     n := b.nodes[id]
     if simdElement(base.ty) != "" { return loadStorage(b, storageOf(simdLane(b, n.rhs, base, backendExpr(b, n.rhs)), false)) }
     if isFixedArray(base.ty) {
@@ -162,25 +165,38 @@ fun backendIndexValue(b &Backend, id int, base CValue) CValue {
         var hi = base.code + ".len"
         if idx.lhs != 0 { lo = rangeBound(b, idx.lhs).code }
         if idx.rhs != 0 { hi = rangeBound(b, idx.rhs).code }
+        if borrow and base.ty == "string" and not b.debug.enabled {
+            // The descriptor borrows its bytes. Inherit the copy policy
+            // of the backing string without registering another cleanup.
+            view := freshName(b)
+            backendLine(b, "run_string_t " + view + " = run_string_range(" + base.code + ", " + lo + ", " + hi + ");")
+            backendLine(b, view + ".managed = (" + base.code + ").managed;")
+            return CValue{ty: "string", code: view}
+        }
         api := if base.ty == "string" :: "run_owner_string_range" else "run_slice_range"
         return tempValue(b, base.ty, api + "(" + base.code + ", " + lo + ", " + hi + ")")
     }
-    index := backendExpr(b, n.rhs)
     if isMap(base.ty) {
         mid := mapSplit(base.ty)
-        k := coerceValue(b, id, index, base.ty[4..mid])
+        key := mapProbeKey(b, id, n.rhs, base.ty[4..mid])
         v := tempValue(b, base.ty[mid + 1..], "{0}")
-        key := copiedValue(b, k.ty, k.code)
         slot := freshName(b)
         ct := backendCType(v.ty)
         backendLine(b, ct + " *" + slot + " = run_map_value_slot(" + ownerMap(base.code) + ", &" + key.code + ");")
         backendLine(b, "if (" + slot + ") " + v.code + " = " + ownerQualifiedCopy(b, v.ty, "*" + slot, base.code + ".read_only") + ";")
         return v
     }
+    index := backendExpr(b, n.rhs)
     if base.ty != "string" and not isSlice(base.ty) { return badValue(b, id, "cannot index a value of type '" + base.ty + "'") }
     kind := if base.ty == "string" :: "string" else "slice"
     key := integerOperand(b, n.rhs, index, kind + " index must be an integer expression")
-    if base.ty == "string" { return tempValue(b, "byte", "run_string_byte_at(" + base.code + ", " + key.code + ")") }
+    if base.ty == "string" {
+        failure := "run_string_byte_at(" + base.code + ", " + key.code + ")"
+        if b.debug.enabled { return tempValue(b, "byte", failure) }
+        offset := "(size_t)(" + key.code + ")"
+        text := "(" + base.code + ")"
+        return tempValue(b, "byte", offset + " < " + text + ".len ? ((const uint8_t *)" + text + ".ptr)[" + offset + "] : " + failure)
+    }
     elem := base.ty[2..]
     element := "*(" + backendCType(elem) + " *)run_slice_get(&" + base.code + ", " + key.code + ")"
     return tempValue(b, elem, ownerQualifiedCopy(b, elem, element, base.code + ".read_only"))
@@ -211,16 +227,26 @@ fun backendNewSlice(b &Backend, ty string, size string) CValue {
 }
 
 fun backendExpr(b &Backend, id int) CValue {
+    return backendExprMode(b, id, false)
+}
+
+fun backendExprMode(b &Backend, id int, borrow bool) CValue {
     previous := b.debug.node
     if b.debug.enabled { b.debug.node = id }
-    v := backendExprValue(b, id)
+    v := backendExprValue(b, id, borrow)
+    if b.kernelPrefix != "" and not kernelType(v.ty) {
+        backendError(b, id, "freestanding C output requires scalar expressions")
+    }
+    if b.unsafeAbi and (isSlice(v.ty) or isMap(v.ty) or v.ty == "any" or (v.ty == "string" and b.nodes[id].tag != "string_literal")) {
+        backendError(b, id, "managed expressions are unsupported in the unsafe C ABI")
+    }
     if b.irMode { b.irTypes[id] = v.ty }
     b.debug.node = previous
     if constRef(v.ty) { b.constExprs[id] = 1 }
     return v
 }
 
-fun backendExprValue(b &Backend, id int) CValue {
+fun backendExprValue(b &Backend, id int, borrow bool) CValue {
     n := b.nodes[id]
     if b.diagnostic != "" { return CValue{ty: "invalid", code: "0"} }
     if n.tag == "field_access" or n.tag == "call" {
@@ -244,6 +270,13 @@ fun backendExprValue(b &Backend, id int) CValue {
                 if fid != 0 { return namedFunctionValue(b, fid, symbol) }
             }
             v := backendPlace(b, id, false)
+            // Array length and simple subscripts only inspect the binding.
+            // Copying the full array here can exhaust a green stack.
+            if borrow and isFixedArray(v.ty) { return v }
+            if v.ty == "string" and (borrow or b.strings.temps[v.code]) { return v }
+            // Map operations still check the generation and read-only flag.
+            // A synchronous read needs no second root for the same handle.
+            if borrow and isMap(v.ty) and not b.debug.enabled and lookupLocal(b, name) >= 0 { return v }
             return copiedValue(b, v.ty, v.code)
         }
         "null_literal" :: { return CValue{ty: "null", code: "0"} }
@@ -265,10 +298,16 @@ fun backendExprValue(b &Backend, id int) CValue {
             if key != "" and b.functions[key] != 0 { return namedFunctionValue(b, b.functions[key], key) }
             p := backendStorage(b, id)
             if p.readOnly { b.constExprs[id] = 1 }
+            if borrow and p.value.ty == "string" {
+                // Check a projected reference once, before the index expressions.
+                header := freshName(b)
+                backendLine(b, "run_string_t " + header + " = " + p.value.code + ";")
+                return CValue{ty: "string", code: header}
+            }
             return loadStorage(b, p)
         }
         "addr_of", "addr_of_const" :: { return backendAddress(b, n.lhs, n.tag == "addr_of") }
-        "index_access" :: { return backendIndex(b, id) }
+        "index_access" :: { return backendIndex(b, id, borrow) }
         "if_expr" :: {
             return backendIfValue(b, id, "")
         }
@@ -335,17 +374,26 @@ fun backendIfValue(b &Backend, id int, expected string) CValue {
     slot := b.lineCount
     backendLine(b, "")
     backendLine(b, "if (" + cond.code + ") {")
+    b.strings.lastOwned = ""
     yes := backendExpected(b, b.extra[n.rhs], expected)
     if yes.ty == "void" { return badValue(b, id, "void if-expression branch") }
     dest := freshName(b)
     name := ownerName(b, yes.ty)
-    var declaration = backendCType(yes.ty) + " " + dest + " = {0};"
-    if name != "" {
+    var declaration = cStorageType(b,yes.ty) + " " + dest + " = {0};"
+    if name != "" and yes.ty == "string" and not b.debug.enabled {
+        declaration = "run_string_t " + dest + " __attribute__((cleanup(run_owner_string_drop))) = {0};"
+    } else if name != "" {
         declaration = declaration + fmt.sprintf("run_owner_root_t %s_root __attribute__((cleanup(run_owner_pop))); run_owner_push(&%s_root, &owners, &%s, %s_visit, %d, true);", dest, dest, dest, name, b.ownerDepth)
     }
     b.lines[slot] = declaration
-    backendLine(b, dest + " = " + ownerTransfer(b, yes.ty, yes.code, "owners", b.ownerDepth) + "; } else {")
+    if yes.ty == "string" and yes.code != "" and yes.code == b.strings.lastOwned and not b.debug.enabled {
+        backendLine(b, dest + " = " + yes.code + "; " + yes.code + ".managed = false; } else {")
+    } else { backendLine(b, dest + " = " + ownerTransfer(b, yes.ty, yes.code, "owners", b.ownerDepth) + "; } else {") }
+    b.strings.lastOwned = ""
     no := backendExpected(b, b.extra[n.rhs + 1], yes.ty)
-    backendLine(b, dest + " = " + ownerTransfer(b, no.ty, no.code, "owners", b.ownerDepth) + "; }")
+    if no.ty == "string" and no.code != "" and no.code == b.strings.lastOwned and not b.debug.enabled {
+        backendLine(b, dest + " = " + no.code + "; " + no.code + ".managed = false; }")
+    } else { backendLine(b, dest + " = " + ownerTransfer(b, no.ty, no.code, "owners", b.ownerDepth) + "; }") }
+    if yes.ty == "string" and not b.debug.enabled and name != "" { b.strings.lastOwned = dest }
     return CValue{ty: yes.ty, code: dest}
 }

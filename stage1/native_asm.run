@@ -1,0 +1,233 @@
+package main
+
+use "fmt"
+
+use "os"
+
+// Inline operands are evaluated into ordinary slots before binding physical
+// registers. This preserves left-to-right calls, including nested assembly.
+// The slot stream contains the return bank, input registers and instruction
+// bytes, so it never needs temporary assembler source or a command runner.
+fun nativeAssembly(b &Backend, m &NativeLower, id int) int {
+    if not nativeWideTarget(m.target) {
+        backendError(b, id, "unsupported target for Run inline assembly")
+        return -1
+    }
+    target := if m.target == "" or m.target == "native" :: os.hostTarget() else m.target
+    arm := target[..7] == "aarch64"
+    n := b.nodes[id]
+    count := b.extra[n.lhs]
+    clob := n.lhs + count + 1
+    ret := backendType(b, b.extra[clob + 1 + b.extra[clob]])
+    if ret != "void" and not asmScalar(ret) {
+        backendError(b, id, "assembly result must be a scalar")
+        return -1
+    }
+    args := alloc([]int, count)
+    used := alloc(map[int]bool)
+    var code MachineBytes
+    machineByte(&code, if isFloat(ret) :: 1 else 0)
+    for i in 0..count {
+        input := b.nodes[b.extra[n.lhs + 1 + i]]
+        name := backendText(b, input.mainToken)
+        reg := assemblyRegister(name, arm)
+        ty := nativeValueType(b, input.lhs)
+        if reg < 0 or (reg >= 32) != isFloat(ty) or not asmScalar(ty) {
+            backendError(b, id, "invalid assembly input " + name + " for " + ty)
+            return -1
+        }
+        if used[reg] {
+            backendError(b, id, "duplicate assembly input register " + name)
+            return -1
+        }
+        used[reg] = true
+        machineByte(&code, reg)
+        args = append(args, nativeExpr(b, m, input.lhs))
+    }
+    for i in 0..b.extra[clob] {
+        tag := b.nodes[b.extra[clob + i + 1]]
+        name := backendText(b, tag.mainToken)
+        if name != "cc" and name != "memory" and assemblyRegister(name, arm) < 0 {
+            backendError(b, id, "unsupported assembly clobber " + name)
+            return -1
+        }
+    }
+    body := b.nodes[n.rhs]
+    general := ""
+    selected := ""
+    matched := false
+    conditional := false
+    for i in 0..body.rhs {
+        item := b.nodes[b.extra[body.lhs + i]]
+        raw := b.source[item.lhs..item.rhs]
+        if item.tag == "asm_simple_body" {
+            general = general + raw
+        }
+        else {
+            conditional = true
+            platform := backendText(b, item.mainToken + 1)
+            if (arm and (platform == "arm64" or platform == "aarch64")) or (not arm and (platform == "amd64" or platform == "x86_64")) {
+                matched = true
+                selected = selected + raw + "\n"
+            }
+        }
+    }
+    if not matched and conditional and general == "" {
+        backendError(b, id, "inline assembly has no section for this target")
+        return -1
+    }
+    problem := assemblyBlock(&code, if matched :: selected else general, arm)
+    if problem != "" {
+        backendError(b, id, problem)
+        return -1
+    }
+    var bytes string = code.bytes[..code.used]
+    return nativeOperands(b, m, "assembly " + nativeLiteralHex(b, 0, bytes), ret != "void", args)
+}
+
+// Resolve the declaration with the regular parser and type checker. Lower
+// its body like inline assembly so the existing ABI, return and frame rules
+// are identical for a .rasm definition and a .run definition.
+fun nativeAssemblyFile(graph &PackageGraph, path string, source string, target string) string {
+    tokens := tokenize(source)
+    name := graph.names[0]
+    for i in 0..graph.fileCount {
+        if graph.files[i].packageId != 0 {
+            continue
+        }
+        file := graph.files[i].source
+        token := nextToken(file, 0)
+        for token.tag == "newline" {
+            token = nextToken(file, token.end)
+        }
+        if token.tag == "kw_package" {
+            pkg := nextToken(file, token.end)
+            name = file[pkg.start..pkg.end]
+        }
+        break
+    }
+    intel := target[..6] == "x86_64"
+    windows := cliEndsWith(target, "-windows-gnu")
+    physical := cliEndsWith(path, "_amd64.rasm") or cliEndsWith(path, "_arm64.rasm")
+    generated := "package " + name + "\n"
+    i := 0
+    for i < len(tokens) and tokens[i].tag != "eof" {
+        if tokens[i].tag == "newline" or tokens[i].tag == "kw_pub" {
+            i = i + 1
+            continue
+        }
+        if tokens[i].tag != "kw_fun" or i + 2 >= len(tokens) or tokens[i + 1].tag != "identifier" or tokens[i + 2].tag != "l_paren" {
+            return "expected a .rasm function declaration"
+        }
+        start := tokens[i].start
+        i = i + 3
+        args := ""
+        count := 0
+        for i < len(tokens) and tokens[i].tag != "r_paren" {
+            if tokens[i].tag == "newline" or tokens[i].tag == "comma" {
+                i = i + 1
+                continue
+            }
+            if tokens[i].tag != "identifier" or i + 1 >= len(tokens) or tokens[i + 1].tag != "identifier" {
+                return "expected a scalar assembly parameter"
+            }
+            param := source[tokens[i].start..tokens[i].end]
+            ty := source[tokens[i + 1].start..tokens[i + 1].end]
+            if count >= 14 {
+                return "too many assembly parameters"
+            }
+            reg := fmt.sprintf("r%d", count)
+            if isFloat(ty) {
+                reg = fmt.sprintf("f%d", count)
+            }
+            else if physical and intel {
+                if count >= (if windows :: 4 else 6) {
+                    return "too many native assembly parameters"
+                }
+                reg = assemblyIntelName(x64Arg(count, windows))
+            }
+            if count != 0 {
+                args = args + ", "
+            }
+            args = args + param + " -> " + reg
+            i = i + 2
+            count = count + 1
+        }
+        i = i + 1
+        for i < len(tokens) and tokens[i].tag == "newline" {
+            i = i + 1
+        }
+        ret := ""
+        if i < len(tokens) and tokens[i].tag == "identifier" {
+            ret = source[tokens[i].start..tokens[i].end]
+            i = i + 1
+        }
+        for i < len(tokens) and tokens[i].tag == "newline" {
+            i = i + 1
+        }
+        if i >= len(tokens) or tokens[i].tag != "l_brace" {
+            return "missing .rasm function body"
+        }
+        generated = generated + "pub " + source[start..tokens[i].start] + "{ "
+        if ret != "" {
+            generated = generated + "return "
+        }
+        body := tokens[i].end
+        i = i + 1
+        depth := 1
+        for i < len(tokens) {
+            if tokens[i].tag == "r_brace" {
+                depth = depth - 1
+            }
+            if depth == 0 {
+                break
+            }
+            if tokens[i].tag == "l_brace" {
+                depth = depth + 1
+            }
+            i = i + 1
+        }
+        if depth != 0 {
+            return "unterminated .rasm function"
+        }
+        raw := source[body..tokens[i].start]
+        if physical {
+            raw = (if intel :: "#amd64 { " else "#arm64 { ") + raw + "\n}"
+        }
+        generated = generated + "asm(" + args + ") " + ret + " { " + raw + "\n} }\n"
+        i = i + 1
+    }
+    graph.files[graph.fileCount] = PackageFile{path: path, source: generated, packageId: 0}
+    graph.fileCount = graph.fileCount + 1
+    return ""
+}
+
+fun nativeAssemblyFiles(graph &PackageGraph, files []string, target string) string {
+    if len(files) == 0 {
+        return ""
+    }
+    if not nativeWideTarget(target) {
+        return "unsupported target for .rasm inputs"
+    }
+    triple := if target == "" or target == "native" :: os.hostTarget() else target
+    for path in files {
+        switch os.readFile(path) {
+            .ok(bytes) :: {
+                var source string = bytes
+                problem := nativeAssemblyFile(graph, path, source, triple)
+                if problem != "" {
+                    return path + ": " + problem
+                }
+            }
+            .err(e) :: {
+                return path + ": " + e
+            }
+        }
+    }
+    return ""
+}
+
+fun nativeAssemblyDecl(b &Backend, id int) bool {
+    file := backendFile(b, b.tokens[b.nodes[id].mainToken].start)
+    return cliEndsWith(b.paths[file], ".rasm")
+}

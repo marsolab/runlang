@@ -1,0 +1,615 @@
+package rtsystem
+
+use "unsafe"
+
+// Exported functions keep the public SDK's layouts. An ordinary Run call uses
+// one word per value. A conversion owns its result and borrows its source.
+// The compiler supplies the type-specific readers, writers and owner visitors.
+type AbiRead = fun(CConstPtr) int
+
+type AbiWrite = fun(CPtr, int)
+
+type AbiElement struct {
+    width CSize
+    alignment CSize
+    kind int
+    element int
+    read AbiRead
+    write AbiWrite
+    visit CVisit
+}
+
+pub fun runNativeImportString(value CString) int {
+    return runNativeStrFromBytes(value.ptr, CSize(value.len))
+}
+
+pub fun runNativeExportString(word int) CString {
+    if word == 0 {
+        return runStringFromParts(abiEmpty(), CSize(0))
+    }
+    return runOwnerStringCopy(runStringAdopt(textView(word)))
+}
+
+pub fun runNativeAnyIsReceiver(item CAny) bool {
+    return item.tag == interfaceTag
+}
+
+pub fun runNativeAnyReceiver(item CInterface) CAny {
+    var value CAny
+    value.tag = interfaceTag
+    value.val.object = item
+    return value
+}
+
+pub fun runNativeImportAny(item CAny) int {
+    var tag int
+    var word int
+    var kind int
+    if runAnyIsInt(item) {
+        tag = 1
+        word = item.val.i
+    }
+    else if runAnyIsBool(item) {
+        tag = 2
+        word = flag(item.val.b)
+    }
+    else if runAnyIsString(item) {
+        tag = 3
+        kind = stringKind
+        word = runNativeImportString(item.val.s)
+    }
+    else if runAnyIsByte(item) {
+        tag = 4
+        word = int(item.val.u)
+    }
+    else if runAnyIsI8(item) {
+        tag = 5
+        word = item.val.i
+    }
+    else if runAnyIsI16(item) {
+        tag = 6
+        word = item.val.i
+    }
+    else if runAnyIsI32(item) {
+        tag = 7
+        word = item.val.i
+    }
+    else if runAnyIsU32(item) {
+        tag = 8
+        word = int(item.val.u)
+    }
+    else if runAnyIsUint(item) {
+        tag = 9
+        word = int(item.val.u)
+    }
+    else if runAnyIsFloat(item) {
+        tag = 10
+        word = doubleWord(item.val.f)
+    }
+    else if runAnyIsF32(item) {
+        tag = 11
+        word = singleWord(f32(item.val.f))
+    }
+    else if runAnyIsU16(item) {
+        tag = 14
+        word = int(item.val.u)
+    }
+    else if runAnyHasValue(item) {
+        failRuntime(CString("incompatible dynamic type at public entry"))
+    }
+    value := runNativeObjectNew(4)
+    runNativeObjectInit(value, 0, wordKind, tag)
+    runNativeObjectInit(value, 1, kind, word)
+    return value
+}
+
+pub fun runNativeExportAny(value int) CAny {
+    tag := runNativeObjectGet(value, 0)
+    word := runNativeObjectGet(value, 1)
+    switch tag {
+        0 :: {
+            return runAnyNull()
+        },
+        1 :: {
+            return runAnyInt(word)
+        },
+        2 :: {
+            return runAnyBool(word != 0)
+        },
+        3 :: {
+            return runAnyString(runNativeExportString(word))
+        },
+        4 :: {
+            return runAnyByte(byte(word))
+        },
+        5 :: {
+            return runAnyI8(i8(word))
+        },
+        6 :: {
+            return runAnyI16(i16(word))
+        },
+        7 :: {
+            return runAnyI32(i32(word))
+        },
+        8 :: {
+            return runAnyU32(u32(word))
+        },
+        9 :: {
+            return runAnyUint(u64(word))
+        },
+        10 :: {
+            return runAnyFloat(asDouble(word))
+        },
+        11 :: {
+            return runAnyF32(asSingle(word))
+        },
+        14 :: {
+            return runAnyU16(u16(word))
+        },
+    }
+    failRuntime(CString("incompatible dynamic result at public entry"))
+    return runAnyNull()
+}
+
+pub fun runNativeVisitAny(ptr CPtr, target &CTarget) bool {
+    item := unsafe.pointer(CAny, int(ptr))
+    if item.tag == stringTag and unsafe.address(target) == 0 {
+        runOwnerStringDrop(&item.val.s)
+    }
+    if item.tag == interfaceTag {
+        return runOwnerVisitRef(&item.val.object.data, target)
+    }
+    return false
+}
+
+pub fun runNativeImportSlice(source CSlice, ty AbiElement) int {
+    if source.len != 0 and (source.elemSize != int(ty.width) or source.elemAlignment < int(ty.alignment)) {
+        failRuntime(CString("invalid slice layout at public entry"))
+    }
+    if (ty.kind == wordKind and int(ty.width) == 8) or ty.element == byteElement {
+        return runNativeSliceOwned(runSliceBorrow(source), ty.element)
+    }
+    result := runNativeSliceNew(ty.element, source.len)
+    for i in 0..source.len {
+        slot := runSliceGet(&source, CSize(i))
+        runNativeSliceAppendOwned(result, ty.read(CConstPtr(int(slot))))
+    }
+    box(result).slice.readOnly = source.readOnly
+    return result
+}
+
+fun abiSliceWord(item &SliceBox, index int) int {
+    p := int(runSliceGet(&item.slice, CSize(index)))
+    if item.kind == byteElement {
+        return unsafe.loadByte(p)
+    }
+    return unsafe.loadWord(p)
+}
+
+pub fun runNativeExportSlice(word int, ty AbiElement) CSlice {
+    item := box(word)
+    result := runSliceNewAligned(ty.width, ty.alignment, CSize(item.slice.len))
+    for i in 0..item.slice.len {
+        p := runSliceAppendSlot(&result, ty.width, ty.alignment, ty.visit)
+        ty.write(p, abiSliceWord(item, i))
+    }
+    result.readOnly = item.slice.readOnly
+    return result
+}
+
+// A read-only operation must also leave the ownership and addresses in
+// writable caller storage unchanged. Compare words exactly, including
+// floating-point payloads, before replacing an element.
+fun abiEqual(kind int, left int, right int) bool {
+    if left == right {
+        return true
+    }
+    if kind == wordKind {
+        return false
+    }
+    if kind == stringKind {
+        return runNativeStrEqual(left, right) != 0
+    }
+    if left == 0 or right == 0 {
+        return false
+    }
+    if kind == objectKind {
+        a := objectAt(left)
+        b := objectAt(right)
+        if a.count != b.count or int(a.resource.ptr) != int(b.resource.ptr) {
+            return false
+        }
+        for i in 0..a.count {
+            x := field(a, i)
+            y := field(b, i)
+            if x.kind != y.kind or not abiEqual(x.kind, x.word, y.word) {
+                return false
+            }
+        }
+        return true
+    }
+    if kind == sliceKind {
+        a := box(left)
+        b := box(right)
+        if a.kind != b.kind or a.slice.len != b.slice.len {
+            return false
+        }
+        elem := runNativeSliceValueKind(a.kind)
+        for i in 0..a.slice.len {
+            if not abiEqual(elem, abiSliceWord(a, i), abiSliceWord(b, i)) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}
+
+fun abiUpdate(p CPtr, word int, ty AbiElement) {
+    current := ty.read(CConstPtr(int(p)))
+    same := abiEqual(ty.kind, current, word)
+    runNativeValueDrop(ty.kind, current)
+    if same {
+        return
+    }
+    if int(ty.visit) != 0 {
+        ty.visit(p, unsafe.pointer(CTarget, 0))
+    }
+    ty.write(p, word)
+}
+
+// Preserve the caller's backing allocation. Conversions for a mutable
+// argument must be written back before its private descriptor is destroyed.
+pub fun runNativeSyncSlice(dest CSlice, word int, ty AbiElement) {
+    item := box(word)
+    if dest.readOnly or int(dest.ptr) == int(item.slice.ptr) {
+        return
+    }
+    for i in 0..dest.len {
+        p := runSliceGetMut(&dest, CSize(i))
+        abiUpdate(p, abiSliceWord(item, i), ty)
+    }
+}
+
+pub fun runNativeImportRef(source CRef, ty AbiElement, readOnly bool) int {
+    if int(source.ptr) == 0 {
+        return 0
+    }
+    root := runNativeObjectNew(1)
+    runNativeObjectInit(root, 0, ty.kind, ty.read(CConstPtr(int(runGenRefDeref(source)))))
+    ref := newRef(1)
+    ref.root = runGenRefOwned(CPtr(root))
+    ref.readOnly = source.readOnly or readOnly
+    return unsafe.address(ref)
+}
+
+pub fun runNativeSyncRef(dest CRef, word int, ty AbiElement) {
+    if word == 0 or referenceAt(word).readOnly {
+        return
+    }
+    p := runGenRefDeref(dest)
+    abiUpdate(p, runNativeRefGet(word, 0), ty)
+}
+
+pub fun runNativeExportRef(word int, ty AbiElement) CRef {
+    var result CRef
+    if word == 0 {
+        return result
+    }
+    p := runGenAlloc(ty.width)
+    if int(ty.visit) != 0 {
+        runGenSetElementVisitor(p, ty.width, ty.visit)
+    }
+    ty.write(p, runNativeRefGet(word, 0))
+    result = runGenRefOwned(p)
+    result.readOnly = referenceAt(word).readOnly
+    return result
+}
+
+pub fun runNativeImportMap(source CRef, key AbiElement, value AbiElement) int {
+    var iter CIterator
+    var k CConstPtr
+    var v CConstPtr
+    result := runNativeMapNew(key.kind, value.kind, 1)
+    table := nativeMap(result, false).entries.map
+    runMapIterInit(&iter, runOwnerMapPtr(source))
+    for runMapIterNext(&iter, &k, &v) {
+        x := key.read(k)
+        y := value.read(v)
+        runMapSet(table, CConstPtr(unsafe.address(@x)), CConstPtr(unsafe.address(@y)))
+    }
+    objectAt(result).readOnly = source.readOnly
+    return result
+}
+
+fun exportEntries(word int, result &Table, key AbiElement, value AbiElement) {
+    // Conversion can allocate. Never retain a pointer into a growing table.
+    var iter CIterator
+    var k CConstPtr
+    var v CConstPtr
+    runMapIterInit(&iter, nativeMap(word, false).entries.map)
+    x := malloc(key.width)
+    y := malloc(value.width)
+    if int(x) == 0 or int(y) == 0 {
+        failRuntime(CString("out of memory exporting map"))
+    }
+    for runMapIterNext(&iter, &k, &v) {
+        key.write(x, unsafe.loadWord(int(k)))
+        value.write(y, unsafe.loadWord(int(v)))
+        runMapSet(result, CConstPtr(int(x)), CConstPtr(int(y)))
+    }
+    free(x)
+    free(y)
+}
+
+fun abiKeyKind(key AbiElement) i32 {
+    if key.kind == stringKind {
+        return i32(stringKey)
+    }
+    if key.kind == objectKind {
+        return i32(anyKey)
+    }
+    return i32(0)
+}
+
+pub fun runNativeExportMap(word int, key AbiElement, value AbiElement) CRef {
+    result := runOwnerMapNew(key.width, value.width, abiKeyKind(key), key.visit, value.visit, true)
+    exportEntries(word, runOwnerMapPtr(result), key, value)
+    result.readOnly = runNativeObjectReadOnly(word)
+    return result
+}
+
+pub fun runNativeSyncMap(dest CRef, word int, key AbiElement, value AbiElement) {
+    if dest.readOnly or not nativeMap(word, false).changed {
+        return
+    }
+    owner := unsafe.pointer(COwnerMap, int(runGenRefDeref(dest)))
+    table := runMapNewTyped(key.width, value.width, abiKeyKind(key))
+    exportEntries(word, table, key, value)
+    runOwnerMapEntries(dest.ptr, unsafe.pointer(CTarget, 0))
+    owner.map = table
+    owner.keyVisit = key.visit
+    owner.valueVisit = value.visit
+    owner.hasUniqueChildren = true
+}
+
+// Both callers retain the same channel. Its first public crossing publishes
+// the element conversions under the queue lock. Transferring a message can
+// park the current task, so no element conversion runs under that lock.
+pub fun runNativePublicChannel(ch &Channel, ty AbiElement) &Channel {
+    if unsafe.address(ch) == 0 {
+        return ch
+    }
+    lockChannel(ch)
+    current := unsafe.atomicLoad(&ch.abi, relaxed)
+    if current == 0 {
+        ch.cells = int(ch.drop) == unsafe.address(dropMessage)
+        if not ch.cells and ch.elemSize != int(ty.width) {
+            failRuntime(CString("incompatible channel width"))
+        }
+        descriptor := int(malloc(CSize(unsafe.sizeOf(AbiElement))))
+        if descriptor == 0 {
+            failRuntime(CString("out of memory binding channel"))
+        }
+        unsafe.pointer(AbiElement, descriptor).* = ty
+        ch.convert = CConvertMessage(unsafe.address(convertMessage))
+        unsafe.atomicStore(&ch.abi, descriptor, release)
+    } else {
+        known := unsafe.pointer(AbiElement, current)
+        if known.kind != ty.kind or int(known.width) != int(ty.width) {
+            failRuntime(CString("incompatible channel element"))
+        }
+    }
+    unlockChannel(ch)
+    return runChanRetain(ch)
+}
+
+fun convertMessage(handle CPtr, data CPtr, sending bool) {
+    ch := unsafe.pointer(Channel, int(handle))
+    ty := unsafe.pointer(AbiElement, unsafe.atomicLoad(&ch.abi, acquire))
+    if ch.cells {
+        var msg CCell
+        if sending {
+            msg.kind = ty.kind
+            msg.word = ty.read(CConstPtr(int(data)))
+            if int(ty.visit) != 0 {
+                // A public send transfers the caller's payload. Destruction
+                // can clear a descriptor, so visit a copy of the const slot.
+                tmp := malloc(ty.width)
+                if int(tmp) == 0 {
+                    failRuntime(CString("out of memory transferring message"))
+                }
+                copyBytes(int(tmp), int(data), int(ty.width))
+                ty.visit(tmp, unsafe.pointer(CTarget, 0))
+                free(tmp)
+            }
+            sendChannel(ch, CConstPtr(unsafe.address(@msg)), true)
+        } else {
+            receiveChannel(ch, CPtr(unsafe.address(&msg)))
+            if msg.kind == wordKind and msg.word == 0 {
+                zeroBytes(data, int(ty.width))
+            }
+            else {
+                ty.write(data, msg.word)
+            }
+            runNativeValueDrop(msg.kind, msg.word)
+        }
+        return
+    }
+    msg := unsafe.pointer(CCell, int(data))
+    tmp := calloc(CSize(1), ty.width)
+    if int(tmp) == 0 {
+        failRuntime(CString("out of memory transferring message"))
+    }
+    if sending {
+        ty.write(tmp, msg.word)
+        runNativeValueDrop(msg.kind, msg.word)
+        sendChannel(ch, CConstPtr(int(tmp)), true)
+    } else {
+        receiveChannel(ch, tmp)
+        msg.kind = ty.kind
+        msg.word = ty.read(CConstPtr(int(tmp)))
+        if int(ch.drop) != 0 {
+            ch.drop(tmp)
+        }
+    }
+    free(tmp)
+}
+
+// The first two fields of each method table are the public CMethods
+// header. The compiler appends one typed function pointer per method.
+// Tables live in the exporting module, like the functions they refer to.
+var methodLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+pub fun runNativeMethodsLock() {
+    runMutexLock(&methodLock)
+}
+
+pub fun runNativeMethodsUnlock() {
+    runMutexUnlock(&methodLock)
+}
+
+pub fun runNativeCopyReceiver(data CRef, readOnly bool, ty AbiElement) CRef {
+    word := runNativeImportRef(data, ty, readOnly)
+    result := runNativeExportRef(word, ty)
+    runNativeValueDrop(refKind, word)
+    return result
+}
+
+pub fun runNativeExportReceiver(value int, methods @CMethods, ty AbiElement) CInterface {
+    obj := objectAt(value)
+    payload := field(obj, 1)
+    var result CInterface
+    result.readOnly = obj.readOnly or field(obj, 2).word == 2
+    result.byValue = field(obj, 2).word == 0
+    result.methods = methods
+    if payload.kind == refKind {
+        result.data = runNativeExportRef(payload.word, ty)
+    } else {
+        ptr := runGenAlloc(ty.width)
+        if int(ty.visit) != 0 {
+            runGenSetElementVisitor(ptr, ty.width, ty.visit)
+        }
+        ty.write(ptr, payload.word)
+        result.data = runGenRefOwned(ptr)
+    }
+    result.data.readOnly = result.data.readOnly or result.readOnly
+    return result
+}
+
+// An opaque receiver coming from a different compilation retains its
+// original checked handle and the exact typed table installed by the caller.
+fun dropForeignReceiver(ptr CPtr, target &CTarget) bool {
+    item := unsafe.pointer(CInterface, int(ptr))
+    found := runOwnerVisitRef(&item.data, target)
+    if unsafe.address(target) == 0 {
+        free(ptr)
+    }
+    return found
+}
+
+pub fun runNativeForeignReceiver(receiver int) CInterface {
+    input := unsafe.pointer(CInterface, int(runNativeObjectPtr(receiver)))
+    return runInterfaceBorrow(input.*, runNativeObjectReadOnly(receiver))
+}
+
+pub fun runNativeExportForeign(value int) CInterface {
+    var item CInterface
+    tag := runNativeObjectGet(value, 0)
+    if tag == 0 {
+        return item
+    }
+    if tag > 0 {
+        failRuntime(CString("unknown interface implementation at public entry"))
+    }
+    item = runNativeForeignReceiver(runNativeObjectGet(value, 1))
+    item.readOnly = item.readOnly or runNativeObjectReadOnly(value)
+    if item.byValue and unsafe.address(item.methods.typeId) != 0 and int(item.methods.typeId.copy) != 0 {
+        item.data = item.methods.typeId.copy(item.data, item.readOnly)
+    }
+    return item
+}
+
+pub fun runNativeImportReceiver(input CInterface, tag int, view int, count int, ty AbiElement) int {
+    obj := runNativeObjectNew(5 + 2 * count)
+    if unsafe.address(input.methods) == 0 {
+        return obj
+    }
+    runInterfaceCheck(input, false)
+    runNativeObjectInit(obj, 0, wordKind, tag)
+    if tag < 0 {
+        ptr := malloc(CSize(unsafe.sizeOf(CInterface)))
+        if int(ptr) == 0 {
+            failRuntime(CString("out of memory importing interface"))
+        }
+        stored := unsafe.pointer(CInterface, int(ptr))
+        stored.* = runInterfaceBorrow(input, false)
+        payload := runNativeObjectResourceVisit(ptr, CVisit(unsafe.address(dropForeignReceiver)))
+        runNativeObjectInit(obj, 1, objectKind, payload)
+    } else {
+        ref := runNativeImportRef(input.data, ty, input.readOnly)
+        runNativeObjectInit(obj, 1, refKind, ref)
+    }
+    mode := if input.readOnly :: 2 else if input.byValue :: 0 else 1
+    runNativeObjectInit(obj, 2, wordKind, mode)
+    runNativeObjectInit(obj, 3, wordKind, view)
+    if unsafe.address(input.methods.typeId) != 0 and int(input.methods.typeId.name) != 0 {
+        name := runStringFromCstr(input.methods.typeId.name)
+        runNativeObjectInit(obj, 4 + 2 * count, stringKind, runNativeImportString(name))
+    }
+    return obj
+}
+
+// A foreign callback may write through a borrowed slice. Propagate the
+// converted elements before releasing the temporary ABI storage.
+pub fun runNativeUpdateArgument(word int, value CSlice, ty AbiElement) {
+    item := box(word)
+    if value.readOnly or item.slice.readOnly {
+        return
+    }
+    for i in 0..value.len {
+        p := runSliceGet(&value, CSize(i))
+        changed := ty.read(CConstPtr(int(p)))
+        if abiEqual(ty.kind, abiSliceWord(item, i), changed) {
+            runNativeValueDrop(ty.kind, changed)
+        } else {
+            dest := runSliceGetMut(&item.slice, CSize(i))
+            putElement(0, item.kind, int(dest), CCell{kind: ty.kind, word: changed})
+        }
+    }
+}
+
+// Narrowing a foreign interface changes the slot layout. Keep the original
+// receiver with its own table so the forwarding methods can use its ABI.
+fun visitProjected(ptr CPtr, target &CTarget) bool {
+    item := unsafe.pointer(CInterface, int(ptr))
+    return runOwnerVisitRef(&item.data, target)
+}
+
+fun newProjection(item CInterface) CRef {
+    width := CSize(unsafe.sizeOf(CInterface))
+    ptr := runGenAlloc(width)
+    runGenSetElementVisitor(ptr, width, CVisit(unsafe.address(visitProjected)))
+    dest := unsafe.pointer(CInterface, int(ptr))
+    dest.* = item
+    return runGenRefOwned(ptr)
+}
+
+pub fun runNativeProjectedInput(self CInterface) CInterface {
+    input := unsafe.pointer(CInterface, int(runGenRefDeref(self.data)))
+    return runInterfaceBorrow(input.*, self.readOnly)
+}
+
+pub fun runNativeCopyProjection(data CRef, ro bool) CRef {
+    src := unsafe.pointer(CInterface, int(runGenRefDeref(data)))
+    item := runInterfaceBorrow(src.*, ro)
+    if item.byValue and unsafe.address(item.methods.typeId) != 0 and int(item.methods.typeId.copy) != 0 {
+        item.data = item.methods.typeId.copy(item.data, item.readOnly)
+    }
+    return newProjection(item)
+}
+
+pub fun runNativeExportProjection(value int, methods @CMethods) CInterface {
+    item := runNativeExportForeign(value)
+    return CInterface{data: newProjection(item), methods: methods, readOnly: item.readOnly, byValue: true}
+}

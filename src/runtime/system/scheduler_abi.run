@@ -1,0 +1,160 @@
+package rtsystem
+
+use "unsafe"
+
+// The SDK defines one of these views. Keep access in the matching
+// architecture guard so the other field names never enter that build.
+type CContext struct {
+    sp CPtr
+    esp CPtr
+    rsp CPtr
+}
+type CAtomicCounter int
+type CAtomicBool bool
+type CStatus int
+type CAtomicStatus CStatus
+type CThread struct {}
+/// An OS thread and its scheduler state. The registry lock guards preempt_registered.
+type CMachine struct {
+    id u64
+    thread CThread
+    currentG &CGoroutine
+    currentP &CProcessor
+    g0 &CGoroutine
+    interrupted CQueue
+    hasInterrupted CAtomicBool
+    preemptRequested CAtomicBool
+    inCompute CAtomicBool
+    preemptRegistered bool
+    parkMutex CMutex
+    parkCond CCond
+    parked bool
+    allNext &CMachine
+    idleNext &CMachine
+}
+
+type CProcessor struct {
+    id u32
+    status i32
+    localQueue CDeque
+    boundM &CMachine
+    numaNode u32
+}
+
+type CMetrics struct {
+    spawnCount CAtomicCounter
+    completeCount CAtomicCounter
+    stealCount CAtomicCounter
+    contextSwitches CAtomicCounter
+    parkCount CAtomicCounter
+    unparkCount CAtomicCounter
+    pollCount CAtomicCounter
+    globalQueueLen CAtomicCounter
+    localQueueLen CAtomicCounter
+    liveGCount CAtomicCounter
+    pollWaiterCount CAtomicCounter
+}
+
+let maxProcessors int = 256
+let processors = unsafe.staticArray(CProcessor, RUN_MAX_P_COUNT)
+let idleIndices = unsafe.staticArray(u32, RUN_MAX_P_COUNT)
+var stealSeed u32 = unsafe.threadLocal()
+var queueLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+var machineLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+var idleLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+var processorLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+fun loadStatus(task &CGoroutine) i32 {
+    return i32(int(unsafe.atomicLoad(&task.status, seqCst)))
+}
+
+fun storeStatus(task &CGoroutine, state i32) {
+    unsafe.atomicStore(&task.status, CStatus(int(state)), seqCst)
+}
+
+fun transition(task &CGoroutine, from i32, to i32) bool {
+    expected := CStatus(int(from))
+    return unsafe.atomicCompareExchange(&task.status, &expected, CStatus(int(to)), seqCst, seqCst)
+}
+
+inline fun savedStackPointer(ctx @CContext) int {
+    if unsafe.defined(__wasi__) { return 0 }
+    else if unsafe.defined(__aarch64__) or unsafe.defined(__arm64__) or unsafe.defined(__arm__) {
+        return int(ctx.sp)
+    } else if unsafe.defined(__i386__) { return int(ctx.esp) }
+    else { return int(ctx.rsp) }
+}
+
+fun runStackOverflow()
+fun runStackGrowthInit()
+fun runPreemptionCheck()
+fun runCurrentM() &CMachine
+fun runHostBind(worker &CMachine)
+fun runHostStartWorker(worker &CMachine) bool
+fun runHostSignalStack() CPtr
+fun runHostReleaseStack(stack CPtr)
+fun runHostMask(block bool)
+fun runHostInterrupt(worker &CMachine)
+fun runHostTimerStart(micros u32) bool
+fun runHostTimerStop()
+fun runThreadSeed() int
+fun runCondSignal(cond &CCond)
+fun runContextInit(ctx &CContext, top CPtr, entry CTask, arg CPtr)
+fun runContextSwitch(from &CContext, to &CContext)
+fun exit(code i32)
+
+let idleProcessor i32 = 0
+let runningProcessor i32 = 1
+let syscallProcessor i32 = 2
+
+let runnable i32 = 1
+let running i32 = 2
+let waiting i32 = 3
+let dead i32 = 4
+let parked i32 = 5
+let yielding i32 = 6
+let preempted i32 = 7
+
+var nextTask CAtomicCounter
+var liveCount CAtomicCounter
+var parkedCount CAtomicCounter
+var polling CAtomic32
+var initialized bool
+var traceEnabled bool
+var processorsCount int
+var spawned CAtomicCounter
+var completed CAtomicCounter
+var stolen CAtomicCounter
+var switches CAtomicCounter
+var parks CAtomicCounter
+var unparks CAtomicCounter
+var polls CAtomicCounter
+
+fun noMachine() &CMachine { return unsafe.pointer(CMachine, 0) }
+fun noProcessor() &CProcessor { return unsafe.pointer(CProcessor, 0) }
+
+pub fun runCurrentG() &CGoroutine {
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 { return noTask() }
+    return worker.currentG
+}
+
+/// Includes queued and parked Gs. Acquires the release from completed Gs.
+pub fun runSchedulerGoroutineCount() int { return unsafe.atomicLoad(&liveCount, seqCst) }
+
+pub fun runSchedulerCanBlockInPoll() bool {
+    if abiWasi() { return true }
+    n := runSchedulerGoroutineCount()
+    return n > 0 and unsafe.atomicLoad(&parkedCount, seqCst) == n
+}
+
+pub fun runSchedulerGetMaxprocs() u32 {
+    if processorsCount == 0 { return 1 }
+    return u32(processorsCount)
+}
+
+pub fun runSchedulerSetMaxprocs(n u32) u32 {
+    previous := runSchedulerGetMaxprocs()
+    if not initialized and not abiWasi() and n >= 1 and n <= maxProcessors { processorsCount = int(n) }
+    return previous
+}

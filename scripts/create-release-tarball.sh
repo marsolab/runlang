@@ -2,7 +2,7 @@
 #
 # create-release-tarball.sh
 #
-# Packages the zig-out/ build artifacts into a release tarball for the
+# Packages the output of zig build distribution into a release tarball for the
 # Run language compiler.
 #
 # Usage:
@@ -18,6 +18,7 @@ VERSION=""
 OS=""
 ARCH=""
 OUTPUT_DIR="."
+PREFIX="zig-out"
 
 usage() {
     cat <<EOF
@@ -28,6 +29,7 @@ Arguments:
   --os OS             Target OS: linux or darwin [required]
   --arch ARCH         Target arch: amd64 or arm64 [required]
   --output-dir DIR    Directory to write the tarball (default: .)
+  --prefix DIR        Distribution built by Run (default: zig-out)
 EOF
     exit 1
 }
@@ -44,6 +46,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --arch)
             ARCH="$2"
+            shift 2
+            ;;
+        --prefix)
+            PREFIX="$2"
             shift 2
             ;;
         --output-dir)
@@ -74,7 +80,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 STAGING=$(mktemp -d)
 trap 'rm -rf "$STAGING"' EXIT
 DEST="$STAGING/$DIRNAME"
-"$SCRIPT_DIR/install-prefix.sh" "$DEST" zig-out
+"$SCRIPT_DIR/install-prefix.sh" "$DEST" "$PREFIX"
 install -m 755 "$SCRIPT_DIR/install-prefix.sh" "$DEST/install.sh"
 cp "$SCRIPT_DIR/../LICENSE" "$SCRIPT_DIR/../README.md" "$DEST/"
 

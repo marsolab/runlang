@@ -1,0 +1,15 @@
+inline pub fun ${api}Make($params) $vec {
+    var result $vec
+    $init
+    return result
+}
+
+inline pub fun ${api}GetLane(value $vec, i int) $elem {
+    return value[i]
+}
+
+inline pub fun ${api}SetLane(value $vec, i int, lane $elem) $vec {
+    result := value
+    result[i] = lane
+    return result
+}

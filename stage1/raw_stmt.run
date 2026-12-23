@@ -1,0 +1,221 @@
+package main
+
+fun rawLocal(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    var name = ""
+    var ty = ""
+    if n.tag == "short_var_decl" {
+        name = rawName(b, n.lhs)
+    }
+    else {
+        name = rawDeclName(b, id)
+        if n.lhs != 0 {
+            ty = backendType(b, n.lhs)
+        }
+    }
+    if n.rhs != 0 {
+        value := rawExpr(b, rt, n.rhs)
+        if ty == "" {
+            ty = value
+        }
+        if b.diagnostic != "" {
+            return
+        }
+        shape := rawLayout(b, rt, ty)
+        slot := rawTemp(rt, shape.size)
+        rawSaveValue(rt, slot, shape)
+        rawBind(rt, name, ty, slot)
+    } else {
+        shape := rawLayout(b, rt, ty)
+        slot := rawTemp(rt, shape.size)
+        rawSlotAddress(rt, 0, slot)
+        rawTransfer(rt, shape.size, true)
+        rawBind(rt, name, ty, slot)
+    }
+}
+
+fun rawAssign(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    left := b.nodes[n.lhs]
+    if left.tag == "ident" {
+        name := rawName(b, n.lhs)
+        index := rawFind(rt, name)
+        if index >= 0 {
+            local := rt.locals[index]
+            shape := rawLayout(b, rt, local.ty)
+            if shape.kind != "record" and local.slot >= 0 {
+                rawExpr(b, rt, n.rhs)
+                rawSave(rt, 0, local.slot)
+                return
+            }
+        }
+        if rt.keys[name] != 0 and index < 0 {
+            rawExpr(b, rt, n.rhs)
+            rawExtend(rt, rawLayout(b, rt, rt.globals[name]))
+            rawMove(rt, 1, 0)
+            rawImm(rt, rt.keys[name] - 1)
+            rawCallWords(rt, "run_native_tls_set", 2)
+            return
+        }
+    }
+    place := rawPlace(b, rt, n.lhs)
+    if b.diagnostic != "" {
+        return
+    }
+    dest := rawSpill(rt)
+    rawExpr(b, rt, n.rhs)
+    if b.diagnostic != "" {
+        return
+    }
+    rawMove(rt, 1, 0)
+    rawLoad(rt, 0, dest)
+    rawWrite(rt, place.shape)
+}
+
+fun rawLoop(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    loop := rt.loop
+    locals := rt.localCount
+    stop := rt.breaks.count
+    rt.loop = rawHere(rt)
+    if n.tag == "for_in_stmt" {
+        bounds := b.nodes[b.extra[n.lhs + 2]]
+        if bounds.tag != "range" or b.extra[n.lhs + 1] != 0 {
+            backendError(b, id, "native ABI loop requires a bounded range")
+            return
+        }
+        rawExpr(b, rt, bounds.lhs)
+        counter := rawSpill(rt)
+        rawExpr(b, rt, bounds.rhs)
+        limit := rawSpill(rt)
+        first := rawBranch(rt, 0)
+        rt.loop = rawHere(rt)
+        rawLoad(rt, 0, counter)
+        rawPlus(rt, 0, 0, 1)
+        rawSave(rt, 0, counter)
+        rawEnd(rt, first)
+        rawLoad(rt, 0, counter)
+        rawLoad(rt, 1, limit)
+        rawOp(rt, "lt")
+        pendingBranch(&rt.breaks, rawBranch(rt, 1))
+        rawBind(rt, rawName(b, b.extra[n.lhs]), "int", counter)
+    } else if n.lhs != 0 {
+        rawExpr(b, rt, n.lhs)
+        pendingBranch(&rt.breaks, rawBranch(rt, 1))
+    }
+    rawStmt(b, rt, n.rhs)
+    rawPatch(rt, rawBranch(rt, 0), rt.loop)
+    for i in stop..rt.breaks.count {
+        rawEnd(rt, rt.breaks.offsets[i])
+    }
+    rt.breaks.count = stop
+    rt.loop = loop
+    rt.localCount = locals
+}
+
+fun rawPattern(b &Backend, rt &RawTarget, id int, subject int) {
+    pat := b.nodes[id]
+    if pat.tag == "tuple_literal" {
+        exits := alloc([]int, 4)
+        for i in 0..listCount(b, pat.rhs) {
+            rawPattern(b, rt, b.extra[pat.rhs + i], subject)
+            exits = append(exits, rawBranch(rt, 2))
+        }
+        for exit in exits {
+            rawEnd(rt, exit)
+        }
+    } else {
+        rawExpr(b, rt, id)
+        rawLoad(rt, 1, subject)
+        rawOp(rt, "eq")
+    }
+}
+
+fun rawSwitch(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    rawExpr(b, rt, n.lhs)
+    subject := rawSpill(rt)
+    exits := alloc([]int, 8)
+    for i in 0..listCount(b, n.rhs) {
+        arm := b.nodes[b.extra[n.rhs + i]]
+        miss := -1
+        if b.nodes[arm.lhs].tag != "ident" or rawName(b, arm.lhs) != "_" {
+            rawPattern(b, rt, arm.lhs, subject)
+            miss = rawBranch(rt, 1)
+        }
+        if b.nodes[arm.rhs].tag == "block" {
+            rawStmt(b, rt, arm.rhs)
+        }
+        else {
+            rawExpr(b, rt, arm.rhs)
+        }
+        exits = append(exits, rawBranch(rt, 0))
+        if miss >= 0 {
+            rawEnd(rt, miss)
+        }
+    }
+    for exit in exits {
+        rawEnd(rt, exit)
+    }
+}
+
+fun rawStmt(b &Backend, rt &RawTarget, id int) {
+    if id == 0 or b.diagnostic != "" {
+        return
+    }
+    n := b.nodes[id]
+    mark := rt.cursor
+    switch n.tag {
+        "block" :: {
+            local := rt.localCount
+            for i in 0..n.rhs {
+                rawStmt(b, rt, b.extra[n.lhs + i])
+            }
+            rt.localCount = local
+        }
+        "short_var_decl", "var_decl", "let_decl" :: {
+            rawLocal(b, rt, id)
+            return
+        }
+        "expr_stmt" :: {
+            rawExpr(b, rt, n.lhs)
+        }
+        "return_stmt" :: {
+            rawReturn(b, rt, id)
+        }
+        "assign" :: {
+            rawAssign(b, rt, id)
+        }
+        "if_stmt" :: {
+            guard := rawGuard(b, rt, n.lhs)
+            if guard >= 0 {
+                rawStmt(b, rt, b.extra[n.rhs + 1 - guard])
+            }
+            else {
+                rawExpr(b, rt, n.lhs)
+                other := rawBranch(rt, 1)
+                rawStmt(b, rt, b.extra[n.rhs])
+                end := rawBranch(rt, 0)
+                rawEnd(rt, other)
+                rawStmt(b, rt, b.extra[n.rhs + 1])
+                rawEnd(rt, end)
+            }
+        }
+        "switch_stmt" :: {
+            rawSwitch(b, rt, id)
+        }
+        "for_stmt", "for_in_stmt" :: {
+            rawLoop(b, rt, id)
+        }
+        "break_stmt" :: {
+            pendingBranch(&rt.breaks, rawBranch(rt, 0))
+        }
+        "continue_stmt" :: {
+            rawPatch(rt, rawBranch(rt, 0), rt.loop)
+        }
+        _ :: {
+            backendError(b, id, "unsupported native ABI statement " + n.tag)
+        }
+    }
+    rt.cursor = mark
+}

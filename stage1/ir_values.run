@@ -42,12 +42,12 @@ fun irNarrowInteger(ty string, value int) int {
     var modulus = 0
     switch ty {
         "byte", "i8" :: { modulus = 256 }
-        "i16" :: { modulus = 65536 }
+        "i16", "u16" :: { modulus = 65536 }
         "i32", "u32" :: { modulus = 4294967296 }
         _ :: { return value }
     }
     bits := irSigned(irUnsigned(value) % irUnsigned(modulus))
-    if ty != "byte" and ty != "u32" and bits >= modulus / 2 { return bits - modulus }
+    if ty != "byte" and ty != "u16" and ty != "u32" and bits >= modulus / 2 { return bits - modulus }
     return bits
 }
 

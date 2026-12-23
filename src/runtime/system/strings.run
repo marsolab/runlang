@@ -1,0 +1,99 @@
+package rtsystem
+
+use "unsafe"
+
+pub fun runStringFromParts(ptr CChars, length CSize) CString {
+    return CString{ptr: ptr, len: int(length), managed: false}
+}
+
+pub fun runStringFromCstr(ptr CChars) CString {
+    length := if int(ptr) == 0 :: 0 else strlen(ptr)
+    return runStringFromParts(ptr, CSize(length))
+}
+
+fun checkedLength(left int, right int) int {
+    if left < 0 or right < 0 or left > abiLimit() - right { failRuntime(CString("string length overflow")) }
+    return left + right
+}
+
+fun stringBuffer(length int) int {
+    size := if length > 0 :: length else 1
+    ptr := malloc(CSize(size))
+    if int(ptr) == 0 { failRuntime(CString("out of memory allocating string")) }
+    return int(ptr)
+}
+
+pub fun runStringFromBytes(bytes CSlice) CString {
+    if bytes.len == 0 { return runStringFromParts(abiEmpty(), CSize(0)) }
+    src := runSliceGet(&bytes, CSize(0))
+    ptr := stringBuffer(bytes.len)
+    copyBytes(ptr, int(src), bytes.len)
+    return runStringFromParts(CChars(ptr), CSize(bytes.len))
+}
+
+pub fun runStringToBytes(text CString) CSlice {
+    return newSlice(CSize(1), CSize(1), CSize(text.len), CConstPtr(int(text.ptr)), text.len)
+}
+
+/// Half-open byte range over the same backing storage.
+pub fun runStringRange(text CString, start u64, end u64) CString {
+    if start > end or end > u64(text.len) { failRuntime(CString("string range out of bounds")) }
+    return runStringFromParts(CChars(int(text.ptr) + int(start)), CSize(int(end - start)))
+}
+
+pub fun runStringByteAt(text CString, index CSize) byte {
+    if u64(int(index)) >= u64(text.len) { indexFailure(CString("string"), u64(int(index)), text.len) }
+    return byte(unsafe.loadByte(int(text.ptr) + int(index)))
+}
+
+/// The native scalar ABI packs a code point and its byte width in one word.
+pub fun runStringDecode(text CString, offset int) int {
+    packed := _run_rtcore__stringDecode(int(text.ptr), text.len, offset)
+    if packed < 0 { indexFailure(CString("string"), u64(offset), text.len) }
+    return packed
+}
+
+// The original policy object exported a two-word aggregate by value.
+// Keep that calling convention for clients compiled before the packed ABI.
+abi { tag(PolicyRune, s_DecodedRune) }
+type PolicyRune struct {
+    mScalar int
+    mWidth int
+}
+
+pub fun runRuntimePolicyDecodeUtf8(window CString) PolicyRune {
+    packed := runStringDecode(window, 0)
+    return PolicyRune{mScalar: packed / 8, mWidth: packed % 8}
+}
+
+/// Decode at *offset and advance it. An invalid encoding consumes one byte as U+FFFD.
+pub fun runStringNextCodepoint(text CString, offset &int) int {
+    packed := runStringDecode(text, offset.*)
+    offset.* = offset.* + packed % 8
+    return packed / 8
+}
+
+pub fun runStringEq(a CString, b CString) bool {
+    return a.len == b.len and sameBytes(int(a.ptr), int(b.ptr), a.len)
+}
+
+pub fun runStringConcat(a CString, b CString) CString {
+    length := checkedLength(a.len, b.len)
+    ptr := stringBuffer(length)
+    copyBytes(ptr, int(a.ptr), a.len)
+    copyBytes(ptr + a.len, int(b.ptr), b.len)
+    return runStringFromParts(CChars(ptr), CSize(length))
+}
+
+/// Copy managed strings to independent, NUL-terminated storage.
+pub fun runOwnerStringCopy(text CString) CString {
+    if not text.managed { return text }
+    ptr := stringBuffer(checkedLength(text.len, 1))
+    copyBytes(ptr, int(text.ptr), text.len)
+    unsafe.storeByte(ptr + text.len, 0)
+    return CString{ptr: CChars(ptr), len: text.len, managed: true}
+}
+
+pub fun runStringPrint(text CString) {
+    if text.len > 0 { abiWrite(0, text.ptr, text.len) }
+}

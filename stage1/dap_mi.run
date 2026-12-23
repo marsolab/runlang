@@ -1,0 +1,236 @@
+package main
+
+use "fmt"
+
+// GDB/MI and LLDB-MI use tuples, lists and C strings. Do not search raw
+// lines for key names. Nested frames and multiple breakpoints may repeat
+// those names, and console output is not a result record.
+fun miFields(record string) EditorMessage {
+    start := 0
+    for start < len(record) and record[start] != ',' {
+        start = start + 1
+    }
+    if start < len(record) {
+        start = start + 1
+    }
+    m := editorNewMessage("{" + record[start..] + "}", true)
+    if not editorParse(&m) {
+        fallback := editorNewMessage("{}", true)
+        editorParse(&fallback)
+        return fallback
+    }
+    return m
+}
+
+fun miStopped(s &DapSession, line string) {
+    msg := miFields(line)
+    why := "unknown"
+    switch editorString(&msg, 1, "reason") {
+        "breakpoint-hit", "watchpoint-trigger" :: {
+            why = "breakpoint"
+        }
+        "end-stepping-range", "function-finished", "location-reached" :: {
+            why = "step"
+        }
+        "exited-normally", "exited", "exited-signalled" :: {
+            why = "exited"
+        }
+        "signal-received" :: {
+            why = if editorString(&msg, 1, "signal-name") == "SIGINT" :: "pause" else "exception"
+        }
+    }
+    s.thread = editorInt(&msg, 1, "thread-id", 1)
+    s.stop = dapStopped(why, s.thread)
+}
+
+fun miRead(s &DapSession, token string) string {
+    for not s.input.closed {
+        raw := editorRead(&s.input, 16777216, true)
+        line := if cliEndsWith(raw, "\r") :: raw[..len(raw) - 1] else raw
+        if len(line) >= 8 and line[..8] == "*stopped" {
+            miStopped(s, line)
+            if token == "" {
+                return line
+            }
+        }
+        if token != "" and len(line) > len(token) and line[..len(token)] == token and line[len(token)] == '^' {
+            return line[len(token) + 1..]
+        }
+    }
+    return ""
+}
+
+fun miRequest(s &DapSession, command string) string {
+    s.number = s.number + 1
+    token := fmt.sprintf("%d", s.number)
+    if s.input.closed or not editorWrite(s.writer, token + command + "\n") {
+        return ""
+    }
+    return miRead(s, token)
+}
+
+fun miDone(response string) bool {
+    return response == "done" or (len(response) > 4 and response[..5] == "done,")
+}
+
+fun miBreakpoints(s &DapSession, m &EditorMessage, args int, functions bool) DapResult {
+    path := editorString(m, editorField(m, args, "source"), "path")
+    if not functions and path == "" {
+        return dapFailure("Missing breakpoint source")
+    }
+    previous := s.breakpoints[path]
+    if previous != "" {
+        miRequest(s, "-break-delete" + previous)
+    }
+    numbers := ""
+    result := alloc([]string, 8)
+    points := editorField(m, args, "breakpoints")
+    i := points + 1
+    for i < m.fields[points].next {
+        line := editorInt(m, i, "line", 0)
+        location := if functions :: editorString(m, i, "name") else path + fmt.sprintf(":%d", line)
+        condition := editorString(m, i, "condition")
+        hit := editorInt(m, i, "hitCondition", 0)
+        options := ""
+        if condition != "" {
+            options = " -c " + editorQuote(condition)
+        }
+        if hit > 1 {
+            options = options + fmt.sprintf(" -i %d", hit - 1)
+        }
+        raw := miRequest(s, "-break-insert" + options + " " + editorQuote(location))
+        parsed := miFields(raw)
+        bp := editorField(&parsed, 1, "bkpt")
+        id := editorInt(&parsed, bp, "number", 0)
+        if miDone(raw) and id > 0 {
+            numbers = numbers + fmt.sprintf(" %d", id)
+            actual := editorInt(&parsed, bp, "line", line)
+            result = append(result, fmt.sprintf("{\"id\":%d,\"verified\":true,\"line\":%d}", id, actual))
+        } else {
+            result = append(result, fmt.sprintf("{\"verified\":false,\"line\":%d}", line))
+        }
+        i = m.fields[i].next
+    }
+    s.breakpoints[path] = numbers
+    return dapSuccess("{\"breakpoints\":" + editorArray(result) + "}")
+}
+
+fun miStack(s &DapSession, thread int) DapResult {
+    raw := miRequest(s, fmt.sprintf("-stack-list-frames --thread %d", thread))
+    m := miFields(raw)
+    stack := editorField(&m, 1, "stack")
+    frames := alloc([]string, 8)
+    i := stack + 1
+    for i < m.fields[stack].next {
+        id := editorInt(&m, i, "level", len(frames))
+        path := editorString(&m, i, "fullname")
+        if path == "" {
+            path = editorString(&m, i, "file")
+        }
+        name := editorString(&m, i, "func")
+        line := editorInt(&m, i, "line", 0)
+        frame := fmt.sprintf("{\"id\":%d,\"name\":%s,\"line\":%d,\"column\":1", id, editorQuote(name), line)
+        if path != "" {
+            frame = frame + ",\"source\":{\"path\":" + editorQuote(path) + "}"
+        }
+        frames = append(frames, frame + "}")
+        i = m.fields[i].next
+    }
+    return dapSuccess(fmt.sprintf("{\"stackFrames\":%s,\"totalFrames\":%d}", editorArray(frames), len(frames)))
+}
+
+fun miType(ty string) string {
+    switch ty {
+        "int64_t" :: {
+            return "int"
+        }
+        "double" :: {
+            return "float"
+        }
+        "run_string_t" :: {
+            return "string"
+        }
+        "run_gen_ref_t" :: {
+            return "&ref"
+        }
+        "run_chan_t*", "run_chan_t *" :: {
+            return "chan"
+        }
+        "run_map_t*", "run_map_t *" :: {
+            return "map"
+        }
+        "void*", "void *" :: {
+            return "ptr"
+        }
+    }
+    return ty
+}
+
+fun miTemporary(name string) bool {
+    if len(name) < 3 or name[..2] != "_t" {
+        return false
+    }
+    for i in 2..len(name) {
+        if not isDigit(name[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+fun miVariables(s &DapSession, frame int) DapResult {
+    raw := miRequest(s, fmt.sprintf("-stack-list-variables --thread %d --frame %d --all-values", s.thread, frame))
+    m := miFields(raw)
+    vars := editorField(&m, 1, "variables")
+    items := alloc([]string, 8)
+    i := vars + 1
+    for i < m.fields[vars].next {
+        name := editorString(&m, i, "name")
+        if not miTemporary(name) {
+            items = append(items, dapVariable(name, editorString(&m, i, "value"), miType(editorString(&m, i, "type"))))
+        }
+        i = m.fields[i].next
+    }
+    return dapSuccess("{\"variables\":" + editorArray(items) + "}")
+}
+
+fun miEvaluate(s &DapSession, expr string, frame int) DapResult {
+    scope := ""
+    if frame >= 0 {
+        scope = fmt.sprintf(" --thread %d --frame %d", s.thread, frame)
+    }
+    raw := miRequest(s, "-data-evaluate-expression" + scope + " " + editorQuote(expr))
+    if not miDone(raw) {
+        return dapFailure("Evaluation failed")
+    }
+    m := miFields(raw)
+    value := editorQuote(editorString(&m, 1, "value"))
+    ty := editorQuote(miType(editorString(&m, 1, "type")))
+    return dapSuccess("{\"result\":" + value + ",\"type\":" + ty + ",\"variablesReference\":0}")
+}
+
+fun miResume(s &DapSession, command string) DapResult {
+    action := "-exec-continue"
+    switch command {
+        "next" :: {
+            action = "-exec-next"
+        }
+        "stepIn" :: {
+            action = "-exec-step"
+        }
+        "stepOut" :: {
+            action = "-exec-finish"
+        }
+    }
+    if not s.started {
+        action = "-exec-run"
+    }
+    raw := miRequest(s, action)
+    if not miDone(raw) and raw != "running" {
+        m := miFields(raw)
+        problem := editorString(&m, 1, "msg")
+        return dapFailure(if problem == "" :: "Cannot resume debugger" else problem)
+    }
+    s.started = true
+    return dapSuccess("")
+}

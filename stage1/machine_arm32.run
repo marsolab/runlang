@@ -1,0 +1,304 @@
+package main
+
+use "unsafe"
+
+// A32 softfp. Use single-word loads for unaligned pairs, including
+// packed kernel records. The platform register r9 is never scratch.
+fun arm32Imm(out &MachineBytes, reg int, value int) {
+    bits := unsafe.bitAnd(value, 0xffffffff)
+    if bits < 256 {
+        machineWord(out, 0xe3a00000 + reg * 4096 + bits)
+        return
+    }
+    for i in 0..2 {
+        part := unsafe.bitAnd(unsafe.shiftRight(bits, 16 * i), 65535)
+        if i == 0 or part != 0 {
+            machineWord(out, 0xe3000000 + i * 0x00400000 + reg * 4096 + part % 4096 + part / 4096 * 65536)
+        }
+    }
+}
+
+fun arm32Displacement(from int, to int) int {
+    delta := to - from - 8
+    if delta % 4 != 0 or delta < -33554432 or delta >= 33554432 {
+        machineFatal("A32 branch exceeds 32 MiB")
+    }
+    return unsafe.bitAnd(delta / 4, 0xffffff)
+}
+
+fun arm32Extend(out &MachineBytes, reg int, size int, signed bool) {
+    if size == 1 or size == 2 {
+        op := if size == 1 :: 0xe6af0070 else 0xe6bf0070
+        machineWord(out, op + (if signed :: 0 else 0x00400000) + reg * 4097)
+    }
+    if size <= 4 {
+        if signed {
+            machineWord(out, 0xe1a00fc0 + (reg + 1) * 4096 + reg)
+        }
+        else {
+            arm32Imm(out, reg + 1, 0)
+        }
+    }
+}
+
+fun arm32Access(out &MachineBytes, load bool, reg int, base int, offset int, size int) {
+    code := (if load :: 0x100000 else 0) + base * 65536 + reg * 4096
+    if size == 2 {
+        machineWord(out, 0xe1c000b0 + code + offset / 16 * 256 + offset % 16)
+    }
+    else {
+        machineWord(out, 0xe5800000 + code + offset + (if size == 1 :: 0x400000 else 0))
+    }
+}
+
+fun arm32Memory(out &MachineBytes, load bool, reg int, base int, disp int, size int, signed bool) {
+    src := narrowReg(false, base)
+    dest := narrowReg(false, reg)
+    offset := disp
+    if disp > 4091 or (size == 2 and disp > 255) or disp < 0 {
+        arm32Imm(out, 12, disp)
+        machineWord(out, 0xe080c00c + src * 65536)
+        src = 12
+        offset = 0
+    }
+    if not load and reg == 31 {
+        dest = 8
+        arm32Imm(out, 8, 0)
+    }
+    if size == 8 {
+        arm32Access(out, load, if reg == 31 :: dest else dest + 1, src, offset + 4, 4)
+    }
+    arm32Access(out, load, dest, src, offset, size)
+    if load and size < 8 {
+        arm32Extend(out, dest, size, signed)
+    }
+}
+
+fun arm32Boolean(out &MachineBytes, condition int) {
+    arm32Imm(out, 0, 0)
+    arm32Imm(out, 1, 0)
+    machineWord(out, condition * 268435456 + 0x03a00001)
+}
+
+fun arm32Divide(out &MachineBytes, op string) {
+    signed := op == "idiv" or op == "irem"
+    remainder := op == "irem" or op == "urem"
+    if signed {
+        machineWord(out, if remainder :: 0xe1a06001 else 0xe0216003)
+        machineHex(out, "000051e3010000aa000070e20010e1e2000053e3010000aa002072e20030e3e2")
+    }
+    // r0:r1 initially holds the dividend. Shift it into the remainder
+    // r4:r5, restoring the quotient in r0:r1 over 64 iterations.
+    machineHex(out, "03c092e10000001af000f0e740c0a0e30040a0e30050a0e3")
+    machineHex(out, "000090e00110b1e00440b4e00550a5e0030055e1020054010200003a")
+    machineHex(out, "024054e00350c5e0010080e201c05ce2f3ffff1a")
+    if remainder {
+        narrowMove(out, false, 0, 2)
+    }
+    if signed {
+        machineHex(out, "000056e3010000aa000070e20010e1e2")
+    }
+}
+
+fun arm32Float(out &MachineBytes, op string) {
+    machineWord(out, 0xec410b10)
+    precision := if op[0] == 's' :: 0 else 256
+    if op == "stof" or op == "ftos" {
+        machineWord(out, 0xeeb70ac0 + precision)
+    }
+    else {
+        machineWord(out, 0xec432b11)
+        switch op[1..] {
+            "add" :: {
+                machineWord(out, 0xee300a01 + precision)
+            }
+            "sub" :: {
+                machineWord(out, 0xee300a41 + precision)
+            }
+            "mul" :: {
+                machineWord(out, 0xee200a01 + precision)
+            }
+            "div" :: {
+                machineWord(out, 0xee800a01 + precision)
+            }
+            _ :: {
+                machineWord(out, 0xeeb40a41 + precision)
+                machineWord(out, 0xeef1fa10)
+                arm32Boolean(out, armCondition(op))
+                return
+            }
+        }
+    }
+    if op == "ftos" or (precision == 0 and op != "stof") {
+        machineWord(out, 0xee100a10)
+        arm32Imm(out, 1, 0)
+    } else {
+        machineWord(out, 0xec510b10)
+    }
+}
+
+fun arm32Blocks(out &MachineBytes, op string) {
+    size := if cliEndsWith(op, "16") :: 16 else if cliEndsWith(op, "32") :: 32 else 64
+    if op == "first_different_word" or op == "equal16" or op == "equal_block" {
+        first := op == "first_different_word"
+        arm32Imm(out, 1, if first :: 64 else 1)
+        for i in 0..size / 4 {
+            offset := size - 4 - 4 * i
+            machineWord(out, 0xe5903000 + offset)
+            machineWord(out, 0xe592c000 + offset)
+            machineWord(out, 0xe153000c)
+            machineWord(out, 0x13a01000 + (if first :: offset / 8 * 8 else 0))
+        }
+        machineWord(out, 0xe1a00001)
+    } else if op == "fill_block" or op == "fill_block16" or op == "fill_block32" or op == "stream_fill_block" {
+        machineWord(out, 0xe6ef2072)
+        machineWord(out, 0xe1822402)
+        machineWord(out, 0xe1822802)
+        for i in 0..size / 4 {
+            machineWord(out, 0xe5802000 + i * 4)
+        }
+        arm32Imm(out, 0, 0)
+    } else {
+        // Stage all source bytes before writing an overlapping destination.
+        machineWord(out, 0xe24dd000 + size)
+        for i in 0..size / 4 {
+            machineWord(out, 0xe5923000 + i * 4)
+            machineWord(out, 0xe58d3000 + i * 4)
+        }
+        for i in 0..size / 4 {
+            machineWord(out, 0xe59d3000 + i * 4)
+            machineWord(out, 0xe5803000 + i * 4)
+        }
+        machineWord(out, 0xe28dd000 + size)
+        arm32Imm(out, 0, 0)
+    }
+    arm32Imm(out, 1, 0)
+}
+
+fun arm32Op(out &MachineBytes, op string) {
+    switch op {
+        "copy" :: {}
+        "add" :: {
+            machineWord(out, 0xe0900002)
+            machineWord(out, 0xe0a11003)
+        }
+        "sub" :: {
+            machineWord(out, 0xe0500002)
+            machineWord(out, 0xe0c11003)
+        }
+        "mul" :: {
+            machineHex(out, "920101e0901321e0920084e0011084e0")
+        }
+        "mul_high" :: {
+            machineHex(out, "904285e00060a0e39152a6e0904387e0045095e00070a7e2")
+            machineHex(out, "910384e0060090e00010a4e2070090e00010a1e2")
+        }
+        "bit_and", "bit_or", "bit_xor" :: {
+            code := if op == "bit_and" :: 0xe0000000 else if op == "bit_or" :: 0xe1800000 else 0xe0200000
+            machineWord(out, code + 2)
+            machineWord(out, code + 0x11003)
+        }
+        "word_shl" :: {
+            machineHex(out, "3f2002e220c062e21112a0e1301c81e120c042e2101c81e11002a0e1")
+        }
+        "word_shr" :: {
+            machineHex(out, "3f2002e220c062e23002a0e1110c80e120c042e2310c80e13112a0e1")
+        }
+        "clz" :: {
+            machineHex(out, "100f6fe111cf6fe1000051e3200080020c00a0110010a0e3")
+        }
+        "ctz" :: {
+            machineHex(out, "300fffe6311fffe611cf6fe1000050e3100f6fe120008c020010a0e3")
+        }
+        "idiv", "irem", "udiv", "urem" :: {
+            arm32Divide(out, op)
+        }
+        "eq", "ne", "lt", "ge", "gt", "le", "ult", "uge" :: {
+            test := op
+            if op == "eq" or op == "ne" {
+                machineWord(out, 0xe1500002)
+                machineWord(out, 0x01510003)
+            } else if op == "gt" or op == "le" {
+                machineWord(out, 0xe1520000)
+                machineWord(out, 0xe0d3c001)
+                test = if op == "gt" :: "lt" else "ge"
+            } else {
+                machineWord(out, 0xe1500002)
+                machineWord(out, 0xe0d1c003)
+            }
+            arm32Boolean(out, armCondition(test))
+        }
+        "load_word", "load32", "load16", "load_byte", "store_word", "store32", "store16", "store_byte" :: {
+            size := if cliEndsWith(op, "_word") :: 8 else if cliEndsWith(op, "32") :: 4 else if cliEndsWith(op, "16") :: 2 else 1
+            load := op[0] == 'l'
+            arm32Memory(out, load, if load :: 0 else 1, 0, 0, size, false)
+            if not load {
+                narrowImm(out, false, 0, 0)
+            }
+        }
+        "can_zero_block" :: {
+            narrowImm(out, false, 0, 0)
+        }
+        "zero_block" :: {
+            machineWord(out, 0xe7f000f0)
+        }
+        "fill_block16", "fill_block32", "fill_block", "stream_fill_block", "move_block32", "move_block",
+        "stream_block", "equal16", "equal_block", "first_different_word" :: {
+            arm32Blocks(out, op)
+        }
+        "fadd", "sadd", "fsub", "ssub", "fmul", "smul", "fdiv", "sdiv",
+        "feq", "seq", "fne", "sne", "flt", "slt", "fle", "sle",
+        "fgt", "sgt", "fge", "sge", "ftos", "stof" :: {
+            arm32Float(out, op)
+        }
+        _ :: {
+            machineFatal("invalid ARMv7 instruction " + op)
+        }
+    }
+}
+
+// Use a full barrier around the exclusive sequence. The expected value
+// is updated only on mismatch. Failed exclusive stores retry the load.
+fun arm32Atomic(out &MachineBytes, name string, size int) {
+    width := if size == 1 :: 0x400000 else if size == 2 :: 0x600000 else if size == 8 :: 0x200000 else 0
+    machineWord(out, 0xf57ff05b)
+    loop := out.used
+    machineWord(out, 0xe1906f9f + width)
+    if name == "atomicLoad" {
+        machineWord(out, 0xf57ff01f)
+        narrowMove(out, false, 0, 9)
+    } else {
+        failure := 0
+        if name == "atomicCompareExchange" {
+            arm32Access(out, true, 8, 2, 0, size)
+            machineWord(out, 0xe1560008)
+            if size == 8 {
+                arm32Access(out, true, 8, 2, 4, 4)
+                machineWord(out, 0x01570008)
+            }
+            failure = out.used
+            machineWord(out, 0x1a000000)
+        } else if name == "atomicFetchAdd" or name == "atomicFetchSub" {
+            sub := name == "atomicFetchSub"
+            machineWord(out, if sub :: 0xe0564002 else 0xe0964002)
+            machineWord(out, if sub :: 0xe0c75003 else 0xe0a75003)
+        }
+        next := if name == "atomicStore" or name == "atomicSwap" :: 2 else 4
+        machineWord(out, 0xe180cf90 + width + next)
+        machineWord(out, 0xe35c0000)
+        machineWord(out, 0x1a000000 + arm32Displacement(out.used, loop))
+        if failure > 0 {
+            arm32Imm(out, 0, 1)
+            done := narrowJump(out, false, 0)
+            narrowPatch(out, false, failure, out.used)
+            machineWord(out, 0xf57ff01f)
+            arm32Memory(out, false, 9, 1, 0, size, false)
+            arm32Imm(out, 0, 0)
+            narrowPatch(out, false, done, out.used)
+            arm32Imm(out, 1, 0)
+        } else {
+            narrowMove(out, false, 0, 9)
+        }
+    }
+    machineWord(out, 0xf57ff05b)
+}

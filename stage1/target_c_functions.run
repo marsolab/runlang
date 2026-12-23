@@ -28,6 +28,7 @@ fun parameterType(b &Backend, paramId int, index int, count int) string {
     ty := backendType(b, p.lhs)
     if ty == "void" { backendError(b, paramId, "void parameter") }
     if p.tag == "variadic_param" {
+        if b.unsafeAbi { backendError(b, paramId, "variadic parameters are unsupported in the unsafe C ABI") }
         if index + 1 != count { backendError(b, paramId, "variadic parameter must be last") }
         return "[]" + ty
     }
@@ -70,12 +71,12 @@ fun defineCallAlias(b &Backend, name string) {
     b.calls.aliasState[name] = 1
     base := backendType(b, b.nodes[id].lhs)
     defineCallAlias(b, base)
-    if not rawFunctionType(base) and b.calls.aliases[base] == 0 and not callScalar(base) {
+    if not rawFunctionType(base) and b.calls.aliases[base] == 0 and not callScalar(base) and not (b.unsafeAbi and abiImported(name) and isRef(base)) {
         backendError(b, id, "unsupported named type over " + base)
         return
     }
     if b.calls.signature[base] != 0 { b.calls.signature[name] = b.calls.signature[base] }
-    backendLine(b, "typedef " + backendCType(base) + " " + backendCType(name) + ";")
+    if not b.unsafeAbi or not abiImported(name) { backendLine(b, "typedef " + backendCType(base) + " " + backendCType(name) + ";") }
     b.calls.aliasState[name] = 2
 }
 
@@ -86,7 +87,10 @@ fun callScalar(ty string) bool {
 fun callConversion(b &Backend, id int, ty string, start int, count int) CValue {
     if count != 1 { return badValue(b, id, "type conversion expects exactly one argument") }
     var src = backendContext(b, b.extra[start], ty)
-    if isRef(src.ty) and b.calls.aliases[pointee(src.ty)] != 0 { src = loadStorage(b, checkedStorage(src)) }
+    if b.unsafeAbi and ((abiImported(ty) and b.calls.aliases[ty] != 0 and src.ty == "int") or (ty == "int" and abiImported(src.ty) and b.calls.aliases[src.ty] != 0)) {
+        return tempValue(b, ty, "(" + backendCType(ty) + ")(uintptr_t)(" + src.code + ")")
+    }
+    if isRef(src.ty) and b.calls.aliases[pointee(src.ty)] != 0 { src = loadStorage(b, checkedStorage(b, src)) }
     destDecl := b.calls.aliases[ty]
     srcDecl := b.calls.aliases[src.ty]
     if destDecl != 0 and backendType(b, b.nodes[destDecl].lhs) == src.ty {
@@ -108,7 +112,7 @@ fun callParameterList(b &Backend, fid int) string {
     var types = ""
     for i in 0..count {
         if i != 0 { types = types + ", " }
-        types = types + backendCType(parameterType(b, b.extra[f.lhs + i], i, count))
+        types = types + cStorageType(b, parameterType(b, b.extra[f.lhs + i], i, count))
     }
     return types
 }
@@ -155,7 +159,11 @@ fun callValue(b &Backend, id int, callee CValue) CValue {
     n := b.nodes[id]
     args := callArguments(b, id, fid, n.rhs, listCount(b, n.rhs))
     result := functionResult(b, fid)
-    cast := backendCType(result) + " (*)(" + callParameterList(b, fid) + ")"
+    if b.unsafeAbi and abiImported(callee.ty) {
+        // Preserve the host typedef's exact calling convention.
+        return tempValue(b, result, "(" + callee.code + ")(" + args + ")")
+    }
+    cast := cStorageType(b,result) + " (*)(" + callParameterList(b, fid) + ")"
     return tempValue(b, result, "((" + cast + ")(" + callee.code + "))(" + args + ")")
 }
 
@@ -169,6 +177,17 @@ fun callSliceLiteral(b &Backend, id int, expected string) CValue {
         first = backendExpr(b, b.extra[n.rhs])
         ty = "[]" + first.ty
     }
+    if isFixedArray(ty) {
+        if count > arrayLength(arrayLengthText(ty)) { return badValue(b, id, "too many elements in fixed array literal") }
+        elem := arrayElementType(ty)
+        defineValueLayout(b, id, ty)
+        array := tempValue(b, ty, "{0}")
+        for i in 0..count {
+            value := backendExpected(b, b.extra[n.rhs + i], elem)
+            ownerInit(b, elem, array.code + fmt.sprintf(".elements[%d]", i), value.code)
+        }
+        return array
+    }
     if not isSlice(ty) { return badValue(b, id, "slice literal requires an element type") }
     slice := backendNewSlice(b, ty, fmt.sprint(count))
     for i in 0..count {
@@ -180,6 +199,14 @@ fun callSliceLiteral(b &Backend, id int, expected string) CValue {
 }
 
 fun typedArgument(b &Backend, id int, ty string, position int) CValue {
+    if b.unsafeAbi and ty == "CVaList" {
+        // Some ABIs pass va_list by array decay. Do not materialize a
+        // by-value copy of the list while evaluating a libc call.
+        if b.nodes[id].tag != "deref" { return badValue(b, id, "pass a CVaList by dereferencing its address") }
+        list := backendExpr(b, b.nodes[id].lhs)
+        if list.ty != "&CVaList" { return badValue(b, id, "expected a mutable CVaList reference") }
+        return CValue{ty: ty, code: "(*(" + list.code + "))"}
+    }
     return coerceTypedValue(b, id, backendContext(b, id, ty), ty, position)
 }
 
@@ -211,6 +238,10 @@ fun callArguments(b &Backend, id int, fid int, start int, count int) string {
     f := b.nodes[fid]
     params := listCount(b, f.lhs)
     variadic := params > 0 and b.nodes[b.extra[f.lhs + params - 1]].tag == "variadic_param"
+    if b.unsafeAbi and variadic {
+        backendError(b, id, "raw variadic entry points can only be called from the host")
+        return ""
+    }
     if (not variadic and count != params) or (variadic and count < params - 1) {
         var expected = fmt.sprint(params)
         if variadic { expected = "at least " + fmt.sprint(params - 1) }

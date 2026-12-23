@@ -1,0 +1,55 @@
+// NEON minimum/maximum propagate NaNs and distinguish the sign of zero.
+// The SSE and portable comparisons pick the second operand on a tie.
+inline pub fun ${api}Min(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n {
+        if $n == 4 and simdArm() { result[i] = simdMin4(a[i], b[i]) }
+        else { result[i] = if a[i] < b[i] :: a[i] else b[i] }
+    }
+    return result
+}
+
+inline pub fun ${api}Max(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n {
+        if $n == 4 and simdArm() { result[i] = simdMax4(a[i], b[i]) }
+        else { result[i] = if a[i] > b[i] :: a[i] else b[i] }
+    }
+    return result
+}
+
+inline pub fun ${api}Clamp(value $vec, lo $vec, hi $vec) $vec {
+    if simdHasMin($n) { return ${api}Min(${api}Max(value, lo), hi) }
+    var result $vec
+    for i in 0..$n {
+        x := value[i]
+        if x < lo[i] { x = lo[i] }
+        if x > hi[i] { x = hi[i] }
+        result[i] = x
+    }
+    return result
+}
+
+inline pub fun ${api}Round(value $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = runSimdRoundLane(value[i], $n) }
+    return result
+}
+
+inline pub fun ${api}Fma(a $vec, b $vec, c $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = runSimdProductLane(a[i], b[i], c[i], $n) }
+    return result
+}
+
+inline pub fun ${api}ToV${n}i32(value $vec) v${n}i32 {
+    var result v${n}i32
+    for i in 0..$n { result[i] = runSimdConvertLane(value[i], $n) }
+    return result
+}
+
+inline pub fun runSimdV${n}i32ToV${n}f32(value v${n}i32) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = f32(value[i]) }
+    return result
+}

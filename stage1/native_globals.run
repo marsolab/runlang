@@ -2,20 +2,6 @@ package main
 
 use "fmt"
 
-// Resolve ordinary and package-qualified variables in the same namespace as
-// the checker. Locals shadow globals and can also shadow package aliases.
-fun nativeGlobalId(b &Backend, id int) int {
-    n := b.nodes[id]
-    if n.tag == "ident" {
-        name := backendText(b, n.mainToken)
-        if lookupLocal(b, name) < 0 { return backendGlobalId(b, id, name) }
-    } else if n.tag == "field_access" {
-        member := backendMember(b, id)
-        if member != "" { return b.globals.byName[member] }
-    }
-    return 0
-}
-
 fun nativeGlobalAvailable(b &Backend, m &NativeLower, gid int) bool {
     if not m.contracts[backendPackage(b, gid)] { return true }
     backendError(b, gid, "native access to runtime package globals is not supported")
@@ -115,6 +101,10 @@ fun nativeGlobalStorage(b &Backend, m &NativeLower) int {
 fun nativeGlobalLoad(b &Backend, m &NativeLower, gid int) int {
     if not nativeGlobalAvailable(b, m, gid) { return -1 }
     if m.freestanding { return nativeGlobalConstant(b, m, gid, true) }
+    decl := b.nodes[gid]
+    if decl.tag == "let_decl" and b.globals.types[gid] == "int" and b.nodes[decl.rhs].tag == "int_literal" {
+        return nativeConst(b, m, nativeGlobalImmediate(b, gid))
+    }
     obj := nativeGlobalStorage(b, m)
     return nativeObjectLoad(b, m, obj, m.globals[gid], b.globals.types[gid])
 }
@@ -135,7 +125,7 @@ fun nativeGlobalStore(b &Backend, m &NativeLower, gid int, value int) {
 }
 
 fun nativeGlobalAssign(b &Backend, m &NativeLower, left int, right int) bool {
-    gid := nativeGlobalId(b, left)
+    gid := referencedGlobalId(b, left)
     if gid == 0 { return false }
     if not nativeGlobalAvailable(b, m, gid) { return true }
     if b.nodes[gid].tag != "var_decl" {
@@ -245,7 +235,7 @@ fun nativeGlobalExport(b &Backend, m &NativeLower, id int, count int, ty string)
     args := alloc([]int, count)
     for i in 0..count { args = append(args, nativeSlot(m)) }
     nativeInvoke(b, m, "run_local_init_globals", false, []int{})
-    result := nativeInvoke(b, m, nativeSymbol(b, id), ty != "void", args)
+    result := nativeInvoke(b, m, nativeSymbol(b, m, id), ty != "void", args)
     key := nativeAddressOfFunction(b, m, "run_local_init_globals")
     reset := nativeConst(b, m, if b.objectOnly :: 0 else 1)
     nativeInvoke(b, m, "run_native_globals_leave", false, []int{key, reset})

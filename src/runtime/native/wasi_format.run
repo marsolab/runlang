@@ -1,0 +1,176 @@
+package rtsystem
+
+use "unsafe"
+
+// Wasm C varargs occupy a contiguous caller-owned buffer. Integer
+// promotions occupy four bytes. Align doubles and long longs to eight.
+// Decode the C arguments here and share Run's integer and decimal renderer.
+fun wasmNumber(buf &FormatBuffer, start int, length int, value int, verb int) bool {
+    first := buf.len
+    if verb == 'd' or verb == 'i' {
+        appendInteger(buf, u64(value), true, 'd', start, length)
+    }
+    else if verb == 'x' or verb == 'X' or verb == 'p' {
+        appendInteger(buf, u64(value), false, 'x', start, length)
+    }
+    else if verb == 'u' or verb == 'o' {
+        appendInteger(buf, u64(value), false, verb, start, length)
+    }
+    else if verb == 'e' or verb == 'f' or verb == 'g' or verb == 'F' or verb == 'E' or verb == 'G' {
+        appendFloat(buf, asDouble(value), unsafe.bitOr(verb, 32), start, length)
+    } else {
+        return false
+    }
+    if verb >= 'A' and verb <= 'Z' {
+        for i in first..buf.len {
+            c := unsafe.loadByte(buf.data + i)
+            if c >= 'a' and c <= 'z' {
+                unsafe.storeByte(buf.data + i, c - 32)
+            }
+        }
+    }
+    return true
+}
+
+fun wasmFormat(buf &FormatBuffer, spec CChars, args int) bool {
+    pos := int(spec)
+    cursor := args
+    for unsafe.loadByte(pos) != 0 {
+        c := unsafe.loadByte(pos)
+        pos = pos + 1
+        if c != '%' {
+            appendChar(buf, c)
+            continue
+        }
+        if unsafe.loadByte(pos) == '%' {
+            appendChar(buf, '%')
+            pos = pos + 1
+            continue
+        }
+        var flags Bytes64
+        start := unsafe.address(&flags)
+        n := 0
+        for true {
+            flagByte := unsafe.loadByte(pos)
+            if n >= 48 {
+                return false
+            }
+            if flagByte == '*' {
+                size := int(i32(unsafe.load32(cursor)))
+                cursor = cursor + 4
+                if size < 0 and n > 0 and unsafe.loadByte(start + n - 1) == '.' {
+                    n = n - 1
+                }
+                else {
+                    if size < 0 {
+                        unsafe.storeByte(start + n, '-')
+                        size = -size
+                        n = n + 1
+                    }
+                    end := start + 64
+                    at := digits(end, u64(size), 10)
+                    copyBytes(start + n, at, end - at)
+                    n = n + end - at
+                }
+            } else if (flagByte >= '0' and flagByte <= '9') or flagByte == '-' or flagByte == '+' or flagByte == ' ' or flagByte == '#' or flagByte == '.' {
+                unsafe.storeByte(start + n, flagByte)
+                n = n + 1
+            } else {
+                break
+            }
+            pos = pos + 1
+        }
+        length := unsafe.loadByte(pos)
+        wide := length == 'j'
+        small := 0
+        if length == 'l' or length == 'h' or length == 'j' or length == 'z' or length == 't' {
+            pos = pos + 1
+            if length == 'h' {
+                small = 2
+            }
+            if unsafe.loadByte(pos) == length and (length == 'l' or length == 'h') {
+                wide = length == 'l'
+                if length == 'h' {
+                    small = 1
+                }
+                pos = pos + 1
+            }
+        }
+        verb := unsafe.loadByte(pos)
+        if verb == 0 {
+            return false
+        }
+        pos = pos + 1
+        signed := verb == 'd' or verb == 'i'
+        value := 0
+        if wide or verb == 'f' or verb == 'e' or verb == 'g' or verb == 'F' or verb == 'E' or verb == 'G' {
+            cursor = alignedSize(cursor, 8)
+            value = unsafe.loadWord(cursor)
+            cursor = cursor + 8
+        } else {
+            value = unsafe.load32(cursor)
+            if small == 1 {
+                value = if signed :: int(i8(value)) else int(byte(value))
+            }
+            else if small == 2 {
+                value = if signed :: int(i16(value)) else int(u16(value))
+            }
+            else if signed {
+                value = int(i32(value))
+            }
+            cursor = cursor + 4
+        }
+        if verb == 's' or verb == 'c' {
+            fmt := numberSpec(start, n)
+            count := 1
+            if verb == 's' {
+                if value == 0 {
+                    value = int(CString("(null)").ptr)
+                }
+                count = 0
+                for (fmt.precision < 0 or count < fmt.precision) and unsafe.loadByte(value + count) != 0 {
+                    count = count + 1
+                }
+            }
+            if not fmt.left {
+                repeatChar(buf, ' ', fmt.width - count)
+            }
+            if verb == 's' {
+                appendText(buf, value, count)
+            }
+            else {
+                appendChar(buf, value)
+            }
+            if fmt.left {
+                repeatChar(buf, ' ', fmt.width - count)
+            }
+        } else if not wasmNumber(buf, start, n, value, verb) {
+            return false
+        }
+    }
+    return true
+}
+
+pub fun _vsnprintf(out CPtr, size CSize, spec CChars, args CPtr) i32 {
+    var buf FormatBuffer
+    valid := wasmFormat(&buf, spec, int(args))
+    if int(size) > 0 {
+        n := buf.len
+        if n >= int(size) {
+            n = int(size) - 1
+        }
+        if n > 0 {
+            copyBytes(int(out), buf.data, n)
+        }
+        unsafe.storeByte(int(out) + n, 0)
+    }
+    free(CPtr(buf.data))
+    return if valid :: i32(buf.len) else -1
+}
+
+pub fun _vprintf(spec CChars, args CPtr) i32 {
+    var buf FormatBuffer
+    valid := wasmFormat(&buf, spec, int(args))
+    flushText(&buf, 0)
+    return if valid :: i32(buf.len) else -1
+}

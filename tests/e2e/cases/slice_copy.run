@@ -1,0 +1,50 @@
+// expect: ab 8 kept
+// expect: 3 3
+// expect: 4
+// expect: 1 1 2 3 4
+// expect: 3
+// expect: 2 3 4 3 4
+// expect: 5 0
+// expect: 3
+// expect: one one two three
+// expect: 3
+// expect: 10 10 20 30
+// expect: 3
+// expect: 10 20 30 30
+package main
+
+use "fmt"
+
+fun shift(items [][]int) int {
+    return copy(items[1..], items)
+}
+
+pub fun main() {
+    result := replace()
+    fmt.println(result[0].label, result[0].data[1], result[1].label)
+    bytes := []byte{1, 2, 3, 4}
+    copied := copy(bytes[1..], bytes)
+    fmt.println(copied, int(bytes[3]))
+    xs := []int{1, 2, 3, 4, 5}
+    fmt.println(copy(xs[1..], xs[..4]))
+    fmt.println(xs[0], xs[1], xs[2], xs[3], xs[4])
+    fmt.println(copy(xs, xs[2..]))
+    fmt.println(xs[0], xs[1], xs[2], xs[3], xs[4])
+    fmt.println(copy(xs, xs), copy(xs[..0], xs))
+    words := []string{"one", "two", "three", "four"}
+    fmt.println(copy(words[1..], words))
+    fmt.println(words[0], words[1], words[2], words[3])
+    rows := [][]int{[]int{10}, []int{20}, []int{30}, []int{40}}
+    fmt.println(shift(rows))
+    fmt.println(rows[0][0], rows[1][0], rows[2][0], rows[3][0])
+    fmt.println(copy(rows, rows[1..]))
+    fmt.println(rows[0][0], rows[1][0], rows[2][0], rows[3][0])
+}
+
+type Row struct { data []int label string }
+
+fun replace() []Row {
+    target := []Row{Row{data: []int{10}, label: "old"}, Row{data: []int{30}, label: "kept"}}
+    copy(target, []Row{Row{data: []int{7, 8}, label: "a" + "b"}})
+    return target
+}

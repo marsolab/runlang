@@ -110,8 +110,9 @@ def android_toolchain(opts):
 
 def build_sdks(opts):
     if not opts.prefix:
-        opts.prefix = opts.output / "host"
-        logged(opts, "host", [opts.zig, "build", "-j3", "-p", opts.prefix])
+        host = opts.output / "host"
+        logged(opts, "host", [opts.zig, "build", "comparison-sdk", "-j3", "-p", host])
+        opts.prefix = host / "comparison"
     opts.compiler = opts.prefix / "bin/run"
     opts.clang, opts.sysroot = android_toolchain(opts)
     opts.sdks = {}
@@ -122,12 +123,12 @@ def build_sdks(opts):
         opts.sdks[target] = sdk
         if target in IOS or target in ANDROID:
             name = (IOS if target in IOS else ANDROID)[target][0]
-            cmd = [sys.executable, ROOT / "tools/build_mobile_runtime.py", "--zig", opts.zig,
+            cmd = [sys.executable, HERE / "mobile_reference.py", "--zig", opts.zig,
                    "--target", name, "--output", sdk]
             if target in ANDROID:
                 cmd.extend(["--ndk", opts.ndk, "--android-api", "29"])
         else:
-            cmd = [opts.zig, "build", "-j3", "runtime", f"-Dtarget={target}", "-p", sdk]
+            cmd = [opts.zig, "build", "-j3", "comparison-runtime", f"-Dtarget={target}", "-p", sdk]
         logged(opts, target, cmd)
 
 

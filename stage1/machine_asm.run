@@ -1,0 +1,454 @@
+package main
+
+fun assemblyInteger(text string) int {
+    start := 0
+    if len(text) > 0 and (text[0] == '#' or text[0] == '$') {
+        start = 1
+    }
+    base := 10
+    if len(text) >= start + 2 and text[start..start + 2] == "0x" {
+        start = start + 2
+        base = 16
+    }
+    if start == len(text) {
+        return -1
+    }
+    value := 0
+    for i in start..len(text) {
+        digit := machineDigit(text[i])
+        if digit < 0 or digit >= base or value > (4294967295 - digit) / base {
+            return -1
+        }
+        value = value * base + digit
+    }
+    return value
+}
+
+fun assemblyIntelName(reg int) string {
+    switch reg {
+        1 :: {
+            return "rcx"
+        }
+        2 :: {
+            return "rdx"
+        }
+        6 :: {
+            return "rsi"
+        }
+        7 :: {
+            return "rdi"
+        }
+        8 :: {
+            return "r6"
+        }
+        9 :: {
+            return "r7"
+        }
+    }
+    return ""
+}
+
+fun assemblyRegister(token string, arm bool) int {
+    if len(token) < 2 {
+        return -1
+    }
+    physical := token[0] == '%'
+    name := if physical :: token[1..] else asmRegister(token, arm)
+    if arm {
+        if name[0] == 'x' or name[0] == 'w' {
+            index := assemblyInteger(name[1..])
+            if index >= 0 and index < 16 {
+                return index
+            }
+        }
+        if name[0] == 'v' or name[0] == 'd' or name[0] == 's' {
+            index := assemblyInteger(name[1..])
+            if index >= 0 and index < 8 {
+                return 32 + index
+            }
+        }
+    } else {
+        switch name {
+            "rax" :: {
+                return 0
+            }
+            "rcx" :: {
+                return 1
+            }
+            "rdx" :: {
+                return 2
+            }
+            "rbx" :: {
+                return 3
+            }
+            "rsi" :: {
+                return 6
+            }
+            "rdi" :: {
+                return 7
+            }
+        }
+        if name[0] == 'r' {
+            index := assemblyInteger(name[1..])
+            if index >= 8 and index < 16 {
+                return index
+            }
+        }
+        if len(name) > 3 and name[..3] == "xmm" {
+            index := assemblyInteger(name[3..])
+            if index >= 0 and index < 6 {
+                return 32 + index
+            }
+        }
+    }
+    return -1
+}
+
+fun assemblyArm(out &MachineBytes, op string, dst int, left int, right int, imm int) bool {
+    if dst < 0 or dst >= 32 {
+        return false
+    }
+    if op == "mov" and imm >= 0 {
+        armImmediate(out, dst, imm)
+        return true
+    }
+    if left < 0 or left >= 32 {
+        return false
+    }
+    if op == "mov" {
+        machineWord(out, 0xaa0003e0 + left * 65536 + dst)
+        return true
+    }
+    if op == "neg" {
+        machineWord(out, 0xcb0003e0 + left * 65536 + dst)
+        return true
+    }
+    if op == "not" or op == "mvn" {
+        machineWord(out, 0xaa2003e0 + left * 65536 + dst)
+        return true
+    }
+    if op == "rev" or op == "bswap" {
+        machineWord(out, 0xdac00c00 + left * 32 + dst)
+        return true
+    }
+    if op == "clz" {
+        machineWord(out, 0xdac01000 + left * 32 + dst)
+        return true
+    }
+    if imm >= 0 and imm < 4096 and (op == "add" or op == "sub") {
+        machineWord(out, (if op == "add" :: 0x91000000 else 0xd1000000) + imm * 1024 + left * 32 + dst)
+        return true
+    }
+    if right < 0 or right >= 32 {
+        return false
+    }
+    code := 0
+    switch op {
+        "add" :: {
+            code = 0x8b000000
+        }
+        "sub" :: {
+            code = 0xcb000000
+        }
+        "mul" :: {
+            code = 0x9b007c00
+        }
+        "and" :: {
+            code = 0x8a000000
+        }
+        "or", "orr" :: {
+            code = 0xaa000000
+        }
+        "xor", "eor" :: {
+            code = 0xca000000
+        }
+        "lsl", "shl" :: {
+            code = 0x9ac02000
+        }
+        "lsr", "shr" :: {
+            code = 0x9ac02400
+        }
+        "asr", "sar" :: {
+            code = 0x9ac02800
+        }
+        "sdiv" :: {
+            code = 0x9ac00c00
+        }
+        "udiv" :: {
+            code = 0x9ac00800
+        }
+        _ :: {
+            return false
+        }
+    }
+    machineWord(out, code + right * 65536 + left * 32 + dst)
+    return true
+}
+
+fun assemblyIntel(out &MachineBytes, op string, dst int, src int, imm int) bool {
+    if dst < 0 or dst >= 16 {
+        return false
+    }
+    if op == "bswap" or op == "rev" {
+        machineByte(out, 0x48 + dst / 8)
+        machineByte(out, 0x0f)
+        machineByte(out, 0xc8 + dst % 8)
+        return true
+    }
+    if op == "neg" or op == "not" {
+        machineByte(out, 0x48 + dst / 8)
+        machineByte(out, 0xf7)
+        machineByte(out, (if op == "neg" :: 0xd8 else 0xd0) + dst % 8)
+        return true
+    }
+    if imm >= 0 {
+        if op == "mov" {
+            x64Immediate(out, dst, imm)
+            return true
+        }
+        group := -1
+        switch op {
+            "add" :: {
+                group = 0
+            }
+            "or" :: {
+                group = 1
+            }
+            "and" :: {
+                group = 4
+            }
+            "sub" :: {
+                group = 5
+            }
+            "xor" :: {
+                group = 6
+            }
+        }
+        if group == -1 or imm > 2147483647 {
+            return false
+        }
+        machineByte(out, 0x48 + dst / 8)
+        machineByte(out, 0x81)
+        machineByte(out, 0xc0 + group * 8 + dst % 8)
+        machineWord(out, imm)
+        return true
+    }
+    if src < 0 or src >= 16 {
+        return false
+    }
+    if op == "mov" {
+        x64Move(out, dst, src)
+        return true
+    }
+    if op == "imul" or op == "mul" or op == "popcnt" {
+        if op == "popcnt" {
+            machineByte(out, 0xf3)
+        }
+        machineByte(out, 0x48 + dst / 8 * 4 + src / 8)
+        machineByte(out, 0x0f)
+        machineByte(out, if op == "popcnt" :: 0xb8 else 0xaf)
+        machineByte(out, 0xc0 + dst % 8 * 8 + src % 8)
+        return true
+    }
+    code := 0
+    switch op {
+        "add" :: {
+            code = 1
+        }
+        "sub" :: {
+            code = 0x29
+        }
+        "xor" :: {
+            code = 0x31
+        }
+        "and" :: {
+            code = 0x21
+        }
+        "or" :: {
+            code = 9
+        }
+        _ :: {
+            return false
+        }
+    }
+    machineByte(out, 0x48 + src / 8 * 4 + dst / 8)
+    machineByte(out, code)
+    machineByte(out, 0xc0 + src % 8 * 8 + dst % 8)
+    return true
+}
+
+fun assemblyLine(out &MachineBytes, line string, arm bool) bool {
+    if line == "" {
+        return true
+    }
+    if line == "nop" {
+        if arm {
+            machineWord(out, 0xd503201f)
+        }
+        else {
+            machineByte(out, 0x90)
+        }
+        return true
+    }
+    if line == "yield" and arm {
+        machineWord(out, 0xd503203f)
+        return true
+    }
+    if line == "pause" and not arm {
+        machineHex(out, "f390")
+        return true
+    }
+    n := 0
+    for n < len(line) and line[n] != ' ' and line[n] != '\t' {
+        n = n + 1
+    }
+    op := line[..n]
+    args := alloc([]string, 3)
+    att := false
+    for n < len(line) {
+        end := n
+        for end < len(line) and line[end] != ',' {
+            end = end + 1
+        }
+        token := asmTrim(line[n..end])
+        if len(token) == 0 {
+            return false
+        }
+        if token[0] == '%' {
+            att = true
+        }
+        args = append(args, token)
+        n = end + 1
+    }
+    count := len(args)
+    if op == ".byte" and not arm {
+        for arg in args {
+            value := assemblyInteger(arg)
+            if value < 0 or value > 255 {
+                return false
+            }
+            machineByte(out, value)
+        }
+        return count > 0
+    }
+    if (op == ".inst" or op == ".word") and arm and count == 1 {
+        value := assemblyInteger(args[0])
+        if value < 0 {
+            return false
+        }
+        machineWord(out, value)
+        return true
+    }
+    if count < 1 or count > 3 {
+        return false
+    }
+    if not arm and att {
+        if cliEndsWith(op, "q") {
+            op = op[..len(op) - 1]
+        }
+        if count == 2 {
+            source := args[0]
+            args[0] = args[1]
+            args[1] = source
+        }
+    }
+    dst := assemblyRegister(args[0], arm)
+    src := if count > 1 :: assemblyRegister(args[1], arm) else dst
+    rhs := if count == 3 :: assemblyRegister(args[2], arm) else -1
+    imm := assemblyInteger(args[count - 1])
+    if arm {
+        if count == 2 and (op == "add" or op == "sub" or op == "mul" or op == "and" or op == "or" or op == "xor") {
+            rhs = src
+            src = dst
+        }
+        return assemblyArm(out, op, dst, src, rhs, imm)
+    }
+    if count == 3 {
+        if dst < 0 or src < 0 or dst >= 16 or src >= 16 {
+            return false
+        }
+        if dst == rhs {
+            if op == "sub" {
+                assemblyIntel(out, "neg", dst, dst, -1)
+                op = "add"
+            }
+            return assemblyIntel(out, op, dst, src, -1)
+        }
+        x64Move(out, dst, src)
+        src = rhs
+    }
+    return assemblyIntel(out, op, dst, src, imm)
+}
+
+fun assemblyBlock(out &MachineBytes, source string, arm bool) string {
+    pos := 0
+    for pos < len(source) {
+        end := pos
+        for end < len(source) and source[end] != '\n' and source[end] != ';' and not (source[end] == '/' and end + 1 < len(source) and source[end + 1] == '/') {
+            end = end + 1
+        }
+        line := asmTrim(source[pos..end])
+        if not assemblyLine(out, line, arm) {
+            return "unsupported assembly instruction: " + line
+        }
+        if end < len(source) and source[end] == '/' {
+            for end < len(source) and source[end] != '\n' {
+                end = end + 1
+            }
+        }
+        pos = end + 1
+    }
+    return ""
+}
+
+fun assemblyCode(hex string, index int) int {
+    return machineDigit(hex[2 * index]) * 16 + machineDigit(hex[2 * index + 1])
+}
+
+fun machineAssembly(out &MachineBytes, f &MachineFunction, ins MachineInstruction, base int, arm bool) {
+    // ARM64 operands use volatile registers. Preserve all nonvolatile
+    // integer registers exposed by the abstract x86-64 register set.
+    if not arm {
+        machineHex(out, "535657554154415541564157")
+    }
+    for pass in 0..3 {
+        for i in 0..ins.count {
+            reg := assemblyCode(ins.name, i + 1)
+            bank := if reg >= 32 :: 0 else if reg == 11 :: 2 else 1
+            if bank != pass {
+                continue
+            }
+            slot := base + f.args[ins.first + i]
+            if arm {
+                if reg < 32 {
+                    armLoad(out, reg, slot)
+                }
+                else {
+                    armLoad(out, 16, slot)
+                    machineWord(out, 0x9e670200 + reg - 32)
+                }
+            } else {
+                if reg < 32 {
+                    x64Load(out, reg, slot + 8)
+                }
+                else {
+                    x64Load(out, 0, slot + 8)
+                    machineHex(out, "66480f6e")
+                    machineByte(out, 0xc0 + (reg - 32) * 8)
+                }
+            }
+        }
+    }
+    machineHex(out, ins.name[2 * (ins.count + 1)..])
+    if assemblyCode(ins.name, 0) != 0 {
+        if arm {
+            machineWord(out, 0x9e660000)
+        }
+        else {
+            machineHex(out, "66480f7ec0")
+        }
+    }
+    if not arm {
+        machineHex(out, "415f415e415d415c5d5f5e5b")
+    }
+}

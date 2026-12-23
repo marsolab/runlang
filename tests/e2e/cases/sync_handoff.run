@@ -1,0 +1,106 @@
+// expect: 1024 32 0
+// expect: 1 0 0
+// expect: 64 0
+package main
+
+use "runtime"
+use "sync"
+use "unsafe"
+use "fmt"
+
+var entered sync.WaitGroup
+var done sync.WaitGroup
+var release sync.WaitGroup
+var failures sync.Atomic
+var protected int
+var visits int
+var key sync.Mutex
+
+fun contend() {
+    entered.done()
+    for i in 0..32 {
+        key.lock()
+        if i == 0 { visits = visits + 1 }
+        x := protected
+        if key.tryLock() { failures.add(1) }
+        if i % 8 == 0 { runtime.yield() }
+        if protected != x { failures.add(1) }
+        protected = x + 1
+        key.unlock()
+    }
+    done.done()
+}
+
+var guard sync.RwMutex
+var readers sync.Atomic
+var epoch int
+
+fun hold() {
+    guard.readLock()
+    readers.add(1)
+    entered.done()
+    release.wait()
+    if epoch != 0 { failures.add(1) }
+    readers.add(-1)
+    guard.readUnlock()
+    done.done()
+}
+
+fun publish() {
+    entered.done()
+    guard.writeLock()
+    if readers.load() != 0 { failures.add(1) }
+    epoch = 1
+    runtime.yield()
+    guard.writeUnlock()
+    done.done()
+}
+
+var turn int
+var resumed sync.Atomic
+
+fun relay() {
+    entered.done()
+    for unsafe.atomicLoad(@turn) == 0 { unsafe.atomicWait(&turn, 0) }
+    resumed.add(1)
+    unsafe.atomicWake(&turn, false)
+    done.done()
+}
+
+pub fun main() {
+    // Queue waiters before releasing the mutex. A new contender racing a
+    // woken waiter must not erase the indication of remaining waiters.
+    key.lock()
+    entered.add(32)
+    done.add(32)
+    for i in 0..32 { run contend() }
+    entered.wait()
+    runtime.yield()
+    key.unlock()
+    done.wait()
+    fmt.println(protected, visits, failures.load())
+
+    // Drain multiple readers while a writer owns the gate.
+    entered.add(16)
+    release.add(1)
+    done.add(17)
+    for i in 0..16 { run hold() }
+    entered.wait()
+    entered.add(1)
+    run publish()
+    entered.wait()
+    runtime.yield()
+    release.done()
+    done.wait()
+    fmt.println(epoch, readers.load(), failures.load())
+
+    // One wake starts the chain. Late arrivals cannot miss the new value.
+    entered.add(64)
+    done.add(64)
+    for i in 0..64 { run relay() }
+    entered.wait()
+    unsafe.atomicStore(&turn, 1)
+    unsafe.atomicWake(&turn, false)
+    done.wait()
+    fmt.println(resumed.load(), failures.load())
+}

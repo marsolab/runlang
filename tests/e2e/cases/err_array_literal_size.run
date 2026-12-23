@@ -1,0 +1,6 @@
+// compile-error: too many elements in fixed array literal
+package main
+
+pub fun main() {
+    values := [2]int{1, 2, 3}
+}

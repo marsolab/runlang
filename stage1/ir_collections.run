@@ -72,6 +72,19 @@ fun irLen(b &Backend, m &IrModule, id int) int {
     return irReadField(m, tmp, "len", "int64_t")
 }
 
+fun irSliceCopy(b &Backend, m &IrModule, start int) int {
+    ty := irExprType(b, b.extra[start])
+    dst := irExpr(b, m, b.extra[start])
+    src := irCoerced(b, m, b.extra[start+1], ty)
+    args := irArg(dst) + irArg(src)
+    if ownerKind(b, ty[2..]) == "" { return irCall(m, "call", "run_slice_copy", "int64_t", args, false, 0, 0) }
+    index := irTypeId(m, irType(b, ty[2..]))
+    clone := irValue(m, "type_clone_fn", index, 0)
+    visit := irVisitor(b, m, ty[2..], index)
+    roots := irValue(m, "owner_roots", 0, 0)
+    return irCall(m, "call", "run_owner_slice_copy", "int64_t", args + irArg(clone) + irArg(visit) + irArg(roots), false, 0, 0)
+}
+
 fun irAppend(b &Backend, m &IrModule, start int) int {
     base := b.extra[start]
     ty := irExprType(b, base)

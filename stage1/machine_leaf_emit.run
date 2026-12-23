@@ -1,0 +1,305 @@
+package main
+
+use "unsafe"
+
+fun leafMove(out &MachineBytes, intel bool, dst int, src int) {
+    if dst == src {
+        return
+    }
+    if intel {
+        x64Move(out, dst, src)
+    }
+    else {
+        machineWord(out, 0xaa0003e0 + src * 65536 + dst)
+    }
+}
+
+fun leafImmediate(out &MachineBytes, intel bool, dst int, bits int) {
+    if intel {
+        x64Immediate(out, dst, bits)
+    }
+    else {
+        armImmediate(out, dst, bits)
+    }
+}
+
+fun leafReg(out &MachineBytes, p &MachineLeaf, slot int, temp int) int {
+    if not p.constants[slot] {
+        return p.regs[slot]
+    }
+    leafImmediate(out, p.intel, temp, p.bits[slot])
+    return temp
+}
+
+fun leafRead(out &MachineBytes, p &MachineLeaf, slot int, dst int) {
+    if p.constants[slot] {
+        leafImmediate(out, p.intel, dst, p.bits[slot])
+    }
+    else {
+        leafMove(out, p.intel, dst, p.regs[slot])
+    }
+}
+
+fun leafMemory(out &MachineBytes, p &MachineLeaf, ins &MachineInstruction, width int, dst int) {
+    load := ins.op[0] == 'l'
+    base := leafReg(out, p, ins.lhs, 0)
+    data := if load :: dst else leafReg(out, p, ins.rhs, 1)
+    if p.intel {
+        x64Memory(out, load, data, base, ins.value, width, false)
+    }
+    else {
+        scale := unsafe.trailingZeros(width)
+        bits := 0x38000000 + scale * 0x40000000 + base * 32 + data
+        if load {
+            bits = bits + 0x400000
+        }
+        if ins.value >= 0 and ins.value % width == 0 {
+            machineWord(out, bits + 0x1000000 + ins.value / width * 1024)
+        } else {
+            machineWord(out, bits + unsafe.bitAnd(ins.value, 511) * 4096)
+        }
+    }
+    if not load and p.reads[ins.dst] != 0 {
+        leafImmediate(out, p.intel, dst, 0)
+    }
+}
+
+fun leafArmMath(out &MachineBytes, p &MachineLeaf, ins &MachineInstruction, dst int) bool {
+    var code int
+    switch ins.op {
+        "add" :: {
+            code = 0x8b000000
+        }
+        "sub" :: {
+            code = 0xcb000000
+        }
+        "mul" :: {
+            code = 0x9b007c00
+        }
+        "mul_high" :: {
+            code = 0x9bc07c00
+        }
+        "bit_and" :: {
+            code = 0x8a000000
+        }
+        "bit_or" :: {
+            code = 0xaa000000
+        }
+        "bit_xor" :: {
+            code = 0xca000000
+        }
+        "word_shl" :: {
+            code = 0x9ac02000
+        }
+        "word_shr" :: {
+            code = 0x9ac02400
+        }
+        "ctz", "clz" :: {
+            left := leafReg(out, p, ins.lhs, 0)
+            if ins.op == "ctz" {
+                machineWord(out, 0xdac00000 + left * 32 + dst)
+                left = dst
+            }
+            machineWord(out, 0xdac01000 + left * 32 + dst)
+            return true
+        }
+        _ :: {
+            return false
+        }
+    }
+    left := leafReg(out, p, ins.lhs, 0)
+    if p.constants[ins.rhs] {
+        value := p.bits[ins.rhs]
+        if (ins.op == "add" or ins.op == "sub") and value >= 0 and value < 4096 {
+            machineWord(out, code + 0x6000000 + value * 1024 + left * 32 + dst)
+            return true
+        }
+        if ins.op == "word_shr" or ins.op == "word_shl" {
+            shift := unsafe.bitAnd(value, 63)
+            field := if ins.op == "word_shr" :: shift * 65536 + 63 * 1024 else unsafe.bitAnd(-shift, 63) * 65536 + (63 - shift) * 1024
+            machineWord(out, 0xd3400000 + field + left * 32 + dst)
+            return true
+        }
+    }
+    right := leafReg(out, p, ins.rhs, 1)
+    machineWord(out, code + right * 65536 + left * 32 + dst)
+    return true
+}
+
+fun leafCompare(out &MachineBytes, p &MachineLeaf, ins &MachineInstruction) int {
+    left := leafReg(out, p, ins.lhs, 0)
+    if p.intel {
+        right := leafReg(out, p, ins.rhs, 1)
+        machineByte(out, 0x48 + right / 8 * 4 + left / 8)
+        machineByte(out, 0x39)
+        machineByte(out, 0xc0 + right % 8 * 8 + left % 8)
+        return x64Condition(ins.op)
+    }
+    bits := p.bits[ins.rhs]
+    if p.constants[ins.rhs] and bits >= 0 and bits < 4096 {
+        machineWord(out, 0xf100001f + bits * 1024 + left * 32)
+    }
+    else {
+        machineWord(out, 0xeb00001f + leafReg(out, p, ins.rhs, 1) * 65536 + left * 32)
+    }
+    return armCondition(ins.op)
+}
+
+fun leafOperation(out &MachineBytes, p &MachineLeaf, ins &MachineInstruction) {
+    dst := p.regs[ins.dst]
+    if dst < 0 {
+        dst = 0
+    }
+    if ins.op == "imm" {
+        if not p.constants[ins.dst] {
+            leafImmediate(out, p.intel, dst, ins.value)
+        }
+        return
+    }
+    if ins.op == "copy" {
+        leafRead(out, p, ins.lhs, dst)
+        return
+    }
+    width := leafWidth(ins.op)
+    if width != 0 {
+        leafMemory(out, p, ins, width, dst)
+        return
+    }
+    if x64Condition(ins.op) >= 0 {
+        condition := leafCompare(out, p, ins)
+        if p.intel {
+            x64Set(out, condition)
+            x64Move(out, dst, 0)
+        } else {
+            machineWord(out, 0x9a9f07e0 + unsafe.bitXor(condition, 1) * 4096 + dst)
+        }
+        return
+    }
+    if not p.intel and leafArmMath(out, p, ins, dst) {
+        return
+    }
+    leafRead(out, p, ins.lhs, 0)
+    if ins.count == 2 {
+        leafRead(out, p, ins.rhs, 1)
+    }
+    if p.intel {
+        x64Operation(out, ins.op)
+    }
+    else {
+        armOperation(out, ins.op)
+    }
+    if dst != 0 {
+        leafMove(out, p.intel, dst, 0)
+    }
+}
+
+fun leafEntry(out &MachineBytes, p &MachineLeaf, params int) {
+    // Keep the canonical prologue where PE unwind records describe it.
+    if p.windows {
+        if p.intel {
+            x64Enter(out, 0)
+        } else {
+            armEnter(out, 0)
+        }
+    }
+    for reg in p.saved {
+        if reg >= 8 {
+            machineByte(out, 0x41)
+        }
+        machineByte(out, 0x50 + reg % 8)
+    }
+    i := params
+    for i > 0 {
+        i = i - 1
+        if p.regs[i] < 0 {
+            continue
+        }
+        arg := if p.intel :: x64Arg(i, p.windows) else i
+        leafMove(out, p.intel, p.regs[i], arg)
+    }
+}
+
+fun leafReturn(out &MachineBytes, p &MachineLeaf) {
+    i := len(p.saved)
+    for i > 0 {
+        i = i - 1
+        reg := p.saved[i]
+        if reg >= 8 {
+            machineByte(out, 0x41)
+        }
+        machineByte(out, 0x58 + reg % 8)
+    }
+    if p.windows {
+        if p.intel {
+            x64Leave(out)
+        } else {
+            armLeave(out)
+        }
+    } else if p.intel {
+        machineByte(out, 0xc3)
+    }
+    else {
+        machineWord(out, 0xd65f03c0)
+    }
+}
+
+fun leafEmit(out &MachineBytes, p &MachineLeaf, params int) {
+    leafEntry(out, p, params)
+    labels := alloc([]int, len(p.body))
+    jumps := alloc([]int, 16)
+    targets := alloc([]int, 16)
+    flag := -1
+    for pc in 0..len(p.body) {
+        ins := &p.body[pc]
+        labels = append(labels, out.used)
+        if ins.op == "skip" {
+            continue
+        }
+        if ins.op == "ret" {
+            if ins.count != 0 {
+                leafRead(out, p, ins.lhs, 0)
+            }
+            leafReturn(out, p)
+        } else if ins.op == "jump" or ins.op == "jump_zero" {
+            if ins.op == "jump_zero" {
+                if flag >= 0 {
+                    if p.intel {
+                        machineByte(out, 0x0f)
+                        machineByte(out, 0x80 + unsafe.bitXor(flag, 1))
+                    } else {
+                        machineWord(out, 0x54000040 + flag)
+                    }
+                    flag = -1
+                } else if p.intel {
+                    leafRead(out, p, ins.lhs, 0)
+                    machineHex(out, "4885c00f84")
+                } else {
+                    machineWord(out, 0xb5000040 + leafReg(out, p, ins.lhs, 0))
+                }
+            } else if p.intel {
+                machineByte(out, 0xe9)
+            }
+            jumps = append(jumps, machineReserve(out, 4))
+            targets = append(targets, ins.value)
+        } else {
+            if x64Condition(ins.op) >= 0 and p.reads[ins.dst] == 1 and p.writes[ins.dst] == 1 and pc + 1 < len(p.body) and not p.targets[pc + 1] {
+                next := &p.body[pc + 1]
+                if next.op == "jump_zero" and next.lhs == ins.dst {
+                    flag = leafCompare(out, p, ins)
+                    continue
+                }
+            }
+            leafOperation(out, p, ins)
+        }
+    }
+    for i in 0..len(jumps) {
+        at := jumps[i]
+        target := labels[targets[i]]
+        if p.intel {
+            x64Patch(out, at, target)
+        }
+        else {
+            machinePut32(out, at, armBranch(at, target, false))
+        }
+    }
+}

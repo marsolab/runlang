@@ -1,0 +1,6 @@
+package main
+
+use "fmt"
+use "runtime"
+
+pub fun main() { fmt.println(runtime.numCpu()) }

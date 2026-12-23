@@ -4,34 +4,26 @@ sidebar:
   order: 0
 ---
 
-Design documentation for the Run language runtime library (`librunrt`).
+The Run compiler builds the runtime from source when it links a hosted
+application. The runtime starts the program, manages memory, schedules
+green threads and connects them to the operating system. Use `librunrt`
+when embedding Run in an external application.
 
-## Documents
+The library is written in Run. Its external interface uses the target's C
+calling convention so that programs, native objects and existing C clients
+can link against the same SDK. Generated headers and bootstrap translations
+live beside the Run sources in `src/runtime/`.
 
-| Document                        | Description                                                                                                      |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [Architecture](architecture.md) | Runtime component diagram, initialization sequence, how generated C code interacts with the runtime              |
-| [Memory](memory.md)             | Generational allocation, virtual memory abstraction, slab allocator, arena allocator, custom allocator interface |
-| [Scheduler](scheduler.md)       | Green thread scheduler based on Go's GMP model — goroutine/machine/processor design                              |
-| [Concurrency](concurrency.md)   | Channels (buffered and unbuffered), synchronization primitives, scheduler integration                            |
-| [Platform](platform.md)         | Platform-specific details for Linux, macOS, and Windows — virtual memory, threads, signals, context switching    |
+## Inside the runtime
 
-## Overview
+| Guide | Topics |
+| --- | --- |
+| [Architecture](/runtime/architecture/) | Program startup, the two backends, the SDK and self-hosting |
+| [Memory](/runtime/memory/) | Generations, ownership, strings, slices, maps and byte operations |
+| [Scheduler](/runtime/scheduler/) | Green threads, worker threads, queues, yielding, preemption and stacks |
+| [Concurrency](/runtime/concurrency/) | Channel rendezvous, buffering, atomic operations and the `sync` package |
+| [Platform](/runtime/platform/) | Virtual memory, I/O readiness, timers, process creation and target limits |
 
-The Run runtime provides:
-
-- **Memory safety** via generational references — every heap allocation carries a generation counter that is incremented on free, and every dereference checks the generation matches
-- **Green threads** — lightweight user-space threads (called "run routines") scheduled cooperatively across OS threads, inspired by Go's goroutine model
-- **Channels** — typed communication channels for inter-thread messaging, integrated with the scheduler for efficient blocking/waking
-- **Strings and slices** — built-in dynamic data structures with bounds checking
-
-## Implementation Phases
-
-**Phase 1 — Minimal Working Scheduler:**
-Single-threaded cooperative scheduler with fixed-size stacks, context switching via platform assembly, and unbuffered channels.
-
-**Phase 2 — Multi-threaded Scheduler:**
-Multiple OS threads, work-stealing, syscall-aware scheduling, cooperative preemption at function prologues.
-
-**Phase 3 — Production Hardening:**
-Virtual-memory-backed slab allocator, arena allocator, stack growth, signal-based preemption, buffered channels, Windows support.
+For commands and supported targets, see [Compiler status](/reference/compiler-status/).
+To call the byte primitives from a Run program, see
+[Raw memory operations](/stdlib/packages/#raw-memory-operations).

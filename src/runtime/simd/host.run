@@ -1,0 +1,103 @@
+package rtsimd
+
+use "unsafe"
+
+abi {
+    bind(CSimdRef, run_gen_ref_t)
+    bind(CSimdPtr, ptr(void))
+    if unsafe.defined(__aarch64__) and not unsafe.hasBuiltin(__builtin_elementwise_minimum) {
+        header("arm_neon.h")
+        bind(CArmPair, float32x2_t)
+    }
+}
+
+// The host provides only target features, libm and the checked raw address.
+// Vectors below have exactly the lane layout of the public C ABI.
+type CSimdRef struct {}
+type CSimdPtr int
+type CArmPair int
+fun runGenRefDeref(value CSimdRef) CSimdPtr
+fun sqrtf(value f32) f32
+fun sqrt(value f64) f64
+fun fabsf(value f32) f32
+fun fabs(value f64) f64
+fun floorf(value f32) f32
+fun floor(value f64) f64
+fun ceilf(value f32) f32
+fun ceil(value f64) f64
+fun roundf(value f32) f32
+fun round(value f64) f64
+fun nearbyintf(value f32) f32
+fun fmaf(x f32, y f32, z f32) f32
+fun ___builtin_roundevenf(value f32) f32
+fun ___builtin_elementwise_minimum(a f32, b f32) f32
+fun ___builtin_elementwise_maximum(a f32, b f32) f32
+fun _vdup_n_f32(a f32) CArmPair
+fun _vget_lane_f32(a CArmPair, lane i32) f32
+fun _vmin_f32(a CArmPair, b CArmPair) CArmPair
+fun _vmax_f32(a CArmPair, b CArmPair) CArmPair
+
+// ARM FMIN and FMAX propagate NaNs and order signed zeros. The other
+// targets use their original compare/select rule, including equal inputs.
+inline fun simdMin4(a f32, b f32) f32 {
+    if unsafe.defined(__aarch64__) {
+        if unsafe.hasBuiltin(__builtin_elementwise_minimum) { return ___builtin_elementwise_minimum(a, b) }
+        else { return _vget_lane_f32(_vmin_f32(_vdup_n_f32(a), _vdup_n_f32(b)), 0) }
+    } else { return if a < b :: a else b }
+}
+
+inline fun simdMax4(a f32, b f32) f32 {
+    if unsafe.defined(__aarch64__) {
+        if unsafe.hasBuiltin(__builtin_elementwise_minimum) { return ___builtin_elementwise_maximum(a, b) }
+        else { return _vget_lane_f32(_vmax_f32(_vdup_n_f32(a), _vdup_n_f32(b)), 0) }
+    } else { return if a > b :: a else b }
+}
+
+inline fun simdArm() bool { return unsafe.defined(__aarch64__) }
+
+inline fun simdHasRound(lanes int) bool {
+    return unsafe.defined(__AVX__) or (lanes == 4 and (simdArm() or unsafe.defined(__SSE4_1__)))
+}
+
+inline fun simdHasMin(lanes int) bool {
+    return unsafe.defined(__AVX__) or (lanes == 4 and (simdArm() or unsafe.defined(__SSE__)))
+}
+
+inline fun simdHasFma(lanes int) bool {
+    return unsafe.defined(__FMA__) or (lanes == 4 and simdArm())
+}
+
+inline fun simdConvertLanes() int {
+    if unsafe.defined(__AVX__) { return 8 }
+    else if unsafe.defined(__SSE2__) { return 4 }
+    else { return 0 }
+}
+
+inline pub fun runSimdRoundLane(x f32, lanes int) f32 {
+    if simdHasRound(lanes) {
+        // Avoid a roundevenf libcall on MinGW in unoptimized builds.
+        if (unsafe.defined(__aarch64__) or unsafe.defined(__SSE4_1__)) and unsafe.hasBuiltin(__builtin_roundevenf) {
+            return ___builtin_roundevenf(x)
+        } else { return nearbyintf(x) }
+    }
+    return roundf(x)
+}
+
+inline pub fun runSimdProductLane(x f32, y f32, z f32, lanes int) f32 {
+    if simdHasFma(lanes) { return fmaf(x, y, z) }
+    return f32(x * y + z)
+}
+
+// SSE/AVX round to the current direction and use the indefinite value for
+// out-of-range inputs. ARM truncates and saturates, mapping NaN to zero.
+inline pub fun runSimdConvertLane(x f32, lanes int) i32 {
+    value := x
+    if lanes <= simdConvertLanes() {
+        value = nearbyintf(value)
+        if not (value >= -2147483648.0 and value < 2147483648.0) { return i32(-2147483648) }
+    }
+    if value != value { return i32(0) }
+    if value >= 2147483648.0 { return i32(2147483647) }
+    if value <= -2147483648.0 { return i32(-2147483648) }
+    return i32(value)
+}

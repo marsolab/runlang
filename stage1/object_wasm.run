@@ -1,0 +1,373 @@
+package main
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// The linking section follows CODE and DATA, but its alignment and symbol
+// information is needed first. Index bounded spans, then visit them in
+// dependency order. Relocation offsets include the vector count.
+type WasmObject struct {
+    bytes []byte
+    pos int
+    end int
+    error string
+    begin []int
+    limit []int
+    types []int
+    functions []int
+    imports []string
+    globals []string
+    table bool
+    frames []int
+    kinds []int
+    align []int
+    exports map[int]string
+    code int
+    data int
+}
+
+fun woByte(r &WasmObject) int {
+    if r.pos >= r.end {
+        r.error = "TruncatedWasm"
+        return 0
+    }
+    r.pos = r.pos + 1
+    return int(r.bytes[r.pos - 1])
+}
+
+fun woNumber(r &WasmObject, signed bool) int {
+    value := 0
+    for i in 0..5 {
+        b := woByte(r)
+        value = value + unsafe.shiftLeft(b % 128, 7 * i)
+        if b < 128 {
+            if signed and b >= 64 {
+                value = value - unsafe.shiftLeft(1, 7 * i + 7)
+            }
+            if value > 4294967295 or value < -2147483648 {
+                r.error = "WasmIntegerOverflow"
+                return 0
+            }
+            return value
+        }
+    }
+    r.error = "MalformedWasmInteger"
+    return 0
+}
+
+fun woIndex(r &WasmObject) int {
+    return woNumber(r, false)
+}
+
+fun woCount(r &WasmObject) int {
+    count := woIndex(r)
+    if count > r.end - r.pos {
+        r.error = "TruncatedWasm"
+        return 0
+    }
+    return count
+}
+
+fun woBlob(r &WasmObject) string {
+    n := woCount(r)
+    start := r.pos
+    r.pos = start + n
+    var value string = r.bytes[start..r.pos]
+    return value
+}
+
+fun woSeek(r &WasmObject, kind int) bool {
+    r.pos = r.begin[kind]
+    r.end = r.limit[kind]
+    return r.pos != 0 and r.error == ""
+}
+
+fun woDone(r &WasmObject) string {
+    if r.error != "" {
+        return r.error
+    }
+    if r.pos != r.end {
+        return "MalformedWasmObject"
+    }
+    return ""
+}
+
+fun woSpan(r &WasmObject, kind int) {
+    if r.begin[kind] != 0 {
+        r.error = "DuplicateWasmSection"
+    }
+    r.begin[kind] = r.pos
+    r.limit[kind] = r.end
+}
+
+fun woSections(r &WasmObject) string {
+    if len(r.bytes) < 8 or objectWord(r.bytes, 0) != 0x6d736100 or objectWord(r.bytes, 4) != 1 {
+        return "ExpectedWasmObject"
+    }
+    r.pos = 8
+    r.end = len(r.bytes)
+    r.begin = alloc([]int, 18)
+    r.limit = alloc([]int, 18)
+    for i in 0..18 {
+        r.begin = append(r.begin, 0)
+        r.limit = append(r.limit, 0)
+    }
+    for r.pos < r.end and r.error == "" {
+        id := woByte(r)
+        n := woCount(r)
+        r.end = r.pos + n
+        if id == 0 {
+            name := woBlob(r)
+            if name == "linking" {
+                if woIndex(r) != 2 {
+                    return "UnsupportedLinkingVersion"
+                }
+                stop := r.end
+                for r.pos < stop and r.error == "" {
+                    sub := woByte(r)
+                    size := woCount(r)
+                    r.end = r.pos + size
+                    if sub == 8 {
+                        woSpan(r, 13)
+                    }
+                    else if sub == 5 {
+                        woSpan(r, 14)
+                    }
+                    else if sub == 6 {
+                        woSpan(r, 15)
+                    }
+                    else {
+                        return "UnsupportedLinkingSubsection"
+                    }
+                    r.pos = r.end
+                    r.end = stop
+                }
+            } else if name == "reloc.CODE" {
+                woSpan(r, 16)
+            }
+            else if name == "reloc.DATA" {
+                woSpan(r, 17)
+            }
+        } else {
+            if id > 12 or id == 4 or id == 5 or id == 6 or id == 8 {
+                return "UnsupportedWasmSection"
+            }
+            woSpan(r, id)
+        }
+        r.pos = r.end
+        r.end = len(r.bytes)
+    }
+    if r.error != "" {
+        return r.error
+    }
+    if r.begin[13] == 0 {
+        return "MissingWasmLinkingSection"
+    }
+    return ""
+}
+
+fun woType(r &WasmObject) string {
+    switch woByte(r) {
+        127 :: {
+            return "i"
+        }
+        126 :: {
+            return "l"
+        }
+        125 :: {
+            return "f"
+        }
+        124 :: {
+            return "d"
+        }
+    }
+    r.error = "UnsupportedWasmValueType"
+    return ""
+}
+
+fun woFunction(r &WasmObject) {
+    ty := woIndex(r)
+    if ty >= len(r.types) {
+        r.error = "BadWasmType"
+        return
+    }
+    r.functions = append(r.functions, r.types[ty])
+    r.frames = append(r.frames, 0)
+}
+
+fun woDeclarations(image &MachineImage, obj &LinkObject, r &WasmObject) string {
+    r.types = alloc([]int, 32)
+    r.functions = alloc([]int, 64)
+    r.frames = alloc([]int, 64)
+    r.imports = alloc([]string, 32)
+    r.globals = alloc([]string, 2)
+    r.exports = alloc(map[int]string)
+    r.kinds = alloc([]int, 64)
+    if woSeek(r, 1) {
+        for i in 0..woCount(r) {
+            if woByte(r) != 0x60 {
+                return "BadWasmFunctionType"
+            }
+            params := ""
+            for j in 0..woCount(r) {
+                params = params + woType(r)
+            }
+            count := woIndex(r)
+            if count > 1 {
+                return "UnsupportedWasmResult"
+            }
+            result := if count == 0 :: "v" else woType(r)
+            r.types = append(r.types, if obj.scan :: 0 else wasmType(&image.wasm, result + params))
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+    }
+    if woSeek(r, 2) {
+        for i in 0..woCount(r) {
+            module := woBlob(r)
+            name := woBlob(r)
+            kind := woByte(r)
+            if kind == 0 {
+                woFunction(r)
+                if module == "wasi_snapshot_preview1" {
+                    name = "wasi_" + name
+                }
+                else if module != "env" {
+                    return "UnsupportedWasmImport: " + module
+                }
+                r.imports = append(r.imports, name)
+            } else if kind == 1 {
+                if r.table or module != "env" or name != "__indirect_function_table" or woByte(r) != 112 or woIndex(r) != 0 {
+                    return "UnsupportedTable"
+                }
+                woIndex(r)
+                r.table = true
+                if not obj.scan {
+                    image.wasm.indirect = true
+                }
+            } else if kind == 2 {
+                if module != "env" or name != "__linear_memory" or woIndex(r) != 0 {
+                    return "UnsupportedMemory64"
+                }
+                woIndex(r)
+                if not obj.scan {
+                    image.wasm.memory = true
+                }
+            } else if kind == 3 {
+                if module != "env" or (name != "__stack_pointer" and name != "__tls_base") or woByte(r) != 127 {
+                    return "UnsupportedWasmGlobal"
+                }
+                mutable := woByte(r)
+                if mutable > 1 or (name == "__stack_pointer" and mutable != 1) {
+                    return "UnsupportedWasmGlobal"
+                }
+                r.globals = append(r.globals, name)
+                if not obj.scan and name == "__stack_pointer" {
+                    image.wasm.stack = true
+                }
+            } else {
+                return "UnsupportedWasmImport"
+            }
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+    }
+    if woSeek(r, 3) {
+        for i in 0..woCount(r) {
+            woFunction(r)
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+    }
+    if woSeek(r, 7) {
+        for i in 0..woCount(r) {
+            name := woBlob(r)
+            if woByte(r) != 0 {
+                return "UnsupportedWasmExport"
+            }
+            id := woIndex(r)
+            if id >= len(r.functions) {
+                return "InvalidWasmFunction"
+            }
+            r.exports[id] = name
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+    }
+    return r.error
+}
+
+fun woSegments(image &MachineImage, obj &LinkObject, r &WasmObject) string {
+    r.align = alloc([]int, 4)
+    if woSeek(r, 14) {
+        for i in 0..woCount(r) {
+            woBlob(r)
+            shift := woIndex(r)
+            if shift > 16 or woIndex(r) > 1 {
+                return "UnsupportedWasmSegment"
+            }
+            r.align = append(r.align, unsafe.shiftLeft(1, shift))
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+    }
+    if woSeek(r, 11) {
+        r.data = r.pos
+        for i in 0..woCount(r) {
+            if woIndex(r) != 0 or woByte(r) != 0x41 {
+                return "UnsupportedWasmSegment"
+            }
+            woNumber(r, true)
+            if woByte(r) != 11 {
+                return "BadWasmDataOffset"
+            }
+            var s ObjectSection
+            s.size = woCount(r)
+            s.start = r.pos
+            s.segment = 3
+            r.pos = r.pos + s.size
+            alignment := if i < len(r.align) :: r.align[i] else 1
+            if not obj.scan {
+                objectCopy(&image.data, r.bytes, &s, alignment, false)
+                if alignment > image.objects.wasm.alignment {
+                    image.objects.wasm.alignment = alignment
+                }
+            }
+            obj.sections = append(obj.sections, s)
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+    }
+    n := len(r.functions) - len(r.imports)
+    if woSeek(r, 10) {
+        if woCount(r) != n {
+            return "BadWasmCodeCount"
+        }
+        start := r.pos
+        r.code = image.text.used - (start - r.begin[10])
+        for i in 0..n {
+            size := woCount(r)
+            if size < 2 or r.bytes[r.pos + size - 1] != 11 {
+                return "MalformedWasmBody"
+            }
+            r.pos = r.pos + size
+        }
+        if woDone(r) != "" {
+            return woDone(r)
+        }
+        if not obj.scan and r.end > start {
+            at := machineReserve(&image.text, r.end - start)
+            memory.memcpy(unsafe.sliceData(image.text.bytes) + at, unsafe.sliceData(r.bytes) + start, r.end - start)
+        }
+    } else if n != 0 {
+        return "MissingWasmCode"
+    }
+    return r.error
+}

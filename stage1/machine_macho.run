@@ -1,0 +1,245 @@
+package main
+
+// All offsets into the command area are file-relative. Offsets within a
+// relocatable section remain relative to the start of that section.
+fun machHeader(out &MachineBytes, intel bool, fileType int, commands int, size int, flags int) {
+    machinePut32(out, 0, 0xfeedfacf)
+    machinePut32(out, 4, if intel :: 0x1000007 else 0x100000c)
+    machinePut32(out, 8, if intel :: 3 else 0)
+    machinePut32(out, 12, fileType)
+    machinePut32(out, 16, commands)
+    machinePut32(out, 20, size)
+    machinePut32(out, 24, flags)
+}
+
+fun machCommand(out &MachineBytes, pos int, kind int, size int) {
+    machinePut32(out, pos, kind)
+    machinePut32(out, pos + 4, size)
+}
+
+fun machSegment(out &MachineBytes, pos int, name string, address int, virtualSize int, offset int, size int, prot int, count int) {
+    machCommand(out, pos, 0x19, 72 + count * 80)
+    machineTextAt(out, pos + 8, name)
+    machinePut64(out, pos + 24, address)
+    machinePut64(out, pos + 32, virtualSize)
+    machinePut64(out, pos + 40, offset)
+    machinePut64(out, pos + 48, size)
+    machinePut32(out, pos + 56, prot)
+    machinePut32(out, pos + 60, prot)
+    machinePut32(out, pos + 64, count)
+}
+
+fun machSection(out &MachineBytes, pos int, segment string, name string, address int, size int, file int, alignment int, flags int) {
+    machineTextAt(out, pos, name)
+    machineTextAt(out, pos + 16, segment)
+    machinePut64(out, pos + 32, address)
+    machinePut64(out, pos + 40, size)
+    machinePut32(out, pos + 48, file)
+    machinePut32(out, pos + 52, alignment)
+    machinePut32(out, pos + 64, flags)
+}
+
+fun machVersion(out &MachineBytes, pos int, image &MachineImage) {
+    target := image.target
+    platform := 1
+    if cliEndsWith(target, "-ios") {
+        platform = 2
+    }
+    if cliEndsWith(target, "-ios-simulator") {
+        platform = 7
+    }
+    machCommand(out, pos, 0x32, 24)
+    machinePut32(out, pos + 8, platform)
+    machinePut32(out, pos + 12, if platform == 1 :: 0xd0000 else image.iosMin)
+}
+
+fun machSymCommands(out &MachineBytes, pos int, symoff int, strings int, size int, locals int, defined int, total int) {
+    machCommand(out, pos, 2, 24)
+    machinePut32(out, pos + 8, symoff)
+    machinePut32(out, pos + 12, total)
+    machinePut32(out, pos + 16, strings)
+    machinePut32(out, pos + 20, size)
+    machCommand(out, pos + 24, 11, 80)
+    machinePut32(out, pos + 36, locals)
+    machinePut32(out, pos + 40, locals)
+    machinePut32(out, pos + 44, defined - locals)
+    machinePut32(out, pos + 48, defined)
+    machinePut32(out, pos + 52, total - defined)
+}
+
+fun machSym(out &MachineBytes, at int, strtab int, name string, section int, address int, exported bool) {
+    machinePut32(out, at, out.used - strtab)
+    flag := if exported :: 1 else 0
+    if section != 0 {
+        flag = flag + 14
+    }
+    out.bytes[at + 4] = byte(flag)
+    out.bytes[at + 5] = byte(section)
+    machinePut64(out, at + 8, address)
+    machineByte(out, 95)
+    machineText(out, name)
+    machineByte(out, 0)
+}
+
+fun machFrameEncoding(name string, intel bool) int {
+    if name == "run_context_switch" or name == "run_context_init" {
+        return 0
+    }
+    return if intel :: 0x01000000 else 0x04000000
+}
+
+fun machObject(image &MachineImage, out &MachineBytes) {
+    intel := image.target[..6] == "x86_64"
+    count := if image.constants.used > 0 :: 2 else 1
+    if image.data.used != 0 {
+        count = 3
+    }
+    unwind := image.data.used > 0 and len(image.frames) > 0
+    if unwind {
+        count = count + 1
+    }
+    sectionCount := count + (if len(image.debug.rows) > 0 :: 3 else 0)
+    segmentSize := 72 + 80 * sectionCount
+    commands := segmentSize + 24 + 24 + 80
+    machineReserve(out, 32 + commands)
+    machHeader(out, intel, 1, 4, commands, 0)
+    machVersion(out, 32 + segmentSize, image)
+    start := machineAppend(out, &image.text)
+    machSection(out, 104, "__TEXT", "__text", 0, image.text.used, start, 2, 0x80000400)
+    if count >= 2 {
+        machinePad(out, 8)
+    }
+    constants := machineAppend(out, &image.constants)
+    if count >= 2 {
+        machSection(out, 184, "__TEXT", "__const", constants - start, image.constants.used, constants, 3, 0)
+    }
+    if count >= 3 {
+        machinePad(out, 16)
+    }
+    data := machineAppend(out, &image.data)
+    if count >= 3 {
+        machSection(out, 264, "__DATA", "__data", data - start, image.data.used, data, 4, 0)
+    }
+    if unwind {
+        machinePad(out, 8)
+        pos := out.used
+        for i in 0..len(image.frames) {
+            sym := image.symbols[image.frames[i]]
+            end := image.text.used
+            if i + 1 < len(image.frames) {
+                end = image.symbols[image.frames[i + 1]].offset
+            }
+            machineQuad(out, sym.offset)
+            machineWord(out, end - sym.offset)
+            machineWord(out, machFrameEncoding(sym.name, intel))
+            machineReserve(out, 16)
+        }
+        machSection(out, 344, "__LD", "__compact_unwind", pos - start, out.used - pos, pos, 3, 0x02000000)
+    }
+    if sectionCount != count {
+        var dwarf Dwarf
+        dwarfAppend(image, out, &dwarf, 0)
+        dwarfMach(out, 104 + count * 80, &dwarf, -start)
+    }
+    machSegment(out, 32, "", 0, out.used - start, start, out.used - start, 7, sectionCount)
+    total := len(image.symbols)
+    if total >= 16777216 {
+        image.diagnostic = "MachORelocationOverflow"
+        return
+    }
+    indices := alloc([]int, total)
+    for i in 0..total {
+        indices = append(indices, 0)
+    }
+    locals := 0
+    defined := 0
+    machinePad(out, 4)
+    relocs := machineReserve(out, 0)
+    for i in 0..len(image.fixups) / 3 {
+        machineReserve(out, if not intel and (image.fixups[3 * i + 2] == 2 or image.fixups[3 * i + 2] == 4) :: 16 else 8)
+    }
+    if out.used > relocs {
+        machinePut32(out, 104 + 56, relocs)
+        machinePut32(out, 104 + 60, (out.used - relocs) / 8)
+    }
+    if unwind {
+        machinePut32(out, 344 + 56, out.used)
+        machinePut32(out, 344 + 60, len(image.frames))
+        for i in 0..len(image.frames) {
+            machineWord(out, i * 32)
+            machineWord(out, 0x06000001)
+        }
+    }
+    machinePad(out, 8)
+    symoff := machineReserve(out, 16 * total)
+    strtab := machineReserve(out, 1)
+    index := 0
+    for group in 0..3 {
+        for i in 0..total {
+            sym := image.symbols[i]
+            kind := if sym.section == 0 :: 2 else if sym.exported :: 1 else 0
+            if group != kind {
+                continue
+            }
+            address := sym.offset
+            if sym.section == 2 {
+                address = address + constants - start
+            }
+            if sym.section == 3 {
+                address = address + data - start
+            }
+            indices[i] = index
+            machSym(out, symoff + index * 16, strtab, sym.name, sym.section, address, group != 0)
+            if sym.weak {
+                // ld64 coalesces weak definitions only when individual
+                // symbol subsections can be discarded.
+                machinePut32(out, 24, 0x2000)
+                out.bytes[symoff + index * 16 + 6] = byte(if sym.section == 0 :: 0x40 else 0x80)
+            }
+            index = index + 1
+        }
+        if group == 0 {
+            locals = index
+        }
+        if group == 1 {
+            defined = index
+        }
+    }
+    machinePad(out, 8)
+    machSymCommands(out, 32 + segmentSize + 24, symoff, strtab, out.used - strtab, locals, defined, total)
+    // External (symbol indexed) relocations, including local symbols. Emit
+    // in descending address order, with PAGEOFF12 preceding PAGE21.
+    at := relocs
+    remaining := len(image.fixups) / 3
+    for remaining > 0 {
+        remaining = remaining - 1
+        fix := machineFixup(image, remaining)
+        symbol := indices[fix.symbol]
+        flags := 0x2d000000
+        if intel {
+            if fix.kind == 4 or (fix.kind == 2 and image.symbols[fix.symbol].section == 0) {
+                out.bytes[start + fix.at - 2] = byte(0x8b)
+                flags = 0x3d000000
+            } else if fix.kind != 1 {
+                flags = 0x1d000000
+            }
+        } else if fix.kind == 4 {
+            machinePut32(out, start + fix.at, 0x90000000)
+            machinePut32(out, start + fix.at + 4, 0xf9400000)
+            machinePut32(out, at, fix.at + 4)
+            machinePut32(out, at + 4, 0x6c000000 + symbol)
+            at = at + 8
+            flags = 0x5d000000
+        } else if fix.kind == 2 {
+            machinePut32(out, at, fix.at + 4)
+            machinePut32(out, at + 4, 0x4c000000 + symbol)
+            at = at + 8
+            flags = 0x3d000000
+        } else if fix.kind == 3 {
+            flags = 0x1d000000
+        }
+        machinePut32(out, at, fix.at)
+        machinePut32(out, at + 4, flags + symbol)
+        at = at + 8
+    }
+}

@@ -1,0 +1,27 @@
+package main
+
+use "fmt"
+
+let ready i32 = 1
+let waiting = 2
+let parked byte = 3
+let yes = true
+
+fun classify(n int) int {
+    switch n {
+        ready :: { return 1 }
+        waiting, parked :: { return 2 }
+        _ :: { return 3 }
+    }
+}
+
+fun flag(on bool) int {
+    switch on {
+        yes :: { return 4 }
+        false :: { return 5 }
+    }
+}
+
+pub fun main() {
+    fmt.println(classify(1), classify(2), classify(3), classify(9), flag(true), flag(false))
+}

@@ -1,0 +1,498 @@
+package memory
+
+use "unsafe"
+
+// A borrow may mark the byte after a match, but cannot create an earlier
+// match. The least significant marked byte is first on every Run target.
+inline fun matchBytes(address int, pattern int) int {
+    x := unsafe.bitXor(unsafe.loadWord(address), pattern)
+    high := unsafe.shiftLeft(0x0101010101010101, 7)
+    return unsafe.bitAnd(unsafe.bitAnd(x - 0x0101010101010101, unsafe.bitXor(x, -1)), high)
+}
+
+// Return the first offset containing the low byte of value, or -1. A
+// nonpositive count never dereferences address. The final unaligned load
+// can overlap earlier bytes, and ends exactly at the supplied boundary.
+inline pub fun indexByte(address int, value int, count int) int {
+    if count < 8 {
+        for i in 0..count {
+            if unsafe.loadByte(address + i) == int(byte(value)) { return i }
+        }
+        return -1
+    }
+    pattern := int(u64(byte(value)) * 0x0101010101010101)
+    last := count - 8
+    pos := 0
+    for pos < last {
+        mask := matchBytes(address + pos, pattern)
+        if mask != 0 { return pos + unsafe.trailingZeros(mask) / 8 }
+        pos = pos + 8
+    }
+    mask := matchBytes(address + last, pattern)
+    if mask != 0 { return last + unsafe.trailingZeros(mask) / 8 }
+    return -1
+}
+
+// Up to 32 bytes. Read both ends before the first write, including
+// overlapping subranges in the same allocation. Nonpositive sizes do
+// not touch either address.
+inline fun moveTail(dst int, src int, n int) {
+    if n == 1 {
+        unsafe.storeByte(dst, unsafe.loadByte(src))
+        return
+    }
+    if n >= 8 {
+        if n >= 16 {
+            srcEnd := src + n
+            dstEnd := dst + n
+            a := unsafe.loadWord(src)
+            b := unsafe.loadWord(src + 8)
+            c := unsafe.loadWord(srcEnd - 16)
+            d := unsafe.loadWord(srcEnd - 8)
+            unsafe.storeWord(dst, a)
+            unsafe.storeWord(dst + 8, b)
+            unsafe.storeWord(dstEnd - 16, c)
+            unsafe.storeWord(dstEnd - 8, d)
+            return
+        }
+        srcEnd := src + n
+        dstEnd := dst + n
+        a := unsafe.loadWord(src)
+        b := unsafe.loadWord(srcEnd - 8)
+        unsafe.storeWord(dst, a)
+        unsafe.storeWord(dstEnd - 8, b)
+        return
+    }
+    if n >= 4 {
+        a := unsafe.load32(src)
+        b := unsafe.load32(src + n - 4)
+        unsafe.store32(dst, a)
+        unsafe.store32(dst + n - 4, b)
+        return
+    }
+    if n > 0 {
+        a := unsafe.loadByte(src)
+        b := unsafe.loadByte(src + unsafe.shiftRight(n, 1))
+        c := unsafe.loadByte(src + n - 1)
+        unsafe.storeByte(dst, a)
+        unsafe.storeByte(dst + unsafe.shiftRight(n, 1), b)
+        unsafe.storeByte(dst + n - 1, c)
+    }
+    return
+}
+
+// The overlapping head and tail can reread at most 32 bytes. Use this
+// only for disjoint ranges or when src is at least 32 bytes ahead of dst.
+inline fun copyForward(dst int, src int, count int) {
+    unsafe.moveBlock32(dst, src)
+    pos := 32 - int(u64(dst) % 32)
+    if count >= 16384 {
+        for count - pos >= 256 {
+            unsafe.streamBlock(dst + pos, src + pos)
+            unsafe.streamBlock(dst + pos + 64, src + pos + 64)
+            unsafe.streamBlock(dst + pos + 128, src + pos + 128)
+            unsafe.streamBlock(dst + pos + 192, src + pos + 192)
+            pos = pos + 256
+        }
+    }
+    for count - pos > 64 {
+        unsafe.moveBlock(dst + pos, src + pos)
+        pos = pos + 64
+    }
+    for count - pos > 32 {
+        unsafe.moveBlock32(dst + pos, src + pos)
+        pos = pos + 32
+    }
+    unsafe.moveBlock32(dst + count - 32, src + count - 32)
+}
+
+inline pub fun memcpy(dst int, src int, count int) int {
+    if count <= 32 {
+        moveTail(dst, src, count)
+    } else if count <= 64 {
+        unsafe.moveBlock32(dst, src)
+        unsafe.moveBlock32(dst + count - 32, src + count - 32)
+    } else {
+        copyForward(dst, src, count)
+    }
+    return dst
+}
+
+// For 33..128 bytes, retaining the edges in registers allows a single
+// overlap-safe move in the middle. No span extends past either boundary.
+inline fun moveMiddle(dst int, src int, count int) {
+    a := unsafe.loadWord(src)
+    b := unsafe.loadWord(src + 8)
+    c := unsafe.loadWord(src + 16)
+    d := unsafe.loadWord(src + 24)
+    srcEnd := src + count
+    dstEnd := dst + count
+    e := unsafe.loadWord(srcEnd - 32)
+    f := unsafe.loadWord(srcEnd - 24)
+    g := unsafe.loadWord(srcEnd - 16)
+    h := unsafe.loadWord(srcEnd - 8)
+    if count > 64 {
+        if count <= 96 { unsafe.moveBlock32(dst + 32, src + 32) }
+        else { unsafe.moveBlock(dst + 32, src + 32) }
+    }
+    unsafe.storeWord(dst, a)
+    unsafe.storeWord(dst + 8, b)
+    unsafe.storeWord(dst + 16, c)
+    unsafe.storeWord(dst + 24, d)
+    unsafe.storeWord(dstEnd - 32, e)
+    unsafe.storeWord(dstEnd - 24, f)
+    unsafe.storeWord(dstEnd - 16, g)
+    unsafe.storeWord(dstEnd - 8, h)
+}
+
+inline pub fun memmove(dst int, src int, count int) int {
+    if dst == src { return dst }
+    if count <= 32 {
+        moveTail(dst, src, count)
+    } else if count <= 128 {
+        moveMiddle(dst, src, count)
+    } else if u64(dst - src) >= u64(count) and u64(src - dst) >= 32 {
+        copyForward(dst, src, count)
+    } else if u64(dst - src) < u64(count) {
+        if u64(dst - src) >= 32 {
+            unsafe.moveBlock32(dst + count - 32, src + count - 32)
+            pos := count - 32 + int(u64(0 - dst - count) % 32)
+            for pos > 32 {
+                unsafe.moveBlock32(dst + pos - 32, src + pos - 32)
+                pos = pos - 32
+            }
+            unsafe.moveBlock32(dst, src)
+        } else {
+            take := int(u64(dst + count) % 16)
+            pos := count - take
+            if take != 0 { moveTail(dst + pos, src + pos, take) }
+            a := unsafe.loadWord(src)
+            b := unsafe.loadWord(src + 8)
+            c := unsafe.loadWord(src + 16)
+            d := unsafe.loadWord(src + 24)
+            if count >= 512 {
+                for pos > 128 {
+                    unsafe.moveBlock32(dst + pos - 32, src + pos - 32)
+                    unsafe.moveBlock32(dst + pos - 64, src + pos - 64)
+                    unsafe.moveBlock32(dst + pos - 96, src + pos - 96)
+                    unsafe.moveBlock32(dst + pos - 128, src + pos - 128)
+                    pos = pos - 128
+                }
+            }
+            if count >= 512 {
+                for pos > 64 {
+                    unsafe.moveBlock32(dst + pos - 32, src + pos - 32)
+                    unsafe.moveBlock32(dst + pos - 64, src + pos - 64)
+                    pos = pos - 64
+                }
+            }
+            for pos > 32 {
+                unsafe.moveBlock32(dst + pos - 32, src + pos - 32)
+                pos = pos - 32
+            }
+            unsafe.storeWord(dst, a)
+            unsafe.storeWord(dst + 8, b)
+            unsafe.storeWord(dst + 16, c)
+            unsafe.storeWord(dst + 24, d)
+        }
+    } else {
+        pos := int(u64(0 - dst) % 16)
+        if pos != 0 { moveTail(dst, src, pos) }
+        srcEnd := src + count
+        dstEnd := dst + count
+        a := unsafe.loadWord(srcEnd - 32)
+        b := unsafe.loadWord(srcEnd - 24)
+        c := unsafe.loadWord(srcEnd - 16)
+        d := unsafe.loadWord(srcEnd - 8)
+        if count >= 512 {
+            for count - pos > 64 {
+                unsafe.moveBlock32(dst + pos, src + pos)
+                unsafe.moveBlock32(dst + pos + 32, src + pos + 32)
+                pos = pos + 64
+            }
+        }
+        for count - pos > 32 {
+            unsafe.moveBlock32(dst + pos, src + pos)
+            pos = pos + 32
+        }
+        unsafe.storeWord(dstEnd - 32, a)
+        unsafe.storeWord(dstEnd - 24, b)
+        unsafe.storeWord(dstEnd - 16, c)
+        unsafe.storeWord(dstEnd - 8, d)
+    }
+    return dst
+}
+
+inline pub fun memset(dst int, value int, count int) int {
+    if count < 16 {
+        if count < 4 {
+            if count > 0 {
+                unsafe.storeByte(dst, value)
+                unsafe.storeByte(dst + unsafe.shiftRight(count, 1), value)
+                unsafe.storeByte(dst + count - 1, value)
+            }
+            return dst
+        }
+        pattern := int(u64(byte(value)) * 0x0101010101010101)
+        if count >= 8 {
+            unsafe.storeWord(dst, pattern)
+            unsafe.storeWord(dst + count - 8, pattern)
+            return dst
+        }
+        unsafe.store32(dst, pattern)
+        unsafe.store32(dst + count - 4, pattern)
+        return dst
+    }
+    if count <= 128 {
+        if unsafe.bitAnd(dst, 4095) <= 3968 {
+            if count < 32 {
+                unsafe.fillBlock16(dst, value)
+                unsafe.fillBlock16(dst + count - 16, value)
+                return dst
+            }
+            if count <= 64 {
+                unsafe.fillBlock32(dst, value)
+                unsafe.fillBlock32(dst + count - 32, value)
+                return dst
+            }
+            unsafe.fillBlock32(dst, value)
+            unsafe.fillBlock32(dst + 32, value)
+            if count > 96 {
+                unsafe.fillBlock32(dst + 64, value)
+            }
+            unsafe.fillBlock32(dst + count - 32, value)
+            return dst
+        }
+        // Within 128 bytes of a page end, align the interior stores
+        // and leave the edge to smaller operations. A split 32-byte
+        // store can be more expensive than the whole aligned fill.
+        if count > 64 {
+            pos := 16 - int(u64(dst) % 16)
+            unsafe.fillBlock16(dst, value)
+            unsafe.fillBlock32(dst + pos, value)
+            if count > pos + 64 {
+                unsafe.fillBlock32(dst + pos + 32, value)
+            }
+            if count > pos + 96 {
+                unsafe.fillBlock32(dst + pos + 64, value)
+            }
+            unsafe.fillBlock32(dst + count - 32, value)
+            return dst
+        }
+        if count <= 32 {
+            pattern := int(u64(byte(value)) * 0x0101010101010101)
+            unsafe.fillBlock16(dst, value)
+            if count > 24 {
+                pos := 16 - int(u64(dst) % 8)
+                unsafe.storeWord(dst + pos, pattern)
+                if count - pos > 16 { unsafe.storeWord(dst + pos + 8, pattern) }
+            }
+            if count > 16 { unsafe.storeWord(dst + count - 8, pattern) }
+            return dst
+        }
+        pos := 16 - int(u64(dst) % 16)
+        unsafe.fillBlock16(dst, value)
+        unsafe.fillBlock16(dst + pos, value)
+        if count > pos + 32 { unsafe.fillBlock16(dst + pos + 16, value) }
+        if count > pos + 48 { unsafe.fillBlock16(dst + pos + 32, value) }
+        unsafe.fillBlock16(dst + count - 16, value)
+        return dst
+    }
+    // The unaligned head covers the prefix up to the next vector.
+    // The last block can overlap earlier stores but ends at count.
+    unsafe.fillBlock16(dst, value)
+    pos := 16 - int(u64(dst) % 16)
+    if count < 1024 {
+        for count - pos > 128 {
+            unsafe.fillBlock32(dst + pos, value)
+            unsafe.fillBlock32(dst + pos + 32, value)
+            unsafe.fillBlock32(dst + pos + 64, value)
+            unsafe.fillBlock32(dst + pos + 96, value)
+            pos = pos + 128
+        }
+        if count - pos > 64 {
+            unsafe.fillBlock(dst + pos, value)
+        }
+        unsafe.fillBlock(dst + count - 64, value)
+        return dst
+    }
+    // Paired stores win on cache-resident buffers. For longer writes
+    // align to a 64-byte line before probing DCZID_EL0. DC ZVA rounds
+    // down, so the probe must confirm the size, permission and alignment.
+    if count >= 160 * 1024 {
+        unsafe.fillBlock(dst + pos, value)
+        pos = 64 - int(u64(dst) % 64)
+        if byte(value) == 0 and unsafe.canZeroBlock(dst + pos) {
+            for count - pos >= 64 {
+                unsafe.zeroBlock(dst + pos)
+                pos = pos + 64
+            }
+        } else {
+            // Only the long interior is a candidate for streaming stores.
+            for count - pos >= 128 {
+                unsafe.streamFillBlock(dst + pos, value)
+                unsafe.streamFillBlock(dst + pos + 64, value)
+                pos = pos + 128
+            }
+        }
+    } else {
+        for count - pos >= 256 {
+            unsafe.fillBlock(dst + pos, value)
+            unsafe.fillBlock(dst + pos + 64, value)
+            unsafe.fillBlock(dst + pos + 128, value)
+            unsafe.fillBlock(dst + pos + 192, value)
+            pos = pos + 256
+        }
+    }
+    for count - pos >= 128 {
+        unsafe.fillBlock(dst + pos, value)
+        unsafe.fillBlock(dst + pos + 64, value)
+        pos = pos + 128
+    }
+    if count - pos >= 64 {
+        unsafe.fillBlock(dst + pos, value)
+        pos = pos + 64
+    }
+    if pos < count { unsafe.fillBlock(dst + count - 64, value) }
+    return dst
+}
+
+// Either x - y (from a comparison) or x XOR y has its lowest set bit
+// in the first different byte on little-endian targets. For equal words
+// trailingZeros(0) is 64 and the masked shift selects two equal bytes.
+inline fun wordDifference(x int, y int, delta int) int {
+    shift := unsafe.bitAnd(unsafe.trailingZeros(delta), 56)
+    return int(byte(unsafe.shiftRight(x, shift))) - int(byte(unsafe.shiftRight(y, shift)))
+}
+
+inline fun compareWord(a int, b int) int {
+    x := unsafe.loadWord(a)
+    y := unsafe.loadWord(b)
+    return wordDifference(x, y, unsafe.bitXor(x, y))
+}
+
+inline fun comparePair(a int, b int) int {
+    x := unsafe.loadWord(a)
+    y := unsafe.loadWord(b)
+    if x == y {
+        x = unsafe.loadWord(a + 8)
+        y = unsafe.loadWord(b + 8)
+    }
+    return wordDifference(x, y, unsafe.bitXor(x, y))
+}
+
+// Fold both differences before branching. On short, usually equal inputs
+// this avoids a separate vector-to-scalar reduction for every 16 bytes.
+inline fun samePair(a int, b int) bool {
+    low := unsafe.bitXor(unsafe.loadWord(a), unsafe.loadWord(b))
+    high := unsafe.bitXor(unsafe.loadWord(a + 8), unsafe.loadWord(b + 8))
+    return unsafe.bitOr(low, high) == 0
+}
+
+inline fun equalShort(a int, b int, n int) bool {
+    if n >= 8 {
+        if unsafe.loadWord(a) != unsafe.loadWord(b) { return false }
+        return unsafe.loadWord(a + n - 8) == unsafe.loadWord(b + n - 8)
+    }
+    if n >= 4 {
+        if unsafe.load32(a) != unsafe.load32(b) { return false }
+        return unsafe.load32(a + n - 4) == unsafe.load32(b + n - 4)
+    }
+    for i in 0..n {
+        if unsafe.loadByte(a + i) != unsafe.loadByte(b + i) { return false }
+    }
+    return true
+}
+
+inline pub fun memcmp(left int, right int, count int) int {
+    if count > 32 {
+        if count <= 48 {
+            if not samePair(left, right) { return comparePair(left, right) }
+            if not samePair(left + 16, right + 16) { return comparePair(left + 16, right + 16) }
+            return comparePair(left + count - 16, right + count - 16)
+        }
+        x0 := unsafe.loadWord(left)
+        y0 := unsafe.loadWord(right)
+        if x0 != y0 { return wordDifference(x0, y0, x0 - y0) }
+        pos := 16
+        if (unsafe.bitAnd(unsafe.bitAnd(left + 8, right + 8), 4080) == 4080) and count >= 80 {
+            a := 4096 - int(u64(left + 8) % 4096)
+            b := 4096 - int(u64(right + 8) % 4096)
+            x := if a < b :: a else b
+            y := if a < b :: b else a
+            if not (((x <= 8 or unsafe.loadWord(left + 8) == unsafe.loadWord(right + 8)) and unsafe.loadWord(left + x) == unsafe.loadWord(right + x)) and equalShort(left + 8 + x, right + 8 + x, y - x)) { return comparePair(left + 8, right + 8) }
+            pos = 8 + y
+        } else {
+            x8 := unsafe.loadWord(left + 8)
+            y8 := unsafe.loadWord(right + 8)
+            if x8 != y8 { return wordDifference(x8, y8, x8 - y8) }
+            if count < 80 {
+                if not samePair(left + 16, right + 16) { return comparePair(left + 16, right + 16) }
+                if count <= 48 { return comparePair(left + count - 16, right + count - 16) }
+                if not samePair(left + 32, right + 32) { return comparePair(left + 32, right + 32) }
+                if count <= 64 { return comparePair(left + count - 16, right + count - 16) }
+                if not samePair(left + 48, right + 48) { return comparePair(left + 48, right + 48) }
+                return comparePair(left + count - 16, right + count - 16)
+            }
+            pos = 16 - int(u64(right) % 16)
+        }
+        for count - pos >= 64 {
+            off := unsafe.firstDifferentWord(left + pos, right + pos)
+            if off != 64 { return compareWord(left + pos + off, right + pos + off) }
+            pos = pos + 64
+        }
+        if pos == count { return 0 }
+        // A final vector block is cheaper for medium inputs. On longer
+        // scans, keep the aligned stream and finish with scalar pairs.
+        if count < 512 {
+            last := count - 64
+            off := unsafe.firstDifferentWord(left + last, right + last)
+            if off != 64 { return compareWord(left + last + off, right + last + off) }
+            return 0
+        }
+        // Only a known equal prefix may overlap the final pair.
+        for count - pos > 32 {
+            if not samePair(left + pos, right + pos) { return comparePair(left + pos, right + pos) }
+            if not samePair(left + pos + 16, right + pos + 16) { return comparePair(left + pos + 16, right + pos + 16) }
+            pos = pos + 32
+        }
+        if count - pos > 16 and not samePair(left + pos, right + pos) { return comparePair(left + pos, right + pos) }
+        return comparePair(left + count - 16, right + count - 16)
+    }
+    // Keep the short prefix on this path so it can return directly,
+    // without a second test of the size or an intermediate result.
+    if count >= 16 {
+        x := unsafe.loadWord(left)
+        y := unsafe.loadWord(right)
+        if x != y { return wordDifference(x, y, x - y) }
+        x = unsafe.loadWord(left + 8)
+        y = unsafe.loadWord(right + 8)
+        if x != y { return wordDifference(x, y, x - y) }
+        return comparePair(left + count - 16, right + count - 16)
+    }
+    if count >= 8 {
+        x := unsafe.loadWord(left)
+        y := unsafe.loadWord(right)
+        if x != y { return wordDifference(x, y, x - y) }
+        x = unsafe.loadWord(left + count - 8)
+        y = unsafe.loadWord(right + count - 8)
+        return wordDifference(x, y, x - y)
+    }
+    if count >= 4 {
+        x := unsafe.load32(left)
+        y := unsafe.load32(right)
+        if x != y { return wordDifference(x, y, x - y) }
+        x = unsafe.load32(left + count - 4)
+        y = unsafe.load32(right + count - 4)
+        if x == y { return 0 }
+        return wordDifference(x, y, x - y)
+    }
+    if count < 2 {
+        if count > 0 { return unsafe.loadByte(left) - unsafe.loadByte(right) }
+        return 0
+    }
+    x := unsafe.load16(left)
+    y := unsafe.load16(right)
+    if x != y { return wordDifference(x, y, x - y) }
+    return unsafe.loadByte(left + count - 1) - unsafe.loadByte(right + count - 1)
+}

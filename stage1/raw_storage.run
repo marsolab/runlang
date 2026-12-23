@@ -1,0 +1,118 @@
+package main
+
+use "unsafe"
+
+fun rawSymbol(b &Backend, rt &RawTarget, name string) string {
+    id := b.functions[name]
+    if rt.windows and (name == "vprintf" or name == "vsnprintf") {
+        return "run_native_" + name
+    }
+    if b.exports[name] == 1 or (id != 0 and b.nodes[id].rhs == 0) {
+        return abiName(name)
+    }
+    return "local_" + rt.unit + "_" + name
+}
+
+fun rawGlobal(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    name := rawDeclName(b, id)
+    ty := backendType(b, n.lhs)
+    init := b.nodes[n.rhs]
+    form := abiInitializer(b, n.rhs)
+    count := 1
+    if form == "staticWords" {
+        count = listCount(b, init.rhs)
+        ty = "u64"
+    } else if form == "staticArray" {
+        count = rawConstant(b, rt, b.extra[init.rhs + 1])
+        ty = rawName(b, b.extra[init.rhs])
+    } else if ty == "void" {
+        ty = if init.tag == "bool_literal" :: "bool" else "int"
+    }
+    shape := rawLayout(b, rt, ty)
+    if form == "threadLocal" and not rt.wasm {
+        if shape.kind == "record" or shape.size > 8 {
+            backendError(b, id, "threadLocal requires a scalar word")
+            return
+        }
+        rt.keyCount = rt.keyCount + 1
+        rt.keys[name] = rt.keyCount
+        rt.globals[name] = ty
+        return
+    }
+    out := &rt.image.data
+    machinePad(out, shape.alignment)
+    pos := machineReserve(out, shape.size * count)
+    machineDefine(&rt.image, rawSymbol(b, rt, name), 3, pos, b.exports[name] == 1)
+    if form == "staticWords" or form == "staticArray" {
+        rt.globals[name] = "&" + ty
+        rt.arrays[name] = true
+        if form == "staticWords" {
+            for i in 0..count {
+                machinePut64(out, pos + i * 8, rawConstant(b, rt, b.extra[init.rhs + i]))
+            }
+        }
+    } else {
+        rt.globals[name] = ty
+        if n.rhs != 0 and form != "threadLocal" {
+            value := rawConstant(b, rt, n.rhs)
+            for i in 0..shape.size {
+                if i >= 8 {
+                    break
+                }
+                out.bytes[pos + i] = byte(unsafe.shiftRight(value, i * 8))
+            }
+        }
+    }
+}
+
+fun rawTemp(rt &RawTarget, size int) int {
+    slot := rt.cursor
+    rt.cursor = rt.cursor + (size + 7) / 8
+    if rt.high < rt.cursor {
+        rt.high = rt.cursor
+    }
+    return slot
+}
+
+fun rawBind(rt &RawTarget, name string, ty string, slot int) {
+    local := RawLocal{name: name, ty: ty, slot: slot}
+    if rt.localCount == len(rt.locals) {
+        rt.locals = append(rt.locals, local)
+    }
+    else {
+        rt.locals[rt.localCount] = local
+    }
+    rt.localCount = rt.localCount + 1
+}
+
+fun rawFind(rt &RawTarget, name string) int {
+    i := rt.localCount
+    for i > 0 {
+        i = i - 1
+        if rt.locals[i].name == name {
+            return i
+        }
+    }
+    return -1
+}
+
+fun rawFieldType(b &Backend, rt &RawTarget, id int, ty string, name string) string {
+    fields := recordFields(b, ty)
+    for i in 0..fields.rhs {
+        if fieldNameAt(b, fields, i) == name {
+            return fieldTypeAt(b, fields, i)
+        }
+    }
+    backendError(b, id, "unknown native field " + ty + "." + name)
+    return "invalid"
+}
+
+fun rawFieldKey(b &Backend, rt &RawTarget, id int, ty string, name string) string {
+    rawLayout(b, rt, ty)
+    key := rawKey(rt, ty) + "." + abiName(name)
+    if rt.offsets[key] == 0 {
+        backendError(b, id, "missing target ABI field " + key)
+    }
+    return key
+}

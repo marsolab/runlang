@@ -1,4 +1,6 @@
 #include "../run_alloc.h"
+#include "../run_atomic.h"
+#include "../run_native_value.h"
 #include "../run_slice.h"
 #include "test_framework.h"
 
@@ -129,6 +131,58 @@ static void test_large_alloc_roundtrip(void) {
     run_gen_free(q);
 }
 
+static void test_growing_aligned_allocations(void) {
+    const size_t mib = (size_t)1024 * 1024;
+    const size_t sizes[] = {mib + 1,     mib + 2, mib + 65535, mib + 65536, mib + 65537,
+                            2 * mib - 1, 2 * mib, 2 * mib + 1, mib + 3,     2 * mib};
+    unsigned char *last = NULL;
+    size_t previous = 0;
+    uint64_t generation = 0;
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        size_t size = sizes[i], alignment = i % 2 ? 4096 : 65536;
+        unsigned char *block = run_gen_alloc_aligned(size, alignment);
+        RUN_ASSERT(block && block != last);
+        RUN_ASSERT_EQ((uintptr_t)block % alignment, 0);
+        RUN_ASSERT(run_gen_owns_address(block, block + size - 1));
+        RUN_ASSERT(!run_gen_owns_address(block, block + size));
+        unsigned char seen = 0;
+        for (size_t j = 0; j < size; j++)
+            seen |= block[j];
+        RUN_ASSERT_EQ(seen, 0);
+        memset(block, 0x5a + (int)i, size);
+        if (last) {
+            RUN_ASSERT_EQ(run_gen_get(last), generation);
+            RUN_ASSERT_EQ(last[0], 0x59 + i);
+            RUN_ASSERT_EQ(last[previous - 1], 0x59 + i);
+            run_gen_free(last);
+            RUN_ASSERT_EQ(run_gen_get(last), RUN_GEN_FREED);
+        }
+        last = block;
+        previous = size;
+        generation = run_gen_get(block);
+    }
+    run_gen_free(last);
+}
+
+static void test_recycled_large_payloads(void) {
+    const size_t sizes[] = {32767,  32768,  32769,  32832,  49152,  65536, 65600,
+                            131072, 163839, 163840, 163841, 262144, 262208};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        size_t n = sizes[i];
+        unsigned char *block = run_gen_alloc(n);
+        uint64_t first = run_gen_get(block);
+        memset(block, 0xa5, n);
+        run_gen_free(block);
+        block = run_gen_alloc(n);
+        RUN_ASSERT(run_gen_get(block) != first);
+        unsigned char touched = 0;
+        for (size_t j = 0; j < n; ++j)
+            touched |= block[j];
+        RUN_ASSERT_EQ(touched, 0);
+        run_gen_free(block);
+    }
+}
+
 static void test_aligned_alloc(void) {
     void *p = run_gen_alloc_aligned(40, 64);
     RUN_ASSERT(((uintptr_t)p & 63) == 0);
@@ -136,6 +190,43 @@ static void test_aligned_alloc(void) {
     void *q = run_gen_alloc_aligned(40, 64);
     RUN_ASSERT(((uintptr_t)q & 63) == 0);
     run_gen_free(q);
+}
+
+static void test_alloc_class_edges(void) {
+    for (size_t boundary = 16; boundary <= (size_t)1024 * 1024; boundary *= 2) {
+        for (size_t n = boundary - 1; n <= boundary + 1; ++n) {
+            unsigned char *p = run_gen_alloc(n);
+            RUN_ASSERT(run_gen_owns_address(p, p + n - 1));
+            RUN_ASSERT(!run_gen_owns_address(p, p + n));
+            RUN_ASSERT_EQ(p[0], 0);
+            RUN_ASSERT_EQ(p[n - 1], 0);
+            p[0] = p[n - 1] = 0xAB;
+            run_gen_free(p);
+        }
+    }
+
+    /* A stricter alignment must remain reusable behind ordinary blocks. */
+    unsigned char *a = run_gen_alloc(20);
+    unsigned char *b = run_gen_alloc_aligned(18, 4095);
+    unsigned char *c = run_gen_alloc(32);
+    RUN_ASSERT_EQ((uintptr_t)b % 4096, 0);
+    memset(b, 0xAF, 18);
+    run_gen_free(a);
+    run_gen_free(b);
+    run_gen_free(c);
+    for (int i = 0; i < 80; i++) {
+        unsigned char *p = run_gen_alloc_aligned(30, 4096);
+        RUN_ASSERT_EQ((uintptr_t)p % 4096, 0);
+        RUN_ASSERT(p == b || p == a || p == c);
+        for (int j = 0; j < 30; j++)
+            RUN_ASSERT_EQ(p[j], 0);
+        memset(p, 0xAB, 30);
+        run_gen_free(p);
+    }
+    void *nonempty = run_gen_alloc_aligned(0, 0);
+    RUN_ASSERT(nonempty != NULL);
+    RUN_ASSERT(run_gen_owns_address(nonempty, nonempty));
+    run_gen_free(nonempty);
 }
 
 static void test_ref_create_and_deref(void) {
@@ -195,7 +286,67 @@ static void test_range_borrows_backing_allocation(void) {
     RUN_ASSERT_EQ(run_gen_get(ref.owner), RUN_GEN_FREED);
 }
 
+static void test_native_atomic_layout(void) {
+#if UINTPTR_MAX == UINT64_MAX
+    // atomic-cells-v1 and stage1/native_atomics.run share these offsets.
+    int64_t record = run_native_object_new(2);
+    int64_t root = run_native_object_new(1);
+    run_native_object_init(record, 0, RUN_NATIVE_WORD, 277);
+    run_native_object_init(record, 1, RUN_NATIVE_WORD, -392);
+    run_native_object_init(root, 0, RUN_NATIVE_OBJECT, record);
+    int64_t child, first, second;
+    memcpy(&child, (char *)(uintptr_t)root + 64, sizeof child);
+    RUN_ASSERT_EQ(child, record);
+    memcpy(&first, (char *)(uintptr_t)child + 64, sizeof first);
+    memcpy(&second, (char *)(uintptr_t)child + 80, sizeof second);
+    RUN_ASSERT_EQ(first, 277);
+    RUN_ASSERT_EQ(second, -392);
+    run_native_object_drop(root);
+#endif
+}
+
+static void test_checked_atomics(void) {
+    _Alignas(8) unsigned char slots[16];
+    for (size_t i = 0; i < 8; i += _Alignof(int64_t)) {
+        run_gen_ref_t ref = run_gen_ref_stack(slots + i);
+        run_atomic_store(ref, INT64_MAX);
+        RUN_ASSERT_EQ(run_atomic_add(ref, 1), INT64_MIN);
+        RUN_ASSERT(!run_atomic_compare_and_swap(ref, INT64_MAX, 3));
+        RUN_ASSERT(run_atomic_compare_and_swap(ref, INT64_MIN, 3));
+        RUN_ASSERT_EQ(run_atomic_swap(ref, 5), 3);
+        run_atomic_wait(ref, 3); // the value changed before we could park
+        ref.read_only = true;
+        RUN_ASSERT_EQ(run_atomic_load(ref), 5);
+    }
+    bool flag = false;
+    run_gen_ref_t ref = run_gen_ref_stack(&flag);
+    RUN_ASSERT(!run_atomic_swap_bool(ref, true));
+    RUN_ASSERT(run_atomic_load_bool(ref));
+    run_atomic_store_bool(ref, false);
+    RUN_ASSERT(!flag);
+}
+
 #ifndef _WIN32
+static void stale_atomic(void) {
+    void *ptr = run_gen_alloc(sizeof(int64_t));
+    run_gen_ref_t ref = run_gen_ref_create(ptr);
+    run_gen_free(ptr);
+    (void)run_gen_alloc(sizeof(int64_t));
+    (void)run_atomic_load(ref);
+}
+
+static void immutable_atomic(void) {
+    int64_t value = 4;
+    run_gen_ref_t ref = run_gen_ref_stack(&value);
+    ref.read_only = true;
+    run_atomic_add(ref, 1);
+}
+
+static void test_invalid_atomics_abort(void) {
+    RUN_ASSERT(expect_abort(stale_atomic));
+    RUN_ASSERT(expect_abort(immutable_atomic));
+}
+
 static void uaf_check_fn(void) {
     void *p = run_gen_alloc(16);
     uint64_t gen = run_gen_get(p);
@@ -203,8 +354,15 @@ static void uaf_check_fn(void) {
     run_gen_check(p, gen); /* must abort: freed */
 }
 
+static void freed_sentinel_fn(void) {
+    void *p = run_gen_alloc(16);
+    run_gen_free(p);
+    run_gen_check(p, RUN_GEN_FREED);
+}
+
 static void test_use_after_free_aborts(void) {
     RUN_ASSERT(expect_abort(uaf_check_fn));
+    RUN_ASSERT(expect_abort(freed_sentinel_fn));
 }
 
 static void stale_ref_after_recycle_fn(void) {
@@ -242,7 +400,25 @@ static void stale_element_after_free(void) {
     run_gen_ref_deref(element);
 }
 
+static void stale_slice_copy(void) {
+    int value = 3;
+    run_slice_t owner = run_slice_new(sizeof(value), 1);
+    run_slice_append(&owner, &value);
+    run_slice_t stale = run_slice_range(owner, 0, 1);
+    run_slice_append(&owner, &value);
+    run_slice_copy(owner, stale);
+}
+
+static void readonly_slice_copy(void) {
+    int value = 3;
+    run_slice_t owner = run_slice_new(sizeof(value), 1);
+    run_slice_append(&owner, &value);
+    run_slice_copy(run_slice_readonly(owner), owner);
+}
+
 static void test_stale_slice_references_abort(void) {
+    RUN_ASSERT(expect_abort(stale_slice_copy));
+    RUN_ASSERT(expect_abort(readonly_slice_copy));
     RUN_ASSERT(expect_abort(stale_element_after_growth));
     RUN_ASSERT(expect_abort(stale_element_after_free));
 }
@@ -275,12 +451,18 @@ void run_test_alloc(void) {
     RUN_TEST(test_recycled_block_zeroed);
     RUN_TEST(test_drop_only_elements_skip_owner_search);
     RUN_TEST(test_large_alloc_roundtrip);
+    RUN_TEST(test_growing_aligned_allocations);
+    RUN_TEST(test_recycled_large_payloads);
     RUN_TEST(test_aligned_alloc);
+    RUN_TEST(test_alloc_class_edges);
     RUN_TEST(test_ref_create_and_deref);
     RUN_TEST(test_root_ref_transfer);
     RUN_TEST(test_slice_cleanup_after_alias_growth);
     RUN_TEST(test_range_borrows_backing_allocation);
+    RUN_TEST(test_checked_atomics);
+    RUN_TEST(test_native_atomic_layout);
 #ifndef _WIN32
+    RUN_TEST(test_invalid_atomics_abort);
     RUN_TEST(test_stale_slice_references_abort);
     RUN_TEST(test_use_after_free_aborts);
     RUN_TEST(test_stale_ref_after_recycle_aborts);

@@ -1,0 +1,364 @@
+package rturing
+
+use "unsafe"
+
+abi {
+    header("linux/io_uring.h")
+    header("poll.h")
+    header("sys/epoll.h")
+    header("sys/eventfd.h")
+    header("sys/mman.h")
+    header("sys/syscall.h")
+    bind(CEpollEvent, record(epoll_event))
+    bind(CEpollData, epoll_data_t)
+    bind(CSqOffsets, record(io_sqring_offsets))
+    bind(CCqOffsets, record(io_cqring_offsets))
+    bind(CParams, record(io_uring_params))
+    bind(CRequest, record(io_uring_sqe))
+    bind(CCompletion, record(io_uring_cqe))
+    bind(CPollFd, record(pollfd))
+}
+
+// Only fields accessed here need to be named. The SDK supplies the actual
+// kernel record offsets, sizes and alignment on both 32- and 64-bit Linux.
+type CSize int
+type CPtr int
+type CSqOffsets struct {
+    head u32
+    tail u32
+    ringMask u32
+    flags u32
+    array u32
+}
+type CCqOffsets struct {
+    head u32
+    tail u32
+    ringMask u32
+    cqes u32
+}
+type CParams struct {
+    sqEntries u32
+    cqEntries u32
+    features u32
+    sqOff CSqOffsets
+    cqOff CCqOffsets
+}
+type CRequest struct {
+    opcode byte
+    fd i32
+    addr u64
+    pollEvents i16
+    userData u64
+}
+type CCompletion struct { userData u64 }
+type CPollFd struct {
+    fd i32
+    events i16
+    revents i16
+}
+
+fun syscall(number int, a CSize, b CSize, c CSize, d CSize, e CSize, f CSize) int
+fun abiRingSetup(count u32, params &CParams) i32 {
+    return i32(syscall(unsafe.constant(SYS_io_uring_setup), CSize(int(count)), CSize(unsafe.address(params)), CSize(0), CSize(0), CSize(0), CSize(0)))
+}
+fun abiEnter(ring i32, count u32, flags int) i32 {
+    return i32(syscall(unsafe.constant(SYS_io_uring_enter), CSize(int(ring)), CSize(int(count)), CSize(0), CSize(flags), CSize(0), CSize(0)))
+}
+fun abiError() i32 { return unsafe.hostValue(i32, errno) }
+fun interrupted() bool { return abiError() == unsafe.constant(EINTR) }
+fun ringUnavailable() bool {
+    code := abiError()
+    return code == unsafe.constant(EPERM) or code == unsafe.constant(EACCES) or code == unsafe.constant(ENOSYS) or code == unsafe.constant(ENOMEM) or code == unsafe.constant(EOPNOTSUPP)
+}
+fun mmap(ptr CPtr, size CSize, protection int, flags int, fd i32, offset u64) CPtr
+fun abiMap(fd i32, size CSize, offset u64) CPtr {
+    prot := unsafe.bitOr(unsafe.constant(PROT_READ), unsafe.constant(PROT_WRITE))
+    flags := unsafe.bitOr(unsafe.constant(MAP_SHARED), unsafe.constant(MAP_POPULATE))
+    return mmap(CPtr(0), size, prot, flags, fd, offset)
+}
+fun abiFailed(ptr CPtr) bool { return int(ptr) == int(unsafe.hostValue(CPtr, MAP_FAILED)) }
+fun abiShared(flags u32) bool { return unsafe.bitAnd(int(flags), unsafe.constant(IORING_FEAT_SINGLE_MMAP)) != 0 }
+fun abiSq() u64 { return u64(unsafe.constant(IORING_OFF_SQ_RING)) }
+fun abiCq() u64 { return u64(unsafe.constant(IORING_OFF_CQ_RING)) }
+fun abiRequests() u64 { return u64(unsafe.constant(IORING_OFF_SQES)) }
+fun abiAdd() byte { return byte(unsafe.constant(IORING_OP_POLL_ADD)) }
+fun abiRemove() byte { return byte(unsafe.constant(IORING_OP_POLL_REMOVE)) }
+fun abiIn() i16 { return i16(unsafe.constant(POLLIN)) }
+fun abiOut() i16 { return i16(unsafe.constant(POLLOUT)) }
+fun eventfd(value u32, flags i32) i32
+fun ringAcquire(ptr &u32) u32 { return unsafe.atomicLoad(ptr, acquire) }
+fun ringRelease(ptr &u32, value u32) { unsafe.atomicStore(ptr, value, release) }
+fun munmap(ptr CPtr, size CSize) i32
+fun close(fd i32) i32
+fun read(fd i32, value &u64, count CSize) int
+fun write(fd i32, value @u64, count CSize) int
+fun poll(set &CPollFd, count CSize, millis i32) i32
+
+var params CParams
+var ring i32
+var wake i32
+var opened bool
+var sq CPtr
+var cq CPtr
+var requests CPtr
+var sqBytes int
+var cqBytes int
+var requestBytes int
+
+// If the kernel denies io_uring, use two epoll sets. A descriptor may
+// appear in each direction independently. The read set watches the write
+// set too, so a single blocking call waits for either and for eventfd.
+type CEpollData struct { u64 u64 }
+type CEpollEvent struct {
+    events u32
+    data CEpollData
+}
+fun epoll_create1(flags i32) i32
+fun epoll_ctl(queue i32, op i32, fd i32, event &CEpollEvent) i32
+fun epoll_wait(queue i32, out &CEpollEvent, count i32, millis i32) i32
+
+var readers i32
+var writers i32
+var events [128]CEpollEvent
+var pending int
+var cursor int
+var writesPending bool
+
+fun epollAdd(queue i32, fd i32, flags u32, token int) i32 {
+    var item CEpollEvent
+    item.events = flags
+    item.data.u64 = u64(token)
+    rc := epoll_ctl(queue, i32(unsafe.constant(EPOLL_CTL_ADD)), fd, &item)
+    // Disabled one-shot registrations remain in epoll until rearmed
+    // here or removed when the descriptor is closed.
+    if rc < 0 and abiError() == unsafe.constant(EEXIST) {
+        return epoll_ctl(queue, i32(unsafe.constant(EPOLL_CTL_MOD)), fd, &item)
+    }
+    return rc
+}
+
+fun epollSetup() i32 {
+    flag := i32(unsafe.constant(EPOLL_CLOEXEC))
+    readers = epoll_create1(flag)
+    if readers < 0 { return -1 }
+    writers = epoll_create1(flag)
+    if writers < 0 { return -1 }
+    mask := u32(unsafe.constant(EPOLLIN))
+    if epollAdd(readers, writers, mask, -1) < 0 { return -1 }
+    return epollAdd(readers, wake, mask, 0)
+}
+
+fun epollWatch(fd i32, output bool, token int) i32 {
+    mask := if output :: unsafe.constant(EPOLLOUT) else unsafe.constant(EPOLLIN)
+    once := unsafe.bitOr(mask, unsafe.constant(EPOLLONESHOT))
+    return epollAdd(if output :: writers else readers, fd, u32(once), token)
+}
+
+fun epollWait(ms i32) i32 {
+    cursor = 0
+    writesPending = false
+    pending = epoll_wait(readers, &events[0], i32(len(events)), ms)
+    return i32(pending)
+}
+
+fun epollNext() int {
+    for true {
+        for cursor < pending {
+            token := int(events[cursor].data.u64)
+            cursor = cursor + 1
+            if token == -1 { writesPending = true }
+            else if token == 0 { drainWake() }
+            else { return token }
+        }
+        if not writesPending { return 0 }
+        writesPending = false
+        cursor = 0
+        pending = epoll_wait(writers, &events[0], i32(len(events)), 0)
+    }
+    return 0
+}
+
+fun drainWake() {
+    var value u64
+    n := read(wake, &value, CSize(8))
+    for n < 0 and interrupted() { n = read(wake, &value, CSize(8)) }
+}
+
+fun unmap(ptr CPtr, bytes int) {
+    if int(ptr) != 0 and not abiFailed(ptr) { munmap(ptr, CSize(bytes)) }
+}
+
+inline pub fun kernelClose() {
+    unmap(sq, sqBytes)
+    if int(cq) != int(sq) { unmap(cq, cqBytes) }
+    unmap(requests, requestBytes)
+    sq = CPtr(0)
+    cq = CPtr(0)
+    requests = CPtr(0)
+    if opened {
+        if ring >= 0 { close(ring) }
+        if wake >= 0 { close(wake) }
+    }
+    if opened and readers >= 0 { close(readers) }
+    if opened and writers >= 0 { close(writers) }
+    readers = -1
+    writers = -1
+    pending = 0
+    cursor = 0
+    writesPending = false
+    opened = false
+    ring = -1
+    wake = -1
+}
+
+inline pub fun kernelInit() i32 {
+    var empty CParams
+    params = empty
+    readers = -1
+    writers = -1
+    ring = -1
+    // Android's syscall filter can terminate the whole process before
+    // io_uring_setup returns. Use the platform's epoll interface directly.
+    if not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_FORCE_EPOLL) {
+        ring = abiRingSetup(256, &params)
+        if ring < 0 and not ringUnavailable() { return -1 }
+        // On old kernels a full completion queue can discard a one-shot
+        // watch permanently. Use epoll unless the kernel retains overflow.
+        if ring >= 0 and unsafe.bitAnd(params.features, unsafe.constant(IORING_FEAT_NODROP)) == 0 {
+            close(ring)
+            ring = -1
+        }
+    }
+    opened = true
+    wake = eventfd(0, i32(unsafe.bitOr(unsafe.constant(EFD_NONBLOCK), unsafe.constant(EFD_CLOEXEC))))
+    if wake < 0 {
+        kernelClose()
+        return -1
+    }
+    if ring < 0 {
+        if epollSetup() == 0 { return 0 }
+        kernelClose()
+        return -1
+    }
+    sqBytes = int(params.sqOff.array) + int(params.sqEntries) * unsafe.sizeOf(u32)
+    cqBytes = int(params.cqOff.cqes) + int(params.cqEntries) * unsafe.sizeOf(CCompletion)
+    requestBytes = int(params.sqEntries) * unsafe.sizeOf(CRequest)
+    shared := abiShared(params.features)
+    if shared and sqBytes < cqBytes { sqBytes = cqBytes }
+    sq = abiMap(ring, CSize(sqBytes), abiSq())
+    if shared { cq = sq }
+    else { cq = abiMap(ring, CSize(cqBytes), abiCq()) }
+    requests = abiMap(ring, CSize(requestBytes), abiRequests())
+    if abiFailed(sq) or abiFailed(cq) or abiFailed(requests) {
+        kernelClose()
+        return -1
+    }
+    return 0
+}
+
+inline pub fun kernelNotify() i32 {
+    one := u64(1)
+    n := write(wake, @one, CSize(8))
+    for n < 0 and interrupted() { n = write(wake, @one, CSize(8)) }
+    if n == 8 or (n < 0 and abiError() == unsafe.constant(EAGAIN)) { return 0 }
+    return -1
+}
+
+fun field(base CPtr, offset u32) &u32 {
+    return unsafe.pointer(u32, int(base) + int(offset))
+}
+
+// Userspace owns SQ.tail. Publish the new entry only after writing both
+// the SQE and the array index. The head and tail wrap modulo 2^32.
+fun submit(fd i32, output bool, token int, cancel bool) i32 {
+    tailPtr := field(sq, params.sqOff.tail)
+    tail := tailPtr.*
+    head := ringAcquire(field(sq, params.sqOff.head))
+    used := u32(tail - head)
+    if used >= params.sqEntries { return -1 }
+    index := unsafe.bitAnd(tail, field(sq, params.sqOff.ringMask).*)
+    address := int(requests) + int(index) * unsafe.sizeOf(CRequest)
+    item := unsafe.pointer(CRequest, address)
+    var empty CRequest
+    item.* = empty
+    if cancel {
+        item.opcode = abiRemove()
+        item.addr = u64(token)
+    } else {
+        item.opcode = abiAdd()
+        item.fd = fd
+        item.pollEvents = i16(if output :: abiOut() else abiIn())
+        item.userData = u64(token)
+    }
+    cell := int(sq) + int(params.sqOff.array) + int(index) * unsafe.sizeOf(u32)
+    unsafe.store32(cell, int(index))
+    ringRelease(tailPtr, u32(tail + 1))
+    rc := abiEnter(ring, u32(used + 1), 0)
+    for rc < 0 and interrupted() { rc = abiEnter(ring, u32(used + 1), 0) }
+    if rc < 0 { return -1 }
+    return 0
+}
+
+inline pub fun kernelWatch(fd i32, output bool, token int) i32 {
+    if ring < 0 { return epollWatch(fd, output, token) }
+    return submit(fd, output, token, false)
+}
+
+inline pub fun kernelCancel(fd i32, output bool, token int) {
+    if ring < 0 {
+        queue := if output :: writers else readers
+        epoll_ctl(queue, i32(unsafe.constant(EPOLL_CTL_DEL)), fd, unsafe.pointer(CEpollEvent, 0))
+        return
+    }
+    if token != 0 { submit(fd, output, token, true) }
+}
+
+fun hasCompletions() bool {
+    return field(cq, params.cqOff.head).* != ringAcquire(field(cq, params.cqOff.tail))
+}
+
+fun refillCompletions() i32 {
+    // poll(2) sees overflow as readable, but cannot move the overflow
+    // list into the mapped CQ. Enter only after the previous batch drains.
+    flags := ringAcquire(field(sq, params.sqOff.flags))
+    if unsafe.bitAnd(flags, unsafe.constant(IORING_SQ_CQ_OVERFLOW)) == 0 { return 0 }
+    get := unsafe.constant(IORING_ENTER_GETEVENTS)
+    rc := abiEnter(ring, 0, get)
+    for rc < 0 and interrupted() { rc = abiEnter(ring, 0, get) }
+    return rc
+}
+
+inline pub fun kernelWait(ms int) i32 {
+    timeout := if ms > 2147483647 :: 2147483647 else if ms < 0 :: -1 else ms
+    if ring < 0 { return epollWait(i32(timeout)) }
+    if hasCompletions() { return 0 }
+    if refillCompletions() < 0 { return -1 }
+    if ms == 0 or hasCompletions() { return 0 }
+    var pair [2]CPollFd
+    first := &pair[0]
+    second := &pair[1]
+    first.fd = ring
+    first.events = abiIn()
+    second.fd = wake
+    second.events = abiIn()
+    ready := poll(first, CSize(2), i32(timeout))
+    if ready > 0 and second.revents != 0 { drainWake() }
+    return ready
+}
+
+inline pub fun kernelNext() int {
+    if ring < 0 { return epollNext() }
+    headPtr := field(cq, params.cqOff.head)
+    head := headPtr.*
+    for head != ringAcquire(field(cq, params.cqOff.tail)) {
+        index := unsafe.bitAnd(head, field(cq, params.cqOff.ringMask).*)
+        address := int(cq) + int(params.cqOff.cqes) + int(index) * unsafe.sizeOf(CCompletion)
+        event := unsafe.pointer(CCompletion, address)
+        token := event.userData
+        head = u32(head + 1)
+        ringRelease(headPtr, head)
+        // A request to remove a watch has no waiter of its own.
+        if token != 0 { return int(token) }
+    }
+    return 0
+}

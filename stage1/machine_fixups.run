@@ -1,0 +1,55 @@
+package main
+
+fun machineImportStub(out &MachineBytes, at int, got int, intel bool) {
+    if intel {
+        out.bytes[at] = 255
+        out.bytes[at + 1] = 37
+        machinePut32(out, at + 2, got - at - 6)
+    } else {
+        machinePut32(out, at, armAdrp(at, got, 16))
+        machinePut32(out, at + 4, 0xf9400210 + (got % 4096) * 128)
+        machinePut32(out, at + 8, 0xd61f0200)
+    }
+}
+
+fun machinePatchArm(out &MachineBytes, at int, target int, reg int, load bool) {
+    machinePut32(out, at, armAdrp(at, target, reg))
+    if load {
+        machinePut32(out, at + 4, 0xf9400000 + reg * 33 + (target % 4096) * 128)
+    }
+    else {
+        machinePut32(out, at + 4, 0x91000000 + reg * 33 + (target % 4096) * 1024)
+    }
+}
+
+fun machineFixups(image &MachineImage, out &MachineBytes, text int, addresses []int, got []int, intel bool) string {
+    for i in 0..len(image.fixups) / 3 {
+        f := machineFixup(image, i)
+        at := text + f.at
+        dest := addresses[f.symbol]
+        imported := got[f.symbol] != 0
+        if intel {
+            if f.kind == 4 {
+                dest = got[f.symbol]
+            }
+            else if f.kind == 2 and imported {
+                out.bytes[at - 2] = 0x8b
+                dest = got[f.symbol]
+            }
+            machinePut32(out, at, dest - at - 4)
+        } else if f.kind == 1 {
+            machinePut32(out, at, armBranch(at, dest, true))
+        }
+        else if f.kind == 2 or f.kind == 4 {
+            if imported {
+                machinePatchArm(out, at, got[f.symbol], 0, true)
+            }
+            else {
+                machinePatchArm(out, at, dest, 0, false)
+            }
+        } else {
+            return "invalid native relocation"
+        }
+    }
+    return ""
+}

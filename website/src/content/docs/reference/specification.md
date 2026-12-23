@@ -499,10 +499,11 @@ External assembly functions are callable from Run code like any other function.
 
 ### Implementation
 
-Inline assembly lowers to GCC/Clang `__asm__` blocks in the C codegen backend.
-External `.rasm` files are assembled into `.S` files and compiled alongside the
-generated C code. The runtime already uses this pattern for context switching
-(`run_context_amd64.S`, `run_context_arm64.S`).
+The native assembler encodes supported inline instructions and external
+`.rasm` functions on x86-64 and AArch64. It checks operands and clobbers.
+Unsupported instructions produce a diagnostic. The runtime emits the
+register transitions for context switches directly. Explicit C exports
+use the target's inline assembly syntax.
 
 ## SIMD Types and Operations
 
@@ -597,13 +598,10 @@ SIMD alignment for these types.
 
 ### Platform Mapping
 
-SIMD operations lower to C compiler intrinsics in the codegen backend:
-
-- **x86-64**: SSE/AVX intrinsics (`_mm_add_ps`, `_mm256_mul_ps`, etc.) via `<immintrin.h>`
-- **ARM64**: NEON intrinsics (`vaddq_f32`, `vmulq_f32`, etc.) via `<arm_neon.h>`
-
-On platforms without a matching hardware fast path, the compiler emits scalar
-fallback helpers so the same source still compiles and runs.
+The native backend lowers general vector operations lane by lane. Raw
+memory kernels can use target-specific block operations. The C export
+uses SSE or AVX intrinsics on x86-64 and NEON intrinsics on ARM64, with
+scalar fallback helpers where needed.
 
 SIMD types do **not** require the `unsafe` package — they are safe, first-class types.
 For operations not covered by the built-in functions, use inline assembly (see Assembly Language).
@@ -616,78 +614,39 @@ this API.
 
 ## NUMA Awareness
 
-Run provides tools for building NUMA-friendly applications. On multi-socket systems,
-memory locality and thread placement significantly impact performance. Run exposes
-NUMA topology through the runtime and integrates it with the scheduler and allocator.
-
-### Topology Discovery
+Import `numa` for topology queries, task placement and region allocation.
 
 ```go
-use "runtime/numa"
+package main
 
-nodes := numa.nodeCount()           // number of NUMA nodes
-current := numa.currentNode()       // node the current green thread is on
-cpus := numa.cpus_on_node(0)         // CPU IDs belonging to node 0
-dist := numa.distance(0, 1)          // relative distance between nodes
+use "fmt"
+use "numa"
+
+pub fun main() {
+    fmt.println(numa.nodeCount(), numa.currentNode())
+    fmt.println(numa.cpuCount(0), numa.distance(0, 0))
+}
 ```
 
-The runtime discovers NUMA topology at startup:
+The Linux runtime reads node information from `/sys/devices/system/node`.
+If it cannot discover a topology, or the platform uses a single memory
+domain, it reports one node with local distance 10. This is also the current
+behavior on Apple platforms, Windows and WASI.
 
-- **Linux**: reads `/sys/devices/system/node/` or uses `libnuma`
-- **Windows**: `GetNumaProcessorNodeEx`, `GetNumaAvailableMemoryNode`
-- **macOS/Apple Silicon**: UMA (single node) — NUMA APIs return trivial values
+`numa.bindGreenThread(node)` records a scheduling preference.
+`numa.preferredNode()` returns the preference or −1.
+`numa.bindThread(node)` applies CPU affinity to the calling OS thread on
+Linux. The `numa.setMemoryPolicy(policy, node)` API uses Linux memory
+policies where available. These calls do not guarantee physical placement
+on platforms with a single logical node.
 
-### NUMA-Aware Allocation
-
-NUMA-local allocators can be passed to `alloc()` using Run's existing custom allocator support:
-
-```go
-use "runtime/numa"
-
-// Create an allocator that allocates on a specific NUMA node
-nodeAlloc := numa.allocator(node: 0)
-
-// Use it with alloc
-data := alloc([]f32, 1024, allocator: nodeAlloc)
-```
-
-The runtime's per-P slab caches automatically allocate from the NUMA node
-their bound OS thread is running on. For most applications, the default
-allocator already provides good NUMA locality without explicit configuration.
-
-### Thread Affinity
-
-Green threads can be pinned to specific NUMA nodes:
-
-```go
-use "runtime/numa"
-
-// Spawn a green thread on a specific NUMA node
-run(node: 0) process_local_data(data)
-
-// Pin the current green thread
-numa.pin(node: 1)
-```
-
-### Scheduler Integration
-
-The GMP scheduler is NUMA-aware:
-
-- **Processors (P)** are assigned to NUMA nodes
-- **Work stealing** prefers same-NUMA-node Ps before cross-node Ps
-- **OS threads (M)** are pinned to CPUs on their P's NUMA node
-- The `G.last_p` affinity hint prefers same-NUMA-node Ps for rescheduling
-
-This means green threads naturally stay on the NUMA node where their data lives,
-minimizing cross-node memory traffic without explicit management in most cases.
-
-### Platform Support
-
-| Feature            | Linux                            | Windows                  | macOS              |
-| ------------------ | -------------------------------- | ------------------------ | ------------------ |
-| Topology discovery | `/sys/` + `libnuma`              | `GetNumaProcessorNodeEx` | UMA (trivial)      |
-| NUMA-local alloc   | `mbind()` / `VirtualAllocExNuma` | `VirtualAllocExNuma`     | Default alloc      |
-| Thread affinity    | `pthread_setaffinity_np`         | `SetThreadAffinityMask`  | Default scheduling |
+`numa.localAlloc(size)`, `numa.nodeAlloc(node, size)` and
+`numa.interleaveAlloc(size)` return an optional byte reference. The last
+operation rotates among nodes across allocations. A rejected Linux
+`mbind` request leaves the allocated region usable. To release the region
+early, call `numa.free(ptr, size)` with its original size. This invalidates
+all aliases. The runtime checks the allocation kind, generation and size
+before unmapping the region.
 
 ## Visibility and Modules
 
@@ -711,9 +670,10 @@ language-level support without requiring user-facing generics.
 
 ## Compilation
 
-- Compiler written in **Zig**
-- Native codegen via **Zig's own backend** (no LLVM dependency)
-- File extension: `.run`
+The Run compiler builds `.run` source files with its own machine-code
+generator and linker. Its only initial build input outside the source
+packages and target ABI data is the C seed. See [Compiler Status](/reference/compiler-status/)
+for the target matrix and supported features.
 
 ## Standard Library (Go-level comprehensive)
 

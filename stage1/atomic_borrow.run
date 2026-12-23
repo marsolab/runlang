@@ -1,0 +1,127 @@
+package main
+
+// The only indirect call allowed in a specialized method is a callback
+// parameter with no arguments. A bare name can also be a global function.
+fun atomicCallback(b &Backend, decl AstNode, name string) bool {
+    count := listCount(b, decl.lhs)
+    for i in 0..count {
+        param := b.nodes[b.extra[decl.lhs+i]]
+        if param.tag != "param" or backendText(b,param.mainToken) != name { continue }
+        ty := b.nodes[param.lhs]
+        return ty.tag == "type_fn" and ty.rhs == 0 and listCount(b,ty.lhs) == 0
+    }
+    return false
+}
+
+// A direct record stays at its declaration site for the whole call. An
+// inline method may borrow it without constructing an escaping reference
+// when every use of self is the field operand of a synchronous atomic.
+// References, computed receivers and slice elements keep their checked ABI.
+fun atomicMethod(b &Backend, id int) bool {
+    if not b.inlineDecls[id] or b.unsafeAbi or b.debug.enabled or (b.irMode and not b.checking) { return false }
+    decl := b.nodes[id]
+    if decl.tag != "fn_decl" or decl.rhs == 0 { return false }
+    receiver := receiverId(b, id)
+    if receiver == 0 { return false }
+    param := b.nodes[receiver]
+    if b.nodes[param.lhs].tag != "type_ptr" { return false }
+    name := backendText(b, param.mainToken)
+    if name == "unsafe" or name == "_" { return false }
+    pkg := b.imports[importKey(b, id, "unsafe")]
+    if pkg == 0 or pkg != b.targets["unsafe"] or b.contracts.catalog["unsafe"] >= 0 { return false }
+
+    // Parser nodes are post-order and the receiver precedes the parameters
+    // and body. Reject captures, asynchronous calls, shadowing and any new
+    // expression form until it is known not to retain the receiver.
+    var uses = 0
+    var borrows = 0
+    for i in receiver + 1..decl.rhs {
+        n := b.nodes[i]
+        switch n.tag {
+            "ident" :: {
+                if backendText(b, n.mainToken) == name { uses = uses + 1 }
+            }
+            "param", "short_var_decl", "var_decl", "let_decl" :: {
+                var tok = n.mainToken
+                if n.tag == "var_decl" or n.tag == "let_decl" { tok = tok + 1 }
+                if n.tag == "short_var_decl" { tok = b.nodes[n.lhs].mainToken }
+                local := backendText(b, tok)
+                if local == name or local == "unsafe" { return false }
+            }
+            "call" :: {
+                target := b.nodes[n.lhs]
+                if target.tag == "ident" and listCount(b, n.rhs) == 0 {
+                    if not atomicCallback(b, decl, backendText(b, target.mainToken)) { return false }
+                    continue
+                }
+                if target.tag != "field_access" or listCount(b, n.rhs) == 0 { return false }
+                base := b.nodes[target.lhs]
+                if base.tag != "ident" or backendText(b, base.mainToken) != "unsafe" { return false }
+                if atomicSignature(backendText(b, target.mainToken + 1)) == "" { return false }
+                address := b.nodes[b.extra[n.rhs]]
+                if address.tag != "addr_of" and address.tag != "addr_of_const" { return false }
+                field := b.nodes[address.lhs]
+                if field.tag != "field_access" { return false }
+                root := b.nodes[field.lhs]
+                if root.tag != "ident" or backendText(b, root.mainToken) != name { return false }
+                borrows = borrows + 1
+            }
+            "type_name", "type_fn", "if_stmt", "for_stmt", "return_stmt", "expr_stmt",
+            "addr_of", "addr_of_const", "field_access", "binary_op", "unary_op",
+            "int_literal", "bool_literal", "block" :: {}
+            _ :: { return false }
+        }
+    }
+    return uses != 0 and uses == borrows
+}
+
+// The ordinary definition has already type-checked this body. For the
+// private specialization the pointer is valid even if a later argument
+// calls back into Run, as only a direct local or global can get here.
+fun borrowedAtomicC(b &Backend, id int, name string) CValue {
+    call := b.nodes[id]
+    field := b.nodes[b.nodes[b.extra[call.rhs]].lhs]
+    ptr := "&self->" + cField(b, backendText(b, field.mainToken + 1))
+    sig := atomicSignature(name)
+    var args = ""
+    var old = ""
+    var replacement = ""
+    var index = 0
+    var pos = 0
+    for i in 0..len(sig) {
+        if sig[i] != ' ' { continue }
+        if index > 0 {
+            arg := b.extra[call.rhs + index]
+            value := coerceValue(b, arg, backendExpr(b, arg), sig[pos..i])
+            if index == 1 { old = value.code } else { replacement = value.code }
+            args = args + ", " + value.code
+        }
+        pos = i + 1
+        index = index + 1
+    }
+    result := sig[pos..]
+    fallback := "run_" + abiName(name) + "((run_gen_ref_t){.ptr=" + ptr + "}" + args + ")"
+    if b.sdk.armAtomics {
+        var op = ""
+        if name == "atomicAdd" { op = "add" }
+        if name == "atomicSwap" { op = "swap" }
+        if name == "atomicCompareAndSwap" { op = "cas" }
+        if op != "" { return tempValue(b, result, "run_atomic_word_" + op + "(" + ptr + args + ")") }
+    }
+    var code = ""
+    switch name {
+        "atomicLoad", "atomicLoadBool" :: { code = "__atomic_load_n(" + ptr + ", __ATOMIC_SEQ_CST)" }
+        "atomicStore", "atomicStoreBool" :: { code = "__atomic_store_n(" + ptr + args + ", __ATOMIC_SEQ_CST)" }
+        "atomicAdd" :: { code = "__atomic_add_fetch(" + ptr + args + ", __ATOMIC_SEQ_CST)" }
+        "atomicSwap", "atomicSwapBool" :: { code = "__atomic_exchange_n(" + ptr + args + ", __ATOMIC_SEQ_CST)" }
+        "atomicCompareAndSwap" :: {
+            // A failed exchange writes the observed value into expected.
+            code = "__atomic_compare_exchange_n(" + ptr + ", &(int64_t){" + old + "}, " + replacement + ", false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)"
+        }
+        _ :: { return tempValue(b, result, fallback) }
+    }
+    // i386 can lay out int64_t fields at four-byte offsets. Leave
+    // those operations to the runtime's under-aligned word path.
+    if sig[1] != 'b' { code = "(_Alignof(int64_t) < 8 ? " + fallback + " : " + code + ")" }
+    return tempValue(b, result, code)
+}

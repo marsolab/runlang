@@ -1,0 +1,368 @@
+package rtsystem
+
+use "unsafe"
+
+// Render binary64 without an intermediate decimal string or a locale-
+// dependent conversion. A normalized power of ten has a known error of
+// less than one unit in the last place. Use the exact expansion whenever
+// that interval straddles a half-integer or the precision exceeds 17.
+inline fun decimalExponent(e int) int {
+    scaled := e * 78913
+    return (scaled - (if scaled < 0 :: 262143 else 0)) / 262144
+}
+
+inline fun powerExponent(k int) int {
+    scaled := k * 108853
+    return (scaled - (if scaled < 0 :: 32767 else 0)) / 32768 - 63
+}
+
+// Return floor(2 * mantissa * 2^exponent * 10^k). The low bit is
+// the rounding bit. Sticky distinguishes an exact tie from a larger
+// remainder. A negative result asks the caller for exact arithmetic.
+inline fun scaledTwice(mantissa int, exponent int, k int, sticky &bool) int {
+    shift := -powerExponent(k) - exponent - 1
+    if shift >= 128 {
+        sticky.* = true
+        return 0
+    }
+    if shift <= 0 { return -1 }
+    factor := int(unsafe.offset(decimalPowers, k + 308).*)
+    hi := unsafe.mulHigh(mantissa, factor)
+    lo := int(u64(mantissa) * u64(factor))
+    result := 0
+    remainder := lo
+    if shift >= 64 {
+        result = unsafe.shiftRight(hi, shift - 64)
+        if unsafe.shiftLeft(result, shift - 64) != hi {
+            sticky.* = true
+            return result
+        }
+    } else {
+        result = unsafe.bitOr(unsafe.shiftLeft(hi, 64 - shift), unsafe.shiftRight(lo, shift))
+        remainder = unsafe.bitAnd(lo, unsafe.shiftLeft(1, shift) - 1)
+    }
+    // For 0..27 the normalized powers are exact. Otherwise the rounded
+    // product can overestimate the true numerator by less than mantissa.
+    if (k < 0 or k > 27) and u64(remainder) < u64(mantissa) { return -1 }
+    sticky.* = remainder != 0
+    return result
+}
+
+inline fun floatSign(spec FormatSpec, negative bool) int {
+    if negative { return '-' }
+    if spec.plus { return '+' }
+    if spec.blank { return ' ' }
+    return 0
+}
+
+fun abiApple() bool { return unsafe.defined(__APPLE__) }
+fun abiGlibc() bool { return unsafe.defined(__GLIBC__) }
+type CLocale struct { decimalPoint CChars }
+fun localeconv() &CLocale
+fun _nl_langinfo(item int) CChars
+fun abiRadix() CChars {
+    if unsafe.defined(RADIXCHAR) { return _nl_langinfo(unsafe.constant(RADIXCHAR)) }
+    else if unsafe.defined(_WIN32) { return localeconv().decimalPoint }
+    else { return CString(".").ptr }
+}
+
+fun nonFinite(buf &FormatBuffer, spec FormatSpec, negative bool, nan bool) {
+    text := if nan :: CString("nan") else CString("inf")
+    if nan and negative and abiWindows() and not abiMingwStdio() { text = CString("nan(ind)") }
+    sign := if nan and abiApple() :: 0 else floatSign(spec, negative and not (nan and abiMingwStdio()))
+    pad := spec.width - text.len - flag(sign != 0)
+    if not spec.left { repeatChar(buf, ' ', pad) }
+    if sign != 0 { appendChar(buf, sign) }
+    appendView(buf, text)
+    if spec.left { repeatChar(buf, ' ', pad) }
+}
+
+inline fun fillDecimal(dst int, c int, n int) int {
+    if n > 0 {
+        if n == 1 { unsafe.storeByte(dst, c) }
+        else { runMemset(CPtr(dst), i32(c), CSize(n)) }
+        return dst + n
+    }
+    return dst
+}
+
+// A nonzero number has one digit before the point when normalized.
+// Place the point only after rounding, since a carry can also change
+// the notation selected by %g. The digit span need not include zeroes
+// that can be recovered from the exponent and requested precision.
+fun renderDecimal(buf &FormatBuffer, src int, count int, exponent int, verb int, spec FormatSpec, sign int) {
+    scientific := verb == 'e' or (verb == 'g' and (exponent < -4 or exponent >= spec.precision))
+    point := if scientific :: 1 else exponent + 1
+    length := count
+    frac := spec.precision
+    if verb == 'g' {
+        if not spec.alternate {
+            for length > 1 and unsafe.loadByte(src + length - 1) == '0' { length = length - 1 }
+            frac = length
+        }
+        frac = frac - point
+        if frac < 0 { frac = 0 }
+    }
+    absolute := if exponent < 0 :: 0 - exponent else exponent
+    suffix := if scientific :: 4 + flag(absolute >= 100) else 0
+    dot := frac > 0 or spec.alternate
+    whole := if point > 0 :: point else 1
+    separator := CChars(0)
+    radixLength := 0
+    if dot {
+        separator = abiRadix()
+        radixLength = if unsafe.loadByte(int(separator) + 1) == 0 :: 1 else strlen(separator)
+    }
+    size := whole + radixLength + frac + suffix + flag(sign != 0)
+    if size > 2147483647 { return }
+    width := if spec.width > size :: spec.width else size
+    // In MinGW ANSI stdio, stripped integer zeros reduce the space
+    // available before a fixed %g value is padded.
+    if abiMingwStdio() and verb == 'g' and not spec.alternate and length < point and width < 2 * point - length {
+        width = size
+    }
+    pad := width - size
+    reserveText(buf, width)
+    p := buf.data + buf.len
+    if not spec.left and not spec.zero { p = fillDecimal(p, ' ', pad) }
+    if sign != 0 {
+        unsafe.storeByte(p, sign)
+        p = p + 1
+    }
+    if not spec.left and spec.zero { p = fillDecimal(p, '0', pad) }
+    copied := 0
+    if point > 0 {
+        copied = if point < length :: point else length
+        if copied == 1 { unsafe.storeByte(p, unsafe.loadByte(src)) }
+        else { copyBytes(p, src, copied) }
+        p = p + copied
+    }
+    p = fillDecimal(p, '0', whole - copied)
+    if dot {
+        if radixLength == 1 { unsafe.storeByte(p, unsafe.loadByte(int(separator))) }
+        else { copyBytes(p, int(separator), radixLength) }
+        p = p + radixLength
+    }
+    if frac > 0 {
+        before := if point < 0 :: 0 - point else 0
+        if before > frac { before = frac }
+        p = fillDecimal(p, '0', before)
+        rest := frac - before
+        taken := length - copied
+        if taken > rest { taken = rest }
+        if taken > 0 {
+            copyBytes(p, src + copied, taken)
+            p = p + taken
+        }
+        p = fillDecimal(p, '0', rest - taken)
+    }
+    if scientific {
+        unsafe.storeByte(p, 'e')
+        unsafe.storeByte(p + 1, if exponent < 0 :: '-' else '+')
+        p = p + 2
+        if absolute >= 100 {
+            unsafe.storeByte(p, '0' + absolute / 100)
+            p = p + 1
+        }
+        unsafe.storeByte(p, '0' + absolute / 10 % 10)
+        unsafe.storeByte(p + 1, '0' + absolute % 10)
+        p = p + 2
+    }
+    if spec.left { fillDecimal(p, ' ', pad) }
+    buf.len = buf.len + width
+}
+
+// (2^53-1) * 5^1074 has at most 767 decimal digits. Accumulate in
+// base 10^9 with factors no larger than 5^13 or 2^30. Even the largest
+// product plus carry fits a signed 64-bit integer.
+type DecimalLimbs struct { words [86]u32 }
+type DecimalDigits struct { bytes [774]byte }
+
+// C's FLT_ROUNDS distinguishes ties-to-even, toward zero, upward and
+// downward. The Windows formatting ABI uses nearest even in all modes.
+inline fun decimalRounding(sign int) int {
+    if abiWindows() or abiWasi() { return 0 }
+    mode := unsafe.constant(FLT_ROUNDS)
+    if mode == 0 { return -1 }
+    if mode == 2 { return if sign == '-' :: -1 else 1 }
+    if mode == 3 { return if sign == '-' :: 1 else -1 }
+    return 0
+}
+
+fun roundedSpec(spec FormatSpec, verb int, exponent int) FormatSpec {
+    // glibc keeps the original zero fractional places when rounding
+    // a fixed %#g result across the scientific-notation boundary.
+    if abiGlibc() and verb == 'g' and spec.alternate and exponent == spec.precision {
+        adjusted := spec
+        adjusted.precision = 1
+        return adjusted
+    }
+    return spec
+}
+
+fun exactDecimal(buf &FormatBuffer, bits int, binary int, verb int, spec FormatSpec, sign int) {
+    var value DecimalLimbs
+    var text DecimalDigits
+    mantissa := bits
+    exponent := binary
+    if exponent < 0 {
+        drop := unsafe.trailingZeros(mantissa)
+        if drop > -exponent { drop = -exponent }
+        exponent = exponent + drop
+        mantissa = unsafe.shiftRight(mantissa, drop)
+    }
+    n := 0
+    for mantissa != 0 {
+        value.words[n] = u32(mantissa % 1000000000)
+        mantissa = mantissa / 1000000000
+        n = n + 1
+    }
+    scale := if exponent < 0 :: 0 - exponent else 0
+    for exponent != 0 {
+        factor := 1
+        if exponent > 0 {
+            shift := if exponent > 30 :: 30 else exponent
+            factor = unsafe.shiftLeft(1, shift)
+            exponent = exponent - shift
+        } else if exponent <= -13 {
+            factor = 1220703125
+            exponent = exponent + 13
+        } else {
+            for exponent < 0 {
+                factor = factor * 5
+                exponent = exponent + 1
+            }
+        }
+        carry := 0
+        for i in 0..n {
+            v := int(value.words[i]) * factor + carry
+            value.words[i] = u32(v % 1000000000)
+            carry = v / 1000000000
+        }
+        for carry != 0 {
+            value.words[n] = u32(carry % 1000000000)
+            carry = carry / 1000000000
+            n = n + 1
+        }
+    }
+    end := unsafe.address(&text) + len(text.bytes)
+    p := end
+    for i in 0..n {
+        first := digits(p, u64(value.words[i]), 10)
+        if i == n - 1 { p = first }
+        else {
+            p = p - 9
+            fillDecimal(p, '0', first - p)
+        }
+    }
+    length := end - p
+    exp := length - scale - 1
+    keep := spec.precision
+    if verb == 'e' { keep = keep + 1 }
+    else if verb == 'f' { keep = keep + exp + 1 }
+    output := spec
+    if keep < length {
+        carry := false
+        mode := decimalRounding(sign)
+        if keep <= 0 and abiApple() { mode = 0 }
+        if mode == 1 {
+            if keep < 0 { carry = true }
+            else {
+                for j in keep..length {
+                    if unsafe.loadByte(p + j) != '0' {
+                        carry = true
+                        break
+                    }
+                }
+            }
+        } else if mode == 0 and keep >= 0 {
+            next := unsafe.loadByte(p + keep)
+            carry = next > '5'
+            if next == '5' {
+                carry = keep > 0 and unsafe.bitAnd(unsafe.loadByte(p + keep - 1), 1) != 0
+                for j in keep+1..length {
+                    if unsafe.loadByte(p + j) != '0' {
+                        carry = true
+                        break
+                    }
+                }
+            }
+        }
+        length = keep
+        for carry and length > 0 {
+            last := p + length - 1
+            c := unsafe.loadByte(last)
+            if c != '9' {
+                unsafe.storeByte(last, c + 1)
+                carry = false
+            } else { length = length - 1 }
+        }
+        if length <= 0 {
+            length = 1
+            if carry {
+                exp = if keep < 0 :: -spec.precision else exp + 1
+                output = roundedSpec(spec, verb, exp)
+            } else { exp = 0 }
+            unsafe.storeByte(p, if carry :: '1' else '0')
+        }
+    }
+    renderDecimal(buf, p, length, exp, verb, output, sign)
+}
+
+fun appendFloat(buf &FormatBuffer, value f64, verb int, start int, length int) {
+    spec := numberSpec(start, length)
+    if spec.width < 0 { return }
+    if spec.precision < 0 { spec.precision = 6 }
+    if spec.precision == 0 and verb == 'g' { spec.precision = 1 }
+    word := doubleWord(value)
+    neg := word < 0
+    sign := floatSign(spec, neg)
+    encoded := unsafe.bitAnd(unsafe.shiftRight(word, 52), 2047)
+    mantissa := unsafe.bitAnd(word, 4503599627370495)
+    if encoded == 2047 {
+        nonFinite(buf, spec, neg, mantissa != 0)
+        return
+    }
+    binary := -1074
+    if encoded != 0 {
+        binary = encoded - 1075
+        mantissa = mantissa + 4503599627370496
+    }
+    var tmp Bytes64
+    end := unsafe.address(&tmp) + 64
+    exp := 0
+    result := 0
+    if mantissa != 0 {
+        exp = decimalExponent(binary + 63 - unsafe.leadingZeros(mantissa))
+        requested := spec.precision + flag(verb == 'e')
+        k := if verb == 'f' :: spec.precision else requested - 1 - exp
+        if requested > 17 or (verb == 'f' and exp + k > 16) or decimalRounding(sign) != 0 {
+            exactDecimal(buf, mantissa, binary, verb, spec, sign)
+            return
+        }
+        var sticky bool
+        twice := scaledTwice(mantissa, binary, k, &sticky)
+        if twice < 0 {
+            exactDecimal(buf, mantissa, binary, verb, spec, sign)
+            return
+        }
+        // The binade estimate can be one decade low. In that case the
+        // discarded decimal digit also contributes to the sticky bit.
+        limit := int(unsafe.offset(decimalBounds, requested).*)
+        if verb != 'f' and twice >= 2 * limit {
+            sticky = sticky or twice % 10 != 0
+            twice = twice / 10
+            exp = exp + 1
+        }
+        result = twice / 2
+        if twice % 2 != 0 and (sticky or result % 2 != 0) { result = result + 1 }
+        if verb != 'f' and result == limit {
+            result = result / 10
+            exp = exp + 1
+            spec = roundedSpec(spec, verb, exp)
+        }
+    }
+    at := digits(end, u64(result), 10)
+    if verb == 'f' { exp = if result == 0 :: 0 else end - at - spec.precision - 1 }
+    renderDecimal(buf, at, end - at, exp, verb, spec, sign)
+}

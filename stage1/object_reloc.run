@@ -1,0 +1,169 @@
+package main
+
+use "unsafe"
+
+// Normalize all inputs to the AArch64 ELF relocation numbers for pointers,
+// differences, ADR, ADRP, page offsets and branches. A 32-bit relative
+// displacement is PREL32 on every architecture. GOT indirection is orthogonal.
+type ObjectPatch struct {
+    section int
+    offset int
+    symbol int
+    kind int
+    addend int
+    minus int
+    got bool
+}
+
+fun objectWidth(kind int) int {
+    return if kind == 257 or kind == 260 :: 8 else 4
+}
+
+fun objectPatch(image &MachineImage, section ObjectSection, offset int, symbol int, kind int, addend int, minus int, got bool) string {
+    if symbol < 0 or symbol >= len(image.symbols) {
+        return "BadRelocationSymbol"
+    }
+    if offset < 0 or offset > section.size - objectWidth(kind) {
+        return "BadRelocationOffset"
+    }
+    patch := ObjectPatch{section: section.segment, offset: section.offset + offset, symbol: symbol, kind: kind, addend: addend, minus: minus, got: got}
+    if kind == 257 {
+        if section.segment != 3 {
+            return "PointerOutsideData"
+        }
+        image.objects.pointers = append(image.objects.pointers, patch)
+    } else {
+        image.objects.patches = append(image.objects.patches, patch)
+    }
+    return ""
+}
+
+// An indirect reference may become local after loading an archive. Keep a
+// real pointer slot for these references as required by non-relaxable loads.
+fun objectFinalize(image &MachineImage) string {
+    if wasmTarget(image.target) {
+        return woFinalize(image)
+    }
+    if cliEndsWith(image.target, "-windows-gnu") {
+        objectCrt(image)
+    }
+    for sym in image.symbols {
+        if sym.section == 0 and not image.objects.weak[sym.name] and image.objects.dll[sym.name] == "" and not objectSystemImport(sym.name, image.target) {
+            if cliIOS(image.target) or cliEndsWith(image.target, "-macos") {
+                return "UndefinedSymbol: _" + sym.name
+            }
+            return "UndefinedSymbol: " + sym.name
+        }
+    }
+    slots := alloc(map[int]int)
+    for i in 0..len(image.objects.patches) {
+        patch := image.objects.patches[i]
+        sym := image.symbols[patch.symbol]
+        if sym.section == 0 and not patch.got and image.objects.importData[sym.name] {
+            return "ExpectedImportPointer: " + sym.name
+        }
+        if not patch.got or sym.section == 0 {
+            continue
+        }
+        slot := slots[patch.symbol] - 1
+        if slot < 0 {
+            machinePad(&image.data, 8)
+            at := machineReserve(&image.data, 8)
+            slot = objectLocal(image, "", 3, at)
+            slots[patch.symbol] = slot + 1
+            image.objects.pointers = append(image.objects.pointers, ObjectPatch{section: 3, offset: at, symbol: patch.symbol, kind: 257, addend: 0, minus: -1, got: false})
+        }
+        image.objects.patches[i].symbol = slot
+        image.objects.patches[i].got = false
+    }
+    // Object symbol tables group locals before globals. Unwind entries must
+    // be in address order, independent of symbol binding or object order.
+    for i in 1..len(image.frames) {
+        id := image.frames[i]
+        offset := image.symbols[id].offset
+        j := i
+        for j > 0 and image.symbols[image.frames[j - 1]].offset > offset {
+            image.frames[j] = image.frames[j - 1]
+            j = j - 1
+        }
+        image.frames[j] = id
+    }
+    return ""
+}
+
+fun objectApply(image &MachineImage, out &MachineBytes, text int, constants int, data int, addresses []int, got []int) string {
+    for patch in image.objects.patches {
+        at := patch.offset + (if patch.section == 1 :: text else if patch.section == 2 :: constants else if patch.section == 4 :: image.objects.unwind else data)
+        dest := if patch.got :: got[patch.symbol] else addresses[patch.symbol]
+        if patch.minus >= 0 {
+            if image.symbols[patch.minus].section == 0 or image.symbols[patch.symbol].section == 0 {
+                return "ExpectedLocalAddress"
+            }
+            dest = dest - addresses[patch.minus]
+        }
+        kind := patch.kind
+        value := dest + patch.addend
+        delta := if patch.minus >= 0 :: value else value - at
+        if kind == 260 {
+            machinePut64(out, at, delta)
+            continue
+        }
+        if kind == 261 {
+            if delta < -2147483648 or delta > 2147483647 {
+                return "RelocationOverflow"
+            }
+            machinePut32(out, at, delta)
+            continue
+        }
+        if kind == 258 {
+            if value < 0 or value > 4294967295 {
+                return "RelocationOverflow"
+            }
+            machinePut32(out, at, value)
+            continue
+        }
+        if at % 4 != 0 {
+            return "MisalignedInstruction"
+        }
+        word := objectWord(out.bytes, at)
+        if kind == 282 or kind == 283 {
+            if delta % 4 != 0 or delta < -134217728 or delta >= 134217728 {
+                return "BranchOutOfRange"
+            }
+            machinePut32(out, at, unsafe.bitAnd(word, 0xfc000000) + unsafe.bitAnd(delta / 4, 0x3ffffff))
+        } else if kind == 274 or kind == 275 or kind == 276 {
+            displacement := if kind == 274 :: delta else value / 4096 - at / 4096
+            if displacement < -1048576 or displacement >= 1048576 {
+                return "RelocationOverflow"
+            }
+            bits := unsafe.bitAnd(displacement, 0x1fffff)
+            machinePut32(out, at, unsafe.bitAnd(word, 0x9f00001f) + (bits % 4) * 536870912 + (bits / 4) * 32)
+        } else {
+            scale := 1
+            switch kind {
+                277, 278 :: {}
+                284 :: {
+                    scale = 2
+                }
+                285 :: {
+                    scale = 4
+                }
+                286 :: {
+                    scale = 8
+                }
+                299 :: {
+                    scale = 16
+                }
+                _ :: {
+                    return "UnsupportedRelocation"
+                }
+            }
+            low := unsafe.bitAnd(value, 4095)
+            if low % scale != 0 {
+                return "MisalignedPageOffset"
+            }
+            machinePut32(out, at, unsafe.bitAnd(word, 0xffc003ff) + (low / scale) * 1024)
+        }
+    }
+    return ""
+}

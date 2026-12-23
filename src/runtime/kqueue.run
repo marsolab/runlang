@@ -1,0 +1,107 @@
+package rtkqueue
+
+use "unsafe"
+
+abi {
+    header("sys/event.h")
+    bind(CEvent, record(kevent))
+    bind(CInterval, record(timespec))
+}
+
+type CSize int
+type CPtr int
+type CEvent struct {
+    ident CSize
+    filter i16
+    flags i16
+    fflags u32
+    udata CPtr
+}
+type CInterval struct {
+    tvSec int
+    tvNsec int
+}
+
+fun kqueue() i32
+fun kevent(fd i32, changes @CEvent, requests i32, out &CEvent, capacity i32, timeout @CInterval) i32
+fun close(fd i32) i32
+fun abiUser() i16 { return i16(unsafe.constant(EVFILT_USER)) }
+fun abiRead() i16 { return i16(unsafe.constant(EVFILT_READ)) }
+fun abiWrite() i16 { return i16(unsafe.constant(EVFILT_WRITE)) }
+fun abiClear() i16 { return i16(unsafe.bitOr(unsafe.constant(EV_ADD), unsafe.constant(EV_CLEAR))) }
+fun abiOnce() i16 { return i16(unsafe.bitOr(unsafe.constant(EV_ADD), unsafe.constant(EV_ONESHOT))) }
+fun abiDelete() i16 { return i16(unsafe.constant(EV_DELETE)) }
+fun abiTrigger() u32 { return u32(unsafe.constant(NOTE_TRIGGER)) }
+
+var queue i32
+var opened bool
+var batch [128]CEvent
+var cursor int
+var pending i32
+
+fun change(fd i32, filter i16, flags i16, action u32, token int) i32 {
+    var event CEvent
+    event.ident = CSize(int(fd))
+    event.filter = filter
+    event.flags = flags
+    event.fflags = action
+    event.udata = CPtr(token)
+    return kevent(queue, @event, 1, unsafe.pointer(CEvent, 0), 0, unsafe.pointer(CInterval, 0))
+}
+
+inline pub fun kernelClose() {
+    if opened { close(queue) }
+    opened = false
+    queue = -1
+    cursor = 0
+    pending = 0
+}
+
+inline pub fun kernelInit() i32 {
+    queue = kqueue()
+    if queue < 0 { return -1 }
+    opened = true
+    if change(0, abiUser(), abiClear(), 0, 0) != 0 {
+        kernelClose()
+        return -1
+    }
+    return 0
+}
+
+inline pub fun kernelNotify() i32 { return change(0, abiUser(), 0, abiTrigger(), 0) }
+
+inline pub fun kernelWatch(fd i32, write bool, token int) i32 {
+    return change(fd, if write :: abiWrite() else abiRead(), abiOnce(), 0, token)
+}
+
+inline pub fun kernelCancel(fd i32, write bool, token int) {
+    if token == 0 { return }
+    change(fd, if write :: abiWrite() else abiRead(), abiDelete(), 0, 0)
+}
+
+fun entryAt(i int) &CEvent {
+    return &batch[i]
+}
+
+inline pub fun kernelWait(ms int) i32 {
+    var timeout CInterval
+    limit := unsafe.pointer(CInterval, 0)
+    if ms >= 0 {
+        timeout.tvSec = ms / 1000
+        timeout.tvNsec = (ms % 1000) * 1000000
+        limit = &timeout
+    }
+    cursor = 0
+    capacity := len(batch)
+    pending = kevent(queue, unsafe.pointer(CEvent, 0), 0, entryAt(0), i32(capacity), limit)
+    return pending
+}
+
+inline pub fun kernelNext() int {
+    for cursor < pending {
+        event := entryAt(cursor)
+        cursor = cursor + 1
+        if event.filter != abiUser() { return int(event.udata) }
+    }
+    return 0
+}

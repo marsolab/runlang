@@ -5,30 +5,63 @@ use "fmt"
 // Branches are instruction indices within one function. Locals and expression
 // results use separate slots, so later assignments cannot change an argument.
 type NativeLower struct {
+    adapters map[int]bool
+    callbacks map[int]bool
+    foreign []int
+    publicAbi bool
     globals map[int]int
     cells map[int]int
     addressTaken map[string]bool
     contracts map[int]bool
     queue []int
     seen map[int]bool
+    borrowQueue []int
+    borrowSeen map[int]bool
     locals map[int]int
     slots int
     first int
     loopHead int
-    breaks []int
+    breaks PendingBranches
     returnKind int
     sliceFrame int
     sliceDepth int
+    frameUseDepth int
     sliceLoopDepth int
     stringFrame int
+    frameIndex map[int]int
+    stringRoots int
+    valueRoots int
+    literalSlots map[int]int
+    returnsLiteral bool
+    lengthOf int
+    knownLength int
+    bounds []NativeStringCheck
+    boundsCount int
     target string
     freestanding bool
+    exportPrefix string
 }
 
 fun nativeSlot(m &NativeLower) int {
     slot := m.slots
     m.slots = slot + 1
     return slot
+}
+
+// Only slots that actually own a value need a runtime root. Reassignments
+// and loop iterations reuse that root, including at a branch merge.
+fun nativeRoot(b &Backend,m &NativeLower,slot int,text bool) int {
+    if m.stringRoots + m.valueRoots == 0 { m.frameIndex = alloc(map[int]int) }
+    key := slot*2+(if text :: 1 else 0)
+    index := m.frameIndex[key]
+    if index == 0 {
+        if text { m.stringRoots = m.stringRoots+1
+            index = m.stringRoots }
+        else { m.valueRoots = m.valueRoots+1
+            index = m.valueRoots }
+        m.frameIndex[key] = index
+    }
+    return nativeConst(b,m,index-1)
 }
 
 fun nativeBind(b &Backend,m &NativeLower,id int,name string,ty string,slot int) {
@@ -45,10 +78,10 @@ fun nativeBindSlot(b &Backend,m &NativeLower,id int,name string,ty string,slot i
 }
 
 
-fun nativeSymbol(b &Backend,id int) string {
+fun nativeSymbol(b &Backend,m &NativeLower,id int) string {
     if b.nodes[id].tag == "closure" or receiverId(b,id) != 0 { return fmt.sprintf("run_local_%d",id) }
     name := backendText(b,b.nodes[id].mainToken+1)
-    if len(b.globals.order)==0 and backendPackage(b,id) == 0 and b.exports[name] == 1 { return "run_main__" + name }
+    if not m.adapters[id] and len(b.globals.order)==0 and backendPackage(b,id) == 0 and b.exports[name] == 1 { return m.exportPrefix + name }
     return fmt.sprintf("run_local_%d",id)
 }
 
@@ -76,8 +109,12 @@ fun nativeBinary(b &Backend,m &NativeLower,op string,left int,right int) int {
 }
 
 fun nativeInvoke(b &Backend,m &NativeLower,symbol string,returns bool,args []int) int {
+    return nativeOperands(b,m,"call " + symbol,returns,args)
+}
+
+fun nativeOperands(b &Backend,m &NativeLower,op string,returns bool,args []int) int {
     var slot = -1
-    var line = "call " + symbol + " "
+    var line = op + " "
     if returns { slot = nativeSlot(m)
         line = line + fmt.sprintf("1 %d",slot) }
     else { line = line + "0" }
@@ -86,7 +123,12 @@ fun nativeInvoke(b &Backend,m &NativeLower,symbol string,returns bool,args []int
     return slot
 }
 
-fun nativeHere(b &Backend,m &NativeLower) int { return b.lineCount - m.first }
+// Every possible branch destination goes through here, including a loop
+// header before its back edge exists. A cached load must dominate its use.
+fun nativeHere(b &Backend,m &NativeLower) int {
+    m.lengthOf = -1
+    return b.lineCount - m.first
+}
 
 fun nativeJump(b &Backend,cond int) int {
     line := b.lineCount
@@ -105,12 +147,21 @@ fun nativePoll(b &Backend,m &NativeLower) {
     nativeInvoke(b,m,symbol,false,[]int{})
 }
 
+// The native frame has a fixed size. Its entry probe covers the locals
+// and the complete outgoing argument area, including every loop body.
+fun nativeLoopPoll(b &Backend,m &NativeLower) {
+    if b.sdk.loopPollV2 { nativeInvoke(b,m,"run_loop_poll",false,[]int{}) }
+    else if b.sdk.loopPoll { nativeInvoke(b,m,"run_preemption_check",false,[]int{}) }
+    else { nativePoll(b,m) }
+}
+
 // Expand the prologue and returns only after lowering: an early return may
 // precede the first string expression. IR jumps name logical instructions;
 // a jump to a return must land at the start of its cleanup.
 fun nativeFinishFrames(b &Backend,m &NativeLower,header int) {
+    nativeStringFailures(b,m)
     framed := m.stringFrame >= 0
-    returnsString := nativeKind(b,b.returnType) == 1
+    returnsString := nativeKind(b,b.returnType) == 1 and not m.returnsLiteral
     sliceFrame := m.sliceFrame
     returnsSlice := nativeSliceType(b,b.returnType)
     returnsManaged := nativeManagedType(b,b.returnType)
@@ -118,11 +169,11 @@ fun nativeFinishFrames(b &Backend,m &NativeLower,header int) {
     var pc = 0
     if framed {
         frame := m.stringFrame
-        b.lines[header] = b.lines[header] + fmt.sprintf("\nimm %d %d\ncall run_native_str_frame_open 1 %d %d",frame,m.slots,frame,frame)
+        b.lines[header] = b.lines[header] + fmt.sprintf("\nimm %d %d\ncall run_native_str_frame_open 1 %d %d",frame,m.stringRoots,frame,frame)
         pc = 2
     }
     if sliceFrame >= 0 {
-        b.lines[header] = b.lines[header] + fmt.sprintf("\nimm %d %d\ncall run_native_slice_frame_open 1 %d %d",sliceFrame,m.slots,sliceFrame,sliceFrame)
+        b.lines[header] = b.lines[header] + fmt.sprintf("\nimm %d %d\ncall run_native_slice_frame_open 1 %d %d",sliceFrame,m.valueRoots,sliceFrame,sliceFrame)
         pc = pc+2
     }
     var offsets = alloc([]int,b.lineCount-m.first)
@@ -173,11 +224,26 @@ fun nativeFunctionReset(b &Backend,m &NativeLower,ty string) {
     b.returnType = ty
     m.slots = 0
     m.stringFrame = -1
+    m.stringRoots = 0
+    m.valueRoots = 0
+    m.returnsLiteral = false
+    m.lengthOf = -1
+    m.boundsCount = 0
+    b.strings.body = 0
     m.sliceFrame = -1
     m.sliceDepth = 0
+    m.frameUseDepth = 0
     m.sliceLoopDepth = 0
     b.ownerDepth = 0
     m.loopHead = -1
+    m.breaks.count = 0
+}
+
+fun nativeWideTarget(target string) bool {
+    if target == "native" or target == "" { return __builtin_is_aarch64() or __builtin_is_x86_64() }
+    var end = 0
+    for end < len(target) and target[end] != '-' { end = end + 1 }
+    return target[..end] == "aarch64" or target[..end] == "x86_64"
 }
 
 fun nativeFunction(b &Backend,m &NativeLower,id int) {
@@ -190,12 +256,15 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
     name := backendText(b,n.mainToken+1)
     var receiver = 0
     if n.tag == "fn_decl" { receiver = receiverId(b,id) }
-    exported := n.tag == "fn_decl" and receiver == 0 and backendPackage(b,id) == 0 and b.exports[name] == 1 and (b.objectOnly or name == "main")
+    exported := n.tag == "fn_decl" and receiver == 0 and backendPackage(b,id) == 0 and b.exports[name] == 1 and (b.objectOnly or name == "main" or nativeAssemblyDecl(b,id))
     // The scalar calling convention uses an i64 word for every value. Keep
     // external entry points ABI-compatible with C consumers.
-    if exported and ty != "void" and not nativeWordType(nativeScalarBase(b,ty)) { backendError(b,id,"native public return type requires a 64-bit integer: " + ty)
+    if exported and not m.adapters[id] and ty != "void" and not nativeWordType(nativeScalarBase(b,ty)) { backendError(b,id,"native public return type requires a 64-bit integer: " + ty)
         return }
     nativeFunctionReset(b,m,ty)
+    b.strings.body = n.rhs
+    m.returnsLiteral = b.sdk.staticStrings and ty == "string" and stringResultClass(b,id) >= 2
+    m.addressTaken = nativeAddresses(b, n.rhs)
     if receiver != 0 {
         p := b.nodes[receiver]
         nativeBindSlot(b,m,receiver,backendText(b,p.mainToken),backendType(b,p.lhs),nativeSlot(m))
@@ -204,7 +273,7 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
     for i in 0..count {
         param := b.extra[n.lhs+i]
         paramType := parameterType(b,param,i,count)
-        if not nativeSupported(b,paramType) or (exported and not nativeWordType(nativeScalarBase(b,paramType))) {
+        if not nativeSupported(b,paramType) or (exported and not m.adapters[id] and not nativeWordType(nativeScalarBase(b,paramType))) {
             backendError(b,param,"native parameter type is not supported: " + paramType)
             return
         }
@@ -215,7 +284,9 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
     header := b.lineCount
     backendLine(b,"")
     m.first = b.lineCount
-    nativePoll(b,m)
+    if b.debug.enabled { nativeLocation(b,id) }
+    bounded := b.sdk.staticStrings and smallLeaf(b,id,true)
+    if not bounded and (not nativeWideTarget(m.target) or not memoryForwarder(b,id)) { nativePoll(b,m) }
     if nativeSliceType(b,ty) or nativeManagedType(b,ty) { nativeSliceFrame(b,m) }
     if nativeManagedType(b,ty) { m.returnKind = nativeSlot(m) }
     for i in 0..b.localCount {
@@ -233,17 +304,25 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
         zero := nativeConst(b,m,0)
         backendLine(b,fmt.sprintf("ret 1 %d",zero))
     }
-    b.lines[header] = fmt.sprintf("fn %s %d %d %d %d",nativeSymbol(b,id),if exported and len(m.globals) == 0 :: 1 else 0,arity,if ty == "void" :: 0 else 1,m.slots)
+    var symbol = nativeSymbol(b,m,id)
+    if b.borrowAtomic { symbol = "borrow_" + symbol }
+    b.lines[header] = fmt.sprintf("fn %s %d %d %d %d",symbol,if exported and not m.adapters[id] and len(m.globals) == 0 :: 1 else 0,arity,if ty == "void" :: 0 else 1,m.slots)
+    if b.inlineDecls[id] or (bounded and m.returnsLiteral) { b.lines[header] = b.lines[header] + " inline" }
     nativeFinishFrames(b,m,header)
     backendLine(b,"end")
-    if exported and len(m.globals)>0 { nativeGlobalExport(b,m,id,count,ty) }
+    if exported and not m.adapters[id] and len(m.globals)>0 { nativeGlobalExport(b,m,id,count,ty) }
 }
 
 fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
     b.lineCount = 0
-    m := NativeLower{returnKind: -1,cells: alloc(map[int]int),addressTaken: nativeAddresses(b),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
-        sliceLoopDepth: 0, sliceFrame: -1, sliceDepth: 0, stringFrame: -1,slots: 0,first: 0,loopHead: -1,breaks: alloc([]int,0),target: graph.nativeTarget,freestanding: graph.nativeTarget == "wasm32-freestanding"}
-    backendLine(b,"run-native 1")
+    // Freestanding packages can be linked alongside an application's own exports.
+    prefix := if graph.freestanding :: "run_" + graph.names[0] + "__" else "run_main__"
+    m := NativeLower{adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
+        borrowQueue: alloc([]int,0), borrowSeen: alloc(map[int]bool),
+        frameIndex: alloc(map[int]int), stringRoots: 0, valueRoots: 0,
+        literalSlots: alloc(map[int]int), returnsLiteral: false, lengthOf: -1, knownLength: -1, bounds: alloc([]NativeStringCheck,0), boundsCount: 0,
+        sliceLoopDepth: 0, sliceFrame: -1, sliceDepth: 0, frameUseDepth: 0, stringFrame: -1,slots: 0,first: 0,loopHead: -1,breaks:PendingBranches{offsets:alloc([]int,8),count:0},target: graph.nativeTarget,freestanding: graph.freestanding or graph.nativeTarget == "wasm32-freestanding"}
+    backendLine(b,if graph.freestanding :: "run-native 1 freestanding" else "run-native 1")
     root := b.nodes[0]
     for i in 0..root.rhs {
         id := checkDecl(b,b.extra[root.lhs+i])
@@ -251,23 +330,40 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
         n := b.nodes[id]
         if n.tag == "fn_decl" {
             name := backendText(b,n.mainToken+1)
-            if b.noDce or (b.objectOnly and receiverId(b,id) == 0 and backendPackage(b,id) == 0 and b.exports[name] == 1) { nativeEnqueue(&m,id) }
+            if graph.sourceAbi and receiverId(b,id) == 0 and backendPackage(b,id) == 0 and b.exports[name] == 1 and not nativeAssemblyDecl(b,id) {
+                m.adapters[id] = nativeAdapterRequired(b,id)
+            }
+            if b.noDce or nativeAssemblyDecl(b,id) or (b.objectOnly and receiverId(b,id) == 0 and backendPackage(b,id) == 0 and b.exports[name] == 1) { nativeEnqueue(&m,id) }
         }
     }
     if not b.objectOnly {
         mainId := b.functions["main"]
-        if graph.names[0] != "main" or mainId == 0 or b.exports["main"] != 1 { backendError(b,0,"expected package main with pub fun main()") }
+        // An explicit pub fun main can also serve as the in-package test
+        // driver for a library. Match the entry accepted by check and IR.
+        if mainId == 0 or b.exports["main"] != 1 { backendError(b,0,"expected package main with pub fun main()") }
         else if listCount(b,b.nodes[mainId].lhs) != 0 or functionResult(b,mainId) != "void" { backendError(b,mainId,"expected pub fun main() without a result type") }
         else { nativeEnqueue(&m,mainId) }
     }
     nativeGlobals(b,&m)
     var i = 0
-    for i < len(m.queue) and b.diagnostic == "" {
+    var nextBorrow = 0
+    for (i < len(m.queue) or nextBorrow < len(m.borrowQueue)) and b.diagnostic == "" {
+        if i == len(m.queue) {
+            b.borrowAtomic = true
+            nativeFunction(b,&m,m.borrowQueue[nextBorrow])
+            b.borrowAtomic = false
+            nextBorrow = nextBorrow + 1
+            continue
+        }
         // A negative function ID queues its generated task entry exactly once.
         if m.queue[i] < 0 { nativeTaskEntry(b,&m,-m.queue[i]) }
         else { nativeFunction(b,&m,m.queue[i]) }
         i = i+1
     }
     if b.diagnostic != "" { return BackendResult{code:"",diagnostic:b.diagnostic} }
+    if graph.sourceAbi {
+        graph.adapters = nativeAdapters(b,&m)
+        if b.diagnostic != "" { return BackendResult{code:"",diagnostic:b.diagnostic} }
+    }
     return BackendResult{code:backendJoin(b,0,b.lineCount),diagnostic:""}
 }

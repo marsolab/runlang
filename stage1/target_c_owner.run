@@ -7,6 +7,7 @@ use "fmt"
 fun ownerMap(expr string) string { return "run_owner_map_ptr(" + expr + ")" }
 
 fun ownerKind(b &Backend, ty string) string {
+    if b.unsafeAbi { return "" }
     if isSlice(ty) { return "slice" }
     if isMap(ty) or isRef(ty) or ty == "exec.Cmd" { return "ref" }
     if isFixedArray(ty) { return "aggregate" }
@@ -80,6 +81,7 @@ fun ownerDrop(b &Backend, ty string, place string) string {
 fun ownerTransfer(b &Backend, ty string, expr string, roots string, depth int) string {
     name := ownerName(b, ty)
     if name == "" { return expr }
+    if ty == "string" { return name + "_copy(" + expr + ", false)" }
     return fmt.sprintf("%s_move(%s, %s, %d)", name, expr, roots, depth)
 }
 
@@ -119,6 +121,20 @@ fun ownerVisitor(b &Backend, ty string) string {
     return name + "_visit"
 }
 
+// A clone callback supplies the type-specific part of a staged slice
+// replacement. The runtime controls ordering, overlap and destruction.
+fun ownerSliceCopy(b &Backend, dst CValue, src CValue) CValue {
+    ty := dst.ty[2..]
+    name := ownerName(b, ty)
+    args := dst.code + ", " + src.code
+    if name == "" { return tempValue(b, "int", "run_slice_copy(" + args + ")") }
+    ct := backendCType(ty)
+    clone := "clone_" + freshName(b)
+    header := "static void " + clone + "(void *out, const void *src, bool ro, run_owner_root_t *roots) { "
+    backendOutline(b, header + ct + " *p = out; *p = " + name + "_copy(*(" + ct + " const *)src, ro); " + name + "_claim(p, roots, -1); }")
+    return tempValue(b, "int", "run_owner_slice_copy(" + args + ", " + clone + ", " + name + "_visit, owners)")
+}
+
 fun ownerAppend(b &Backend, arr CValue, v CValue) {
     ct := backendCType(v.ty)
     slot := freshName(b)
@@ -128,7 +144,9 @@ fun ownerAppend(b &Backend, arr CValue, v CValue) {
     var appendSlot = "run_slice_append_slot"
     if visitor != "NULL" and not ownerHasUniqueStorage(b, v.ty) { appendSlot = "run_owner_append_leaf_slot" }
     backendLine(b, ct + " *" + slot + " = " + appendSlot + "(&" + arr.code + ", sizeof(" + ct + "), _Alignof(" + ct + "), " + visitor + ");")
-    ownerStoreAt(b, v.ty, "*" + slot, item.code, b.ownerDepth, "owners")
+    if v.ty == "string" and not b.debug.enabled {
+        backendLine(b, "*" + slot + " = " + item.code + "; " + item.code + ".managed = false;")
+    } else { ownerStoreAt(b, v.ty, "*" + slot, item.code, b.ownerDepth, "owners") }
 }
 
 fun ownerTemp(b &Backend, ty string, expr string, temporary bool) CValue {
@@ -137,8 +155,17 @@ fun ownerTemp(b &Backend, ty string, expr string, temporary bool) CValue {
         return CValue{ty: ty, code: ""}
     }
     t := freshName(b)
-    backendLine(b, backendCType(ty) + " " + t + " = " + expr + ";")
     name := ownerName(b, ty)
+    if ty == "string" and name != "" and not b.debug.enabled {
+        if temporary { b.strings.lastOwned = t }
+        backendLine(b, "run_string_t " + t + " __attribute__((cleanup(run_owner_string_drop))) = " + expr + ";")
+        return CValue{ty: ty, code: t}
+    }
+    if name != "" and not b.debug.enabled and not b.checking and not b.irMode and not ownerHasUniqueStorage(b, ty) {
+        backendLine(b, cStorageType(b,ty) + " " + t + " __attribute__((cleanup(" + name + "_drop))) = " + expr + ";")
+        return CValue{ty: ty, code: t}
+    }
+    backendLine(b, cStorageType(b,ty) + " " + t + " = " + expr + ";")
     if name != "" {
         root := t + "_root"
         backendLine(b, "run_owner_root_t " + root + " __attribute__((cleanup(run_owner_pop)));")
@@ -148,7 +175,13 @@ fun ownerTemp(b &Backend, ty string, expr string, temporary bool) CValue {
 }
 
 fun copiedValue(b &Backend, ty string, expr string) CValue {
-    return tempValue(b, ty, ownerCopy(b, ty, expr))
+    code := ownerCopy(b, ty, expr)
+    if not b.unsafeAbi and not b.debug.enabled and (isRef(ty) or isMap(ty)) {
+        t := freshName(b)
+        backendLine(b, cStorageType(b,ty) + " " + t + " = " + code + ";")
+        return CValue{ty: ty, code: t}
+    }
+    return tempValue(b, ty, code)
 }
 
 fun ownerMember(b &Backend, ty string, path string, condition string, op string) {
@@ -190,14 +223,15 @@ fun emitOwnerType(b &Backend, ty string) {
     name := ownerName(b, ty)
     ct := backendCType(ty)
     kind := ownerKind(b, ty)
-    backendLine(b, "static " + ct + " " + name + "_copy(" + ct + " v, bool ro) {")
+    inlineHint := if kind == "ref" or kind == "slice" :: "inline __attribute__((always_inline)) " else ""
+    backendLine(b, "static " + inlineHint + ct + " " + name + "_copy(" + ct + " v, bool ro) {")
     switch kind {
         "slice" :: { backendLine(b, "v = run_slice_borrow(v); if (ro) v = run_slice_readonly(v);") }
         "ref" :: {
             backendLine(b, "v = run_gen_ref_borrow(v);")
             if isMap(ty) { backendLine(b, "v.read_only |= ro;") }
         }
-        "string" :: { backendLine(b, "v = run_owner_string_copy(v);") }
+        "string" :: { backendLine(b, "if (v.managed) v = run_owner_string_copy(v);") }
         "channel" :: { backendLine(b, "if (v) run_chan_retain(v);") }
         "interface" :: { backendLine(b, "v = run_interface_borrow(v, ro);") }
         "any" :: {
@@ -223,6 +257,9 @@ fun emitOwnerType(b &Backend, ty string) {
         "aggregate" :: { ownerMembers(b, ty, "visit") }
     }
     backendLine(b, "return false; }")
+    if ty != "string" and not ownerHasUniqueStorage(b, ty) {
+        backendLine(b, "static void " + name + "_drop(" + ct + " *v) { " + name + "_visit(v, NULL); }")
+    }
     backendLine(b, "static void " + name + "_claim(" + ct + " *v, run_owner_root_t *roots, int depth) {")
     switch kind {
         "slice" :: { backendLine(b, "if (v->ptr && !v->owns_storage) run_owner_find(roots, (run_move_target_t){v,true}, depth);") }
@@ -309,7 +346,11 @@ fun ownerNewArray(b &Backend, ty string) CValue {
 }
 
 fun ownerScope(b &Backend) {
-    backendLine(b, fmt.sprintf("void *lifetime%d __attribute__((cleanup(run_owner_stack_end))) = NULL;", b.ownerDepth))
+    if b.unsafeAbi { return }
+    // Reserve the declaration at scope entry so it dominates all uses,
+    // including an address taken only in a nested conditional or loop.
+    b.lifetimeLines[b.ownerDepth] = b.lineCount
+    backendLine(b, "")
 }
 
 fun ownerEnterScope(b &Backend) {
@@ -317,4 +358,9 @@ fun ownerEnterScope(b &Backend) {
     ownerScope(b)
 }
 
-fun ownerLifetimeName(depth int) string { return fmt.sprintf("lifetime%d", depth) }
+fun ownerLifetime(b &Backend, depth int) string {
+    line := b.lifetimeLines[depth]
+    name := fmt.sprintf("lifetime%d", depth)
+    b.lines[line] = "void *" + name + " __attribute__((cleanup(run_owner_stack_end))) = NULL;"
+    return name
+}

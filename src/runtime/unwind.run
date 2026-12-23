@@ -1,0 +1,104 @@
+package rtunwind
+
+use "unsafe"
+
+abi {
+    header("dlfcn.h")
+    flag(UNW_LOCAL_ONLY)
+    header("libunwind.h")
+    bind(CBuffer, ptr(char))
+    bind(CSymbol, run_symbol_t)
+    bind(CDlInfo, Dl_info)
+    bind(CContext, unw_context_t)
+    bind(CCursor, unw_cursor_t)
+    bind(CWord, unw_word_t)
+    if unsafe.defined(__linux__) { header("run_elf_snapshot.inc") }
+}
+
+type CSize int
+type CPtr int
+type CChars int
+type CBuffer int
+type CTraceEntry struct {
+    ip CPtr
+    line int
+}
+type CWord int
+type CContext struct {}
+type CCursor struct {}
+type CDlInfo struct {
+    dliFname CChars
+    dliSname CChars
+    dliFbase CPtr
+}
+type CSymbol struct {
+    module CChars
+    symbol CChars
+    base CPtr
+    address u64
+}
+
+fun unwGetcontext(context &CContext) i32
+fun unwInitLocal(cursor &CCursor, context &CContext) i32
+fun unwStep(cursor &CCursor) i32
+fun unwGetReg(cursor &CCursor, reg i32, out &CWord) i32
+fun unwGetProcName(cursor &CCursor, out CBuffer, size CSize, offset &CWord) i32
+fun unwIsSignalFrame(cursor &CCursor) i32
+fun dladdr(address CPtr, info &CDlInfo) i32
+fun resolveSlide(symbol &CSymbol)
+fun abiFunction(entry &CTraceEntry) CBuffer { return CBuffer(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, function)) }
+fun abiFunctionSize() CSize { return CSize(unsafe.fieldSize(CTraceEntry, function)) }
+fun runTraceSymbol(entry &CTraceEntry, symbol @CSymbol)
+fun abiFile(entry &CTraceEntry) CBuffer { return CBuffer(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, file)) }
+
+fun stepCursor(cursor &CCursor, entry &CTraceEntry) bool {
+    var pc CWord
+    if unwStep(cursor) <= 0 or unwGetReg(cursor, i32(unsafe.constant(UNW_REG_IP)), &pc) != 0 or int(pc) == 0 {
+        return false
+    }
+    if unsafe.address(entry) == 0 { return true }
+    entry.ip = CPtr(int(pc))
+    var offset CWord
+    unwGetProcName(cursor, abiFunction(entry), abiFunctionSize(), &offset)
+
+    // A signal frame holds the interrupted IP. Other frames contain a
+    // return address, which can already be in the next function.
+    ip := int(pc)
+    if unwIsSignalFrame(cursor) <= 0 { ip = ip - 1 }
+    var info CDlInfo
+    if dladdr(CPtr(ip), &info) != 0 {
+        var symbol CSymbol
+        symbol.module = info.dliFname
+        symbol.symbol = info.dliSname
+        symbol.base = info.dliFbase
+        symbol.address = u64(ip)
+        if unsafe.defined(__linux__) { resolveSlide(&symbol) }
+        runTraceSymbol(entry, @symbol)
+    }
+    return true
+}
+
+fun walkCursor(out &CTraceEntry, capacity CSize, skip CSize, cursor &CCursor) CSize {
+    if unsafe.address(out) == 0 or int(capacity) <= 0 or int(skip) < 0 { return CSize(0) }
+    for i in 0..int(skip) {
+        if not stepCursor(cursor, unsafe.pointer(CTraceEntry, 0)) { return CSize(0) }
+    }
+    count := 0
+    for count < int(capacity) {
+        entry := unsafe.pointer(CTraceEntry, unsafe.address(out) + count * unsafe.sizeOf(CTraceEntry))
+        entry.line = 0
+        unsafe.storeByte(int(abiFunction(entry)), 0)
+        unsafe.storeByte(int(abiFile(entry)), 0)
+        if not stepCursor(cursor, entry) { break }
+        count = count + 1
+    }
+    return CSize(count)
+}
+
+pub fun runStacktraceCapture(out &CTraceEntry, count CSize, skip CSize) CSize {
+    // The frame owning the native context must stay alive throughout the walk.
+    var context CContext
+    var cursor CCursor
+    if unwGetcontext(&context) != 0 or unwInitLocal(&cursor, &context) != 0 { return CSize(0) }
+    return walkCursor(out, count, skip, &cursor)
+}

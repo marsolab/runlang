@@ -1,0 +1,204 @@
+package rtsystem
+
+use "unsafe"
+
+let wordElement = 0
+let stringElement = 1
+let byteElement = 2
+let objectElement = 3
+let refElement = 4
+let sliceElement = 5
+let channelElement = 6
+
+// Frames always own the descriptor, even when the storage is borrowed.
+type SliceBox struct {
+    slice CSlice
+    kind int
+}
+
+fun box(value int) &SliceBox {
+    if value == 0 { failRuntime(CString("missing native slice descriptor")) }
+    return unsafe.pointer(SliceBox, value)
+}
+
+pub fun runNativeSliceOwned(slice CSlice, kind int) int {
+    value := int(malloc(CSize(unsafe.sizeOf(SliceBox))))
+    if value == 0 { failRuntime(CString("out of memory allocating native slice descriptor")) }
+    descriptor := box(value)
+    descriptor.slice = slice
+    descriptor.kind = kind
+    return value
+}
+
+pub fun runNativeSlicePtr(value int) &CSlice {
+    descriptor := box(value)
+    return &descriptor.slice
+}
+
+pub fun runNativeSliceKind(value int) int { return box(value).kind }
+
+pub fun runNativeSliceCopy(value int, readOnly bool) int {
+    source := box(value)
+    slice := source.slice
+    slice.ownsStorage = false
+    if readOnly { slice.readOnly = true }
+    return runNativeSliceOwned(slice, source.kind)
+}
+
+pub fun runNativeSliceDrop(value int) {
+    if value != 0 {
+        runSliceDrop(runNativeSlicePtr(value))
+        free(CPtr(value))
+    }
+}
+
+pub fun runNativeSliceNew(kind int, capacity int) int {
+    if kind < wordElement or kind > channelElement { failRuntime(CString("invalid native slice element kind")) }
+    if capacity < 0 or capacity > abiLimit() { failRuntime(CString("slice capacity overflow")) }
+    width := if kind == byteElement :: 1 else unsafe.sizeOf(int)
+    alignment := if kind == byteElement :: 1 else unsafe.alignOf(int)
+    return runNativeSliceOwned(runSliceNewAligned(CSize(width), CSize(alignment), CSize(capacity)), kind)
+}
+
+pub fun runNativeSliceRange(src int, lo int, hi int) int {
+    item := box(src)
+    return runNativeSliceOwned(runSliceRange(item.slice, u64(lo), u64(hi)), item.kind)
+}
+
+/// Conversions copy bytes. Adopt the result in its corresponding frame.
+pub fun runNativeSliceToString(src int) int {
+    item := box(src)
+    if item.kind != byteElement { failRuntime(CString("native string conversion requires a byte slice")) }
+    return runNativeStrFromBytes(CChars(int(runSliceData(@item.slice))), CSize(item.slice.len))
+}
+
+pub fun runNativeSliceFromString(src int) int {
+    return runNativeSliceOwned(runStringToBytes(textView(src)), 2)
+}
+
+pub fun runNativeSliceLen(src int) int { return box(src).slice.len }
+
+pub fun runNativeSliceByteAddress(src int) int {
+    item := box(src)
+    if item.kind != byteElement { failRuntime(CString("unsafe.sliceData requires []byte")) }
+    return runSliceByteAddress(item.slice)
+}
+
+// The slice kind encodes element width. Cells instead encode destruction.
+// Byte and word entries both use the unmanaged cell kind.
+pub fun runNativeSliceValueKind(kind int) int {
+    switch kind {
+        stringElement :: { return stringKind },
+        objectElement :: { return objectKind },
+        refElement :: { return refKind },
+        sliceElement :: { return sliceKind },
+        channelElement :: { return channelKind },
+    }
+    return wordKind
+}
+
+fun elementIndex(index int) CSize {
+    if index < 0 or index > abiLimit() { return CSize(-1) }
+    return CSize(index)
+}
+
+/// For string elements get transfers one reference, set/append borrow elem.
+pub fun runNativeSliceGet(src int, index int) int {
+    item := box(src)
+    ptr := int(runSliceGet(&item.slice, elementIndex(index)))
+    if item.kind == byteElement { return unsafe.loadByte(ptr) }
+    return runNativeValueCopy(runNativeSliceValueKind(item.kind), unsafe.loadWord(ptr), if item.slice.readOnly :: 1 else 0)
+}
+
+/// A field read needs one snapshot of the selected value. Avoid creating
+/// and destroying a copy of the entire record and every sibling field.
+pub fun runNativeSliceFieldLoad(src int, index int, member int) int {
+    item := box(src)
+    if item.kind != objectElement { failRuntime(CString("field access on a scalar element")) }
+    ptr := int(runSliceGet(&item.slice, elementIndex(index)))
+    obj := objectAt(unsafe.loadWord(ptr))
+    slot := field(obj, member)
+    if slot.kind == wordKind { return slot.word }
+    return runNativeValueCopy(slot.kind, slot.word, if item.slice.readOnly or obj.readOnly :: 1 else 0)
+}
+
+fun visitSlot(ptr CPtr, target &CTarget, kind int) bool {
+    cell := CCell{kind: kind, word: unsafe.loadWord(int(ptr))}
+    return runNativeCellVisit(&cell, target)
+}
+
+fun visitString(ptr CPtr, target &CTarget) bool { return visitSlot(ptr, target, stringKind) }
+fun visitSlice(ptr CPtr, target &CTarget) bool { return visitSlot(ptr, target, sliceKind) }
+fun visitObject(ptr CPtr, target &CTarget) bool { return visitSlot(ptr, target, objectKind) }
+fun visitRef(ptr CPtr, target &CTarget) bool { return visitSlot(ptr, target, refKind) }
+fun visitChannel(ptr CPtr, target &CTarget) bool { return visitSlot(ptr, target, channelKind) }
+
+fun sliceVisitor(kind int) CVisit {
+    switch runNativeSliceValueKind(kind) {
+        stringKind :: { return CVisit(unsafe.address(visitString)) },
+        sliceKind :: { return CVisit(unsafe.address(visitSlice)) },
+        objectKind :: { return CVisit(unsafe.address(visitObject)) },
+        refKind :: { return CVisit(unsafe.address(visitRef)) },
+        channelKind :: { return CVisit(unsafe.address(visitChannel)) },
+    }
+    return CVisit(0)
+}
+
+fun putElement(frame int, kind int, ptr int, value CCell) {
+    if kind == byteElement {
+        unsafe.storeByte(ptr, value.word)
+        return
+    }
+    old := CCell{kind: value.kind, word: unsafe.loadWord(ptr)}
+    owned := value
+    runNativeCellTake(&old, &owned, CConstPtr(ptr))
+    runNativeCellClaim(frame, &owned, 0, CConstPtr(ptr))
+    runNativeCellVisit(&old, unsafe.pointer(CTarget, 0))
+    unsafe.storeWord(ptr, owned.word)
+}
+
+pub fun runNativeSliceSetValue(frame int, src int, index int, elem int) {
+    item := box(src)
+    ptr := runSliceGetMut(&item.slice, elementIndex(index))
+    cell := CCell{kind: runNativeSliceValueKind(item.kind), word: elem}
+    putElement(frame, item.kind, int(ptr), runNativeCellCopy(cell, false))
+}
+
+pub fun runNativeSliceSet(src int, index int, elem int) {
+    runNativeSliceSetValue(0, src, index, elem)
+}
+
+fun appendOwned(frame int, item &SliceBox, elem CCell) {
+    ptr := appendSlot(&item.slice, item.slice.elemSize, item.slice.elemAlignment, sliceVisitor(item.kind), 0)
+    if item.kind == stringElement or item.kind == channelElement { runGenMarkDropOnly(runSliceOwner(@item.slice)) }
+    putElement(frame, item.kind, ptr, elem)
+}
+
+pub fun runNativeSliceAppendOwned(src int, owned int) {
+    item := box(src)
+    appendOwned(0, item, CCell{kind: runNativeSliceValueKind(item.kind), word: owned})
+}
+
+pub fun runNativeSliceAppendValue(frame int, src int, elem int) int {
+    result := runNativeSliceCopy(src, false)
+    item := box(result)
+    cell := CCell{kind: runNativeSliceValueKind(item.kind), word: elem}
+    // Retain before a growth can release the source element.
+    appendOwned(frame, item, runNativeCellCopy(cell, false))
+    return result
+}
+
+pub fun runNativeSliceAppend(src int, elem int) int {
+    return runNativeSliceAppendValue(0, src, elem)
+}
+
+pub fun runNativeSliceArgs() int {
+    argv := runOsArgs()
+    result := runNativeSliceNew(1, argv.len)
+    for i in 0..argv.len {
+        arg := unsafe.pointer(CString, int(runSliceGet(&argv, CSize(i))))
+        runNativeSliceAppendOwned(result, runNativeStrFromBytes(arg.ptr, CSize(arg.len)))
+    }
+    runSliceDrop(&argv)
+    return result
+}

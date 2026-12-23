@@ -1,0 +1,21 @@
+package literals
+
+// Return strings across a function boundary. Every path contains a
+// multi-word literal, including two identical values and an embedded NUL.
+fun spelling(key int) string {
+    switch key {
+        0 :: { return "identifier" }
+        1 :: { return "string_literal" }
+        2 :: { return "binary\0op" }
+        3 :: { return "unary_operator" }
+        4 :: { return "function_declaration" }
+        5 :: { return "struct_declaration" }
+        6 :: { return "array_literal" }
+    }
+    return "identifier"
+}
+
+pub fun literal(key int) int {
+    word := spelling(key)
+    return len(word) * 256 + int(word[key])
+}

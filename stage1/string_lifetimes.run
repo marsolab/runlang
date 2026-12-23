@@ -1,0 +1,99 @@
+package main
+
+// A direct call can return a borrowed, immortal string even when executing
+// the call has side effects. Never infer this for a function pointer, a
+// declaration without a body, or a function with a single computed return.
+type StringFacts struct {
+    returns map[int]int
+    temps map[string]bool
+    lastOwned string
+    changes map[string]int
+    body int
+    scanned int
+    firstCandidate int
+    firstParam int
+}
+
+fun newStringFacts() StringFacts {
+    return StringFacts{returns: alloc(map[int]int), temps: alloc(map[string]bool), lastOwned: "",
+        changes: alloc(map[string]int), body: 0, scanned: 0, firstCandidate: 0, firstParam: 0}
+}
+
+// 0 unexamined, 1 needs ownership, 2 literals, 3 nonempty literals.
+// The parser appends the result type just before parsing the body. Reject
+// nested functions so their return statements cannot enter this proof.
+fun stringResultClass(b &Backend, id int) int {
+    cached := b.strings.returns[id]
+    if cached != 0 { return cached }
+    b.strings.returns[id] = 1
+    f := b.nodes[id]
+    if f.tag != "fn_decl" or f.rhs == 0 { return 1 }
+    result := b.extra[f.lhs + listCount(b, f.lhs) + 2]
+    if result == 0 or result >= f.rhs { return 1 }
+    var found = false
+    var kind = 3
+    for i in result + 1..f.rhs {
+        n := b.nodes[i]
+        if n.tag == "closure" { return 1 }
+        if n.tag != "return_stmt" { continue }
+        value := b.nodes[n.lhs]
+        if value.tag != "string_literal" { return 1 }
+        found = true
+        if len(backendText(b, value.mainToken)) == 2 { kind = 2 }
+    }
+    if not found { return 1 }
+    b.strings.returns[id] = kind
+    return kind
+}
+
+// Only the descriptor of an unmodified local can be left out of a frame.
+// Scan once from the first candidate to the end of this function, including
+// every branch and loop. Shadowing can conservatively disqualify both names.
+fun fixedStringLocal(b &Backend, id int, name string) bool {
+    body := b.strings.body
+    if body <= id { return false }
+    if b.strings.scanned != body or id < b.strings.firstCandidate {
+        b.strings.firstCandidate = id
+        b.strings.scanned = body
+        for i in id + 1..body {
+            n := b.nodes[i]
+            if n.tag != "assign" and n.tag != "addr_of" and n.tag != "addr_of_const" { continue }
+            dest := b.nodes[n.lhs]
+            if dest.tag == "ident" { b.strings.changes[backendText(b, dest.mainToken)] = body }
+        }
+    }
+    return b.strings.changes[name] != body
+}
+
+// A parameter remains live for the whole call. Never borrow a range
+// across a possible write to either descriptor, including an address
+// taken before the range was created. Normal reads of this local still
+// copy on escape. A map insertion takes the same owning copy.
+fun localStringView(b &Backend, id int, name string, ty string) bool {
+    if b.unsafeAbi or b.debug.enabled or b.irMode or b.checking or b.strings.firstParam == 0 { return false }
+    if ty != "" and ty != "string" { return false }
+    expr := b.nodes[b.nodes[id].rhs]
+    if expr.tag != "index_access" or b.nodes[expr.rhs].tag != "range" { return false }
+    base := b.nodes[expr.lhs]
+    if base.tag != "ident" or not simpleIndex(b, expr.rhs) { return false }
+    source := backendText(b, base.mainToken)
+    ix := lookupLocal(b, source)
+    if ix < 0 { return false }
+    local := b.locals[ix]
+    if local.depth != 0 or local.writable or local.value.ty != "string" { return false }
+    return fixedStringLocal(b, b.strings.firstParam, source) and fixedStringLocal(b, id, name)
+}
+
+// Still materialize each call exactly once, in source evaluation order.
+// Only fresh C temporaries can carry this fact, never a source variable name.
+fun literalTemp(b &Backend, expr string) CValue {
+    t := freshName(b)
+    backendLine(b, "run_string_t " + t + " = " + expr + ";")
+    b.strings.temps[t] = true
+    return CValue{ty: "string", code: t}
+}
+
+fun literalValue(b &Backend, id int, value CValue) bool {
+    if value.ty != "string" or b.unsafeAbi or b.debug.enabled { return false }
+    return (b.nodes[id].tag == "string_literal" or b.strings.temps[value.code])
+}

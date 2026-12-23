@@ -28,7 +28,27 @@ fun newGlobalState() GlobalState {
 
 fun globalName(b &Backend, id int) string { return backendSymbol(b, id, backendText(b, b.nodes[id].mainToken + 1)) }
 
+fun globalStorageName(b &Backend, id int) string {
+    name := globalName(b, id)
+    if b.unsafeAbi and backendPackage(b, id) == 0 and b.exports[name] == 1 { return abiName(name) }
+    return "g_" + name
+}
+
 fun backendGlobalId(b &Backend, id int, name string) int { return b.globals.byName[backendSymbol(b, id, name)] }
+
+// Resolve ordinary and package-qualified variables in the same namespace as
+// the checker. Locals shadow globals and can also shadow package aliases.
+fun referencedGlobalId(b &Backend, id int) int {
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        name := backendText(b, n.mainToken)
+        if lookupLocal(b, name) < 0 { return backendGlobalId(b, id, name) }
+    } else if n.tag == "field_access" {
+        member := backendMember(b, id)
+        if member != "" { return b.globals.byName[member] }
+    }
+    return 0
+}
 
 fun globalDependency(b &Backend, target int) {
     if len(b.globals.order) == 0 or b.globals.current == 0 { return }
@@ -48,7 +68,7 @@ fun backendGlobalValue(b &Backend, id int, globalId int, write bool) CValue {
     if write and b.nodes[globalId].tag == "let_decl" { return badValue(b, id, "immutable global " + globalName(b, globalId)) }
     globalDependency(b, globalId)
     prepareGlobal(b, globalId)
-    return CValue{ty: b.globals.types[globalId], code: "g_" + globalName(b, globalId)}
+    return CValue{ty: b.globals.types[globalId], code: globalStorageName(b, globalId)}
 }
 
 fun prepareGlobal(b &Backend, id int) {
@@ -61,6 +81,7 @@ fun prepareGlobal(b &Backend, id int) {
     previous := b.globals.current
     b.globals.current = id
     depth := b.ownerDepth
+    lifetime := b.lifetimeLines[0]
     b.ownerDepth = 0
     b.outlineSlot = start
     backendLine(b, "")
@@ -86,10 +107,31 @@ fun prepareGlobal(b &Backend, id int) {
     b.outlineSlot = slot
     b.globals.current = previous
     b.ownerDepth = depth
+    b.lifetimeLines[0] = lifetime
     b.globals.checking[id] = false
 }
 
 fun declareGlobals(b &Backend) {
+    if b.unsafeAbi {
+        for id in b.globals.order { abiGlobal(b, id) }
+        return
+    }
+    if b.kernelPrefix != "" {
+        // Use the same width and wrapping as the direct object. No dynamic
+        // constructor or root is needed for a closed integer expression.
+        for id in b.globals.order {
+            prepareGlobal(b, id)
+            ty := b.globals.types[id]
+            if not kernelType(ty) or isFloat(ty) {
+                backendError(b, id, "freestanding C globals require integer or boolean constants")
+                return
+            }
+            value := nativeGlobalImmediate(b, id)
+            cType := backendCType(ty)
+            backendLine(b, "static const " + cType + " g_" + globalName(b, id) + " = (" + cType + ")" + integerSpelling(value) + ";")
+        }
+        return
+    }
     for id in b.globals.order {
         prepareGlobal(b, id)
         backendLine(b, "static " + backendCType(b.globals.types[id]) + " g_" + globalName(b, id) + ";")

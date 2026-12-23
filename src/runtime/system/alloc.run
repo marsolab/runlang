@@ -1,0 +1,347 @@
+package rtsystem
+
+use "unsafe"
+
+// A dead block keeps its header forever. Its payload stores the next link.
+// Classes 0..16 are 16 bytes through 1 MiB, class 17 is first fit.
+type CAtomicGeneration u64
+type Header struct {
+    generation CAtomicGeneration
+    visit CVisit
+    dropOnly bool
+    poolIndex byte
+    elemSize int
+    size int
+    capacity int
+}
+
+type Pool struct {
+    lock CAtomic32
+    head CPtr
+}
+
+// Each class has a shared list and at most one immediately reusable block.
+// Once a lock has contended, classes 0..7 also get 16 groups of eight
+// single-block slots starting at 24. The extra payload is bounded by
+// 16 * (16 + 32 + ... + 2048) bytes, even when worker threads exit.
+var pools [18]Pool
+var contended CAtomic32
+var recent [152]CAtomicSize
+var epoch CAtomicGeneration
+
+// Pad out the groups so adjacent workers don't write the same cache line.
+type PoolStats struct {
+    total [16]CAtomicGeneration
+}
+var stats [19]PoolStats
+
+/// Shared generation-check flag controlled by runtime.gc_enable and runtime.gc_disable.
+pub var runGenChecksEnabled CAtomicBool = true
+let freedGeneration u64 = unsafe.constant(UINT64_MAX)
+
+fun abiChecksEnabled() bool {
+    if unsafe.defined(RUN_NO_GEN_CHECKS) { return false }
+    return unsafe.atomicLoad(&runGenChecksEnabled, relaxed)
+}
+
+fun poolSlot(index int) int {
+    if unsafe.atomicLoad(&contended, relaxed) == 0 or index >= 8 { return index }
+    id := runThreadSeed()
+    hash := unsafe.bitXor(unsafe.shiftRight(id, 14), unsafe.shiftRight(id, 21))
+    if abiWindows() { hash = unsafe.shiftRight(id, 2) }
+    return index + (unsafe.bitAnd(hash, 15) * 8) + 24
+}
+
+fun freeHead(index int) &CPtr { return &pools[index].head }
+fun lockClass(index int) {
+    for unsafe.atomicSwap(&pools[index].lock, 1, acquire) != 0 {
+        unsafe.atomicStore(&contended, 1, relaxed)
+        for unsafe.atomicLoad(&pools[index].lock, relaxed) != 0 {}
+    }
+}
+fun unlockClass(index int) { unsafe.atomicStore(&pools[index].lock, 0, release) }
+fun nextGeneration() u64 { return u64(unsafe.atomicFetchAdd(&epoch, 1, relaxed) + 1) }
+fun setGeneration(slot &CAtomicGeneration, gen u64) { unsafe.atomicStore(slot, gen, relaxed) }
+fun readGeneration(slot &CAtomicGeneration) u64 { return unsafe.atomicLoad(slot, relaxed) }
+
+// Statistics are advisory under contention. Separate relaxed accesses
+// keep reads race-free without a contended fetch-add on every dereference.
+fun recordStat(slot int, index int, amount int) {
+    counter := &stats[unsafe.shiftRight(slot, 3)].total[index]
+    unsafe.atomicStore(counter, u64(unsafe.atomicLoad(counter, relaxed) + amount), relaxed)
+}
+
+fun readStat(index int) int {
+    sum := 0
+    for i in 0..19 { sum = sum + int(unsafe.atomicLoad(&stats[i].total[index], relaxed)) }
+    return sum
+}
+
+fun header(user CPtr) &Header {
+    return unsafe.pointer(Header, int(user) - unsafe.sizeOf(Header))
+}
+
+// OR with 8 maps 1..16 to class zero and leaves all higher bits intact.
+fun sizeClass(size int) int {
+    if size > 1048576 { return 17 }
+    return 60 - unsafe.leadingZeros(unsafe.bitOr(size - 1, 8))
+}
+
+fun takeBlock(index int, size int, alignment int, grow &bool) CPtr {
+    lockClass(index)
+    link := freeHead(index)
+    for int(link.*) != 0 {
+        node := link.*
+        next := unsafe.pointer(CPtr, int(node))
+        aligned := alignment <= abiAlignment() or unsafe.bitAnd(int(node), alignment - 1) == 0
+        if aligned and (index < 17 or header(node).capacity >= size) {
+            link.* = next.*
+            unlockClass(index)
+            return node
+        }
+        link = next
+    }
+    // Consecutive increases otherwise strand each smaller block forever.
+    // An empty pool or a miss on alignment alone needs no spare capacity.
+    if index == 17 {
+        head := freeHead(index).*
+        if int(head) != 0 {
+            previous := header(head).capacity
+            grow.* = previous < size and previous >= unsafe.shiftRight(size, 1)
+        }
+    }
+    unlockClass(index)
+    return CPtr(0)
+}
+
+// The relaxed load only avoids unnecessary exchanges. The exchange
+// transfers exclusive ownership, including for concurrent publishers.
+// Only the owner may dereference the block or link it into a shared list.
+inline fun quarantine(ptr CPtr, slot int) {
+    if slot != 17 {
+        other := int(ptr)
+        if unsafe.atomicLoad(&recent[slot], relaxed) == 0 {
+            other = unsafe.atomicSwap(&recent[slot], int(ptr), acqRel)
+            if other == 0 { return }
+        }
+        spill(CPtr(other), if slot < 24 :: slot else unsafe.bitAnd(slot, 7))
+    } else { spill(ptr, 17) }
+}
+
+fun spill(ptr CPtr, slot int) {
+    link := unsafe.pointer(CPtr, int(ptr))
+    lockClass(slot)
+    head := freeHead(slot)
+    link.* = head.*
+    head.* = ptr
+    unlockClass(slot)
+}
+
+/// Allocate `size` bytes with generation tracking. Returns pointer to user data.
+pub fun runGenAlloc(size CSize) CPtr {
+    return allocateBlock(size, CSize(abiAlignment()), CConstPtr(0), 0)
+}
+
+/// Allocate `size` bytes with at least `alignment` byte alignment.
+pub fun runGenAllocAligned(bytes CSize, align CSize) CPtr {
+    return allocateBlock(bytes, align, CConstPtr(0), 0)
+}
+
+// Large pool blocks are line-aligned, unlike arbitrary byte buffers.
+// Clear pairs of complete lines when DC ZVA supports the exact width.
+// A relocated slice can leave a partial or unaligned suffix here.
+fun clearPayload(ptr CPtr, size int) {
+    if size >= 32 * 1024 and unsafe.bitAnd(size, 63) == 0 and unsafe.canZeroBlock(int(ptr)) {
+        pos := 0
+        for size - pos >= 128 {
+            unsafe.zeroBlock(int(ptr) + pos)
+            unsafe.zeroBlock(int(ptr) + pos + 64)
+            pos = pos + 128
+        }
+        if pos < size { unsafe.zeroBlock(int(ptr) + pos) }
+    } else { zeroBytes(ptr, size) }
+}
+
+// A slice can supply its live prefix directly. The rest of the allocation
+// must be zero even on reuse, since a visitor walks the entire capacity.
+inline fun allocateBlock(bytes CSize, align CSize, source CConstPtr, initialized int) CPtr {
+    alignment := int(align)
+    size := int(bytes)
+    if alignment < 0 or size < 0 or alignment > abiLimit() { failRuntime(CString("allocation size overflow")) }
+    if size == 0 { size = 1 }
+    if alignment < abiAlignment() { alignment = abiAlignment() }
+    if unsafe.bitAnd(alignment, alignment - 1) != 0 {
+        shift := 64 - unsafe.leadingZeros(alignment - 1)
+        if shift >= 63 { failRuntime(CString("allocation size overflow")) }
+        alignment = unsafe.shiftLeft(1, shift)
+    }
+
+    index := sizeClass(size)
+    slot := poolSlot(index)
+    ptr := CPtr(0)
+    if index < 17 and unsafe.atomicLoad(&recent[slot], relaxed) != 0 {
+        ptr = CPtr(unsafe.atomicSwap(&recent[slot], 0, acquire))
+        if alignment > abiAlignment() and unsafe.bitAnd(int(ptr), alignment - 1) != 0 {
+            spill(ptr, index)
+            ptr = CPtr(0)
+        }
+    }
+    grow := false
+    if int(ptr) == 0 { ptr = takeBlock(index, size, alignment, &grow) }
+    if int(ptr) == 0 {
+        capacity := if index < 17 :: unsafe.shiftLeft(16, index) else size
+        // Align larger payloads to the block size of the vector kernels.
+        if capacity >= 1024 and alignment < 64 { alignment = 64 }
+        extra := unsafe.sizeOf(Header) + alignment - 1
+        if extra < 0 or capacity > abiLimit() - extra { failRuntime(CString("allocation size overflow")) }
+        // Grow geometrically, capped at 8 MiB of extra address space.
+        // Keep the logical extent exact for clears, visitors and ownership.
+        if grow and unsafe.sizeOf(CPtr) == 8 and not abiWasi() {
+            step := unsafe.shiftLeft(1, 63 - unsafe.leadingZeros(size - 1))
+            if step > 8 * 1024 * 1024 { step = 8 * 1024 * 1024 }
+            if size <= abiLimit() - extra - step { capacity = alignedSize(size, step) }
+        }
+        base := malloc(CSize(extra + capacity))
+        if int(base) == 0 and grow and capacity > size {
+            capacity = size
+            base = malloc(CSize(extra + capacity))
+        }
+        if int(base) == 0 { failRuntime(CString("out of memory")) }
+        ptr = CPtr(alignedSize(int(base) + unsafe.sizeOf(Header), alignment))
+        fresh := header(ptr)
+        fresh.capacity = capacity
+    }
+    block := header(ptr)
+    setGeneration(&block.generation, nextGeneration())
+    block.poolIndex = byte(slot)
+    block.visit = CVisit(0)
+    block.size = size
+    if initialized != 0 { copyBytes(int(ptr), int(source), initialized) }
+    // All three small classes have room to clear the entire payload.
+    if initialized == 0 and size <= 64 {
+        if size > 32 { unsafe.fillBlock(int(ptr), 0) }
+        else {
+            unsafe.storeWord(int(ptr), 0)
+            unsafe.storeWord(int(ptr) + 8, 0)
+            if size > 16 {
+                unsafe.storeWord(int(ptr) + 16, 0)
+                unsafe.storeWord(int(ptr) + 24, 0)
+            }
+        }
+    } else if initialized < size { clearPayload(CPtr(int(ptr) + initialized), size - initialized) }
+    recordStat(slot, 0, 1)
+    recordStat(slot, 1, size)
+    return ptr
+}
+
+pub fun runGenSetElementVisitor(base CPtr, size CSize, visit CVisit) {
+    block := header(base)
+    block.elemSize = int(size)
+    block.visit = visit
+    block.dropOnly = false
+}
+
+/// Elements need cleanup but cannot contain movable generational owners.
+pub fun runGenMarkDropOnly(base CPtr) {
+    block := header(base)
+    block.dropOnly = true
+}
+
+pub fun runGenVisitElements(base CPtr, target &CTarget) bool {
+    block := header(base)
+    if int(block.visit) == 0 or (unsafe.address(target) != 0 and block.dropOnly) { return false }
+    // Visits include initialized elements outside a view. Unused slots are zero.
+    offset := 0
+    for offset < block.size and block.elemSize > 0 {
+        if block.visit(CPtr(int(base) + offset), target) { return true }
+        offset = offset + block.elemSize
+    }
+    return false
+}
+
+pub fun runGenOwnsAddress(base CPtr, slot CConstPtr) bool {
+    return u64(int(slot) - int(base)) < u64(header(base).size)
+}
+
+/// Mark an allocation dead and detect double frees. The pool keeps its
+/// generation readable. Reuse assigns a fresh generation, so references
+/// to the previous allocation still fail their checks.
+pub fun runGenFree(ptr CPtr) {
+    if int(ptr) == 0 { return }
+    block := header(ptr)
+    if readGeneration(&block.generation) == freedGeneration { failRuntime(CString("double free detected")) }
+    runGenVisitElements(ptr, unsafe.pointer(CTarget, 0))
+    slot := int(block.poolIndex)
+    recordStat(slot, 2, 1)
+    recordStat(slot, 3, block.size)
+    setGeneration(&block.generation, freedGeneration)
+    quarantine(ptr, slot)
+}
+
+/// Check that `ptr`'s current generation matches `expected_gen`.
+/// Aborts on mismatch (use-after-free) or if the allocation has been freed.
+/// Can be disabled at compile time with -DRUN_NO_GEN_CHECKS.
+pub fun runGenCheck(ptr CPtr, expected u64) {
+    if not abiChecksEnabled() { return }
+    recordStat(0, 4, 1)
+    current := if int(ptr) != 0 :: readGeneration(&header(ptr).generation) else freedGeneration
+    if current != expected or current == freedGeneration { invalidGeneration(ptr, expected, current) }
+}
+
+abi { cold(invalidGeneration) }
+fun invalidGeneration(ptr CPtr, expected u64, current u64) {
+    recordStat(0, 5, 1)
+    if int(ptr) == 0 { failRuntime(CString("null pointer dereference")) }
+    if current == freedGeneration { failRuntime(CString("use-after-free detected (memory has been freed)")) }
+    generationFailure(expected, current)
+}
+
+/// Get the current generation of the allocation backing `ptr`.
+pub fun runGenGet(ptr CPtr) u64 {
+    if int(ptr) == 0 { failRuntime(CString("null pointer in run_gen_get")) }
+    block := header(ptr)
+    return readGeneration(&block.generation)
+}
+
+/// Create a generational reference from a raw pointer.
+/// Captures the current generation of the allocation.
+pub fun runGenRefCreate(ptr CPtr) CRef {
+    var ref CRef
+    ref.ptr = ptr
+    ref.owner = ptr
+    if int(ptr) != 0 { ref.generation = runGenGet(ptr) }
+    return ref
+}
+
+/// Create an unchecked reference to a stack slot. It has no heap header.
+/// Generation zero lets the runtime skip the heap check.
+pub fun runGenRefStack(ptr CPtr) CRef {
+    var ref CRef
+    ref.ptr = ptr
+    return ref
+}
+
+/// Project a checked reference onto storage within the same allocation.
+pub fun runGenRefProject(base CRef, ptr CPtr) CRef {
+    result := base
+    result.ptr = ptr
+    result.ownership = 0
+    return result
+}
+
+/// Dereference a generational reference with a safety check.
+/// Return the pointer when its generation matches and abort on mismatch.
+/// Can be disabled at compile time with -DRUN_NO_GEN_CHECKS.
+pub fun runGenRefDeref(ref CRef) CPtr {
+    if int(ref.ptr) == 0 { failRuntime(CString("null pointer dereference")) }
+    if ref.generation != 0 { runGenCheck(ref.owner, ref.generation) }
+    return ref.ptr
+}
+
+/// Allocation statistics getters.
+pub fun runAllocGetCount() int { return readStat(0) }
+pub fun runAllocGetBytesAllocated() int { return readStat(1) }
+pub fun runAllocGetFreeCount() int { return readStat(2) }
+pub fun runAllocGetBytesFreed() int { return readStat(3) }
+pub fun runAllocGetGenChecks() int { return readStat(4) }
+pub fun runAllocGetGenFailures() int { return readStat(5) }

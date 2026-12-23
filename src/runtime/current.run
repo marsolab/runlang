@@ -1,0 +1,118 @@
+package rtcurrent
+
+use "unsafe"
+
+abi {
+    header("run_host_sched.h")
+    header("run_runtime.h")
+    header("errno.h")
+    header("stdio.h")
+    header("stdlib.h")
+    header("string.h")
+    header("time.h")
+    bind(CPtr, ptr(void))
+    bind(CThread, run_thread_t)
+    layout(CPipe, run_pipe_t, field(readFd, int), field(writeFd, int))
+    bind(CStart, run_thread_fn)
+    bind(CGoroutine, run_g_t)
+    bind(CMachine, run_m_t)
+    bind(CContext, run_context_t)
+    bind(CAtomicBool, atomic(bool))
+
+    if unsafe.defined(__linux__) or unsafe.defined(__APPLE__) {
+        header("run_unix_snapshot.inc")
+    } else if unsafe.defined(_WIN32) {
+        header("run_winthreads_snapshot.inc")
+    } else if unsafe.defined(__wasi__) {
+        header("run_wasi_snapshot.inc")
+    }
+}
+
+// Compile this unit separately from system. A green stack can return on
+// another OS thread, so no caller may retain the address of a TLS slot
+// across a context switch.
+type CPtr int
+type CStart int
+type CThread int
+type CAtomicBool bool
+type CContext struct {}
+type CGoroutine struct {
+    status i32
+    context CContext
+    preempt bool
+    inSyscall bool
+}
+type CMachine struct {
+    currentG &CGoroutine
+    g0 &CGoroutine
+    preemptRequested CAtomicBool
+    thread CThread
+}
+
+var currentWorker &CMachine = unsafe.threadLocal()
+
+fun abiThreads() bool { return not unsafe.defined(__wasi__) }
+fun runThreadSelf() CThread
+fun runThreadCreate(thread &CThread, fn CStart, data CPtr) i32
+fun runThreadDetach(thread CThread)
+fun runMThreadEntry(arg CPtr) CPtr
+fun runYield()
+fun runContextSwitch(from &CContext, to &CContext)
+
+pub fun runCurrentM() &CMachine { return currentWorker }
+
+// Resolve TLS and save the context in the same call. A resumed task can
+// be on another worker, so the old worker must never be used on return.
+pub fun runHostYield() {
+    if not unsafe.defined(__wasi__) {
+        worker := currentWorker
+        if unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 { return }
+        task := worker.currentG
+        task.status = i32(unsafe.constant(G_YIELDING))
+        runContextSwitch(&task.context, &worker.g0.context)
+    }
+}
+
+pub fun runHostBind(worker &CMachine) {
+    currentWorker = worker
+    if abiThreads() and unsafe.address(worker) != 0 { worker.thread = runThreadSelf() }
+}
+
+pub fun runHostStartWorker(worker &CMachine) bool {
+    if not abiThreads() { return false }
+    var thread CThread
+    if runThreadCreate(&thread, CStart(unsafe.address(runMThreadEntry)), CPtr(unsafe.address(worker))) != 0 {
+        return false
+    }
+    runThreadDetach(thread)
+    return true
+}
+
+pub fun runPreemptionCheck() {
+    worker := currentWorker
+    if unsafe.address(worker) == 0 or not unsafe.atomicLoad(&worker.preemptRequested, relaxed) { return }
+    task := worker.currentG
+    if unsafe.address(task) == 0 or task.inSyscall { return }
+    task.preempt = true
+    if not unsafe.defined(__wasi__) { runYield() }
+}
+
+type CPipe struct {
+    readFd i32
+    writeFd i32
+}
+
+fun close(fd i32) i32
+fun __close(fd i32) i32
+fun closeFd(fd i32) {
+    if fd < 0 { return }
+    if unsafe.defined(_WIN32) { __close(fd) }
+    else { close(fd) }
+}
+
+pub fun runPipeClose(pair &CPipe) {
+    closeFd(pair.readFd)
+    closeFd(pair.writeFd)
+    pair.readFd = -1
+    pair.writeFd = -1
+}

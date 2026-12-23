@@ -1,0 +1,274 @@
+package rtsystem
+
+use "unsafe"
+
+abi {
+    if unsafe.defined(__aarch64__) and unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_DISABLE_LSE) {
+        header("sys/auxv.h")
+    }
+}
+
+// Baseline ARMv8 binaries can run on either side of the LSE extension.
+// Publish the process capability once. Before scheduler initialization,
+// or without AT_HWCAP, the ordinary exclusive loop remains valid.
+var useLse CAtomicBool
+fun getauxval(key u64) u64
+
+fun initAtomics() {
+    if unsafe.defined(__aarch64__) and unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_DISABLE_LSE) {
+        caps := getauxval(u64(unsafe.constant(AT_HWCAP)))
+        unsafe.atomicStore(&useLse, unsafe.bitAnd(int(caps), unsafe.constant(HWCAP_ATOMICS)) != 0, relaxed)
+    }
+}
+
+// Resolve a checked reference exactly once. A native scalar may be a field
+// inside a boxed object, or an element in the backing store of a slice.
+fun atomicAddress(ref CRef, write bool) int {
+    if write and ref.readOnly { failRuntime(CString("cannot mutate a read-only reference")) }
+    return int(runGenRefDeref(ref))
+}
+
+fun nativeAtomicWord(ref int, write bool) &int {
+    location := resolve(referenceAt(ref), write)
+    if location.kind != wordKind or location.narrow { failRuntime(CString("invalid atomic storage")) }
+    return unsafe.pointer(int, location.ptr)
+}
+
+// An i386 C record can place a 64-bit value on a four-byte boundary.
+// Use a separate lock only for these addresses. Neither an under-aligned
+// atomic pointer nor a split locked instruction may reach the processor.
+var narrowLock CAtomic32
+fun alignedWord(word &int) bool {
+    return unsafe.alignOf(int) >= unsafe.alignOf(CAtomicCounter) or unsafe.bitAnd(unsafe.address(word), 7) == 0
+}
+
+fun counterAt(word &int) &CAtomicCounter {
+    return unsafe.pointer(CAtomicCounter, unsafe.address(word))
+}
+
+fun lockNarrow() {
+    for unsafe.atomicSwap(&narrowLock, 1, seqCst) != 0 {}
+}
+
+fun unlockNarrow() { unsafe.atomicStore(&narrowLock, 0, seqCst) }
+
+fun loadWordAtomic(word &int) int {
+    if alignedWord(word) { return unsafe.atomicLoad(counterAt(word), seqCst) }
+    lockNarrow()
+    value := word.*
+    unlockNarrow()
+    return value
+}
+
+fun swapWordAtomic(word &int, value int) int {
+    if unsafe.defined(__aarch64__) and unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_DISABLE_LSE) {
+        if unsafe.atomicLoad(&useLse, relaxed) {
+            // swpal x0, x0, [x1]
+            return asm(value -> r0, unsafe.address(word) -> r1; clobber: memory) int {
+                #arm64 { .inst 0xf8e08020 }
+            }
+        }
+    }
+    if alignedWord(word) { return unsafe.atomicSwap(counterAt(word), value, seqCst) }
+    lockNarrow()
+    old := word.*
+    word.* = value
+    unlockNarrow()
+    return old
+}
+
+fun storeWordAtomic(word &int, value int) {
+    if alignedWord(word) { unsafe.atomicStore(counterAt(word), value, seqCst) }
+    else { swapWordAtomic(word, value) }
+}
+
+fun addWordAtomic(word &int, delta int) int {
+    if unsafe.defined(__aarch64__) and unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_DISABLE_LSE) {
+        if unsafe.atomicLoad(&useLse, relaxed) {
+            // ldaddal x0, x0, [x1]
+            previous := asm(delta -> r0, unsafe.address(word) -> r1; clobber: memory) int {
+                #arm64 { .inst 0xf8e00020 }
+            }
+            return previous + delta
+        }
+    }
+    if alignedWord(word) { return unsafe.atomicFetchAdd(counterAt(word), delta, seqCst) + delta }
+    lockNarrow()
+    next := word.* + delta
+    word.* = next
+    unlockNarrow()
+    return next
+}
+
+fun swapIf(word &int, old int, value int) bool {
+    if unsafe.defined(__aarch64__) and unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_DISABLE_LSE) {
+        if unsafe.atomicLoad(&useLse, relaxed) {
+            // casal x0, x2, [x1]
+            previous := asm(old -> r0, unsafe.address(word) -> r1, value -> r2; clobber: memory) int {
+                #arm64 { .inst 0xc8e0fc22 }
+            }
+            return previous == old
+        }
+    }
+    if alignedWord(word) {
+        expected := old
+        return unsafe.atomicCompareExchange(counterAt(word), &expected, value, seqCst, seqCst)
+    }
+    lockNarrow()
+    equal := word.* == old
+    if equal { word.* = value }
+    unlockNarrow()
+    return equal
+}
+
+/// Direct word ABI for targets that select atomic instructions at runtime.
+pub fun runAtomicWordSwap(word &int, value int) int { return swapWordAtomic(word, value) }
+pub fun runAtomicWordAdd(word &int, delta int) int { return addWordAtomic(word, delta) }
+pub fun runAtomicWordCas(word &int, old int, value int) int { return flag(swapIf(word, old, value)) }
+
+/// Checked Run references are kept alive by the caller through the operation.
+pub fun runAtomicLoad(ref CRef) int {
+    return loadWordAtomic(unsafe.pointer(int, atomicAddress(ref, false)))
+}
+
+pub fun runAtomicStore(ref CRef, value int) {
+    storeWordAtomic(unsafe.pointer(int, atomicAddress(ref, true)), value)
+}
+
+pub fun runAtomicAdd(ref CRef, delta int) int {
+    return addWordAtomic(unsafe.pointer(int, atomicAddress(ref, true)), delta)
+}
+
+pub fun runAtomicSwap(ref CRef, value int) int {
+    return swapWordAtomic(unsafe.pointer(int, atomicAddress(ref, true)), value)
+}
+
+pub fun runAtomicCompareAndSwap(ref CRef, old int, value int) bool {
+    return swapIf(unsafe.pointer(int, atomicAddress(ref, true)), old, value)
+}
+
+pub fun runAtomicLoadBool(ref CRef) bool {
+    return unsafe.atomicLoad(unsafe.pointer(bool, atomicAddress(ref, false)), seqCst)
+}
+
+pub fun runAtomicStoreBool(ref CRef, value bool) {
+    unsafe.atomicStore(unsafe.pointer(bool, atomicAddress(ref, true)), value, seqCst)
+}
+
+pub fun runAtomicSwapBool(ref CRef, value bool) bool {
+    return unsafe.atomicSwap(unsafe.pointer(bool, atomicAddress(ref, true)), value, seqCst)
+}
+
+/// The native backend stores both booleans and integers in 64-bit cells.
+pub fun runNativeAtomicLoad(ref int) int {
+    return loadWordAtomic(nativeAtomicWord(ref, false))
+}
+
+pub fun runNativeAtomicStore(ref int, value int) {
+    storeWordAtomic(nativeAtomicWord(ref, true), value)
+}
+
+pub fun runNativeAtomicAdd(ref int, delta int) int {
+    return addWordAtomic(nativeAtomicWord(ref, true), delta)
+}
+
+pub fun runNativeAtomicSwap(ref int, value int) int {
+    return swapWordAtomic(nativeAtomicWord(ref, true), value)
+}
+
+pub fun runNativeAtomicCompareAndSwap(ref int, old int, value int) int {
+    return flag(swapIf(nativeAtomicWord(ref, true), old, value))
+}
+
+// Stack-allocated waiters are valid until the scheduler resumes the parked
+// task. Rechecking the word under the same lock used for removing waiters
+// closes the window between observing contention and actually going to sleep.
+type AtomicWaiter struct {
+    address int
+    task &CGoroutine
+    next &AtomicWaiter
+}
+type WaitList struct {
+    head &AtomicWaiter
+    tail &AtomicWaiter
+    active CAtomicBool
+}
+var buckets [64]WaitList
+var waitLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+fun waitList(address int) &WaitList {
+    key := unsafe.bitXor(unsafe.shiftRight(address, 3), unsafe.shiftRight(address, 12))
+    return &buckets[unsafe.bitAnd(key, 63)]
+}
+
+fun waitWord(word &int, expected int) {
+    address := unsafe.address(word)
+    list := waitList(address)
+    lock := &waitLock
+    runMutexLock(lock)
+    // Publish before rechecking. In the SC order either the waker sees
+    // this flag and takes the lock, or we observe the changed word.
+    unsafe.atomicStore(&list.active, true, seqCst)
+    if loadWordAtomic(word) != expected {
+        if unsafe.address(list.head) == 0 { unsafe.atomicStore(&list.active, false, seqCst) }
+        runMutexUnlock(lock)
+        return
+    }
+    task := runCurrentG()
+    if unsafe.address(task) == 0 {
+        runMutexUnlock(lock)
+        failRuntime(CString("atomic wait requires a suspendable task"))
+    }
+    var waiter AtomicWaiter
+    waiter.address = address
+    waiter.task = task
+    if unsafe.address(list.tail) == 0 { list.head = &waiter }
+    else { list.tail.next = &waiter }
+    list.tail = &waiter
+    storeStatus(task, waiting)
+    runMutexUnlock(lock)
+    runSchedule()
+}
+
+fun wakeWord(word &int, all bool) {
+    var ready CQueue
+    address := unsafe.address(word)
+    list := waitList(address)
+    if not unsafe.atomicLoad(&list.active, seqCst) { return }
+    lock := &waitLock
+    runMutexLock(lock)
+    prev := unsafe.pointer(AtomicWaiter, 0)
+    current := list.head
+    for unsafe.address(current) != 0 {
+        next := current.next
+        if current.address == address {
+            if unsafe.address(prev) == 0 { list.head = next }
+            else { prev.next = next }
+            if unsafe.address(next) == 0 { list.tail = prev }
+            runGQueuePush(&ready, current.task)
+            if not all { break }
+        } else { prev = current }
+        current = next
+    }
+    if unsafe.address(list.head) == 0 { unsafe.atomicStore(&list.active, false, seqCst) }
+    runMutexUnlock(lock)
+    // A resumed task may immediately destroy its stack. Only touch detached
+    // task links from here on, never a waiter's stack address.
+    for ready.len != 0 { runGReady(runGQueuePop(&ready)) }
+}
+
+pub fun runAtomicWait(ref CRef, expected int) {
+    waitWord(unsafe.pointer(int, atomicAddress(ref, true)), expected)
+}
+
+pub fun runAtomicWake(ref CRef, all bool) {
+    wakeWord(unsafe.pointer(int, atomicAddress(ref, true)), all)
+}
+
+pub fun runNativeAtomicWait(ref int, expected int) { waitWord(nativeAtomicWord(ref, true), expected) }
+pub fun runNativeAtomicWake(ref int, all int) { wakeWord(nativeAtomicWord(ref, true), all != 0) }
+
+/// Direct scalar cells in native code stay borrowed by the caller for
+/// the whole wait. Checked reference paths still use run_native_atomic_wait.
+pub fun runNativeAtomicWaitWord(ptr int, expected int) { waitWord(unsafe.pointer(int, ptr), expected) }
+pub fun runNativeAtomicWakeWord(ptr int, all int) { wakeWord(unsafe.pointer(int, ptr), all != 0) }

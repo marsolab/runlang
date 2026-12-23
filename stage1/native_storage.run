@@ -2,9 +2,17 @@ package main
 
 // A slot whose address is taken gets a stable location for its lexical
 // lifetime. Plain integer-only functions do not need a managed frame.
-fun nativeAddresses(b &Backend) map[string]bool {
+fun nativeAddresses(b &Backend, body int) map[string]bool {
     names := alloc(map[string]bool)
-    for _,n in b.nodes {
+    // Nodes are appended after their children. A preceding declaration is
+    // outside this body, even if a local happens to have the same spelling.
+    first := b.nodes[body].mainToken
+    i := body
+    for i > 1 {
+        i = i - 1
+        n := b.nodes[i]
+        if n.tag == "fn_decl" { break }
+        if n.mainToken <= first { continue }
         if n.tag == "addr_of" or n.tag == "addr_of_const" or n.tag == "field_access" {
             base := b.nodes[n.lhs]
             if base.tag == "ident" { names[backendText(b,base.mainToken)] = true }
@@ -43,10 +51,32 @@ fun nativeLocalRead(b &Backend,m &NativeLower,index int) int {
     return m.locals[index]
 }
 
+fun nativeSomeValue(b &Backend,m &NativeLower,box int) int {
+    nativeInvoke(b,m,"run_native_require_some",false,[]int{nativeObjectGet(b,m,box,0)})
+    return nativeObjectGet(b,m,box,1)
+}
+
+fun nativeOptionalRef(b &Backend,m &NativeLower,parent int,readOnly bool) int {
+    box := nativeBorrowedValue(b,m,parent,not readOnly)
+    nativeInvoke(b,m,"run_native_require_some",false,[]int{nativeObjectGet(b,m,box,0)})
+    item := nativeConst(b,m,1)
+    flag := nativeConst(b,m,if readOnly :: 1 else 0)
+    return nativeAdopt(b,m,4,nativeInvoke(b,m,"run_native_ref_project",true,[]int{parent,item,flag}))
+}
+
 fun nativeFieldRead(b &Backend,m &NativeLower,id int) int {
     n := b.nodes[id]
     base := nativeValueType(b,n.lhs)
     ty := pointee(base)
+    receiver := b.nodes[n.lhs]
+    if receiver.tag == "index_access" and b.records[base] != 0 and isSlice(nativeValueType(b,receiver.lhs)) {
+        member := nativeFieldIndex(b,id,base,backendText(b,n.mainToken+1))
+        if member < 0 { return -1 }
+        src := nativeExpr(b,m,receiver.lhs)
+        index := nativeExpr(b,m,receiver.rhs)
+        value := nativeInvoke(b,m,"run_native_slice_field_load",true,[]int{src,index,nativeConst(b,m,member)})
+        return nativeResult(b,m,fieldTypeAt(b,recordFields(b,base),member),value)
+    }
     var obj = nativeExpr(b,m,n.lhs)
     if isRef(base) and b.records[ty] != 0 {
         // Project before copying. The runtime checks the generation and
@@ -58,9 +88,7 @@ fun nativeFieldRead(b &Backend,m &NativeLower,id int) int {
     }
     if isRef(base) { obj = nativeReferenceLoad(b,m,obj,ty) }
     if isNullable(ty) {
-        tag := nativeObjectGet(b,m,obj,0)
-        nativeInvoke(b,m,"run_native_require_some",false,[]int{tag})
-        obj = nativeObjectGet(b,m,obj,1)
+        obj = nativeSomeValue(b,m,obj)
         ty = ty[1..]
     }
     name := backendText(b,n.mainToken+1)
@@ -75,7 +103,7 @@ fun nativeFieldRead(b &Backend,m &NativeLower,id int) int {
 fun nativeAddress(b &Backend,m &NativeLower,id int,readOnly bool) int {
     n := b.nodes[id]
     if b.diagnostic != "" { return -1 }
-    gid := nativeGlobalId(b,id)
+    gid := referencedGlobalId(b,id)
     if gid != 0 { return nativeGlobalRef(b,m,gid,readOnly) }
     if n.tag == "ident" {
         local := lookupLocal(b,backendText(b,n.mainToken))
@@ -99,6 +127,10 @@ fun nativeAddress(b &Backend,m &NativeLower,id int,readOnly bool) int {
         var parent = -1
         if isRef(base) { parent = nativeExpr(b,m,n.lhs) }
         else { parent = nativeAddress(b,m,n.lhs,ro) }
+        if isNullable(ty) {
+            parent = nativeOptionalRef(b,m,parent,ro)
+            ty = ty[1..]
+        }
         var index = -1
         if n.tag == "field_access" {
             field := nativeFieldIndex(b,id,ty,backendText(b,n.mainToken+1))

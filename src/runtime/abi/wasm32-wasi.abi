@@ -1,0 +1,62 @@
+const AT_SYMLINK_NOFOLLOW 1
+const DT_DIR 3
+const DT_LNK 7
+const DT_REG 4
+const EACCES 2
+const EEXIST 20
+const EFBIG 22
+const EILSEQ 25
+const EINTR 27
+const EINVAL 28
+const EIO 29
+const EISDIR 31
+const ENOENT 44
+const ENOEXEC 45
+const ENOMEM 48
+const ENOSPC 51
+const ENOTDIR 54
+const ENOTSUP 58
+const EPERM 63
+const ETIMEDOUT 73
+const O_CREAT 4096
+const O_EXCL 16384
+const O_RDWR 335544320
+const POLLIN 1
+const POLLOUT 2
+const PTRDIFF_MAX 2147483647
+const S_IFBLK 24576
+const S_IFCHR 8192
+const S_IFDIR 16384
+const S_IFIFO 4096
+const S_IFLNK 40960
+const S_IFMT 61440
+const S_IFREG 32768
+const S_IFSOCK 49152
+const UINT64_MAX -1
+const _SC_NPROCESSORS_ONLN 84
+const _SC_PAGESIZE 30
+const PTHREAD_MUTEX_INITIALIZER 0
+scalar clockid_t 4 4
+record max_align_t 32 16
+record pthread_cond_t 48 4
+record pthread_mutex_t 24 4
+scalar pthread_t 4 4
+scalar size_t 4 4
+record struct_dirent 16 8
+field struct_dirent.d_type 8 1
+field struct_dirent.d_name 9 -1
+record struct_pollfd 8 4
+field struct_pollfd.fd 0 4
+field struct_pollfd.events 4 2
+field struct_pollfd.revents 6 2
+record struct_stat 144 8
+field struct_stat.st_dev 0 8
+field struct_stat.st_ino 8 8
+field struct_stat.st_mode 24 4
+field struct_stat.st_size 48 8
+field struct_stat.st_mtime 88 8
+record struct_timespec 16 8
+field struct_timespec.tv_sec 0 8
+field struct_timespec.tv_nsec 8 4
+scalar uintptr_t 4 4
+scalar va_list 4 4

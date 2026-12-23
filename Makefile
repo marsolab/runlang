@@ -1,10 +1,13 @@
-.PHONY: build test test-runtime test-e2e test-examples bench fuzz-lexer fuzz-parser fuzz-pipeline wasm clean
+.PHONY: self-hosted build test test-runtime test-e2e test-examples bench fuzz-lexer fuzz-parser fuzz-pipeline wasm clean
 .PHONY: website website-dev website-build website-preview
 .PHONY: help
 
 # Compiler
 build:
 	zig build
+
+self-hosted:
+	python3 bootstrap/native.py
 
 test:
 	zig build test
@@ -54,9 +57,10 @@ website-install:
 # Help
 help:
 	@echo "Compiler:"
-	@echo "  make build          - Build the run compiler"
+	@echo "  make build          - Install Run under zig-out using Zig for the seed"
+	@echo "  make self-hosted    - Install Run under run-out from a single host C invocation"
 	@echo "  make test           - Run unit tests (lexer + parser)"
-	@echo "  make test-runtime   - Run runtime C tests"
+	@echo "  make test-runtime   - Run runtime tests"
 	@echo "  make test-e2e       - Run end-to-end compiler tests"
 	@echo "  make test-examples  - Build all example programs"
 	@echo "  make test-all       - Run all tests"

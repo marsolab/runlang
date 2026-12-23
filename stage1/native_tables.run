@@ -1,0 +1,78 @@
+package main
+
+use "fmt"
+
+// A switch returning only nonempty static literals can use offsets in the
+// read-only string pool. Keep the existing path for sparse keys, effects
+// within a case, and the null handle used for the empty string.
+fun nativeLiteralSwitch(b &Backend, m &NativeLower, arms int, subject int) bool {
+    if not m.returnsLiteral or not b.sdk.literalTables or not b.sdk.unsignedConditions or b.debug.enabled { return false }
+    count := listCount(b, arms)
+    if count < 4 { return false }
+    var fallback = 0
+    last := b.nodes[b.extra[arms + count - 1]]
+    pat := b.nodes[last.lhs]
+    if pat.tag == "ident" and backendText(b, pat.mainToken) == "_" {
+        fallback = last.rhs
+        count = count - 1
+        if count < 4 { return false }
+    }
+
+    var low = 4294967296
+    var high = 0
+    var keys = alloc([]int, count)
+    for i in 0..count {
+        arm := b.nodes[b.extra[arms+i]]
+        key := b.nodes[arm.lhs]
+        if key.tag != "int_literal" { return false }
+        value := arrayLength(backendText(b, key.mainToken))
+        if value < 0 { return false }
+        if value < low { low = value }
+        if value > high { high = value }
+        keys = append(keys, value)
+    }
+    if high - low + 1 != count { return false }
+    var ids = alloc([]int, count)
+    for i in 0..count { ids = append(ids, 0) }
+    var size = 0
+    for i in 0..count {
+        arm := b.nodes[b.extra[arms+i]]
+        block := b.nodes[arm.rhs]
+        if block.tag != "block" or block.rhs != 1 { return false }
+        stmt := b.nodes[b.extra[block.lhs]]
+        if stmt.tag != "return_stmt" or stmt.lhs == 0 { return false }
+        item := b.nodes[stmt.lhs]
+        if item.tag != "string_literal" { return false }
+        n := len(backendText(b, item.mainToken)) - 2
+        index := keys[i] - low
+        if n <= 0 or ids[index] != 0 { return false }
+        ids[index] = stmt.lhs
+        size = size + 1 + n * 2
+    }
+
+    // The subject has already been evaluated exactly once. Subtraction
+    // wraps, so an unsigned range check excludes keys below low as well.
+    var index = subject
+    if low != 0 { index = nativeBinary(b,m,"sub",subject,nativeConst(b,m,low)) }
+    ok := nativeBinary(b,m,"ult",index,nativeConst(b,m,count))
+    miss := nativeJump(b,ok)
+    data := alloc([]byte, size)
+    for id in ids {
+        text := backendText(b, b.nodes[id].mainToken)
+        encoded := nativeLiteralHex(b,id,text[1..len(text)-1])
+        data = append(data, byte(' '))
+        for j in 0..len(encoded) { data = append(data, encoded[j]) }
+    }
+    var words string = data
+    base := nativeSlot(m)
+    backendLine(b,fmt.sprintf("literal_table %d",base) + words)
+    offset := nativeBinary(b,m,"word_shl",index,nativeConst(b,m,2))
+    address := nativeBinary(b,m,"add",base,offset)
+    delta := nativeSlot(m)
+    backendLine(b,fmt.sprintf("load32 %d %d",delta,address))
+    value := nativeBinary(b,m,"sub",base,delta)
+    nativeReturn(b,m,nativeLiteralSlot(m,value,3))
+    nativeTarget(b,miss,nativeHere(b,m))
+    if fallback != 0 { nativeStmt(b,m,fallback) }
+    return true
+}

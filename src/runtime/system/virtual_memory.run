@@ -1,0 +1,102 @@
+package rtsystem
+
+use "unsafe"
+
+let pageRead = 1
+let pageReadWrite = 3
+
+type CSystemInfo struct { _dwPageSize u32 }
+type CDword u32
+fun _GetSystemInfo(info &CSystemInfo)
+fun _VirtualAlloc(ptr CPtr, size CSize, kind int, flags int) CPtr
+fun _VirtualFree(ptr CPtr, size CSize, kind int) i32
+fun _VirtualProtect(ptr CPtr, size CSize, flags int, previous &CDword) i32
+fun sysconf(name int) int
+fun mmap(ptr CPtr, size CSize, protection int, flags int, fd i32, offset int) CPtr
+fun mprotect(ptr CPtr, size CSize, protection int) i32
+fun munmap(ptr CPtr, size CSize) i32
+fun madvise(ptr CPtr, size CSize, advice int) i32
+
+fun mapPages(size CSize, commit bool) CPtr {
+    if unsafe.defined(_WIN32) {
+        kind := unsafe.constant(MEM_RESERVE)
+        flags := unsafe.constant(PAGE_NOACCESS)
+        if commit {
+            kind = unsafe.bitOr(kind, unsafe.constant(MEM_COMMIT))
+            flags = unsafe.constant(PAGE_READWRITE)
+        }
+        return _VirtualAlloc(CPtr(0), size, kind, flags)
+    } else if unsafe.defined(__wasi__) {
+        // Linear memory has no independent page mappings or guard pages.
+        return malloc(size)
+    } else {
+        flags := unsafe.bitOr(unsafe.constant(MAP_PRIVATE), unsafe.constant(MAP_ANONYMOUS))
+        protection := unsafe.constant(PROT_NONE)
+        if commit { protection = unsafe.bitOr(unsafe.constant(PROT_READ), unsafe.constant(PROT_WRITE)) }
+        ptr := mmap(CPtr(0), size, protection, flags, -1, 0)
+        if int(ptr) == int(unsafe.hostValue(CPtr, MAP_FAILED)) { return CPtr(0) }
+        return ptr
+    }
+}
+
+/// Allocate `size` bytes of virtual memory (page-aligned, read-write).
+/// Returns NULL on failure.
+pub fun runVmemAlloc(size CSize) CPtr { return mapPages(size, true) }
+/// Reserve `size` bytes of virtual address space without committing.
+/// Memory is not accessible until committed via run_vmem_protect.
+/// Returns NULL on failure.
+pub fun runVmemReserve(size CSize) CPtr { return mapPages(size, false) }
+
+/// Free `size` bytes starting at `ptr`. Must match a previous alloc/reserve.
+pub fun runVmemFree(ptr CPtr, size CSize) {
+    if unsafe.defined(_WIN32) {
+        _VirtualFree(ptr, CSize(0), unsafe.constant(MEM_RELEASE))
+    } else if unsafe.defined(__wasi__) {
+        free(ptr)
+    } else {
+        munmap(ptr, size)
+    }
+}
+
+/// Advise the OS that pages can be reclaimed without unmapping.
+pub fun runVmemRelease(ptr CPtr, size CSize) {
+    if unsafe.defined(_WIN32) {
+        _VirtualFree(ptr, size, unsafe.constant(MEM_DECOMMIT))
+    } else if unsafe.defined(__APPLE__) {
+        madvise(ptr, size, unsafe.constant(MADV_FREE))
+    } else if unsafe.defined(MADV_DONTNEED) {
+        madvise(ptr, size, unsafe.constant(MADV_DONTNEED))
+    }
+}
+
+/// Return the system page size.
+pub fun runVmemPageSize() CSize {
+    if unsafe.defined(_WIN32) {
+        var info CSystemInfo
+        _GetSystemInfo(&info)
+        return CSize(int(info._dwPageSize))
+    } else if unsafe.defined(__wasi__) {
+        return CSize(65536)
+    } else {
+        return CSize(sysconf(unsafe.constant(_SC_PAGESIZE)))
+    }
+}
+
+/// Change protection on a memory region. `prot` is RUN_VMEM_* flags.
+pub fun runVmemProtect(ptr CPtr, size CSize, protection i32) {
+    // READWRITE is the union of bits 1 and 2. READ alone must never
+    // grant write access. Windows also commits reserved pages on first use.
+    if unsafe.defined(_WIN32) {
+        flags := unsafe.constant(PAGE_NOACCESS)
+        if unsafe.bitAnd(protection, pageReadWrite - pageRead) != 0 { flags = unsafe.constant(PAGE_READWRITE) }
+        else if unsafe.bitAnd(protection, pageRead) != 0 { flags = unsafe.constant(PAGE_READONLY) }
+        if flags != unsafe.constant(PAGE_NOACCESS) and int(_VirtualAlloc(ptr, size, unsafe.constant(MEM_COMMIT), flags)) != 0 { return }
+        var previous CDword
+        _VirtualProtect(ptr, size, flags, &previous)
+    } else if unsafe.defined(PROT_NONE) {
+        flags := unsafe.constant(PROT_NONE)
+        if unsafe.bitAnd(protection, pageReadWrite - pageRead) != 0 { flags = unsafe.bitOr(unsafe.constant(PROT_READ), unsafe.constant(PROT_WRITE)) }
+        else if unsafe.bitAnd(protection, pageRead) != 0 { flags = unsafe.constant(PROT_READ) }
+        mprotect(ptr, size, flags)
+    }
+}

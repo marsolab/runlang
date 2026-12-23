@@ -1,0 +1,281 @@
+package rtunix
+
+use "unsafe"
+
+abi {
+    header("signal.h")
+    header("unistd.h")
+    header("run_signal.h")
+    header("run_string.h")
+    header("fcntl.h")
+    bind(CPtr, ptr(void))
+    bind(CMachine, run_m_t)
+    bind(CChars, constPtr(char))
+    bind(CString, run_string_t)
+    bind(CSize, size_t)
+    bind(CCond, run_cond_t)
+    bind(CCondAttr, pthread_condattr_t)
+    bind(CSet, sigset_t)
+    bind(CContext, run_context_t)
+    bind(CInfo, siginfo_t)
+    bind(CAction, record(sigaction))
+    bind(CAltStack, stack_t)
+    callback(CHandler)
+    callback(CInfoHandler)
+}
+
+// Raw declarations only. In particular, callbacks that can interrupt a
+// running goroutine must not allocate, run cleanup, or probe its stack.
+type CPtr int
+type CSize int
+type CSet struct {}
+type CContext struct {}
+type CThread int
+type CAtomicBool bool
+type CStart int
+type CHandler = fun(i32)
+type CInfoHandler = fun(i32, &CInfo, CPtr)
+type CInfo struct { siAddr CPtr }
+type CAction struct {
+    saHandler CHandler
+    saSigaction CInfoHandler
+    saFlags i32
+    saMask CSet
+}
+type CAltStack struct {
+    ssSp CPtr
+    ssSize CSize
+    ssFlags i32
+}
+type CGoroutine struct {
+    status i32
+    context CContext
+}
+type CMachine struct {
+    thread CThread
+    currentG &CGoroutine
+    g0 &CGoroutine
+    inCompute CAtomicBool
+}
+
+fun malloc(count CSize) CPtr
+fun free(ptr CPtr)
+fun abort()
+fun close(fd i32) i32
+fun read(fd i32, data &byte, size CSize) int
+fun write(fd i32, data @byte, size CSize) int
+fun sigaltstack(next @CAltStack, old &CAltStack) i32
+fun sysconf(name int) int
+
+// Newer glibc sizes the stack for the CPU's extended register state.
+// Do not freeze a build host's sysconf result into a cross-compiled image.
+fun signalStackSize() CSize {
+    if unsafe.defined(__GLIBC__) and unsafe.defined(_SC_SIGSTKSZ) {
+        size := sysconf(unsafe.constant(_SC_SIGSTKSZ))
+        if size > 0 { return CSize(size) }
+        return CSize(65536)
+    } else { return CSize(unsafe.constant(SIGSTKSZ)) }
+}
+fun sigemptyset(set &CSet) i32
+fun sigaddset(set &CSet, number i32) i32
+fun sigaction(number i32, action @CAction, old &CAction) i32
+fun raise(number i32) i32
+fun pthreadSigmask(how i32, set @CSet, old &CSet) i32
+fun pthreadKill(thread CThread, number i32) i32
+fun pthreadJoin(thread CThread, value CPtr) i32
+fun runThreadCreate(thread &CThread, fn CStart, arg CPtr) i32
+fun runThreadDetach(thread CThread)
+fun runCurrentM() &CMachine
+fun runPreemptionWorker(arg CPtr) CPtr
+fun runSignalDispatch(arg CPtr) CPtr
+fun runContextSwitch(from &CContext, to &CContext)
+fun runHandleStackFault(addr CPtr) bool
+fun abiError() i32 { return unsafe.hostValue(i32, errno) }
+fun abiRestore(code i32) { unsafe.hostPointer(i32, errno).* = code }
+fun abiDefault() CHandler { return unsafe.hostValue(CHandler, SIG_DFL) }
+fun abiIgnore() CHandler { return unsafe.hostValue(CHandler, SIG_IGN) }
+fun pipe(fds &i32) i32
+fun fcntl(fd i32, cmd i32, flags i32) i32
+fun abiPrivate(fd i32) i32 { return fcntl(fd, i32(unsafe.constant(F_SETFD)), i32(unsafe.constant(FD_CLOEXEC))) }
+fun abiNonblock(fd i32) i32 { return fcntl(fd, i32(unsafe.constant(F_SETFL)), i32(unsafe.constant(O_NONBLOCK))) }
+type CChars int
+type CString struct { ptr CChars len CSize }
+
+// No formatting, allocation, locks or managed calls on the alternate stack.
+fun signalMessage(text CString) {
+    write(i32(unsafe.constant(STDERR_FILENO)), unsafe.pointer(byte, int(text.ptr)), text.len)
+}
+
+var previous CAction
+var timer CThread
+var reader i32
+var writer i32
+
+// An alternate stack belongs to its OS thread. Leave an embedder's
+// existing stack alone, and release only the stack installed by Run.
+pub fun runHostSignalStack() CPtr {
+    var old CAltStack
+    if sigaltstack(unsafe.pointer(CAltStack, 0), &old) != 0 { abort() }
+    if unsafe.bitAnd(old.ssFlags, unsafe.constant(SS_DISABLE)) == 0 { return CPtr(0) }
+    var stack CAltStack
+    stack.ssSize = signalStackSize()
+    stack.ssSp = malloc(stack.ssSize)
+    if int(stack.ssSp) == 0 or sigaltstack(@stack, unsafe.pointer(CAltStack, 0)) != 0 {
+        signalMessage(CString("run: failed to install signal stack\n"))
+        abort()
+    }
+    return stack.ssSp
+}
+
+pub fun runHostReleaseStack(ptr CPtr) {
+    if int(ptr) == 0 { return }
+    var stack CAltStack
+    // Darwin validates the stack size even when disabling it.
+    stack.ssSp = ptr
+    stack.ssSize = signalStackSize()
+    stack.ssFlags = i32(unsafe.constant(SS_DISABLE))
+    if sigaltstack(@stack, unsafe.pointer(CAltStack, 0)) != 0 { abort() }
+    free(ptr)
+}
+
+fun growthFault(sig i32, info &CInfo, context CPtr) {
+    if runHandleStackFault(info.siAddr) { return }
+    var action CAction
+    action.saHandler = abiDefault()
+    sigemptyset(&action.saMask)
+    sigaction(sig, @action, unsafe.pointer(CAction, 0))
+    raise(sig)
+}
+
+pub fun runStackGrowthInit() {
+    runHostSignalStack()
+    var action CAction
+    action.saSigaction = CInfoHandler(unsafe.address(growthFault))
+    sigemptyset(&action.saMask)
+    action.saFlags = i32(unsafe.bitOr(unsafe.constant(SA_SIGINFO), unsafe.constant(SA_ONSTACK)))
+    sigaction(i32(unsafe.constant(SIGSEGV)), @action, unsafe.pointer(CAction, 0))
+    sigaction(i32(unsafe.constant(SIGBUS)), @action, unsafe.pointer(CAction, 0))
+}
+
+// Keep the original signal frame, including the red zone, vector state
+// and mask, on the delivering pthread until this handler has returned.
+fun interrupt(sig i32, info &CInfo, context CPtr) {
+    worker := runCurrentM()
+    if unsafe.address(worker) == 0 or not unsafe.atomicSwap(&worker.inCompute, false, relaxed) { return }
+    saved := abiError()
+    task := worker.currentG
+    task.status = i32(unsafe.constant(G_PREEMPTED))
+    runContextSwitch(&task.context, &worker.g0.context)
+    abiRestore(saved)
+    unsafe.atomicStore(&worker.inCompute, true, relaxed)
+}
+
+pub fun runHostMask(block bool) {
+    var mask CSet
+    sigemptyset(&mask)
+    sigaddset(&mask, i32(unsafe.constant(SIGURG)))
+    mode := if block :: unsafe.constant(SIG_BLOCK) else unsafe.constant(SIG_UNBLOCK)
+    pthreadSigmask(i32(mode), @mask, unsafe.pointer(CSet, 0))
+}
+
+pub fun runHostInterrupt(worker &CMachine) { pthreadKill(worker.thread, i32(unsafe.constant(SIGURG))) }
+
+pub fun runHostTimerStart(micros u32) bool {
+    var action CAction
+    action.saSigaction = CInfoHandler(unsafe.address(interrupt))
+    sigemptyset(&action.saMask)
+    action.saFlags = i32(unsafe.bitOr(unsafe.constant(SA_SIGINFO), unsafe.constant(SA_RESTART)))
+    if sigaction(i32(unsafe.constant(SIGURG)), @action, &previous) != 0 { return false }
+    if runThreadCreate(&timer, CStart(unsafe.address(runPreemptionWorker)), CPtr(0)) == 0 { return true }
+    sigaction(i32(unsafe.constant(SIGURG)), @previous, unsafe.pointer(CAction, 0))
+    return false
+}
+
+pub fun runHostTimerStop() {
+    pthreadJoin(timer, CPtr(0))
+    sigaction(i32(unsafe.constant(SIGURG)), @previous, unsafe.pointer(CAction, 0))
+}
+
+// The public ordinals stay stable across platforms. SIGSTOP is not
+// catchable, so the stop notification is the terminal stop signal.
+pub fun runHostSignalNumber(index i32) i32 {
+    if index == unsafe.constant(RUN_SIG_INTERRUPT) { return i32(unsafe.constant(SIGINT)) }
+    if index == unsafe.constant(RUN_SIG_TERMINATE) { return i32(unsafe.constant(SIGTERM)) }
+    if index == unsafe.constant(RUN_SIG_HANGUP) { return i32(unsafe.constant(SIGHUP)) }
+    if index == unsafe.constant(RUN_SIG_USR1) { return i32(unsafe.constant(SIGUSR1)) }
+    if index == unsafe.constant(RUN_SIG_USR2) { return i32(unsafe.constant(SIGUSR2)) }
+    if index == unsafe.constant(RUN_SIG_PIPE) { return i32(unsafe.constant(SIGPIPE)) }
+    if index == unsafe.constant(RUN_SIG_ALARM) { return i32(unsafe.constant(SIGALRM)) }
+    if index == unsafe.constant(RUN_SIG_CHILD) { return i32(unsafe.constant(SIGCHLD)) }
+    if index == unsafe.constant(RUN_SIG_CONT) { return i32(unsafe.constant(SIGCONT)) }
+    if index == unsafe.constant(RUN_SIG_STOP) { return i32(unsafe.constant(SIGTSTP)) }
+    if index == unsafe.constant(RUN_SIG_QUIT) { return i32(unsafe.constant(SIGQUIT)) }
+    return -1
+}
+
+// Only async-signal-safe operations here. A full pipe may coalesce
+// notifications but must never block the interrupted worker.
+fun relay(signo i32) {
+    saved := abiError()
+    code := byte(signo)
+    write(writer, @code, CSize(1))
+    abiRestore(saved)
+}
+
+pub fun runHostSignalAction(index i32, mode i32) {
+    var action CAction
+    action.saHandler = if mode == 0 :: abiDefault() else if mode == 1 :: abiIgnore() else CHandler(unsafe.address(relay))
+    action.saFlags = i32(unsafe.constant(SA_RESTART))
+    sigemptyset(&action.saMask)
+    sigaction(runHostSignalNumber(index), @action, unsafe.pointer(CAction, 0))
+}
+
+pub fun runHostSignalStart() bool {
+    var thread CThread
+    var fds [2]i32
+    if pipe(&fds[0]) != 0 { return false }
+    reader = fds[0]
+    writer = fds[1]
+    if abiPrivate(reader) < 0 or abiPrivate(writer) < 0 or abiNonblock(writer) < 0 or runThreadCreate(&thread, CStart(unsafe.address(runSignalDispatch)), CPtr(0)) != 0 {
+        close(reader)
+        close(writer)
+        return false
+    }
+    runThreadDetach(thread)
+    return true
+}
+
+pub fun runHostSignalRead() i32 {
+    var code byte
+    if read(reader, &code, CSize(1)) != 1 { return -1 }
+    return i32(code)
+}
+
+type CCond struct {}
+type CCondAttr struct {}
+fun pthreadCondattrInit(attr &CCondAttr) i32
+fun _pthread_condattr_setclock(attr &CCondAttr, clock int) i32
+fun abiSetClock(attr &CCondAttr) i32 {
+    if unsafe.defined(__linux__) {
+        return _pthread_condattr_setclock(attr, unsafe.constant(CLOCK_MONOTONIC))
+    }
+    return 0
+}
+fun pthreadCondInit(cond &CCond, attr @CCondAttr) i32
+fun pthreadCondattrDestroy(attr &CCondAttr) i32
+fun __Exit(status i32)
+
+// Linux uses absolute monotonic deadlines, Darwin relative waits.
+pub fun runHostTimerInit(cond &CCond) {
+    var attr CCondAttr
+    if pthreadCondattrInit(&attr) != 0 or abiSetClock(&attr) != 0 or pthreadCondInit(cond, @attr) != 0 {
+        abort()
+    }
+    pthreadCondattrDestroy(&attr)
+}
+
+// May execute on an alternate signal stack before the allocator is ready.
+pub fun runStackOverflow() {
+    signalMessage(CString("run: stack overflow in green thread\n"))
+    __Exit(1)
+}

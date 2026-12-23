@@ -1,0 +1,56 @@
+package main
+
+// Hosted intrinsics pass scalars or owned handles. Time values travel
+// through a typed channel, by value in C and as a record in native code.
+fun runtimeTimer(name string) bool {
+    return name == "__builtin_runtime_new_timer" or name == "__builtin_runtime_new_ticker" or name == "__builtin_runtime_timer_stop" or name == "__builtin_runtime_timer_reset"
+}
+
+fun runtimeSignature(b &Backend, id int, name string) string {
+    if len(name) < 11 or name[0] != '_' { return "" }
+    switch name {
+        "__builtin_runtime_num_cpu", "__builtin_runtime_num_goroutine",
+        "__builtin_alloc_get_count", "__builtin_alloc_get_free_count",
+        "__builtin_alloc_get_bytes_allocated", "__builtin_alloc_get_bytes_freed",
+        "__builtin_alloc_get_gen_checks", "__builtin_alloc_get_gen_failures" :: { return "int" }
+        "__builtin_runtime_gc_disable", "__builtin_runtime_gc_enable", "__builtin_runtime_yield" :: { return "void" }
+        "__builtin_runtime_gomaxprocs" :: { return "int int" }
+        "__builtin_runtime_wall_nanos", "__builtin_runtime_monotonic_nanos" :: { return "int" }
+        "__builtin_runtime_sleep" :: { return "int void" }
+        "__builtin_runtime_version", "__builtin_runtime_stack" :: { return "string" }
+        "__builtin_runtime_caller_file" :: { return "int &int string" }
+    }
+    if runtimeTimer(name) {
+        ty := backendSymbol(b, id, "Time")
+        if b.records[ty] == 0 { return "" }
+        fields := recordFields(b, ty)
+        if fields.rhs != 2 or fieldNameAt(b, fields, 0) != "seconds" or fieldNameAt(b, fields, 1) != "nanoseconds" or fieldTypeAt(b, fields, 0) != "int" or fieldTypeAt(b, fields, 1) != "int" {
+            return ""
+        }
+        channel := "chan[" + ty + "]"
+        if name == "__builtin_runtime_new_timer" or name == "__builtin_runtime_new_ticker" { return "int " + channel }
+        if name == "__builtin_runtime_timer_stop" { return channel + " bool" }
+        return channel + " int void"
+    }
+    return ""
+}
+
+fun hostedIntrinsic(b &Backend, id int, name string, target string, sig string, start int, count int) CValue {
+    if b.kernelPrefix != "" { return badValue(b, id, name + " requires a runtime") }
+    var args = ""
+    var pos = 0
+    var index = 0
+    for i in 0..len(sig) {
+        if sig[i] != ' ' { continue }
+        if index >= count { return badValue(b, id, "too few arguments to " + name) }
+        arg := b.extra[start + index]
+        want := sig[pos..i]
+        value := coerceValue(b, arg, backendExpr(b, arg), want)
+        if index > 0 { args = args + ", " }
+        args = args + value.code
+        index = index + 1
+        pos = i + 1
+    }
+    if index != count { return badValue(b, id, "too many arguments to " + name) }
+    return tempValue(b, sig[pos..], target + "(" + args + ")")
+}

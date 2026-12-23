@@ -1,0 +1,64 @@
+package main
+
+use "fmt"
+use "os"
+use "os/exec"
+
+// Include all byte values, multiple pipe buffers and a final short write.
+fun readAll(fd int) ![]byte {
+    data := alloc([]byte, 131331)
+    for true {
+        part := try os.readFd(fd, 1537)
+        if len(part) == 0 { break }
+        for b in part { data = append(data, b) }
+    }
+    return data
+}
+
+fun exchange() !void {
+    args := os.args()
+    if len(args) > 1 {
+        data := try readAll(0)
+        try os.writeFd(1, data)
+        return
+    }
+    switch os.readFd(-1, 1) {
+        .ok :: os.exit(10),
+        .err :: {},
+    }
+    switch os.closeFd(-1) {
+        .ok :: os.exit(11),
+        .err :: {},
+    }
+    cmd := exec.command(args[0])
+    defer exec.freeCmd(cmd)
+    exec.addArgsCmd(cmd, "child")
+    input := try exec.stdinPipeCmd(cmd)
+    output := try exec.stdoutPipeCmd(cmd)
+    try exec.startCmd(cmd)
+    payload := alloc([]byte, 131333)
+    for i in 0..131333 { payload = append(payload, byte(i % 256)) }
+    empty := try os.readFd(output, 0)
+    if len(empty) != 0 { os.exit(12) }
+    try os.writeFd(input, empty)
+    try os.writeFd(input, payload[1..131332])
+    try os.closeFd(input)
+    actual := try readAll(output)
+    try os.closeFd(output)
+    try exec.waitCmd(cmd)
+    if len(actual) != 131331 { os.exit(13) }
+    for i in 0..len(actual) {
+        if actual[i] != payload[i+1] { os.exit(14) }
+    }
+    fmt.println(len(actual))
+}
+
+pub fun main() {
+    switch exchange() {
+        .ok :: {},
+        .err(e) :: {
+            fmt.eprintln(e)
+            os.exit(1)
+        },
+    }
+}

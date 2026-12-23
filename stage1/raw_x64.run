@@ -1,0 +1,351 @@
+package main
+
+// The raw expression stack shares rax/rcx/rdx with the word backend.
+// r11 and r10 are scratch registers outside both ABI argument lists.
+fun rawX64Reg(reg int) int {
+    switch reg {
+        9 :: {
+            return 11
+        }
+        29 :: {
+            return 5
+        }
+        31 :: {
+            return 4
+        }
+    }
+    return reg
+}
+
+// Convert unsigned words with the high bit set by halving with sticky bit
+// and doubling the rounded result. Preserve rcx across left-hand casts.
+fun rawX64ToFloat(rt &RawTarget, to string, unsigned bool) {
+    out := &rt.image.text
+    single := to == "f32"
+    inst := if single :: "f3480f2ac0" else "f2480f2ac0"
+    if unsigned {
+        machineHex(out, "4885c00f89")
+        normal := machineReserve(out, 4)
+        machineHex(out, "4989c383e00149d1eb4c09d8")
+        machineHex(out, inst)
+        machineHex(out, if single :: "f30f58c0" else "f20f58c0")
+        end := x64Jump(out, 0)
+        x64Patch(out, normal, out.used)
+        machineHex(out, inst)
+        x64Patch(out, end, out.used)
+    } else {
+        machineHex(out, inst)
+    }
+    x64FloatBits(out, 0, 0, if single :: 4 else 8, false)
+}
+
+fun rawX64FromFloat(rt &RawTarget, from string, unsigned bool) {
+    out := &rt.image.text
+    single := from == "f32"
+    size := if single :: 4 else 8
+    inst := if single :: "f3480f2cc0" else "f2480f2cc0"
+    x64FloatBits(out, 0, 0, size, true)
+    if unsigned {
+        x64Immediate(out, 11, if single :: 0x5f000000 else 0x43e0000000000000)
+        x64FloatBits(out, 1, 11, size, true)
+        machineHex(out, if single :: "0f2ec1" else "660f2ec1")
+        machineHex(out, "0f82")
+        normal := machineReserve(out, 4)
+        machineHex(out, if single :: "f30f5cc1" else "f20f5cc1")
+        machineHex(out, inst)
+        machineHex(out, "480fbae83f")
+        end := x64Jump(out, 0)
+        x64Patch(out, normal, out.used)
+        machineHex(out, inst)
+        x64Patch(out, end, out.used)
+    } else {
+        machineHex(out, inst)
+    }
+}
+
+fun rawX64Atomic(out &MachineBytes, name string, size int) {
+    if name == "atomicLoad" {
+        x64Memory(out, true, 0, 0, 0, size, false)
+        return
+    }
+    cas := name == "atomicCompareExchange"
+    exchange := name == "atomicStore" or name == "atomicSwap"
+    if cas {
+        x64Move(out, 11, 0)
+        x64Memory(out, true, 0, 1, 0, size, false)
+    } else if name == "atomicFetchSub" {
+        machineHex(out, "48f7d9")
+    }
+    if size == 2 {
+        machineByte(out, 0x66)
+    }
+    if not exchange {
+        machineByte(out, 0xf0)
+    }
+    if size == 8 or cas {
+        machineByte(out, 0x40 + (if size == 8 :: 8 else 0) + (if cas :: 1 else 0))
+    }
+    if not exchange {
+        machineByte(out, 0x0f)
+    }
+    base := if cas :: 0xb0 else if exchange :: 0x86 else 0xc0
+    machineByte(out, base + (if size == 1 :: 0 else 1))
+    if cas {
+        machineByte(out, 0x13)
+        x64Memory(out, false, 0, 1, 0, size, false)
+        x64Set(out, 4)
+    } else {
+        machineByte(out, 0x08)
+        x64Move(out, 0, 1)
+    }
+}
+
+// Non-vector aggregate fields in the runtime ABI use INTEGER eightbytes.
+// System V rolls back the whole aggregate when the register bank fills.
+// Windows uses one positional slot per argument and passes blobs by address.
+// System V classifies aggregates in eightbytes, using the integer and
+// XMM register banks independently. The argument must fit in both banks.
+fun rawX64Mixed(rt &RawTarget, shape RawShape) bool {
+    return rt.intel and not rt.windows and not rt.narrow and shape.kind == "record" and shape.size <= 16 and (shape.first == 2 or shape.second == 2)
+}
+
+fun rawX64Parts(rt &RawTarget, shape RawShape, slot int, at int, send bool) {
+    out := &rt.image.text
+    word := (-at - 1) / 8
+    fp := (-at - 1) % 8
+    for i in 0..(shape.size + 7) / 8 {
+        floating := (if i == 0 :: shape.first else shape.second) == 2
+        if floating {
+            if send {
+                x64Load(out, 11, slot + i)
+            }
+            x64FloatBits(out, fp, 11, 8, send)
+            if not send {
+                x64Save(out, 11, slot + i)
+            }
+            fp = fp + 1
+        } else {
+            reg := x64Arg(word, false)
+            if send {
+                x64Load(out, reg, slot + i)
+            }
+            else {
+                x64Save(out, reg, slot + i)
+            }
+            word = word + 1
+        }
+    }
+}
+
+fun rawX64Return(rt &RawTarget, shape RawShape, slot int, send bool) {
+    out := &rt.image.text
+    if send {
+        x64Move(out, 10, 0)
+    }
+    fp := 0
+    for i in 0..(shape.size + 7) / 8 {
+        floating := (if i == 0 :: shape.first else shape.second) == 2
+        reg := if floating :: 11 else 0
+        if send {
+            x64Memory(out, true, reg, 10, i * 8, if shape.size - i * 8 >= 8 :: 8 else 4, false)
+        }
+        if floating {
+            x64FloatBits(out, fp, reg, 8, send)
+            fp = fp + 1
+        }
+        if not send {
+            x64Save(out, reg, slot + i)
+        }
+    }
+}
+
+fun rawX64Location(rt &RawTarget, state &RawAbi, shape RawShape) int {
+    if rt.windows {
+        place := state.words
+        state.words = place + 1
+        if place < 4 {
+            return if shape.kind == "float" :: place + 8 else place
+        }
+        state.stack = state.words * 8
+        return 16 + place * 8
+    }
+    slots := (shape.size + 7) / 8
+    if rawX64Mixed(rt, shape) {
+        floats := (if shape.first == 2 :: 1 else 0) + (if shape.second == 2 :: 1 else 0)
+        words := slots - floats
+        if state.words + words <= 6 and state.floats + floats <= 8 {
+            place := -1 - state.words * 8 - state.floats
+            state.words = state.words + words
+            state.floats = state.floats + floats
+            return place
+        }
+    } else if shape.kind == "float" {
+        if state.floats < 8 {
+            state.floats = state.floats + 1
+            return state.floats + 7
+        }
+    } else if slots <= 2 and state.words + slots <= 6 {
+        state.words = state.words + slots
+        return state.words - slots
+    }
+    state.stack = machineAlign(state.stack, shape.alignment)
+    place := state.stack
+    state.stack = state.stack + slots * 8
+    return 16 + place
+}
+
+fun rawX64Parameter(rt &RawTarget, shape RawShape, at int) int {
+    out := &rt.image.text
+    indirect := rt.windows and rawIndirect(rt, shape)
+    size := if indirect :: 8 else shape.size
+    slot := rawTemp(rt, size)
+    if at < 0 {
+        rawX64Parts(rt, shape, slot, at, false)
+    }
+    else if at < 8 {
+        x64Save(out, x64Arg(at, rt.windows), slot)
+        if size > 8 {
+            x64Save(out, x64Arg(at + 1, false), slot + 1)
+        }
+    } else if at < 16 {
+        x64FloatBits(out, at - 8, 11, size, false)
+        x64Save(out, 11, slot)
+    } else {
+        for i in 0..(size + 7) / 8 {
+            x64Memory(out, true, 11, 5, at + i * 8, 8, false)
+            x64Save(out, 11, slot + i)
+        }
+    }
+    return if indirect :: -slot else slot
+}
+
+fun rawX64Pass(rt &RawTarget, arg RawArgument) {
+    out := &rt.image.text
+    at := arg.location
+    slot := arg.source
+    size := arg.shape.size
+    if at < 0 {
+        rawX64Parts(rt, arg.shape, slot, at, true)
+    }
+    else if rt.windows and rawIndirect(rt, arg.shape) {
+        if at < 8 {
+            x64Lea(out, x64Arg(at, true), 4, slot * 8)
+        }
+        else {
+            x64Lea(out, 11, 4, slot * 8)
+            x64Memory(out, false, 11, 4, at - 16, 8, false)
+        }
+    } else if at < 8 {
+        x64Load(out, x64Arg(at, rt.windows), slot)
+        if size > 8 {
+            x64Load(out, x64Arg(at + 1, false), slot + 1)
+        }
+    } else if at < 16 {
+        x64Load(out, 11, slot)
+        x64FloatBits(out, at - 8, 11, size, true)
+    } else {
+        for i in 0..(size + 7) / 8 {
+            x64Load(out, 11, slot + i)
+            x64Memory(out, false, 11, 4, at - 16 + i * 8, 8, false)
+        }
+    }
+}
+
+fun rawX64VaList(rt &RawTarget, state &RawAbi) int {
+    out := &rt.image.text
+    if rt.windows {
+        list := rawTemp(rt, 8)
+        for i in state.words..4 {
+            x64Memory(out, false, x64Arg(i, true), 5, 16 + i * 8, 8, false)
+        }
+        x64Lea(out, 11, 5, 16 + state.words * 8)
+        x64Save(out, 11, list)
+        return list
+    }
+    if rt.cursor % 2 != 0 {
+        rawTemp(rt, 8)
+    }
+    area := rawTemp(rt, 176)
+    for i in state.words..6 {
+        x64Save(out, x64Arg(i, false), area + i)
+    }
+    for i in state.floats..8 {
+        machineHex(out, "f30f7f")
+        x64Operand(out, i, 4, area * 8 + 48 + i * 16)
+    }
+    list := rawTemp(rt, 24)
+    x64Immediate(out, 11, state.words * 8 + (48 + state.floats * 16) * 4294967296)
+    x64Save(out, 11, list)
+    x64Lea(out, 11, 5, 16 + state.stack)
+    x64Save(out, 11, list + 1)
+    x64Lea(out, 11, 4, area * 8)
+    x64Save(out, 11, list + 2)
+    return list
+}
+
+fun rawX64Context(rt &RawTarget) {
+    image := &rt.image
+    out := &image.text
+    win := rt.windows
+    from := x64Arg(0, win)
+    to := x64Arg(1, win)
+    regs := []int{3, 5, 12, 13, 14, 15}
+    if win {
+        regs = []int{3, 5, 7, 6, 12, 13, 14, 15}
+    }
+    if rt.shapes["run_context_t"].size != (if win :: 240 else 64) or rt.offsets["run_context_t.r15"] != 9 + 8 * len(regs) {
+        image.diagnostic = "incompatible x86-64 context ABI"
+        return
+    }
+    machineDefine(image, "run_context_switch", 1, out.used, true)
+    x64Memory(out, false, 4, from, 0, 8, false)
+    machineHex(out, "488d05")
+    resume := machineReserve(out, 4)
+    x64Memory(out, false, 0, from, 8, 8, false)
+    for pass in 0..2 {
+        base := if pass == 0 :: from else to
+        for i in 0..len(regs) {
+            x64Memory(out, pass == 1, regs[i], base, 16 + i * 8, 8, false)
+        }
+        if win {
+            for i in 6..16 {
+                machineByte(out, 0xf3)
+                if i >= 8 {
+                    machineByte(out, 0x44)
+                }
+                machineHex(out, if pass == 0 :: "0f7f" else "0f6f")
+                x64Operand(out, i, base, 80 + (i - 6) * 16)
+            }
+        }
+    }
+    x64Memory(out, true, 4, to, 0, 8, false)
+    machineByte(out, 0xff)
+    x64Operand(out, 4, to, 8)
+    x64Patch(out, resume, out.used)
+    machineByte(out, 0xc3)
+
+    machineDefine(image, "run_context_init", 1, out.used, true)
+    machineHex(out, if win :: "4883e2f04883ea20" else "4883e6f0")
+    x64Memory(out, false, to, from, 0, 8, false)
+    machineHex(out, "488d05")
+    entry := machineReserve(out, 4)
+    x64Memory(out, false, 0, from, 8, 8, false)
+    x64Immediate(out, 0, 0)
+    for i in 0..len(regs) {
+        reg := if regs[i] == 12 :: x64Arg(2, win) else if regs[i] == 13 :: x64Arg(3, win) else 0
+        x64Memory(out, false, reg, from, 16 + i * 8, 8, false)
+    }
+    if win {
+        machineHex(out, "0f57c0")
+        for i in 0..10 {
+            machineHex(out, "f30f7f")
+            x64Operand(out, 0, from, 80 + i * 16)
+        }
+    }
+    machineByte(out, 0xc3)
+    x64Patch(out, entry, out.used)
+    x64Move(out, from, 13)
+    machineHex(out, "41ffd4")
+    rawCall(rt, "run_g_exit")
+    machineHex(out, "0f0b")
+}

@@ -1,0 +1,170 @@
+package rtsystem
+
+use "unsafe"
+
+type CTraceFunction struct {}
+type CTraceFile struct {}
+/// A captured instruction pointer, symbol and module path. Missing strings
+/// are empty. A zero source line means no line table was available.
+type CTraceEntry struct {
+    ip CPtr
+    function CTraceFunction
+    file CTraceFile
+    line int
+}
+type CFrame struct {
+    function CString
+    file CString
+    line int
+}
+fun abiFunction(entry &CTraceEntry) CChars { return CChars(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, function)) }
+fun abiFile(entry &CTraceEntry) CChars { return CChars(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, file)) }
+fun ___builtin_trap()
+fun ___builtin_debugtrap()
+fun raise(signal i32) i32
+fun abort()
+
+fun traceName(text CChars) CString {
+    if unsafe.loadByte(int(text)) != 0 { return runStringFromCstr(text) }
+    return CString("<unknown>")
+}
+
+pub fun runTraceCopyName(text CChars) CString {
+    if unsafe.loadByte(int(text)) == 0 { return CString("<unknown>") }
+    // Capture writes into a temporary array. A returned descriptor must
+    // own its bytes independently of both that array and all other frames.
+    return runOwnerStringCopy(runStringAdopt(runStringFromCstr(text)))
+}
+
+fun dropFrame(raw CPtr, target &CTarget) bool {
+    if unsafe.address(target) == 0 {
+        frame := unsafe.pointer(CFrame, int(raw))
+        runOwnerStringDrop(&frame.function)
+        runOwnerStringDrop(&frame.file)
+    }
+    return false
+}
+
+fun traceEntry(base CPtr, index int) &CTraceEntry {
+    return unsafe.pointer(CTraceEntry, int(base) + index * unsafe.sizeOf(CTraceEntry))
+}
+
+pub fun runTraceFrames(entries CPtr, count int) CSlice {
+    width := CSize(unsafe.sizeOf(CFrame))
+    capacity := if count < 16 :: 16 else count
+    result := runSliceNew(width, CSize(capacity))
+    runGenSetElementVisitor(result.ptr, width, CVisit(unsafe.address(dropFrame)))
+    runGenMarkDropOnly(result.ptr)
+    for i in 0..count {
+        entry := traceEntry(entries, i)
+        frame := unsafe.pointer(CFrame, int(result.ptr) + i * unsafe.sizeOf(CFrame))
+        frame.function = runTraceCopyName(abiFunction(entry))
+        frame.file = runTraceCopyName(abiFile(entry))
+        frame.line = entry.line
+    }
+    result.len = count
+    return result
+}
+
+fun addLine(buf &FormatBuffer, file CString, line int) {
+    appendView(buf, file)
+    appendChar(buf, ':')
+    appendInteger(buf, u64(line), true, 'd', 0, 0)
+}
+
+// Stack strings may also be consumed as NUL-terminated names by embedders.
+fun finishStack(buf &FormatBuffer) CString {
+    appendChar(buf, 0)
+    buf.len = buf.len - 1
+    return runStringAdopt(runStringFromParts(CChars(buf.data), CSize(buf.len)))
+}
+
+pub fun runDebugFormatStack(frames CSlice) CString {
+    if frames.len == 0 { return CString("<empty stack>") }
+    checkSlice(@frames)
+    var buf FormatBuffer
+    for i in 0..frames.len {
+        frame := unsafe.pointer(CFrame, int(frames.ptr) + i * unsafe.sizeOf(CFrame))
+        appendView(&buf, frame.function)
+        appendView(&buf, CString("\n    "))
+        addLine(&buf, frame.file, frame.line)
+        appendChar(&buf, 10)
+    }
+    return finishStack(&buf)
+}
+
+pub fun runTraceFormat(entries CPtr, count int) CString {
+    var buf FormatBuffer
+    for i in 0..count {
+        entry := traceEntry(entries, i)
+        appendView(&buf, traceName(abiFunction(entry)))
+        appendView(&buf, CString(" at "))
+        addLine(&buf, traceName(abiFile(entry)), entry.line)
+        appendChar(&buf, 10)
+    }
+    if count == 0 { return CString("<stack trace unavailable>") }
+    return finishStack(&buf)
+}
+
+pub fun runTracePrint(entries CPtr, count int) {
+    var buf FormatBuffer
+    if count == 0 { appendView(&buf, CString("<stack trace unavailable>\n")) }
+    for i in 0..count {
+        entry := traceEntry(entries, i)
+        appendView(&buf, CString("  "))
+        appendInteger(&buf, u64(i + 1), false, 'd', 0, 0)
+        appendView(&buf, CString("  0x"))
+        appendInteger(&buf, u64(int(entry.ip)), false, 'x', 0, 0)
+        appendView(&buf, CString("  "))
+        appendView(&buf, traceName(abiFunction(entry)))
+        appendView(&buf, CString("  ("))
+        addLine(&buf, traceName(abiFile(entry)), entry.line)
+        appendView(&buf, CString(")\n"))
+    }
+    flushText(&buf, 1)
+}
+
+fun debugFailure(prefix CString, message CString) {
+    var buf FormatBuffer
+    appendView(&buf, prefix)
+    appendView(&buf, message)
+    appendChar(&buf, 10)
+    flushText(&buf, 1)
+    abort()
+}
+
+pub fun runDebugAssert(condition bool, msg CString) {
+    if not condition { debugFailure(CString("run: assertion failed: "), msg) }
+}
+
+fun assertValue(buf &FormatBuffer, value @CAny) {
+    if value.tag == stringTag { appendChar(buf, 34) }
+    defaultText(buf, value)
+    if value.tag == stringTag { appendChar(buf, 34) }
+}
+
+pub fun runDebugAssertEq(expected CAny, actual CAny) {
+    if expected.tag != actual.tag or expected.bits != actual.bits { failRuntime(CString("assert_eq failed: type mismatch")) }
+    if runAnyEq(expected, actual) { return }
+    if expected.tag == interfaceTag { failRuntime(CString("assert_eq failed: different interface values")) }
+    var buf FormatBuffer
+    appendView(&buf, CString("run: assert_eq failed: expected "))
+    assertValue(&buf, @expected)
+    appendView(&buf, CString(", got "))
+    assertValue(&buf, @actual)
+    appendChar(&buf, 10)
+    flushText(&buf, 1)
+    abort()
+}
+
+pub fun runDebugUnreachable(msg CString) { debugFailure(CString("run: unreachable reached: "), msg) }
+pub fun runDebugTodo(msg CString) { debugFailure(CString("run: not implemented: "), msg) }
+pub fun runDebugBreakpoint() {
+    if unsafe.defined(__wasi__) {
+        ___builtin_trap()
+    } else if unsafe.hasBuiltin(__builtin_debugtrap) {
+        ___builtin_debugtrap()
+    } else {
+        raise(i32(unsafe.constant(SIGTRAP)))
+    }
+}

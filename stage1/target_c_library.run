@@ -1,5 +1,36 @@
 package main
 
+fun kernelType(ty string) bool {
+    return ty == "bool" or ty == "void" or isNumber(ty)
+}
+
+// The host emitting this file and the compiler consuming it can target
+// different architectures. Leave the test to the target preprocessor.
+fun kernelArchitecture(b &Backend, name string) CValue {
+    guard := ""
+    switch name {
+        "__builtin_is_x86" :: { guard = "defined(__i386__) || defined(_M_IX86)" }
+        "__builtin_is_arm" :: { guard = "defined(__arm__) || defined(_M_ARM)" }
+        "__builtin_is_x86_64" :: { guard = "defined(__x86_64__) || defined(_M_X64)" }
+        "__builtin_is_aarch64" :: { guard = "defined(__aarch64__) || defined(_M_ARM64)" }
+        "__builtin_is_riscv64" :: { guard = "defined(__riscv) && __riscv_xlen == 64" }
+        "__builtin_is_wasm32" :: { guard = "defined(__wasm32__)" }
+    }
+    result := freshName(b)
+    backendLine(b, "#if " + guard)
+    backendLine(b, "bool " + result + " = true;")
+    backendLine(b, "#else")
+    backendLine(b, "bool " + result + " = false;")
+    backendLine(b, "#endif")
+    return CValue{ty: "bool", code: result}
+}
+
+fun librarySymbol(b &Backend, name string) string {
+    if b.unsafeAbi { return abiName(name) }
+    if b.kernelPrefix != "" { return b.kernelPrefix + name }
+    return "run_main__" + name
+}
+
 // Keep private functions local to this translation unit. Macro aliases rename
 // every reference, including forward calls and stored function pointers.
 fun librarySymbols(b &Backend) {
@@ -13,7 +44,8 @@ fun librarySymbols(b &Backend) {
         receiver := receiverId(b, id)
         if receiver == 0 {
             name := backendText(b, n.mainToken + 1)
-            backendLine(b, "#define f_" + name + " run_main__" + name)
+            symbol := librarySymbol(b, name)
+            backendLine(b, "#define f_" + name + " " + symbol)
         } else {
             owner := pointee(backendType(b, b.nodes[receiver].lhs))
             backendLine(b, "#define " + methodSymbol(b, receiver) + " run_main__" + owner + "__" + methodName(b, receiver))

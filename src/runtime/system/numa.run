@@ -1,0 +1,336 @@
+package rtsystem
+
+use "unsafe"
+
+let numaNodeLimit = 64
+let numaCpuLimit = 1024
+let policyLocal u32 = 0
+let policyBind u32 = 1
+let policyInterleave u32 = 2
+let policyPreferred u32 = 3
+
+type CCpuIds struct {}
+type CNumaNodes struct {}
+type CDistances struct {}
+type CTopology struct {
+    nodeCount u32
+    nodes CNumaNodes
+    distances CDistances
+    cpuToNode CCpuIds
+    totalCpus u32
+    initialized bool
+}
+type CNode struct {
+    nodeId u32
+    cpuIds CCpuIds
+    cpuCount u32
+    memoryBytes u64
+}
+type CAllocate = fun(CPtr, CSize) CPtr
+type CDeallocate = fun(CPtr, CPtr, CSize)
+type CAllocator struct {
+    allocFn CAllocate
+    freeFn CDeallocate
+    ctx CPtr
+}
+type ScratchPage struct { bytes [4096]byte }
+type CCpuSet struct {}
+
+var numaCursor u32 = unsafe.threadLocal()
+var topologyLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+
+// Arrays are embedded directly in the public SDK records. The target
+// compiler supplies their offsets, including alignment on ILP32 targets.
+fun abiNode(top &CTopology, id int) &CNode {
+    return unsafe.offset(unsafe.pointer(CNode, unsafe.address(top) + unsafe.fieldOffset(CTopology, nodes)), id)
+}
+fun abiCpu(node &CNode, index int) &u32 {
+    return unsafe.offset(unsafe.pointer(u32, unsafe.address(node) + unsafe.fieldOffset(CNode, cpuIds)), index)
+}
+fun abiDistance(top &CTopology, a int, b int) &u32 {
+    data := unsafe.address(top) + unsafe.fieldOffset(CTopology, distances)
+    return unsafe.offset(unsafe.pointer(u32, data), a * numaNodeLimit + b)
+}
+fun abiHome(top &CTopology, cpu int) &u32 {
+    return unsafe.offset(unsafe.pointer(u32, unsafe.address(top) + unsafe.fieldOffset(CTopology, cpuToNode)), cpu)
+}
+fun abiLinux() bool { return unsafe.defined(__linux__) }
+fun _sched_getcpu() i32
+fun _CPU_SET(cpu u32, set &CCpuSet)
+fun _sched_setaffinity(pid i32, size CSize, set @CCpuSet) i32
+// Match the target's unsigned long width for variadic syscall arguments.
+fun syscall(number int, a CSize, b CSize, c CSize, d CSize, e CSize, f CSize) int
+
+fun setPolicy(mode int, mask &u64, limit int) int {
+    if unsafe.defined(__linux__) {
+        return syscall(unsafe.constant(__NR_set_mempolicy), CSize(mode), CSize(unsafe.address(mask)), CSize(limit), CSize(0), CSize(0), CSize(0))
+    }
+    return 0
+}
+fun bindPages(ptr CPtr, size CSize, mask &u64, limit int) int {
+    if unsafe.defined(__linux__) {
+        return syscall(unsafe.constant(__NR_mbind), CSize(int(ptr)), size, CSize(2), CSize(unsafe.address(mask)), CSize(limit), CSize(0))
+    }
+    return 0
+}
+fun strstr(data CChars, key CChars) CChars
+
+var topology CTopology
+
+// sysfs paths contain a two-digit node number at most. Read into the
+// caller's scratch page, leaving a terminator even for a truncated file.
+fun readNode(id int, file CString, address int) bool {
+    var name Bytes64
+    path := FormatBuffer{data: unsafe.address(&name), len: 0, cap: unsafe.sizeOf(Bytes64)}
+    appendView(&path, CString("/sys/devices/system/node/node"))
+    appendInteger(&path, u64(id), false, 'd', 0, 0)
+    appendView(&path, file)
+    appendChar(&path, 0)
+    input := fopen(CChars(path.data), CString("r").ptr)
+    if int(input) == 0 { return false }
+    n := fread(CPtr(address), CSize(1), CSize(unsafe.sizeOf(ScratchPage) - 1), input)
+    ok := ferror(input) == 0
+    fclose(input)
+    unsafe.storeByte(address + n, 0)
+    return ok
+}
+
+fun readDecimal(cursor &int) int {
+    pos := cursor.*
+    for unsafe.loadByte(pos) == ' ' or unsafe.loadByte(pos) == 9 { pos = pos + 1 }
+    start := pos
+    value := 0
+    for true {
+        digit := unsafe.loadByte(pos) - '0'
+        if digit < 0 or digit > 9 { break }
+        if value > (9223372036854775807 - digit) / 10 { return -1 }
+        value = value * 10 + digit
+        pos = pos + 1
+    }
+    if pos == start { return -1 }
+    cursor.* = pos
+    return value
+}
+
+// Limit both the number of entries and each individual CPU identifier.
+// Oversized ranges must never reach the platform CPU_SET macro.
+pub fun runNumaParseCpus(text CChars, node &CNode) {
+    cursor := int(text)
+    count := 0
+    for count < numaCpuLimit {
+        first := readDecimal(&cursor)
+        if first < 0 { break }
+        last := first
+        if unsafe.loadByte(cursor) == '-' {
+            cursor = cursor + 1
+            last = readDecimal(&cursor)
+            if last < first { break }
+        }
+        cpu := first
+        for cpu <= last and cpu < numaCpuLimit and count < numaCpuLimit {
+            slot := abiCpu(node, count)
+            slot.* = u32(cpu)
+            count = count + 1
+            cpu = cpu + 1
+        }
+        if unsafe.loadByte(cursor) != ',' { break }
+        cursor = cursor + 1
+    }
+    node.cpuCount = u32(count)
+}
+
+fun discoverNodes() {
+    var page ScratchPage
+    data := unsafe.address(&page)
+    for i in 0..numaNodeLimit {
+        if not readNode(i, CString("/cpulist"), data) { break }
+        node := abiNode(&topology, i)
+        node.nodeId = u32(i)
+        runNumaParseCpus(CChars(data), node)
+        for index in 0..int(node.cpuCount) {
+            cpu := abiCpu(node, index).*
+            home := abiHome(&topology, int(cpu))
+            home.* = u32(i)
+            if cpu >= topology.totalCpus { topology.totalCpus = cpu + 1 }
+        }
+        if readNode(i, CString("/meminfo"), data) {
+            key := CString("MemTotal:")
+            start := int(strstr(CChars(data), key.ptr))
+            if start != 0 {
+                cursor := start + key.len
+                kb := readDecimal(&cursor)
+                if kb > 0 and kb <= 18014398509481983 { node.memoryBytes = u64(kb) * u64(1024) }
+            }
+        }
+        topology.nodeCount = topology.nodeCount + 1
+    }
+    for i in 0..int(topology.nodeCount) {
+        local := abiDistance(&topology, i, i)
+        local.* = 10
+        if not readNode(i, CString("/distance"), data) { continue }
+        cursor := data
+        for j in 0..int(topology.nodeCount) {
+            distance := readDecimal(&cursor)
+            if distance < 0 { break }
+            slot := abiDistance(&topology, i, j)
+            slot.* = u32(distance)
+        }
+    }
+}
+
+/// Initialize NUMA topology. Called once from run_scheduler_init().
+pub fun runNumaInit() {
+    runMutexLock(&topologyLock)
+    if topology.initialized { runMutexUnlock(&topologyLock) return }
+    if abiLinux() { discoverNodes() }
+    if topology.nodeCount == 0 {
+        count := runRuntimeNumCpu()
+        if count > numaCpuLimit { count = numaCpuLimit }
+        if abiWasi() or count < 1 { count = 1 }
+        topology.nodeCount = 1
+        topology.totalCpus = u32(count)
+        node := abiNode(&topology, 0)
+        node.cpuCount = u32(count)
+        for i in 0..count {
+            slot := abiCpu(node, i)
+            slot.* = u32(i)
+        }
+        local := abiDistance(&topology, 0, 0)
+        local.* = 10
+    }
+    topology.initialized = true
+    runMutexUnlock(&topologyLock)
+}
+
+/// Number of NUMA nodes (>= 1).
+pub fun runNumaNodeCount() u32 { return topology.nodeCount }
+/// True if the system has more than one NUMA node.
+pub fun runNumaAvailable() bool { return topology.nodeCount > 1 }
+
+/// Preferred NUMA node of the current green thread (-1 if none).
+pub fun runNumaPreferredNode() i32 {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 { return -1 }
+    return task.preferredNode
+}
+
+/// NUMA node the current OS thread is running on.
+pub fun runNumaCurrentNode() u32 {
+    if unsafe.defined(__linux__) {
+        cpu := int(_sched_getcpu())
+        if cpu < 0 or cpu >= numaCpuLimit { return 0 }
+        return abiHome(&topology, cpu).*
+    }
+    return 0
+}
+
+/// Number of CPUs on a NUMA node (0 if node_id is invalid).
+pub fun runNumaCpuCount(id u32) u32 {
+    if id >= topology.nodeCount { return 0 }
+    return abiNode(&topology, int(id)).cpuCount
+}
+
+/// CPU IDs belonging to a node. Returns pointer to internal array.
+/// Sets *out_count to the number of CPUs. Returns NULL if node_id is invalid.
+pub fun runNumaCpusOnNode(id u32, count &u32) @u32 {
+    if unsafe.address(count) != 0 { count.* = runNumaCpuCount(id) }
+    if id >= topology.nodeCount { return unsafe.pointer(u32, 0) }
+    return abiCpu(abiNode(&topology, int(id)), 0)
+}
+
+/// Relative distance between two nodes (10 = local, higher = farther).
+pub fun runNumaDistance(a u32, b u32) u32 {
+    if a >= topology.nodeCount or b >= topology.nodeCount { return 0 }
+    return abiDistance(&topology, int(a), int(b)).*
+}
+
+/// Total memory on a node in bytes (0 if unknown).
+pub fun runNumaMemoryOnNode(id u32) u64 {
+    if id >= topology.nodeCount { return 0 }
+    return abiNode(&topology, int(id)).memoryBytes
+}
+
+/// Bind the calling OS thread to CPUs on the given NUMA node.
+/// Returns 0 on success, -1 on failure.
+pub fun runNumaBindThread(id u32) i32 {
+    if abiWindows() { return if id == 0 :: 0 else -1 }
+    if unsafe.defined(__linux__) {
+        var count u32
+        cpus := runNumaCpusOnNode(id, &count)
+        if count == 0 { return -1 }
+        var set CCpuSet
+        for i in 0..int(count) {
+            cpu := unsafe.offset(cpus, i).*
+            if cpu < unsafe.constant(CPU_SETSIZE) { _CPU_SET(cpu, &set) }
+        }
+        if _sched_setaffinity(0, CSize(unsafe.sizeOf(CCpuSet)), @set) != 0 { return -1 }
+    }
+    return 0
+}
+
+/// Set the memory placement policy for the calling thread.
+/// BIND and PREFERRED use the node identifier. Pass a RUN_NUMA_POLICY_* constant.
+/// Returns 0 on success, -1 on failure.
+pub fun runNumaSetMemoryPolicy(policy u32, id u32) i32 {
+    if not abiLinux() { return 0 }
+    if policy == policyLocal {
+        if setPolicy(0, unsafe.pointer(u64, 0), 0) != 0 { return -1 }
+        return 0
+    }
+    var mask u64
+    mode := 0
+    limit := 0
+    if policy == policyInterleave {
+        mode = 3
+        nodes := int(topology.nodeCount)
+        for i in 0..nodes { mask = mask + u64(unsafe.shiftLeft(1, i)) }
+        limit = nodes
+    } else {
+        if (policy != policyBind and policy != policyPreferred) or id >= numaNodeLimit { return -1 }
+        mode = if policy == policyBind :: 2 else 1
+        mask = u64(unsafe.shiftLeft(1, int(id)))
+        limit = int(id) + 1
+    }
+    if setPolicy(mode, &mask, limit + 1) != 0 { return -1 }
+    return 0
+}
+
+/// Allocate page-aligned memory on a specific NUMA node.
+/// Falls back to run_vmem_alloc() on UMA systems. Returns NULL on failure.
+pub fun runNumaAllocOnNode(size CSize, id u32) CPtr {
+    ptr := runVmemAlloc(size)
+    if not abiLinux() or int(ptr) == 0 or not runNumaAvailable() or id >= numaNodeLimit { return ptr }
+    mask := u64(unsafe.shiftLeft(1, int(id)))
+    if bindPages(ptr, size, &mask, int(id) + 2) != 0 {
+        var message FormatBuffer
+        appendView(&message, CString("run: numa mbind failed for node "))
+        appendInteger(&message, u64(id), false, 'd', 0, 0)
+        appendView(&message, CString(" (non-fatal)\n"))
+        flushText(&message, 1)
+    }
+    return ptr
+}
+
+/// Free memory allocated with run_numa_alloc_on_node().
+pub fun runNumaFree(ptr CPtr, size CSize) { runVmemFree(ptr, size) }
+/// Allocate page-aligned memory on the current thread's NUMA node.
+pub fun runNumaLocalAlloc(size CSize) CPtr { return runNumaAllocOnNode(size, runNumaCurrentNode()) }
+/// Allocate page-aligned memory on a specific NUMA node (Run-facing arg order).
+pub fun runNumaNodeAlloc(id u32, size CSize) CPtr { return runNumaAllocOnNode(size, id) }
+
+/// Allocate memory interleaved round-robin across all NUMA nodes.
+pub fun runNumaInterleaveAlloc(size CSize) CPtr {
+    if not runNumaAvailable() { return runVmemAlloc(size) }
+    node := numaCursor % topology.nodeCount
+    numaCursor = numaCursor + 1
+    return runNumaAllocOnNode(size, node)
+}
+
+fun allocateOnNode(ctx CPtr, size CSize) CPtr { return runNumaAllocOnNode(size, u32(int(ctx))) }
+fun freeOnNode(ctx CPtr, ptr CPtr, size CSize) { runNumaFree(ptr, size) }
+
+/// Create an allocator bound to a specific NUMA node.
+pub fun runNumaAllocator(id u32) CAllocator {
+    return CAllocator{allocFn: allocateOnNode, freeFn: freeOnNode, ctx: CPtr(int(id))}
+}

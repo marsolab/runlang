@@ -165,7 +165,7 @@ def main():
         tmp = Path(d)
         driver = tmp / ("link.exe" if os.name == "nt" else "link")
         invoke([args.zig, "build-exe", "--dep", "pe", "-Mroot=" + str(ROOT / "tests/linker/pe_driver.zig"),
-                "-Mpe=" + str(ROOT / "src/pe_link.zig"), "-femit-bin=" + str(driver)])
+                "-Mpe=" + str(ROOT / "tests/reference/pe_link.zig"), "-femit-bin=" + str(driver)])
         for arch in MACHINES:
             check(args, arch, tmp, driver)
         for arch, other in (("aarch64", "x86_64"), ("x86_64", "aarch64")):

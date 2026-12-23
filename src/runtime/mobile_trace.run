@@ -1,0 +1,75 @@
+package rtmobile
+
+use "unsafe"
+
+abi {
+    header("dlfcn.h")
+    header("unwind.h")
+    bind(CSymbol, run_symbol_t)
+    bind(CDlInfo, Dl_info)
+    bind(CContext, record(_Unwind_Context))
+    bind(CReason, _Unwind_Reason_Code)
+    bind(CRecord, _Unwind_Trace_Fn)
+}
+
+type CSize int
+type CPtr int
+type CChars int
+type CContext struct {}
+type CReason int
+type CRecord int
+type CTraceEntry struct { ip CPtr }
+type CDlInfo struct {
+    dliFname CChars
+    dliSname CChars
+}
+type CSymbol struct {
+    module CChars
+    symbol CChars
+}
+
+type Walk struct {
+    entries &CTraceEntry
+    capacity int
+    count int
+    skip int
+}
+
+fun __Unwind_GetIP(context &CContext) int
+fun __Unwind_Backtrace(callback CRecord, cookie CPtr) CReason
+fun dladdr(address CPtr, info &CDlInfo) i32
+fun runTraceSymbol(entry &CTraceEntry, symbol @CSymbol)
+
+fun record(context &CContext, cookie CPtr) CReason {
+    walk := unsafe.pointer(Walk, int(cookie))
+    if walk.skip > 0 {
+        walk.skip = walk.skip - 1
+        return CReason(unsafe.constant(_URC_NO_REASON))
+    }
+    ip := __Unwind_GetIP(context)
+    if ip == 0 or walk.count >= walk.capacity { return CReason(unsafe.constant(_URC_END_OF_STACK)) }
+    entry := unsafe.pointer(CTraceEntry, unsafe.address(walk.entries) + walk.count * unsafe.sizeOf(CTraceEntry))
+    var frame CTraceEntry
+    frame.ip = CPtr(ip)
+    entry.* = frame
+    walk.count = walk.count + 1
+    var info CDlInfo
+    if dladdr(frame.ip, &info) != 0 {
+        var symbol CSymbol
+        symbol.module = info.dliFname
+        symbol.symbol = info.dliSname
+        runTraceSymbol(entry, @symbol)
+    }
+    if walk.count == walk.capacity { return CReason(unsafe.constant(_URC_END_OF_STACK)) }
+    return CReason(unsafe.constant(_URC_NO_REASON))
+}
+
+pub fun runStacktraceCapture(out &CTraceEntry, count CSize, skip CSize) CSize {
+    if unsafe.address(out) == 0 or int(count) <= 0 or int(skip) < 0 or int(skip) >= unsafe.constant(PTRDIFF_MAX) { return CSize(0) }
+    var walk Walk
+    walk.entries = out
+    walk.capacity = int(count)
+    walk.skip = int(skip) + 1
+    __Unwind_Backtrace(CRecord(unsafe.address(record)), CPtr(unsafe.address(&walk)))
+    return CSize(walk.count)
+}

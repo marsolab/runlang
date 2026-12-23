@@ -2,60 +2,57 @@ package runtime
 
 // MemStats contains memory allocation statistics.
 pub MemStats struct {
-    allocCount         int
-    freeCount          int
-    bytesAllocated     int
-    bytesFreed         int
-    generationChecks   int
-    generationFailures int
+    pub allocCount         int
+    pub freeCount          int
+    pub bytesAllocated     int
+    pub bytesFreed         int
+    pub generationChecks   int
+    pub generationFailures int
 }
 
-// numCpu returns the number of logical CPUs available to the process.
-pub fun numCpu() int {
-    return 0
-}
+// numCpu returns the number of logical CPUs reported by the platform.
+pub fun numCpu() int { return __builtin_runtime_num_cpu() }
 
-// numGoroutine returns the number of active green threads.
-pub fun numGoroutine() int {
-    return 0
-}
+// numGoroutine includes the current green thread.
+pub fun numGoroutine() int { return __builtin_runtime_num_goroutine() }
 
-// gomaxprocs sets the maximum number of OS threads that can execute
-// green threads simultaneously and returns the previous setting.
-// If n < 1, it does not change the current setting.
-pub fun gomaxprocs(n int) int {
-    return 0
-}
+// gomaxprocs returns the previous processor limit. A positive limit can be
+// set before scheduler startup. Use RUN_MAXPROCS when starting an executable.
+pub fun gomaxprocs(n int) int { return __builtin_runtime_gomaxprocs(n) }
 
-// memStats returns current memory allocation statistics.
+// These counters are approximate while other threads are allocating.
 pub fun memStats() MemStats {
-    return .{ allocCount: 0, freeCount: 0, bytesAllocated: 0, bytesFreed: 0, generationChecks: 0, generationFailures: 0 }
+    return .{
+        allocCount: __builtin_alloc_get_count(),
+        freeCount: __builtin_alloc_get_free_count(),
+        bytesAllocated: __builtin_alloc_get_bytes_allocated(),
+        bytesFreed: __builtin_alloc_get_bytes_freed(),
+        generationChecks: __builtin_alloc_get_gen_checks(),
+        generationFailures: __builtin_alloc_get_gen_failures()
+    }
 }
 
-// version returns the Run runtime version string.
-pub fun version() string {
-    return ""
+pub fun version() string { return __builtin_runtime_version() }
+
+// gcDisable and gcEnable control the process-wide generation checker.
+pub fun gcDisable() { __builtin_runtime_gc_disable() }
+pub fun gcEnable() { __builtin_runtime_gc_enable() }
+
+pub fun yield() { __builtin_runtime_yield() }
+
+pub Caller struct {
+    pub file string
+    pub line int
+    pub ok bool
 }
 
-// gcDisable disables the generational reference checker.
-pub fun gcDisable() {
+// A platform without stack capture returns ok=false. A captured frame may
+// have a zero line number if the binary has no matching debug information.
+pub fun caller(skip int) Caller {
+    var line = 0
+    file := __builtin_runtime_caller_file(skip, &line)
+    if line < 0 { return .{ file: "", line: 0, ok: false } }
+    return .{ file: file, line: line, ok: true }
 }
 
-// gcEnable enables the generational reference checker.
-pub fun gcEnable() {
-}
-
-// yield yields the processor, allowing other green threads to run.
-pub fun yield() {
-}
-
-// caller returns the file name and line number of the caller
-// at the given stack depth (0 = immediate caller).
-pub fun caller(skip int) struct { file string, line int, ok bool } {
-    return .{ file: "", line: 0, ok: false }
-}
-
-// stack returns a formatted stack trace of the current goroutine.
-pub fun stack() string {
-    return ""
-}
+pub fun stack() string { return __builtin_runtime_stack() }

@@ -1,0 +1,16 @@
+// expect: 64 0 0 63
+// expect: 1 -9223372036854775808 1 -1
+// expect: 2 7 5
+// expect: -2 1 9223372036854775807
+package main
+
+use "unsafe"
+use "fmt"
+use "math/bits"
+
+pub fun main() {
+    fmt.println(unsafe.leadingZeros(0), unsafe.leadingZeros(-1), unsafe.trailingZeros(7), unsafe.trailingZeros(unsafe.shiftLeft(1, 63)))
+    fmt.println(unsafe.shiftLeft(1, 64), unsafe.shiftLeft(1, -1), unsafe.shiftRight(-1, -1), unsafe.shiftRight(-1, 64))
+    fmt.println(unsafe.bitAnd(6, 3), unsafe.bitOr(6, 3), unsafe.bitXor(6, 3))
+    fmt.println(unsafe.mulHigh(-1, -1), bits.mulHigh(4294967296, 4294967296), bits.mulHigh(-1, unsafe.shiftLeft(1, 63)))
+}

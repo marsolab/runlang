@@ -1,0 +1,107 @@
+package rtsystem
+
+use "unsafe"
+
+// A copy never grows either slice. Check both generations, including for
+// empty or identical ranges, before looking at an element or its owner.
+fun copyLength(dst @CSlice, src @CSlice) int {
+    checkSlice(dst)
+    checkSlice(src)
+    requireWritable(dst)
+    if dst.elemSize <= 0 or dst.elemSize != src.elemSize {
+        failRuntime(CString("incompatible slice element sizes"))
+    }
+    count := if dst.len < src.len :: dst.len else src.len
+    if count < 0 or count > abiLimit() / dst.elemSize { failRuntime(CString("slice copy overflow")) }
+    return count
+}
+
+// The compiler selects this path only for elements without destruction
+// or ownership edges. The move is safe for partially overlapping ranges.
+/// Copy elements without ownership edges. Both headers keep their length.
+pub fun runSliceCopy(dst CSlice, src CSlice) int {
+    count := copyLength(@dst, @src)
+    if count > 0 { moveBytes(int(dst.ptr), int(src.ptr), count * dst.elemSize) }
+    return count
+}
+
+type CClone = fun(CPtr, CConstPtr, bool, &COwner)
+
+// Every overwritten slot is a possible donor, even when the source is
+// reached through a different alias. Try the matching source slot first
+// for overlapping moves. Never donate a child to its own storage.
+type CopyWindow struct {
+    start int
+    end int
+    stride int
+    source int
+    visit CVisit
+}
+
+fun visitCopyWindow(ptr CPtr, target &CTarget) bool {
+    window := unsafe.pointer(CopyWindow, int(ptr))
+    first := window.source
+    if first >= window.start and first < window.end {
+        if window.visit(CPtr(first), target) { return true }
+    }
+    slot := window.start
+    for slot < window.end {
+        if slot != first and window.visit(CPtr(slot), target) { return true }
+        slot = slot + window.stride
+    }
+    return false
+}
+
+// Stage the entire incoming range before dropping any of the outgoing
+// values. Direction alone is insufficient for shared nested slices. The
+// source can itself be owned by one of the elements being overwritten.
+fun copyManaged(dst @CSlice, src @CSlice, clone CClone, visit CVisit, owners &COwner, kind int, frame int) int {
+    count := copyLength(dst, src)
+    if count == 0 or int(dst.ptr) == int(src.ptr) { return count }
+    size := count * dst.elemSize
+    buffer := runGenAllocAligned(CSize(size), CSize(dst.elemAlignment))
+    window := CopyWindow{start: int(dst.ptr), end: int(dst.ptr) + size, stride: dst.elemSize, source: int(src.ptr), visit: visit}
+    var donors COwner
+    donors.slot = CPtr(unsafe.address(&window))
+    donors.visit = CVisit(unsafe.address(visitCopyWindow))
+    donors.previous = owners
+    var destination COwner
+    destination.previous = &donors
+    for i in 0..count {
+        offset := i * dst.elemSize
+        window.source = int(src.ptr) + offset
+        destination.slot = CPtr(int(dst.ptr) + offset)
+        out := int(buffer) + offset
+        if int(clone) != 0 {
+            clone(CPtr(out), CConstPtr(window.source), src.readOnly, &destination)
+        } else {
+            cell := CCell{kind: kind, word: unsafe.loadWord(window.source)}
+            next := runNativeCellCopy(cell, src.readOnly)
+            transfer := Transfer{frame: frame, depth: 0, outgoing: unsafe.pointer(CCell, 0),
+                destination: CConstPtr(int(destination.slot)), window: donors.slot}
+            claim(&transfer, &next)
+            unsafe.storeWord(out, next.word)
+        }
+    }
+    for i in 0..count {
+        visit(CPtr(int(dst.ptr) + i * dst.elemSize), unsafe.pointer(CTarget, 0))
+    }
+    copyBytes(int(dst.ptr), int(buffer), size)
+    runGenFree(buffer)
+    return count
+}
+
+pub fun runOwnerSliceCopy(dst CSlice, src CSlice, clone CClone, visit CVisit, owners &COwner) int {
+    if int(clone) == 0 or int(visit) == 0 { failRuntime(CString("missing slice copy operation")) }
+    return copyManaged(@dst, @src, clone, visit, owners, 0, 0)
+}
+
+/// Unlike a descriptor copy, this replaces elements in an existing slice.
+pub fun runNativeSliceCopyInto(frame int, dst int, src int) int {
+    left := box(dst)
+    right := box(src)
+    if left.kind != right.kind { failRuntime(CString("incompatible native slice kinds")) }
+    kind := runNativeSliceValueKind(left.kind)
+    if kind == 0 { return runSliceCopy(left.slice, right.slice) }
+    return copyManaged(@left.slice, @right.slice, CClone(0), sliceVisitor(left.kind), unsafe.pointer(COwner, 0), kind, frame)
+}

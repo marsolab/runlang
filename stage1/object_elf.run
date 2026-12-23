@@ -1,0 +1,238 @@
+package main
+
+use "unsafe"
+
+// In both ELF classes, section flags, offsets, sizes and alignment use
+// the target word width. Do not reinterpret them using the host ABI.
+fun objectElfField(bytes []byte, at int, width int) int {
+    if width == 4 {
+        return objectWord(bytes, at)
+    }
+    return objectQuad(bytes, at)
+}
+
+fun objectElfSymbols(image &MachineImage, obj &LinkObject, bytes []byte, table int, entry int, count int, sym int, width int) string {
+    strings := objectWord(bytes, sym + 8 + 4 * width)
+    if strings < 1 or strings >= count {
+        return "BadStringTable"
+    }
+    str := table + strings * entry
+    start := objectElfField(bytes, str + 8 + 2 * width, width)
+    size := objectElfField(bytes, str + 8 + 3 * width, width)
+    if objectWord(bytes, str + 4) != 3 or not objectRange(bytes, start, size) {
+        return "TruncatedStringTable"
+    }
+    first := objectElfField(bytes, sym + 8 + 2 * width, width)
+    length := objectElfField(bytes, sym + 8 + 3 * width, width)
+    step := 8 + 2 * width
+    if not objectRange(bytes, first, length) or length % step != 0 or objectElfField(bytes, sym + 16 + 5 * width, width) != step {
+        return "BadSymbolTable"
+    }
+    for i in 0..length / step {
+        at := first + i * step
+        name := objectString(bytes, start + objectWord(bytes, at), start + size, false)
+        info := at + (if width == 4 :: 12 else 4)
+        binding := int(bytes[info]) / 16
+        kind := int(bytes[info]) % 16
+        section := objectHalf(bytes, info + 2)
+        value := objectElfField(bytes, at + width, width)
+        id := -1
+        if section != 65521 and name != "_GLOBAL_OFFSET_TABLE_" {
+            id = objectSymbol(image, obj, name, section, value, binding != 0, binding == 2, kind == 2)
+            if image.diagnostic != "" {
+                return image.diagnostic
+            }
+        }
+        obj.symbols = append(obj.symbols, id)
+    }
+    return ""
+}
+
+fun objectElf32Reloc(image &MachineImage, bytes []byte, s ObjectSection, offset int, symbol int, kind int) string {
+    if offset > s.size - 4 or not objectRange(bytes, s.start + offset, 4) {
+        return "BadRelocationOffset"
+    }
+    x86 := image.target == "x86-linux-android"
+    word := objectWord(bytes, s.start + offset)
+    addend := objectSigned(word, 4294967296)
+    if (x86 and (kind == 2 or kind == 4)) or (not x86 and kind == 3) {
+        return objectPatch(image, s, offset, symbol, 261, addend, -1, false)
+    }
+    if s.segment != 1 {
+        return "UnsupportedRelocationSection"
+    }
+    op := 0
+    id := symbol
+    if x86 {
+        if kind == 10 and word < 256 {
+            op = 5
+            id = 0
+        }
+        else if (kind == 3 or kind == 43) and word == 0 {
+            op = 4
+        }
+    } else {
+        if kind == 28 and word == 0xebfffffe {
+            op = 1
+        }
+        if kind == 96 and word == 0 {
+            op = 4
+        }
+    }
+    if op == 0 {
+        return "UnsupportedAndroidRelocation"
+    }
+    if id < 0 or id >= len(image.symbols) {
+        return "BadRelocationSymbol"
+    }
+    entries := append(image.fixups, s.offset + offset)
+    entries = append(entries, id)
+    image.fixups = append(entries, op)
+    return ""
+}
+
+fun objectElf64Reloc(image &MachineImage, s ObjectSection, offset int, symbol int, kind int, addend int) string {
+    if image.target[..6] == "x86_64" {
+        switch kind {
+            1 :: {
+                return objectPatch(image, s, offset, symbol, 257, addend, -1, false)
+            }
+            2, 4, 9, 41, 42 :: {
+                return objectPatch(image, s, offset, symbol, 261, addend, -1, kind >= 9)
+            }
+            10, 11 :: {
+                return objectPatch(image, s, offset, symbol, 258, addend, -1, false)
+            }
+            24 :: {
+                return objectPatch(image, s, offset, symbol, 260, addend, -1, false)
+            }
+        }
+        return "UnsupportedX86Relocation"
+    }
+    switch kind {
+        257, 258, 260, 261, 274, 275, 276, 277, 278, 282, 283, 284, 285, 286, 299 :: {
+            return objectPatch(image, s, offset, symbol, kind, addend, -1, false)
+        }
+        311, 312 :: {
+            return objectPatch(image, s, offset, symbol, if kind == 311 :: 275 else 286, addend, -1, true)
+        }
+    }
+    return "UnsupportedArmRelocation"
+}
+
+fun objectElf(image &MachineImage, obj &LinkObject, bytes []byte) string {
+    narrow := narrowTarget(image.target)
+    width := if narrow :: 4 else 8
+    header := 40 + 3 * width
+    if len(bytes) < header {
+        return "TruncatedElf"
+    }
+    if objectWord(bytes, 0) != 0x464c457f or bytes[5] != 1 or bytes[6] != 1 or objectHalf(bytes, 16) != 1 {
+        return "ExpectedElfObject"
+    }
+    machine := if narrow :: (if image.target == "x86-linux-android" :: 3 else 40) else if image.target[..6] == "x86_64" :: 62 else 183
+    if int(bytes[4]) != width / 4 or objectHalf(bytes, 18) != machine {
+        return "ElfMachineMismatch"
+    }
+    table := objectElfField(bytes, 24 + width * 2, width)
+    entry := objectHalf(bytes, header - 6)
+    count := objectHalf(bytes, header - 4)
+    names := objectHalf(bytes, header - 2)
+    if entry != 16 + 6 * width or count == 0 or names >= count or not objectRange(bytes, table, entry * count) {
+        return "TruncatedElf"
+    }
+    str := table + names * entry
+    start := objectElfField(bytes, str + 8 + 2 * width, width)
+    size := objectElfField(bytes, str + 8 + 3 * width, width)
+    if not objectRange(bytes, start, size) {
+        return "BadStringTable"
+    }
+    sym := 0
+    for i in 1..count {
+        at := table + i * entry
+        kind := objectWord(bytes, at + 4)
+        name := objectString(bytes, start + objectWord(bytes, at), start + size, false)
+        flags := objectElfField(bytes, at + 8, width)
+        alignment := objectElfField(bytes, at + 16 + 4 * width, width)
+        var s ObjectSection
+        s.start = objectElfField(bytes, at + 8 + 2 * width, width)
+        s.size = objectElfField(bytes, at + 8 + 3 * width, width)
+        if kind == 2 {
+            if sym != 0 {
+                return "DuplicateSymbolTable"
+            }
+            sym = at
+        }
+        if unsafe.bitAnd(flags, 2) != 0 and name != ".eh_frame" and kind != 0x70000001 {
+            if unsafe.bitAnd(flags, 0xc00) != 0 {
+                return "UnsupportedSectionFlags"
+            }
+            if kind != 1 and kind != 8 and kind != 14 and kind != 15 and kind != 7 {
+                return "UnsupportedAllocatedSection: " + name
+            }
+            s.segment = if unsafe.bitAnd(flags, 4) != 0 :: 1 else if unsafe.bitAnd(flags, 1) != 0 :: 3 else 2
+        }
+        if alignment == 0 {
+            alignment = 1
+        }
+        problem := objectSection(image, obj, bytes, &s, alignment, kind == 8)
+        if problem != "" {
+            return problem
+        }
+    }
+    if sym == 0 {
+        return "MissingSymbolTable"
+    }
+    issue := objectElfSymbols(image, obj, bytes, table, entry, count, sym, width)
+    if issue != "" or obj.scan {
+        return issue
+    }
+    for i in 1..count {
+        at := table + i * entry
+        kind := objectWord(bytes, at + 4)
+        if kind != 4 and kind != 9 {
+            continue
+        }
+        source := objectWord(bytes, at + 12 + 4 * width)
+        if source >= count {
+            return "BadRelocationSection"
+        }
+        s := obj.sections[source]
+        if s.segment == 0 {
+            continue
+        }
+        if table + objectWord(bytes, at + 8 + 4 * width) * entry != sym {
+            return "BadRelocationSymbolTable"
+        }
+        first := objectElfField(bytes, at + 8 + 2 * width, width)
+        length := objectElfField(bytes, at + 8 + 3 * width, width)
+        step := if narrow :: 8 else 24
+        if narrow != (kind == 9) or not objectRange(bytes, first, length) or length % step != 0 or objectElfField(bytes, at + 16 + 5 * width, width) != step {
+            return "BadRelocationTable"
+        }
+        for j in 0..length / step {
+            pos := first + step * j
+            offset := objectElfField(bytes, pos, width)
+            info := objectWord(bytes, pos + width)
+            op := if narrow :: info % 256 else info
+            if op == 0 {
+                continue
+            }
+            index := if narrow :: info / 256 else objectWord(bytes, pos + 12)
+            if index >= len(obj.symbols) {
+                return "BadRelocationSymbol"
+            }
+            id := obj.symbols[index]
+            if narrow {
+                issue = objectElf32Reloc(image, bytes, s, offset, id, op)
+            }
+            else {
+                issue = objectElf64Reloc(image, s, offset, id, op, objectQuad(bytes, pos + 16))
+            }
+            if issue != "" {
+                return issue
+            }
+        }
+    }
+    return ""
+}

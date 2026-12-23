@@ -1,0 +1,114 @@
+package rtnative
+
+use "unsafe"
+
+// Native executables create their TLS keys once, before the scheduler starts.
+// Key numbers are assigned to threadLocal declarations in source order.
+abi {
+    if unsafe.defined(_WIN32) {
+        bind(CKey, DWORD)
+    }
+    else {
+        bind(CKey, pthread_key_t)
+    }
+    bind(CMutex, run_mutex_t)
+    bind(CAtomicBool, atomic(bool))
+    bind(CArgv, ptr(ptr(char)))
+    callback(CEntry)
+}
+
+type CEntry = fun()
+
+type CArgv int
+
+type CKey u64
+
+type CMutex struct {}
+
+type CAtomicBool bool
+
+var keys &CKey
+
+var lock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+var ready CAtomicBool
+
+fun runMutexLock(lock &CMutex)
+
+fun runMutexUnlock(lock &CMutex)
+
+fun calloc(count int, size int) int
+
+fun _TlsAlloc() u32
+
+fun _TlsGetValue(key CKey) int
+
+fun _TlsSetValue(key CKey, value int) i32
+
+fun pthreadKeyCreate(key &CKey, destructor int) i32
+
+fun pthreadGetspecific(key CKey) int
+
+fun pthreadSetspecific(key CKey, value int) i32
+
+fun runStartProgram(argc i32, argv CArgv, entry CEntry) i32
+
+fun abort()
+
+// An embedding host may enter Run without calling runNativeBoot.
+fun initializeKeys() {
+    if unsafe.atomicLoad(&ready, acquire) {
+        return
+    }
+    runMutexLock(&lock)
+    if unsafe.atomicLoad(&ready, relaxed) {
+        runMutexUnlock(&lock)
+        return
+    }
+    count := unsafe.constant(RUN_TLS_COUNT)
+    keys = unsafe.pointer(CKey, calloc(count, unsafe.sizeOf(CKey)))
+    if count > 0 and unsafe.address(keys) == 0 {
+        abort()
+    }
+    for i in 0..count {
+        if unsafe.defined(_WIN32) {
+            key := _TlsAlloc()
+            if key == unsafe.constant(TLS_OUT_OF_INDEXES) {
+                abort()
+            }
+            unsafe.offset(keys, i).* = CKey(key)
+        } else if pthreadKeyCreate(unsafe.offset(keys, i), 0) != 0 {
+            abort()
+        }
+    }
+    unsafe.atomicStore(&ready, true, release)
+    runMutexUnlock(&lock)
+}
+
+pub fun runNativeBoot(argc i32, argv CArgv, entry CEntry) i32 {
+    initializeKeys()
+    return runStartProgram(argc, argv, entry)
+}
+
+pub fun runNativeTlsGet(index int) int {
+    initializeKeys()
+    key := unsafe.offset(keys, index).*
+    if unsafe.defined(_WIN32) {
+        return _TlsGetValue(key)
+    }
+    else {
+        return pthreadGetspecific(key)
+    }
+}
+
+pub fun runNativeTlsSet(index int, value int) {
+    initializeKeys()
+    key := unsafe.offset(keys, index).*
+    if unsafe.defined(_WIN32) {
+        if _TlsSetValue(key, value) == 0 {
+            abort()
+        }
+    } else if pthreadSetspecific(key, value) != 0 {
+        abort()
+    }
+}

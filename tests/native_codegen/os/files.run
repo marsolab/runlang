@@ -21,7 +21,13 @@ fun files() !int {
     b := dir + "/z"
     try os.writeFile(b, "ab\0café")
     data := try load(b)
-    try os.writeFile(a, data[1..])
+    try os.writeObject(a, data)
+    try os.writeExecutable(a, data[1..])
+    if os.hostTarget() == "" { os.exit(13) }
+    switch os.writeExecutable(dir, data) {
+        .ok :: os.exit(14),
+        .err(_) :: {},
+    }
     contents := try load(a)
     fmt.println(os.isFile(a), os.isFile(dir), len(contents), contents[1])
     names := try os.readDirFileNames(dir)

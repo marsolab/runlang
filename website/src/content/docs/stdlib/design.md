@@ -4,185 +4,59 @@ sidebar:
   order: 0
 ---
 
-## Decision: Stdlib Written in Run
+## Standard library and runtime
 
-The standard library is written in Run itself, not in Zig or C. This is the standard approach for self-hosting languages (Go's stdlib is Go, Rust's is Rust) and serves as the primary dogfooding vehicle for the language.
+The standard library, compiler and runtime all use Run. Ordinary packages
+use language features such as checked references and channels. The runtime
+implements those features using freestanding operations and explicit
+platform bindings. The compiler lowers both kinds of code to native
+instructions.
 
-## Architecture: Three Layers
+### Layer 1 — Runtime
 
-```
-┌─────────────────────────────────────────┐
-│  Layer 3: Standard Library (Run)        │
-│  fmt, io, os, strings, testing, ...     │
-│  Written in .run files, testable,       │
-│  user-readable, contributable           │
-├─────────────────────────────────────────┤
-│  Layer 2: Compiler Builtins (bridge)    │
-│  syscall, @alloc, @chanSend, ...       │
-│  Thin intrinsics the compiler lowers    │
-│  to C runtime calls                     │
-├─────────────────────────────────────────┤
-│  Layer 1: C Runtime (librunrt.a)        │
-│  Allocator, scheduler, channels,        │
-│  context switch (asm), virtual memory   │
-│  Minimal, non-replaceable foundation    │
-└─────────────────────────────────────────┘
-```
+| Component | Run source under `src/runtime/` | Responsibility |
+| --- | --- | --- |
+| Allocator | `system/alloc.run`, `system/ownership.run` | Generations, recycling and ownership transfers |
+| Green threads | `system/scheduler.run`, `system/workers.run`, `system/stacks.run` | Work queues, workers and stack lifetime |
+| Channels | `system/channels.run` | Buffering, rendezvous and wakeups |
+| Virtual memory | `system/virtual_memory.run` | Host reservations and page protection |
+| Maps, strings and slices | `system/maps.run`, `system/strings.run`, `system/slices.run` | Managed storage and checked access |
+| Formatting | `system/format.run`, `system/decimal.run` | Formatting and numeric conversion |
+| Platform | `native/`, `abi/`, `headers/` | Calling conventions, system services and layout data |
 
-### Layer 1 — C Runtime (`src/runtime/`)
+### Layer 2 — Compiler intrinsics
 
-Already implemented. Provides the primitives that **cannot** be expressed in Run because they implement the language's own safety and concurrency model:
-
-| Component | File(s) | Why C/ASM |
-|-----------|---------|-----------|
-| Generational allocator | `run_alloc.c/h` | Implements the memory safety model itself |
-| Green thread scheduler | `run_scheduler.c/h` | OS thread management, GMP model |
-| Context switching | `run_context_amd64.S`, `run_context_arm64.S` | CPU register manipulation |
-| Channels | `run_chan.c/h` | Tightly coupled to scheduler internals |
-| Virtual memory | `run_vmem.c/h` | Raw `mmap`/`VirtualAlloc` wrappers |
-| Hash maps | `run_map.c/h` | Runtime backing for `map[K]V` type |
-| Strings | `run_string.c/h` | Runtime backing for `string` type |
-| Slices | `run_slice.c/h` | Runtime backing for `[]T` type |
-| Formatting | `run_fmt.c/h` | Primitive type printing (bootstrap) |
-
-This layer is small and should stabilize early. Users never interact with it directly.
-
-### Layer 2 — Compiler Builtins
-
-A small, fixed set of intrinsics that the compiler recognizes and lowers to C runtime calls during code generation. These are the **only** bridge between Run code and the C runtime:
-
-```run
-// These are compiler-known, not user-definable
-syscall.open(path, flags, mode)   // → run_syscall_open()
-syscall.read(fd, buf, len)        // → run_syscall_read()
-syscall.write(fd, buf, len)       // → run_syscall_write()
-syscall.close(fd)                 // → run_syscall_close()
-@alloc(T)                          // → run_alloc(sizeof(T))
-@free(ptr)                         // → run_free(ptr)
-@chanSend(ch, val)                 // → run_chan_send()
-@chanRecv(ch)                      // → run_chan_recv()
-```
-
-The set of builtins grows conservatively. If something can be built in Run using existing builtins, it should be.
+The compiler recognizes selected operations and checks their signatures.
+For example, it lowers `runtime.numCpu()` to a runtime query and a
+channel send to a scheduler operation. Freestanding kernels can use
+`unsafe.loadWord` and `unsafe.storeWord` without invoking the allocator
+or scheduler. The runtime uses target instructions for atomics and
+context switches.
 
 ### Layer 3 — Standard Library (Run)
 
-All user-facing packages, written in `.run` files:
+The `stdlib/` tree contains packages such as `strings`, `bytes`,
+`runtime`, `fmt`, `os` and `time`. The manifest in `stdlib/packages.txt`
+identifies packages that the compiler loads directly from source.
+Other packages supply declarations for compiler-recognized functions.
+Some declarations describe APIs still under development.
 
-```
-stdlib/
-  fmt/
-    fmt.run           # String formatting and printing
-    fmt_test.run      # Tests
-  io/
-    io.run            # Reader/Writer interfaces, buffered I/O
-    io_test.run
-  os/
-    os.run            # File system, processes, environment
-    os_test.run
-  strings/
-    strings.run       # String manipulation
-    strings_test.run
-  bytes/
-    bytes.run         # Byte slice utilities
-    bytes_test.run
-  math/
-    math.run          # Mathematical functions and constants
-    math_test.run
-  testing/
-    testing.run       # Test framework
-    testing_test.run
-  time/
-    time.run          # Time, duration, timers
-    time_test.run
-  log/
-    log.run           # Structured logging
-    log_test.run
-  net/
-    net.run           # TCP/UDP sockets, DNS
-    net_test.run
-  http/
-    http.run          # HTTP server and client
-    http_test.run
-  json/
-    json.run          # JSON encoding/decoding
-    json_test.run
-  crypto/
-    crypto.run        # Hashing, encryption
-    crypto_test.run
-  sync/
-    sync.run          # Mutexes, atomics, wait groups
-    sync_test.run
-  unsafe/
-    unsafe.run        # Raw pointers, type layout
-    unsafe_test.run
-```
-
-## Example: How Layers Connect
+## Example
 
 ```run
-// stdlib/os/os.run
-package os
-
-use "io"
-
-// Error type for file operations
-type FileError = .notFound
-    | .permissionDenied
-    | .alreadyExists
-    | .isDirectory
-    | .notDirectory
-    | .diskFull
-
-pub type File struct {
-    implements {
-        io.Reader
-        io.Writer
-        io.Closer
-    }
-
-    fd   int
-    path string
-}
-
-// Open opens a file for reading.
-pub fun open(path string) !File {
-    fd := try syscall.open(path, O_RDONLY, 0)
-    return File{ fd: fd, path: path }
-}
-
-// Read reads up to len(buf) bytes into buf.
-pub fun (f &File) read(buf []byte) !int {
-    return try syscall.read(f.fd, buf, len(buf))
-}
-
-// Write writes buf to the file.
-pub fun (f &File) write(buf []byte) !int {
-    return try syscall.write(f.fd, buf, len(buf))
-}
-
-// Close closes the file.
-pub fun (f &File) close() ! {
-    try syscall.close(f.fd)
-}
-```
-
-```run
-// User code using the stdlib
 package main
 
-use "os"
 use "fmt"
+use "runtime"
 
 pub fun main() {
-    file := try os.open("hello.txt") :: "opening file"
-    defer file.close()
-
-    buf := make([]byte, 1024)
-    n := try file.read(buf) :: "reading file"
-    fmt.println(string(buf[:n]))
+    fmt.println(runtime.numCpu() >= 1)
 }
 ```
+
+The CPU count comes from `headers/cpu_count.run` and `policy.run`.
+The first uses a system ABI query and the second normalizes the result.
+The same implementation serves the compiler, hosted applications and SDK clients.
 
 ## Why Run-in-Run
 
@@ -192,15 +66,13 @@ pub fun main() {
 4. **Simpler toolchain** — Users don't need a C compiler to read or extend the stdlib
 5. **Testable** — Stdlib tests use the same `testing` package and `_test.run` convention as user code
 
-## What Stays in C (and Why)
+## Platform boundary
 
-The boundary is simple: **if it implements a language primitive, it's C. If it uses language primitives, it's Run.**
-
-- The allocator is C because it *is* the memory model
-- The scheduler is C because it *is* the concurrency model
-- `fmt.println` is Run because it *uses* strings and I/O
-- `os.open` is Run because it *uses* a syscall builtin
-- `http.listenAndServe` is Run because it *uses* `os`, `io`, and `net`
+An initial compiler can be built from the self-contained
+`bootstrap/run.c` snapshot. The working compiler builds subsequent
+generations, applications and the runtime from Run sources. Generated C
+headers and translations support interoperability, snapshot updates and
+comparisons. See the [runtime architecture](/runtime/architecture/).
 
 ## Implementation Priority
 
@@ -212,16 +84,9 @@ Matches the stdlib-designer agent priorities and M4 milestone:
 | **P1** | `strings`, `bytes`, `math`, `testing`, `time`, `log` | Mostly pure Run, minimal builtins needed |
 | **P2** | `net`, `http`, `json`, `crypto`, `sync`, `unsafe` | Build on P0/P1 foundations |
 
-## Prerequisites
+## Verification
 
-Before stdlib implementation can begin, these compiler capabilities must work end-to-end:
-
-- [x] Lexer and parser (complete)
-- [x] C runtime (librunrt.a MVP complete)
-- [ ] Type checking for structs, interfaces, error unions, sum types
-- [ ] `use` import system resolving stdlib paths
-- [ ] Code generation for method calls, interface dispatch
-- [ ] `defer` codegen
-- [ ] Error union propagation (`try`, `::` context)
-
-These are tracked in milestones M1-M3.
+Run `python3 tests/e2e/test_stdlib_checks.py` after a source installation
+under `zig-out`. It checks each shipped source and tests package builds
+both natively and with an explicit C export. The [compiler status](/reference/compiler-status/)
+describes the separate checks for execution and diagnostics.

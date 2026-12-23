@@ -1,0 +1,143 @@
+package main
+
+use "fmt"
+
+use "os"
+
+// A read may split a UTF-8 sequence or carry several requests at once.
+// Delimiters and Content-Length are measured in bytes.
+type EditorInput struct {
+    fd int
+    pending string
+    pos int
+    closed bool
+}
+
+fun editorFill(input &EditorInput) bool {
+    if input.pos < len(input.pending) {
+        return true
+    }
+    if input.closed {
+        return false
+    }
+    input.pos = 0
+    input.pending = ""
+    switch os.readFd(input.fd, 16384) {
+        .ok(bytes) :: {
+            input.pending = bytes
+        }
+        .err :: {
+            input.closed = true
+        }
+    }
+    if len(input.pending) == 0 {
+        input.closed = true
+    }
+    return not input.closed
+}
+
+fun editorRead(input &EditorInput, count int, line bool) string {
+    data := alloc([]byte, 128)
+    for len(data) < count {
+        if not editorFill(input) {
+            return ""
+        }
+        for input.pos < len(input.pending) and len(data) < count {
+            c := input.pending[input.pos]
+            input.pos = input.pos + 1
+            if line and c == '\n' {
+                return data
+            }
+            data = append(data, c)
+        }
+    }
+    if line {
+        input.closed = true
+        return ""
+    }
+    return data
+}
+
+fun editorDecimal(text string, fallback int) int {
+    if len(text) == 0 {
+        return fallback
+    }
+    n := 0
+    for i in 0..len(text) {
+        if not isDigit(text[i]) {
+            return fallback
+        }
+        n = n * 10 + int(text[i]) - 48
+        if n > 2147483647 {
+            return fallback
+        }
+    }
+    return n
+}
+
+fun editorLengthHeader(line string) bool {
+    key := "content-length:"
+    if len(line) < len(key) {
+        return false
+    }
+    for i in 0..len(key) {
+        c := int(line[i])
+        if c >= 65 and c <= 90 {
+            c = c + 32
+        }
+        if c != int(key[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+fun editorReceive(input &EditorInput) string {
+    length := -1
+    for i in 0..64 {
+        line := editorRead(input, 8192, true)
+        if input.closed {
+            return ""
+        }
+        if line == "" or line == "\r" {
+            if length < 1 or length > 67108864 {
+                return ""
+            }
+            return editorRead(input, length, false)
+        }
+        if editorLengthHeader(line) {
+            if length >= 0 {
+                return ""
+            }
+            first := 15
+            end := len(line)
+            for first < end and (line[first] == ' ' or line[first] == '\t') {
+                first = first + 1
+            }
+            for first < end and (line[end - 1] == ' ' or line[end - 1] == '\t' or line[end - 1] == '\r') {
+                end = end - 1
+            }
+            length = editorDecimal(line[first..end], -1)
+            if length < 0 {
+                return ""
+            }
+        }
+    }
+    return ""
+}
+
+fun editorWrite(fd int, text string) bool {
+    var bytes []byte = text
+    switch os.writeFd(fd, bytes) {
+        .ok :: {
+            return true
+        }
+        .err :: {
+            return false
+        }
+    }
+}
+
+fun editorSend(text string) bool {
+    return editorWrite(1, fmt.sprintf("Content-Length: %d\r\n\r\n", len(text)) + text)
+}

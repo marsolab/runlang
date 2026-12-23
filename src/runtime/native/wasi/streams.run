@@ -1,0 +1,143 @@
+package rtwasi
+
+use "unsafe"
+
+type IoVec struct {
+    data CPtr
+    count CSize
+}
+
+type Stream struct {
+    fd i32
+    error i32
+    eof i32
+}
+
+var standard [3]Stream
+
+pub fun close(fd i32) i32 {
+    return checked(_wasi_fd_close(fd))
+}
+
+fun transfer(fd i32, data CPtr, length u32, write bool) i32 {
+    var vec IoVec
+    vec.data = data
+    vec.count = CSize(length)
+    var used u32
+    var err i32
+    if write {
+        err = _wasi_fd_write(fd, &vec, 1, &used)
+    }
+    else {
+        err = _wasi_fd_read(fd, &vec, 1, &used)
+    }
+    if err != 0 {
+        return checked(err)
+    }
+    return i32(used)
+}
+
+pub fun runFdRead(fd i32, data CPtr, length u32) i32 {
+    return transfer(fd, data, length, false)
+}
+
+pub fun runFdWrite(fd i32, data CPtr, length u32) i32 {
+    return transfer(fd, data, length, true)
+}
+
+// Small handles denote the process's original descriptors. All other
+// streams own the descriptor from path_open and their own error state.
+fun stream(file CFile) &Stream {
+    if int(file) > 0 and int(file) <= 3 {
+        index := int(file) - 1
+        standard[index].fd = i32(index)
+        return &standard[index]
+    }
+    return unsafe.pointer(Stream, int(file))
+}
+
+pub fun fdopen(fd i32, mode CChars) CFile {
+    ptr := calloc(CSize(1), CSize(unsafe.sizeOf(Stream)))
+    if int(ptr) == 0 {
+        runWasmErrno = i32(unsafe.constant(ENOMEM))
+        return CFile(0)
+    }
+    handle := CFile(int(ptr))
+    stream(handle).fd = fd
+    return handle
+}
+
+pub fun fclose(file CFile) i32 {
+    rc := close(stream(file).fd)
+    if int(file) > 3 {
+        free(CPtr(int(file)))
+    }
+    return rc
+}
+
+pub fun ferror(file CFile) i32 {
+    return stream(file).error
+}
+
+pub fun feof(file CFile) i32 {
+    return stream(file).eof
+}
+
+pub fun fflush(file CFile) i32 {
+    return 0
+}
+
+fun elements(address int, size int, count int, file CFile, write bool) int {
+    if size == 0 or count == 0 {
+        return 0
+    }
+    s := stream(file)
+    if count > 4294967295 / size {
+        s.error = i32(unsafe.constant(EFBIG))
+        runWasmErrno = s.error
+        return 0
+    }
+    length := count * size
+    done := 0
+    for done < length {
+        chunk := length - done
+        if chunk > 2147483647 {
+            chunk = 2147483647
+        }
+        n := transfer(s.fd, CPtr(address + done), u32(chunk), write)
+        if n < 0 {
+            if runWasmErrno == unsafe.constant(EINTR) {
+                continue
+            }
+            s.error = runWasmErrno
+            break
+        }
+        if n == 0 {
+            if write {
+                s.error = i32(unsafe.constant(EIO))
+                runWasmErrno = s.error
+            } else {
+                s.eof = 1
+            }
+            break
+        }
+        done = done + n
+    }
+    return done / size
+}
+
+pub fun fwrite(data CChars, size CSize, count CSize, file CFile) int {
+    return elements(int(data), int(size), int(count), file, true)
+}
+
+pub fun fread(data CPtr, size CSize, count CSize, file CFile) int {
+    return elements(int(data), int(size), int(count), file, false)
+}
+
+pub fun fputc(value i32, file CFile) i32 {
+    c := byte(value)
+    if elements(unsafe.address(&c), 1, 1, file, true) != 1 {
+        return -1
+    }
+    return i32(c)
+}

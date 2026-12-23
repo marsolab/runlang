@@ -1,0 +1,22 @@
+inline pub fun ${api}Min(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = if a[i] < b[i] :: a[i] else b[i] }
+    return result
+}
+
+inline pub fun ${api}Max(a $vec, b $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = if a[i] > b[i] :: a[i] else b[i] }
+    return result
+}
+
+inline pub fun ${api}Clamp(value $vec, lo $vec, hi $vec) $vec {
+    var result $vec
+    for i in 0..$n {
+        x := value[i]
+        if x < lo[i] { x = lo[i] }
+        if x > hi[i] { x = hi[i] }
+        result[i] = x
+    }
+    return result
+}

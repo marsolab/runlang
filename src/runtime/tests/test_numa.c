@@ -12,6 +12,24 @@
 
 /* ---------- Topology Tests ---------- */
 
+extern void run_numa_parse_cpus(const char *text, run_numa_node_t *node);
+
+static void test_numa_cpu_ranges(void) {
+    run_numa_node_t node = {0};
+    run_numa_parse_cpus("0-3,8-11,17,37\n", &node);
+    const uint32_t want[] = {0, 1, 2, 3, 8, 9, 10, 11, 17, 37};
+    RUN_ASSERT_EQ(node.cpu_count, 10);
+    RUN_ASSERT_EQ(memcmp(want, node.cpu_ids, sizeof(want)), 0);
+    run_numa_parse_cpus("1024,90000,9,13-12", &node);
+    RUN_ASSERT_EQ(node.cpu_count, 1);
+    RUN_ASSERT_EQ(node.cpu_ids[0], 9);
+    run_numa_parse_cpus("0-999999999,1", &node);
+    RUN_ASSERT_EQ(node.cpu_count, RUN_NUMA_MAX_CPUS);
+    RUN_ASSERT_EQ(node.cpu_ids[node.cpu_count - 1], RUN_NUMA_MAX_CPUS - 1);
+    run_numa_parse_cpus("0-9999999999999999999999999999", &node);
+    RUN_ASSERT_EQ(node.cpu_count, 0);
+}
+
 static void test_numa_node_count(void) {
     RUN_ASSERT(run_numa_node_count() >= 1);
 }
@@ -181,6 +199,7 @@ void run_test_numa(void) {
     TEST_SUITE("run_numa");
 
     /* Topology */
+    RUN_TEST(test_numa_cpu_ranges);
     RUN_TEST(test_numa_node_count);
     RUN_TEST(test_numa_current_node);
     RUN_TEST(test_numa_cpus_on_node);

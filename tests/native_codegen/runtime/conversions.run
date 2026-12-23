@@ -1,0 +1,16 @@
+package main
+
+use "fmt"
+
+fun check(x int, y u64) {
+    fmt.println(int(f64(x)), u64(f64(y)), int(f32(x)), u64(f32(y)))
+}
+
+pub fun main() {
+    check(-4294967297, 9223372036854777856)
+    check(-9223372036854775808, 18446742974197923840)
+    fmt.println(u64(f64(u64(18446744073709549568))))
+    fmt.println(int(-4294967296.875), u64(4294967296.875))
+    // A tie at f32 precision plus one integer unit.
+    fmt.println(f32(u64(9223372586610589697)) > f32(u64(9223372036854775808)))
+}

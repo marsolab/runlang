@@ -1,0 +1,111 @@
+package rtsystem
+
+use "unsafe"
+
+// Keep the public C spellings stable. A named Run binding is the authority
+// for each value also used by the runtime itself.
+abi {
+    /// Command handles carry the allocation generation across calls.
+    alias(CRef, run_exec_handle_t)
+    initializer(RUN_OK, processOk)
+    initializer(RUN_ERR, processFailure)
+
+    /// These predicates describe the generated C target, including cross-builds.
+    feature(run_is_x86_64, unsafe.defined(__x86_64__) or unsafe.defined(_M_X64))
+    feature(run_is_aarch64, unsafe.defined(__aarch64__) or unsafe.defined(_M_ARM64))
+    feature(run_is_riscv64, unsafe.defined(__riscv) and unsafe.macro(__riscv_xlen) == 64)
+    feature(run_is_wasm32, unsafe.defined(__wasm32__))
+
+    enumeration(run_file_mode_t,
+        item(REGULAR, 0), item(DIRECTORY, 1), item(SYMBOLIC_LINK, 2),
+        item(SOCKET_FILE, 3), item(PIPE_FILE, 4), item(DEVICE, 5))
+
+    /// Negative sliceAppendCapacity results in the freestanding word ABI.
+    enumeration(_,
+        item(RUN_SLICE_OVERFLOW, -1),
+        item(RUN_SLICE_READ_ONLY, -2),
+        item(RUN_SLICE_BORROWED, -3))
+
+    /// Freed blocks retain this reserved generation until their next allocation.
+    define(RUN_GEN_FREED, freedGeneration)
+    /// A projected reference stays borrowed even when its field starts at offset zero.
+    enumeration(run_ref_ownership_t,
+        item(RUN_REF_BORROWED, borrowed),
+        item(RUN_REF_ROOT_ALIAS, rootAlias),
+        item(RUN_REF_OWNED, ownedRef))
+    enumeration(run_any_tag_t,
+        item(RUN_ANY_NULL, nullTag),
+        item(RUN_ANY_INT, intTag),
+        item(RUN_ANY_FLOAT, floatTag),
+        item(RUN_ANY_STRING, stringTag),
+        item(RUN_ANY_BOOL, boolTag),
+        item(RUN_ANY_UINT, uintTag),
+        item(RUN_ANY_INTERFACE, interfaceTag))
+
+    /// Native cell tags describe ownership and destruction, independently of source types.
+    enumeration(_,
+        item(RUN_NATIVE_WORD, wordKind),
+        item(RUN_NATIVE_STRING, stringKind),
+        item(RUN_NATIVE_SLICE, sliceKind),
+        item(RUN_NATIVE_OBJECT, objectKind),
+        item(RUN_NATIVE_REF, refKind),
+        item(RUN_NATIVE_CHANNEL, channelKind))
+    /// Each nonzero slice handle names a descriptor. Adopt fresh results once.
+    /// A descriptor may borrow storage. Zero is not an empty descriptor.
+    enumeration(_,
+        item(RUN_NATIVE_SLICE_WORD, wordElement),
+        item(RUN_NATIVE_SLICE_STRING, stringElement),
+        item(RUN_NATIVE_SLICE_BYTE, byteElement),
+        item(RUN_NATIVE_SLICE_OBJECT, objectElement),
+        item(RUN_NATIVE_SLICE_REF, refElement),
+        item(RUN_NATIVE_SLICE_SLICE, sliceElement),
+        item(RUN_NATIVE_SLICE_CHANNEL, channelElement))
+
+    enumeration(run_g_status_t,
+        item(G_IDLE, 0),
+        item(G_RUNNABLE, runnable),
+        item(G_RUNNING, running),
+        item(G_WAITING, waiting),
+        item(G_DEAD, dead),
+        item(G_PARKED, parked),
+        item(G_YIELDING, yielding),
+        item(G_PREEMPTED, preempted))
+    enumeration(run_p_status_t,
+        item(P_IDLE, idleProcessor),
+        item(P_RUNNING, runningProcessor),
+        item(P_SYSCALL, syscallProcessor))
+    define(RUN_LOCAL_QUEUE_SIZE, queueSize)
+    define(RUN_MAX_P_COUNT, maxProcessors)
+    /// Register read or write readiness, or combine both flags.
+    enumeration(run_poll_event_t,
+        item(RUN_POLL_READ, pollRead),
+        item(RUN_POLL_WRITE, pollWrite))
+
+    /// Key representations for run_map_new_typed.
+    define(RUN_MAP_KEY_BYTES, 0)
+    define(RUN_MAP_KEY_STRING, stringKey)
+    define(RUN_MAP_KEY_ANY, anyKey)
+    define(RUN_NUMA_MAX_NODES, numaNodeLimit)
+    define(RUN_NUMA_MAX_CPUS, numaCpuLimit)
+    define(RUN_NUMA_POLICY_LOCAL, policyLocal)
+    define(RUN_NUMA_POLICY_BIND, policyBind)
+    define(RUN_NUMA_POLICY_INTERLEAVE, policyInterleave)
+    define(RUN_NUMA_POLICY_PREFERRED, policyPreferred)
+    define(RUN_VMEM_NONE, 0)
+    define(RUN_VMEM_READ, pageRead)
+    define(RUN_VMEM_READWRITE, pageReadWrite)
+
+    /// Ordinals follow the signal sum type. STOP uses SIGTSTP because SIGSTOP cannot be caught.
+    define(RUN_SIG_INTERRUPT, 0)
+    define(RUN_SIG_TERMINATE, 1)
+    define(RUN_SIG_HANGUP, 2)
+    define(RUN_SIG_USR1, 3)
+    define(RUN_SIG_USR2, 4)
+    define(RUN_SIG_PIPE, 5)
+    define(RUN_SIG_ALARM, 6)
+    define(RUN_SIG_CHILD, 7)
+    define(RUN_SIG_CONT, 8)
+    define(RUN_SIG_STOP, 9)
+    define(RUN_SIG_QUIT, 10)
+    define(RUN_SIG_COUNT, signalCount)
+}
