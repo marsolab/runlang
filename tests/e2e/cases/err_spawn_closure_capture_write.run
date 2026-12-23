@@ -1,0 +1,7 @@
+// compile-error: closure passed to run captures 'count', which is assigned after the capture
+package main
+
+pub fun main() {
+    var count = 0
+    run fun() { count = count + 1 }
+}

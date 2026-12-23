@@ -1,9 +1,10 @@
-// compile-error: closures that capture outer variables
+// compile-error: closure passed to run captures 'local', which is assigned after the capture
 package main
 
 use "fmt"
 
 pub fun main() {
-    let local = 42
+    var local = 42
     run fun() { fmt.println(local) }
+    local = 43
 }

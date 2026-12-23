@@ -1,0 +1,38 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect: 2
+// expect: 11
+// expect: 1
+// expect: 2
+// expect: 1
+// expect: 3
+package main
+
+use "fmt"
+
+// Captures are by reference: the closure and the enclosing scope share the
+// variable, and every call to makeCounter creates an independent cell.
+fun makeCounter() fun() int {
+    var count = 0
+    return fun() int {
+        count = count + 1
+        return count
+    }
+}
+
+pub fun main() {
+    var x = 0
+    inc := fun() { x = x + 1 }
+    inc()
+    inc()
+    fmt.println(x)
+    x = 10
+    inc()
+    fmt.println(x)
+
+    first := makeCounter()
+    second := makeCounter()
+    fmt.println(first())
+    fmt.println(first())
+    fmt.println(second())
+    fmt.println(first())
+}

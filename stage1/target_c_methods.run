@@ -111,7 +111,7 @@ fun backendStorage(b &Backend, id int) Storage {
     if n.tag == "ident" {
         name := backendText(b, n.mainToken)
         ix := lookupLocal(b, name)
-        if ix < 0 and hiddenCapture(b, name) { return storageOf(badValue(b, id, "closures that capture outer variables are unsupported (captured '" + name + "')"), false) }
+        if ix < 0 and hiddenCapture(b, name) { return storageOf(badValue(b, id, "closures that capture variables are not supported by the C export path (captured '" + name + "')"), false) }
         if ix < 0 {
             gid := backendGlobalId(b, id, name)
             if gid != 0 { return globalStorage(b, id, gid) }

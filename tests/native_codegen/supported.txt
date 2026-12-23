@@ -18,6 +18,14 @@ chan_typed_spawn.run
 chan_unbuffered.run
 char_literal.run
 closure_call.run
+closure_capture_balance.run
+closure_capture_counter.run
+closure_capture_nested.run
+closure_capture_spawn.run
+closure_capture_storage.run
+closure_capture_trap_frame.run
+closure_capture_trap_owner.run
+closure_capture_values.run
 closure_void.run
 comparison_ops.run
 continue_loop.run

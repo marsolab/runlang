@@ -1,8 +1,8 @@
-// compile-error: closures that capture outer variables
+// compile-error: cannot assign to immutable variable 'x'
 package main
 
 pub fun main() {
     let x = 42
-    let read = fun() int { return x }
-    read()
+    let write = fun() { x = 1 }
+    write()
 }

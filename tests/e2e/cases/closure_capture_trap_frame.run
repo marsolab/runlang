@@ -1,0 +1,22 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect-stderr: run: captured variable used after the closure or frame that owned it was destroyed
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+var handler fun() int
+
+// The global outlives main's frame, so storing the closure there moves the
+// cell of n into it and main keeps a borrow. Replacing the global frees n.
+pub fun main() {
+    var n = 5
+    handler = fun() int { return n }
+    if handler() != 5 {
+        fmt.println("the captured value is wrong")
+        return
+    }
+    handler = fun() int { return 0 }
+    fmt.println(n)
+}

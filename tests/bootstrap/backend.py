@@ -116,10 +116,22 @@ def expected_output(source, lines):
 
 def differential(stage0, compiler, source, temp, prefix, flags=()):
     code, binary = temp / "probe.c", temp / "actual"
-    result = build(compiler, prefix, source, binary, code, check=False, flags=flags)
     lines = [line.strip() for line in source.read_bytes().splitlines()]
     errors = [line.partition(b":")[2].strip() for line in lines
               if line == b"// compile-error" or line.startswith(b"// compile-error:")]
+    # A feature the explicit C export does not implement must be rejected
+    # there with its diagnostic while the native build still runs.
+    c_export = [line.partition(b":")[2].strip() for line in lines if line.startswith(b"// c-export-error:")]
+    if c_export:
+        exported = invoke([compiler, "build", "--runtime-prefix", prefix, "--emit-c-only", code, source],
+                          temp, check=False)
+        if exported.returncode != 1 or not all(reason in exported.stderr for reason in c_export) or code.exists():
+            raise AssertionError(f"{source.name}: expected C export rejection {c_export}, got {observation(exported)}")
+        result = build(compiler, prefix, source, binary, check=False, flags=flags)
+        if not result.returncode:
+            code.write_bytes(b"")
+    else:
+        result = build(compiler, prefix, source, binary, code, check=False, flags=flags)
     checked = invoke([compiler, "check", "--no-color", "--runtime-prefix", prefix, source],
                      temp, check=False)
     if (checked.returncode != int(bool(errors)) or checked.stdout
@@ -139,7 +151,7 @@ def differential(stage0, compiler, source, temp, prefix, flags=()):
         if actual != expected:
             raise AssertionError(f"{source.name}: expected {expected}, got {actual}")
 
-    if stage0:
+    if stage0 and not c_export:
         ref_bin, ref_c = temp / "historical", temp / "historical.c"
         historical = invoke([stage0, "build", "--emit-c", ref_c, "-o", ref_bin, source], temp, check=False)
         if errors:

@@ -1,0 +1,43 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect: goodbye world
+// expect: 6 2
+// expect: 2 4
+// expect: 3
+// expect: 7
+package main
+
+use "fmt"
+
+type Point struct {
+    x int
+    y int
+}
+
+pub fun main() {
+    var greeting = "hello"
+    say := fun() string { return greeting + " world" }
+    greeting = "goodbye"
+    fmt.println(say())
+
+    var p = Point{x: 1, y: 2}
+    move := fun(dx int) { p.x = p.x + dx }
+    move(5)
+    fmt.println(p.x, p.y)
+
+    var items = alloc([]int, 0)
+    push := fun(v int) { items = append(items, v) }
+    push(3)
+    push(4)
+    fmt.println(len(items), items[1])
+
+    table := alloc(map[string]int)
+    put := fun(key string, value int) { table[key] = value }
+    put("a", 1)
+    put("b", 2)
+    put("c", 3)
+    fmt.println(len(table))
+
+    let fixed = 7
+    read := fun() int { return fixed }
+    fmt.println(read())
+}

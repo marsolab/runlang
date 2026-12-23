@@ -1,0 +1,12 @@
+// compile-error: closure passed to run captures 'total', which is assigned after the capture
+package main
+
+use "fmt"
+
+pub fun main() {
+    var total = 0
+    for i in 0..3 {
+        total = total + i
+        run fun() { fmt.println(total) }
+    }
+}

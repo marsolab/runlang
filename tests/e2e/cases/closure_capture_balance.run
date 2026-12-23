@@ -1,0 +1,79 @@
+// c-export-error: closures that capture variables are not supported by the C export path
+// expect: 0 0
+package main
+
+use "fmt"
+use "runtime"
+
+type Holder struct {
+    action fun() int
+}
+
+var handler fun() int
+
+fun makeCounter() fun() int {
+    var count = 0
+    return fun() int {
+        count = count + 1
+        return count
+    }
+}
+
+fun makePair() struct { inc fun() int, get fun() int } {
+    var shared = 10
+    return .{ inc: fun() int {
+        shared = shared + 1
+        return shared
+    }, get: fun() int { return shared } }
+}
+
+fun named(n int) int { return n + 1 }
+
+// Exercise every ownership path for captured cells: frame owned, moved into
+// a returned closure, a record field, a map value, a slice element and a
+// global, and shared between two closures.
+fun workload(seed int) int {
+    var total = seed
+    inc := fun() { total = total + 1 }
+    inc()
+    var label = "cell"
+    var items = alloc([]int, 0)
+    push := fun(v int) { items = append(items, v) }
+    push(total)
+    counter := makeCounter()
+    counter()
+    h := Holder{action: fun() int { return len(label) + len(items) }}
+    table := alloc(map[string]fun() int)
+    table["counter"] = makeCounter()
+    table["named"] = fun() int { return named(total) }
+    var fs = alloc([]fun() int, 0)
+    for i in 0..4 { fs = append(fs, fun() int { return i + total }) }
+    pair := makePair()
+    pair.inc()
+    handler = fun() int { return total }
+    var sum = h.action() + table["counter"]() + table["named"]() + pair.get() + handler() + counter()
+    for f in fs { sum = sum + f() }
+    handler = named0
+    return sum
+}
+
+fun named0() int { return 0 }
+
+// The statistics record itself is an allocation, so read plain integers.
+fun liveCount() int {
+    s := runtime.memStats()
+    return s.allocCount - s.freeCount
+}
+
+fun liveBytes() int {
+    s := runtime.memStats()
+    return s.bytesAllocated - s.bytesFreed
+}
+
+pub fun main() {
+    workload(1)
+    count := liveCount()
+    bytes := liveBytes()
+    for i in 0..50 { workload(i) }
+    fmt.println(liveCount() - count, liveBytes() - bytes)
+}
