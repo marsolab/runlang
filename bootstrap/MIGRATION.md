@@ -238,28 +238,37 @@ x86-64 emulator with `tests/native_codegen/android_device.py`.
 
 ### Standard library boundary
 
-`python3 tests/e2e/test_stdlib_checks.py` checks all 92 non-test sources.
-A separate `build -c --no-dce` measurement deliberately retains even
-unreferenced functions. The starting compiler built 44 packages this way.
-The current compiler builds 66, including all 44, with the search path
-empty. Requiring a C side output as well limits the result to 51.
+Run `python3 tests/e2e/test_stdlib_checks.py` to check all 92 non-test
+sources and exercise native builds. To see just the package-by-package
+measurement, append `StdlibChecks.test_shipped_objects`. It builds each
+directory with `run build -c --no-dce` and an empty `PATH`, prints the
+first diagnostic for failures and checks the required package list.
 
-Twenty-six packages still cannot emit every declaration as an independent
-object. Their first diagnostics group as follows.
+The original audit started with 44 passing packages. The self-hosting
+cutover reached 66. The native compiler now emits **82 of 92** independent
+objects, retaining all 66. Requiring a C side output as well gives 52,
+including `io`.
 
-| Packages | First unsupported operation |
-| --- | --- |
-| `cli`, `fmt`, `hash/fnv`, `crypto` and 11 crypto subpackages | Calls to unimplemented external declarations |
-| `compress/gzip`, `context`, `crypto/jwt`, `metrics`, `net/http` | Construction with missing or recursive field defaults |
-| `os`, `crypto/chacha20poly1305` | Unresolved call targets in package implementations |
-| `io`, `text/template`, `testing` | Conversion or boxing of byte or dynamic slices |
-| `log` | Access to a runtime package global |
+| First diagnostic | Packages still affected | First unbound call |
+| --- | --- | --- |
+| `unsupported external function in native code` | `crypto` | `blake3.new` |
+| Same | `crypto/argon2` | `blake2b.new512` |
+| Same | `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/rsa`, `crypto/x25519` | `sha512.new` |
+| Same | `crypto/scrypt` | `pbkdf2.key` |
+| Same | `crypto/tls` | `net.dial` |
+| `native call target is not supported:` | `os` | `syscall.open` |
 
-These are existing limits of the language and library. An application
-can use working operations from these packages. For example, the compiler
-uses the OS and formatting intrinsics and the source bootstrap runs a
-word counter using file input, command arguments, strings and a map.
-Completing every proposed standard library API is a separate task.
+Empty record literals now initialize zero values alongside declared defaults.
+Native dynamic values can carry slices, maps and function signatures.
+Referenced SDK globals share the module's initialization order. Selected
+SDK functions use checked Run bodies while keeping their existing contract
+types, including `hash.Hash32`. The native fixtures exercise these paths,
+descriptor output, FNV checksums, stream bytes and a terminating panic.
+
+The object count measures lowering. It does not certify entire APIs or
+cryptographic algorithms. Some library bodies are incomplete. Applications
+can still use individual operations such as OS file access and formatting
+through runtime intrinsics.
 
 ## Local performance sample
 

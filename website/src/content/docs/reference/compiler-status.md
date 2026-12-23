@@ -87,7 +87,9 @@ Run handles the relocations emitted by its own backend and common C objects. Arb
 | Self-compilation | Each generation uses a fresh source-only directory with an empty `PATH`. Generations 2 and 3 must have identical bytes. |
 | Tooling | The Run CLI handles formatting, language-server requests and debugger control. The browser playground shares the Run frontend. |
 
-Type checking covers more constructs than native execution. Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. Closures that capture local variables remain unsupported. Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+Type checking covers more constructs than native execution. Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. Closures that capture local variables remain unsupported.
+
+The native compiler can emit **82 of 92 standard library packages** as independent objects with `run build -c --no-dce` and an empty `PATH`. Of these, 52 also support an explicit C export. The remaining ten packages reach unsupported calls in `os`, `crypto` and eight crypto subpackages. Applications can use supported operations from those packages. Object emission alone does not establish API or cryptographic correctness. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
 ## Behavior at the limits
 
