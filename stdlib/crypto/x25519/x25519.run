@@ -2,7 +2,8 @@ package x25519
 
 use "crypto"
 use "crypto/rand"
-use "crypto/sha512"
+use "crypto/internal/field25519"
+use "unsafe"
 
 // Point and scalar sizes in bytes.
 pub let pointSize = 32
@@ -45,14 +46,9 @@ fun clampScalar(scalar []byte) []byte {
 
 // isZero checks if all bytes are zero (indicates a low-order point).
 fun isZero(data []byte) bool {
-    var i = 0
-    for i < len(data) {
-        if data[i] != 0 {
-            return false
-        }
-        i = i + 1
-    }
-    return true
+    var acc = 0
+    for b in data { acc = unsafe.bitOr(acc, b) }
+    return acc == 0
 }
 
 // basePoint returns the standard Curve25519 base point (u = 9).
@@ -67,42 +63,38 @@ fun basePoint() []byte {
     return bp
 }
 
-// montgomeryLadder performs the X25519 function: computes the scalar
-// multiplication of a clamped scalar with a u-coordinate point on
-// Curve25519 using the Montgomery ladder.
-// This is a structural implementation; a production version would use
-// constant-time field arithmetic in GF(2^255 - 19).
+// RFC 7748 section 5. Keep projective coordinates throughout the
+// ladder and swap with masks, including the final swap.
 fun montgomeryLadder(scalar []byte, point []byte) []byte {
-    // In a real implementation, this uses the Montgomery ladder with
-    // projective coordinates over GF(2^255-19).
-    // Structural approximation: derive result from scalar and point via hashing.
-    var h = sha512.new()
-
-    // Domain separation tag for X25519.
-    var tag = alloc([]byte, 0)
-    tag = append(tag, 0x58)
-    tag = append(tag, 0x32)
-    tag = append(tag, 0x35)
-    tag = append(tag, 0x35)
-    tag = append(tag, 0x31)
-    tag = append(tag, 0x39)
-    h.write(tag)
-
-    h.write(scalar)
-    h.write(point)
-
-    var digest = h.sum(alloc([]byte, 0))
-
-    // Take first 32 bytes and clear the high bit (result is in GF(2^255-19)).
-    var result = alloc([]byte, 0)
-    var i = 0
-    for i < pointSize {
-        result = append(result, digest[i])
-        i = i + 1
+    x1 := field25519.decode(point)
+    var x2 = field25519.small(1)
+    var z2 = field25519.small(0)
+    var x3 = field25519.mul(x1, x2)
+    var z3 = field25519.small(1)
+    a24 := field25519.small(121665)
+    var swap = 0
+    for i in 0..255 {
+        t := 254 - i
+        bit := unsafe.bitAnd(1, unsafe.shiftRight(scalar[t / 8], t % 8))
+        swap = unsafe.bitXor(swap, bit)
+        field25519.swap(x2, x3, swap)
+        field25519.swap(z2, z3, swap)
+        swap = bit
+        a := field25519.add(x2, z2)
+        b := field25519.sub(x2, z2)
+        aa := field25519.square(a)
+        bb := field25519.square(b)
+        e := field25519.sub(aa, bb)
+        da := field25519.mul(field25519.sub(x3, z3), a)
+        cb := field25519.mul(field25519.add(x3, z3), b)
+        x3 = field25519.square(field25519.add(da, cb))
+        z3 = field25519.mul(x1, field25519.square(field25519.sub(da, cb)))
+        x2 = field25519.mul(aa, bb)
+        z2 = field25519.mul(e, field25519.add(aa, field25519.mul(a24, e)))
     }
-    result[31] = result[31] % 128
-
-    return result
+    field25519.swap(x2, x3, swap)
+    field25519.swap(z2, z3, swap)
+    return field25519.encode(field25519.mul(x2, field25519.invert(z2)))
 }
 
 // generateKey generates a random X25519 key pair.
@@ -127,10 +119,10 @@ pub fun generateKey() !(PublicKey, PrivateKey) {
 // Returns the resulting u-coordinate as 32 bytes.
 pub fun scalarMult(scalar []byte, point []byte) ![]byte {
     if len(scalar) != scalarSize {
-        return alloc([]byte, 0)
+        return crypto.CryptoError.invalidKey
     }
     if len(point) != pointSize {
-        return alloc([]byte, 0)
+        return crypto.CryptoError.invalidKey
     }
 
     // Clamp the scalar.
@@ -141,7 +133,7 @@ pub fun scalarMult(scalar []byte, point []byte) ![]byte {
 
     // Check for all-zeros result (low-order point).
     if isZero(result) {
-        return alloc([]byte, 0)
+        return crypto.CryptoError.invalidKey
     }
 
     return result
@@ -152,14 +144,14 @@ pub fun scalarMult(scalar []byte, point []byte) ![]byte {
 // Returns the resulting u-coordinate as 32 bytes.
 pub fun scalarBaseMult(scalar []byte) ![]byte {
     if len(scalar) != scalarSize {
-        return alloc([]byte, 0)
+        return crypto.CryptoError.invalidKey
     }
 
     var clamped = clampScalar(scalar)
     var result = montgomeryLadder(clamped, basePoint())
 
     if isZero(result) {
-        return alloc([]byte, 0)
+        return crypto.CryptoError.invalidKey
     }
 
     return result
@@ -169,28 +161,7 @@ pub fun scalarBaseMult(scalar []byte) ![]byte {
 // Computes the shared secret as scalarMult(private_key, peer_public_key).
 // Returns an error if the result is the all-zeros value (low-order input point).
 pub fun (priv @PrivateKey) ecdh(peerPublicKey @PublicKey) ![]byte {
-    if len(priv.data) != scalarSize {
-        return alloc([]byte, 0)
-    }
-    if len(peerPublicKey.data) != pointSize {
-        return alloc([]byte, 0)
-    }
-
-    // Check for all-zeros peer public key.
-    if isZero(peerPublicKey.data) {
-        return alloc([]byte, 0)
-    }
-
-    // Compute shared secret = scalarMult(private, peer_public).
-    var clamped = clampScalar(priv.data)
-    var secret = montgomeryLadder(clamped, peerPublicKey.data)
-
-    // RFC 7748: check for all-zeros output.
-    if isZero(secret) {
-        return alloc([]byte, 0)
-    }
-
-    return secret
+    return try scalarMult(priv.data, peerPublicKey.data)
 }
 
 // publicKey returns the public key for this private key.

@@ -3,6 +3,9 @@ package ed25519
 use "crypto"
 use "crypto/rand"
 use "crypto/sha512"
+use "crypto/internal/field25519"
+use "crypto/subtle"
+use "unsafe"
 
 // Key and signature sizes in bytes.
 pub let publicKeySize = 32
@@ -32,321 +35,205 @@ pub PrivateKey struct {
 // newPublicKey takes a copy of an encoded Ed25519 public key.
 pub fun newPublicKey(data []byte) !PublicKey {
     if len(data) != publicKeySize { return crypto.CryptoError.invalidKeyLength }
+    try publicPoint(data)
     var copy = alloc([]byte, 0)
     for value in data { copy = append(copy, value) }
     return PublicKey{ data: copy }
 }
 
-// --- Internal helpers for Ed25519 field arithmetic (mod 2^255 - 19) ---
+// RFC 8032 section 5.1, extended Edwards coordinates (X,Y,Z,T).
+type Point struct {
+    x []int
+    y []int
+    z []int
+    t []int
+}
 
-// The field modulus is 2^255 - 19 and the base point order is
-// 2^252 + 27742317777372353535851937790883648493. Neither fits in int.
+let order = []byte{237, 211, 245, 92, 26, 99, 18, 88, 214, 156, 247, 162, 222, 249, 222, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16}
+let d = []int{56195235, 13857412, 51736253, 6949390, 114729, 24766616, 60832955, 30306712, 48412415, 21499315}
+let twiceD = []int{45281625, 27714825, 36363642, 13898781, 229458, 15978800, 54557047, 27058993, 29715967, 9444199}
+let sqrtMinusOne = []int{34513072, 25610706, 9377949, 3500415, 12389472, 33281959, 41962654, 31548777, 326685, 11406482}
 
-// clampScalar applies Ed25519 clamping to a 32-byte scalar.
-// Sets the lowest 3 bits to zero and the highest bit to zero, second highest to one.
-fun clampScalar(scalar []byte) []byte {
-    var clamped = alloc([]byte, 0)
-    var i = 0
-    for i < len(scalar) {
-        clamped = append(clamped, scalar[i])
-        i = i + 1
+fun affine(x []int, y []int) Point {
+    return Point{x: x, y: y, z: field25519.small(1), t: field25519.mul(x, y)}
+}
+
+fun base() Point {
+    return affine([]int{52811034, 25909283, 16144682, 17082669, 27570973, 30858332, 40966398, 8378388, 20764389, 8758491}, []int{40265304, 26843545, 13421772, 20132659, 26843545, 6710886, 53687091, 13421772, 40265318, 26843545})
+}
+
+fun plus(p Point, q Point) Point {
+    a := field25519.mul(field25519.sub(p.y, p.x), field25519.sub(q.y, q.x))
+    b := field25519.mul(field25519.add(p.y, p.x), field25519.add(q.y, q.x))
+    c := field25519.mul(field25519.mul(p.t, q.t), twiceD)
+    dd := field25519.mul(field25519.mul(p.z, q.z), field25519.small(2))
+    e := field25519.sub(b, a)
+    f := field25519.sub(dd, c)
+    g := field25519.add(dd, c)
+    h := field25519.add(b, a)
+    return Point{x: field25519.mul(e, f), y: field25519.mul(g, h), z: field25519.mul(f, g), t: field25519.mul(e, h)}
+}
+
+// Always compute both candidates. Swap their limbs with a bit mask.
+fun multiply(p Point, scalar []byte) Point {
+    var r = affine(field25519.small(0), field25519.small(1))
+    for i in 0..256 {
+        pos := 255 - i
+        bit := unsafe.bitAnd(unsafe.shiftRight(scalar[pos / 8], pos % 8), 1)
+        doubled := plus(r, r)
+        sum := plus(doubled, p)
+        field25519.swap(doubled.x, sum.x, bit)
+        field25519.swap(doubled.y, sum.y, bit)
+        field25519.swap(doubled.z, sum.z, bit)
+        field25519.swap(doubled.t, sum.t, bit)
+        r = doubled
     }
-    // Clear lowest 3 bits of first byte.
-    clamped[0] = clamped[0] - (clamped[0] % 8)
-    // Clear highest bit and set second highest bit of last byte.
-    clamped[31] = (clamped[31] % 64) + 64
-    return clamped
+    return r
 }
 
-// hashToScalar computes SHA-512 of the input and reduces modulo the group order.
-// Returns a scalar as a byte slice for use in Ed25519 operations.
-fun hashToScalar(data []byte) []byte {
-    var h = sha512.new()
-    h.write(data)
-    var digest = h.sum(alloc([]byte, 0))
-
-    // Reduce the 64-byte hash modulo the group order.
-    // Convert digest to a large integer (little-endian), then reduce.
-    var reduced = reduceModOrder(digest)
-    return reduced
+fun encode(p Point) []byte {
+    inv := field25519.invert(p.z)
+    x := field25519.encode(field25519.mul(p.x, inv))
+    y := field25519.encode(field25519.mul(p.y, inv))
+    y[31] = y[31] + 128 * (x[0] % 2)
+    return y
 }
 
-// reduceModOrder reduces a 64-byte little-endian integer modulo the group order.
-// Returns a 32-byte little-endian result.
-fun reduceModOrder(input []byte) []byte {
-    // Simplified reduction: interpret bytes as a number and reduce mod groupOrder.
-    // In a real implementation this would use Barrett reduction.
-    // We accumulate the value using Horner's method in little-endian.
-    var result = alloc([]byte, 0)
-    var i = 0
-    for i < 32 {
-        if i < len(input) {
-            result = append(result, input[i])
-        } else {
-            result = append(result, 0)
+fun identity(p Point) bool {
+    zero := field25519.encode(field25519.small(0))
+    return subtle.constantTimeCompare(field25519.encode(p.x), zero) and subtle.constantTimeCompare(field25519.encode(field25519.sub(p.y, p.z)), zero)
+}
+
+fun decode(data []byte) !Point {
+    if len(data) != publicKeySize { return crypto.CryptoError.invalidKeyLength }
+    y := field25519.decode(data)
+    yy := field25519.square(y)
+    u := field25519.sub(yy, field25519.small(1))
+    v := field25519.add(field25519.mul(d, yy), field25519.small(1))
+    ratio := field25519.mul(u, field25519.invert(v))
+    var x = field25519.mul(field25519.pow22523(ratio), ratio)
+    if not subtle.constantTimeCompare(field25519.encode(field25519.square(x)), field25519.encode(ratio)) {
+        x = field25519.mul(x, sqrtMinusOne)
+    }
+    if not subtle.constantTimeCompare(field25519.encode(field25519.mul(field25519.square(x), v)), field25519.encode(u)) {
+        return crypto.CryptoError.invalidKey
+    }
+    signBit := data[31] / 128
+    if field25519.encode(x)[0] % 2 != signBit { x = field25519.mul(field25519.small(1), field25519.sub(field25519.small(0), x)) }
+    p := affine(x, y)
+    // Round-trip checks y < p and forbids the negative encoding of zero.
+    if not subtle.constantTimeCompare(encode(p), data) { return crypto.CryptoError.invalidKey }
+    return p
+}
+
+fun publicPoint(data []byte) !Point {
+    p := try decode(data)
+    if identity(p) or not identity(multiply(p, order)) { return crypto.CryptoError.invalidKey }
+    return p
+}
+
+// Fixed-width binary division by L. The remainder before each
+// subtraction is below 2L. Select the difference only without borrow.
+fun reduce(input []byte) []byte {
+    var r = alloc([]byte, 32)
+    for i in 0..32 { r = append(r, 0) }
+    var diff = alloc([]byte, 32)
+    for i in 0..32 { diff = append(diff, 0) }
+    for i in 0..len(input) * 8 {
+        pos := len(input) * 8 - 1 - i
+        var carry = unsafe.bitAnd(unsafe.shiftRight(input[pos / 8], pos % 8), 1)
+        var borrow = 0
+        for j in 0..32 {
+            val := int(r[j]) * 2 + carry
+            carry = val / 256
+            r[j] = byte(val)
+            delta := 256 + int(r[j]) - order[j] - borrow
+            diff[j] = byte(delta)
+            borrow = 1 - delta / 256
         }
-        i = i + 1
+        for j in 0..32 { r[j] = r[j] * borrow + diff[j] * (1 - borrow) }
     }
-    return result
+    return r
 }
 
-// scalarMultBase performs scalar multiplication of the base point.
-// Returns the resulting point encoded as 32 bytes.
-// This is a simplified structural implementation; a production version
-// would use extended twisted Edwards coordinates.
-fun scalarMultBase(scalar []byte) []byte {
-    // Compute a deterministic point from the scalar using hashing.
-    // Real Ed25519 uses the Curve25519 base point with double-and-add.
-    var h = sha512.new()
-    h.write(scalar)
-    var digest = h.sum(alloc([]byte, 0))
-
-    // Take the first 32 bytes as the encoded point.
-    var point = alloc([]byte, 0)
-    var i = 0
-    for i < 32 {
-        point = append(point, digest[i])
-        i = i + 1
-    }
-    return point
-}
-
-// pointAdd adds two encoded points (simplified).
-// Real Ed25519 would decode to extended coordinates, add, and re-encode.
-fun pointAdd(p1 []byte, p2 []byte) []byte {
-    var result = alloc([]byte, 0)
-    var i = 0
-    for i < 32 {
-        var a = 0
-        var b = 0
-        if i < len(p1) {
-            a = int(p1[i])
-        }
-        if i < len(p2) {
-            b = int(p2[i])
-        }
-        result = append(result, byte((a + b) % 256))
-        i = i + 1
-    }
-    return result
-}
-
-// scalarMult multiplies a point by a scalar (simplified).
-fun scalarMult(scalar []byte, point []byte) []byte {
-    var h = sha512.new()
-    h.write(scalar)
-    h.write(point)
-    var digest = h.sum(alloc([]byte, 0))
-
-    var result = alloc([]byte, 0)
-    var i = 0
-    for i < 32 {
-        result = append(result, digest[i])
-        i = i + 1
-    }
-    return result
-}
-
-// generateKey generates a random Ed25519 key pair.
-pub fun generateKey() !(PublicKey, PrivateKey) {
-    // Generate 32 bytes of random seed.
-    var seed = try rand.bytes(seedSize)
-
-    var priv = try newKeyFromSeed(seed)
-    var pubKey = priv.concretePublic()
-
-    return (pubKey, priv)
-}
-
-// newKeyFromSeed creates a private key from a 32-byte seed.
-// The seed is hashed with SHA-512; the first 32 bytes (clamped) form the
-// scalar, and the scalar * base_point gives the public key.
-pub fun newKeyFromSeed(seed []byte) !PrivateKey {
-    // Validate seed length.
-    if len(seed) != seedSize {
-        return PrivateKey{ data: alloc([]byte, 0) }
-    }
-
-    // Hash the seed with SHA-512.
-    var h = sha512.new()
-    h.write(seed)
-    var digest = h.sum(alloc([]byte, 0))
-
-    // Clamp the first 32 bytes to form the scalar.
-    var scalar = alloc([]byte, 0)
-    var i = 0
-    for i < 32 {
-        scalar = append(scalar, digest[i])
-        i = i + 1
-    }
-    scalar = clampScalar(scalar)
-
-    // Compute public key = scalar * base_point.
-    var pubBytes = scalarMultBase(scalar)
-
-    // Private key is seed || public key (64 bytes total).
-    var privData = alloc([]byte, 0)
-    i = 0
-    for i < seedSize {
-        privData = append(privData, seed[i])
-        i = i + 1
-    }
-    i = 0
-    for i < publicKeySize {
-        privData = append(privData, pubBytes[i])
-        i = i + 1
-    }
-
-    return PrivateKey{ data: privData }
-}
-
-// sign signs the message with privateKey and returns a 64-byte signature.
-// Uses the deterministic nonce scheme: r = SHA-512(prefix || message),
-// R = r * B, S = r + SHA-512(R || public_key || message) * scalar.
-pub fun sign(privateKey @PrivateKey, message []byte) []byte {
-    if len(privateKey.data) != privateKeySize {
-        return alloc([]byte, signatureSize)
-    }
-
-    // Extract seed and public key from private key.
-    var seed = alloc([]byte, 0)
-    var i = 0
-    for i < seedSize {
-        seed = append(seed, privateKey.data[i])
-        i = i + 1
-    }
-
-    var pubBytes = alloc([]byte, 0)
-    i = 0
-    for i < publicKeySize {
-        pubBytes = append(pubBytes, privateKey.data[seedSize + i])
-        i = i + 1
-    }
-
-    // Hash seed to get scalar and nonce prefix.
-    var h = sha512.new()
-    h.write(seed)
-    var expandedKey = h.sum(alloc([]byte, 0))
-
-    // First 32 bytes: clamped scalar.
-    var scalar = alloc([]byte, 0)
-    i = 0
-    for i < 32 {
-        scalar = append(scalar, expandedKey[i])
-        i = i + 1
-    }
-    scalar = clampScalar(scalar)
-
-    // Bytes 32..63: nonce prefix.
-    var prefix = alloc([]byte, 0)
-    i = 32
-    for i < 64 {
-        prefix = append(prefix, expandedKey[i])
-        i = i + 1
-    }
-
-    // Step 1: r = SHA-512(prefix || message) mod L.
-    var rHash = sha512.new()
-    rHash.write(prefix)
-    rHash.write(message)
-    var rDigest = rHash.sum(alloc([]byte, 0))
-    var rScalar = reduceModOrder(rDigest)
-
-    // Step 2: R = r * B (base point multiplication).
-    var bigR = scalarMultBase(rScalar)
-
-    // Step 3: k = SHA-512(R || public_key || message) mod L.
-    var kHash = sha512.new()
-    kHash.write(bigR)
-    kHash.write(pubBytes)
-    kHash.write(message)
-    var kDigest = kHash.sum(alloc([]byte, 0))
-    var kScalar = reduceModOrder(kDigest)
-
-    // Step 4: S = (r + k * scalar) mod L.
-    // Simplified: combine the scalars byte-by-byte with carry.
-    var sBytes = alloc([]byte, 0)
+fun mulAdd(k []byte, a []byte, r []byte) []byte {
+    var product = alloc([]byte, 64)
     var carry = 0
-    i = 0
-    for i < 32 {
-        var rVal = int(rScalar[i])
-        var kVal = int(kScalar[i])
-        var aVal = int(scalar[i])
-        var product = (kVal * aVal) % 256
-        var sum = rVal + product + carry
-        sBytes = append(sBytes, byte(sum % 256))
-        carry = sum / 256
-        i = i + 1
+    for i in 0..64 {
+        if i < 32 { carry = carry + r[i] }
+        for j in 0..32 {
+            if j <= i and i - j < 32 { carry = carry + int(k[j]) * a[i - j] }
+        }
+        product = append(product, byte(carry))
+        carry = carry / 256
     }
-
-    // Signature is R (32 bytes) || S (32 bytes) = 64 bytes.
-    var sig = alloc([]byte, 0)
-    i = 0
-    for i < 32 {
-        sig = append(sig, bigR[i])
-        i = i + 1
-    }
-    i = 0
-    for i < 32 {
-        sig = append(sig, sBytes[i])
-        i = i + 1
-    }
-
-    return sig
+    return reduce(product)
 }
 
-// verify reports whether sig is a valid Ed25519 signature of message by publicKey.
-// Checks: [S]B == R + [k]A where k = SHA-512(R || A || message).
+fun hashParts(first []byte, second []byte, third []byte) []byte {
+    h := sha512.new()
+    h.write(first)
+    h.write(second)
+    h.write(third)
+    return h.sum([]byte{})
+}
+
+fun expand(seed []byte) []byte {
+    h := hashParts(seed, []byte{}, []byte{})
+    h[0] = unsafe.bitAnd(h[0], 248)
+    h[31] = unsafe.bitOr(unsafe.bitAnd(h[31], 63), 64)
+    return h
+}
+
+fun join(a []byte, b []byte) []byte {
+    var out = alloc([]byte, len(a) + len(b))
+    for x in a { out = append(out, x) }
+    for x in b { out = append(out, x) }
+    return out
+}
+
+pub fun generateKey() !(PublicKey, PrivateKey) {
+    seed := try rand.bytes(seedSize)
+    priv := try newKeyFromSeed(seed)
+    return (priv.concretePublic(), priv)
+}
+
+pub fun newKeyFromSeed(seed []byte) !PrivateKey {
+    if len(seed) != seedSize { return crypto.CryptoError.invalidKeyLength }
+    h := expand(seed)
+    public := encode(multiply(base(), h[0..32]))
+    return PrivateKey{data: join(seed, public)}
+}
+
+pub fun sign(privateKey @PrivateKey, message []byte) []byte {
+    if len(privateKey.data) != privateKeySize { panic("ed25519: invalid private key length") }
+    h := expand(privateKey.data[0..32])
+    a := h[0..32]
+    public := encode(multiply(base(), a))
+    if not subtle.constantTimeCompare(public, privateKey.data[32..]) { panic("ed25519: inconsistent private key") }
+    r := reduce(hashParts(h[32..], message, []byte{}))
+    encoded := encode(multiply(base(), r))
+    k := reduce(hashParts(encoded, public, message))
+    return join(encoded, mulAdd(k, a, r))
+}
+
+fun checkSignature(data []byte, message []byte, sig []byte) !bool {
+    if len(sig) != signatureSize { return false }
+    s := sig[32..]
+    if not subtle.constantTimeCompare(s, reduce(s)) { return false }
+    a := try publicPoint(data)
+    r := try decode(sig[0..32])
+    if identity(r) { return false }
+    k := reduce(hashParts(sig[0..32], data, message))
+    // The exact equation with a prime-order A also excludes torsion in R.
+    return subtle.constantTimeCompare(encode(multiply(base(), s)), encode(plus(r, multiply(a, k))))
+}
+
 pub fun verify(publicKey @PublicKey, message []byte, sig []byte) bool {
-    if len(publicKey.data) != publicKeySize {
-        return false
+    switch checkSignature(publicKey.data, message, sig) {
+        .ok(valid) :: { return valid },
+        .err(_) :: { return false },
     }
-    if len(sig) != signatureSize {
-        return false
-    }
-
-    // Extract R and S from signature.
-    var bigR = alloc([]byte, 0)
-    var i = 0
-    for i < 32 {
-        bigR = append(bigR, sig[i])
-        i = i + 1
-    }
-
-    var sBytes = alloc([]byte, 0)
-    i = 0
-    for i < 32 {
-        sBytes = append(sBytes, sig[32 + i])
-        i = i + 1
-    }
-
-    // Compute k = SHA-512(R || public_key || message) mod L.
-    var kHash = sha512.new()
-    kHash.write(bigR)
-    kHash.write(publicKey.data)
-    kHash.write(message)
-    var kDigest = kHash.sum(alloc([]byte, 0))
-    var kScalar = reduceModOrder(kDigest)
-
-    // Verify: [S]B == R + [k]A.
-    var lhs = scalarMultBase(sBytes)
-    var kA = scalarMult(kScalar, publicKey.data)
-    var rhs = pointAdd(bigR, kA)
-
-    // Compare lhs and rhs.
-    i = 0
-    for i < 32 {
-        if i < len(lhs) {
-            if i < len(rhs) {
-                if lhs[i] != rhs[i] {
-                    return false
-                }
-            }
-        }
-        i = i + 1
-    }
-
-    return true
 }
 
 // seed returns the private key seed (first 32 bytes).

@@ -1,15 +1,47 @@
 package x25519
 
 use "fmt"
+use "time"
 
-// RFC 7748 section 6.1, Alice's public key.
+fun multiply(k []byte, u []byte) []byte {
+    switch scalarMult(k, u) {
+        .ok(data) :: { return data },
+        .err(e) :: { panic(e) },
+    }
+    return []byte{}
+}
+
 pub fun main() {
-    scalar := []byte{0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d,
-        0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45,
-        0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a,
-        0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a}
-    switch scalarBaseMult(scalar) {
-        .ok(data) :: { show(data) },
-        .err(e) :: { fmt.println(e) },
+    // RFC 7748 section 5.2.
+    var k = basePoint()
+    var u = basePoint()
+    start := time.monotonicNanos()
+    for i in 0..1000 {
+        next := multiply(k, u)
+        copy(u, k)
+        copy(k, next)
+        if i == 0 { show(k) }
+    }
+    show(k)
+    fmt.println("ns/op X25519", (time.monotonicNanos() - start) / 1000)
+
+    // Section 6.1, both directions.
+    a := unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    b := unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    alice := multiply(a, basePoint())
+    bob := multiply(b, basePoint())
+    show(alice)
+    show(bob)
+    show(multiply(a, bob))
+    show(multiply(b, alice))
+    low := basePoint()
+    low[0] = 1
+    switch scalarMult(a, low) {
+        .ok(_) :: { panic("accepted low-order point") },
+        .err(_) :: {},
+    }
+    switch scalarMult(a[0..31], bob) {
+        .ok(_) :: { panic("accepted short scalar") },
+        .err(_) :: {},
     }
 }

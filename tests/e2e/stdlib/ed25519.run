@@ -1,19 +1,61 @@
 package ed25519
 
 use "fmt"
+use "time"
 
-// RFC 8032 section 7.1, test 1.
-pub fun main() {
-    seed := []byte{0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
-        0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
-        0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
-        0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60}
+// RFC 8032 section 7.1. The Python harness compares the printed key
+// and signature bytes, independently of the verifier's decision.
+fun test(seed []byte, message []byte) {
+    start := time.monotonicNanos()
     switch newKeyFromSeed(seed) {
+        .err(e) :: { panic(e) },
         .ok(priv) :: {
+            fmt.println("ns/op Ed25519-key", time.monotonicNanos() - start)
             public := priv.concretePublic()
             show(public.bytes())
-            show(sign(@priv, []byte{}))
+            before := time.monotonicNanos()
+            sig := sign(@priv, message)
+            fmt.println("ns/op Ed25519-sign", time.monotonicNanos() - before)
+            show(sig)
+            check := time.monotonicNanos()
+            if not verify(@public, message, sig) { panic("valid signature rejected") }
+            fmt.println("ns/op Ed25519-verify", time.monotonicNanos() - check)
+            if verify(@public, message, sig[0..63]) { panic("short signature accepted") }
+            sig[32] = byte(int(sig[32]) + 1)
+            if verify(@public, message, sig) { panic("tampering accepted") }
+            // Restore S and add L. The group equation alone cannot detect it.
+            sig[32] = byte(int(sig[32]) + 255)
+            var carry = 0
+            for i in 0..32 {
+                n := int(sig[32 + i]) + order[i] + carry
+                sig[32 + i] = byte(n)
+                carry = n / 256
+            }
+            if verify(@public, message, sig) { panic("noncanonical S accepted") }
+            copy(sig[0..32], unhex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+            for i in 32..64 { sig[i] = 0 }
+            if verify(@public, message, sig) { panic("invalid R accepted") }
         },
-        .err(e) :: { fmt.println(e) },
     }
+}
+
+fun reject(key []byte) {
+    switch newPublicKey(key) {
+        .ok(_) :: { panic("bad key accepted") },
+        .err(_) :: {},
+    }
+}
+
+pub fun main() {
+    reject([]byte{})
+    reject(unhex("0000000000000000000000000000000000000000000000000000000000000000"))
+    reject(unhex("0100000000000000000000000000000000000000000000000000000000000000"))
+    reject(unhex("0100000000000000000000000000000000000000000000000000000000000080"))
+    reject(unhex("0200000000000000000000000000000000000000000000000000000000000000"))
+    reject(unhex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    test(unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"), unhex(""))
+    test(unhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"), unhex("72"))
+    test(unhex("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"), unhex("af82"))
+    test(unhex("f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"), unhex("08b8b2b733424243760fe426a4b54908632110a66c2f6591eabd3345e3e4eb98fa6e264bf09efe12ee50f8f54e9f77b1e355f6c50544e23fb1433ddf73be84d879de7c0046dc4996d9e773f4bc9efe5738829adb26c81b37c93a1b270b20329d658675fc6ea534e0810a4432826bf58c941efb65d57a338bbd2e26640f89ffbc1a858efcb8550ee3a5e1998bd177e93a7363c344fe6b199ee5d02e82d522c4feba15452f80288a821a579116ec6dad2b3b310da903401aa62100ab5d1a36553e06203b33890cc9b832f79ef80560ccb9a39ce767967ed628c6ad573cb116dbefefd75499da96bd68a8a97b928a8bbc103b6621fcde2beca1231d206be6cd9ec7aff6f6c94fcd7204ed3455c68c83f4a41da4af2b74ef5c53f1d8ac70bdcb7ed185ce81bd84359d44254d95629e9855a94a7c1958d1f8ada5d0532ed8a5aa3fb2d17ba70eb6248e594e1a2297acbbb39d502f1a8c6eb6f1ce22b3de1a1f40cc24554119a831a9aad6079cad88425de6bde1a9187ebb6092cf67bf2b13fd65f27088d78b7e883c8759d2c4f5c65adb7553878ad575f9fad878e80a0c9ba63bcbcc2732e69485bbc9c90bfbd62481d9089beccf80cfe2df16a2cf65bd92dd597b0707e0917af48bbb75fed413d238f5555a7a569d80c3414a8d0859dc65a46128bab27af87a71314f318c782b23ebfe808b82b0ce26401d2e22f04d83d1255dc51addd3b75a2b1ae0784504df543af8969be3ea7082ff7fc9888c144da2af58429ec96031dbcad3dad9af0dcbaaaf268cb8fcffead94f3c7ca495e056a9b47acdb751fb73e666c6c655ade8297297d07ad1ba5e43f1bca32301651339e22904cc8c42f58c30c04aafdb038dda0847dd988dcda6f3bfd15c4b4c4525004aa06eeff8ca61783aacec57fb3d1f92b0fe2fd1a85f6724517b65e614ad6808d6f6ee34dff7310fdc82aebfd904b01e1dc54b2927094b2db68d6f903b68401adebf5a7e08d78ff4ef5d63653a65040cf9bfd4aca7984a74d37145986780fc0b16ac451649de6188a7dbdf191f64b5fc5e2ab47b57f7f7276cd419c17a3ca8e1b939ae49e488acba6b965610b5480109c8b17b80e1b7b750dfc7598d5d5011fd2dcc5600a32ef5b52a1ecc820e308aa342721aac0943bf6686b64b2579376504ccc493d97e6aed3fb0f9cd71a43dd497f01f17c0e2cb3797aa2a2f256656168e6c496afc5fb93246f6b1116398a346f1a641f3b041e989f7914f90cc2c7fff357876e506b50d334ba77c225bc307ba537152f3f1610e4eafe595f6d9d90d11faa933a15ef1369546868a7f3a45a96768d40fd9d03412c091c6315cf4fde7cb68606937380db2eaaa707b4c4185c32eddcdd306705e4dc1ffc872eeee475a64dfac86aba41c0618983f8741c5ef68d3a101e8a3b8cac60c905c15fc910840b94c00a0b9d0"))
+    test(unhex("833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42"), unhex("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"))
 }

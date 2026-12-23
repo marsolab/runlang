@@ -1,0 +1,169 @@
+package field25519
+
+use "unsafe"
+
+// Radix 2^25.5, low limb first. Even limbs have 26 bits. Multiplying
+// two odd limbs contributes an extra factor of two. Wrap at bit 255
+// using 2^255 = 19. All intermediate products fit in signed 64 bits.
+pub fun small(n int) []int {
+    return []int{n, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+}
+
+pub fun decode(data []byte) []int {
+    h := small(0)
+    var acc = 0
+    var bits = 0
+    var pos = 0
+    for i in 0..10 {
+        width := 26 - i % 2
+        for bits < width {
+            acc = acc + unsafe.shiftLeft(data[pos], bits)
+            pos = pos + 1
+            bits = bits + 8
+        }
+        h[i] = unsafe.bitAnd(acc, unsafe.shiftLeft(1, width) - 1)
+        bits = bits - width
+        acc = unsafe.shiftRight(acc, width)
+    }
+    return h
+}
+
+// Normalize, then conditionally subtract p by detecting overflow of h+19.
+pub fun encode(a []int) []byte {
+    h := mul(a, small(1))
+    var carry = 19
+    for i in 0..10 { carry = unsafe.shiftRight(h[i] + carry, 26 - i % 2) }
+    carry = carry * 19
+    var out = alloc([]byte, 32)
+    var bits = 0
+    var acc = 0
+    for i in 0..10 {
+        width := 26 - i % 2
+        x := h[i] + carry
+        carry = unsafe.shiftRight(x, width)
+        acc = acc + unsafe.shiftLeft(unsafe.bitAnd(x, unsafe.shiftLeft(1, width) - 1), bits)
+        bits = bits + width
+        for bits >= 8 {
+            out = append(out, byte(acc))
+            bits = bits - 8
+            acc = unsafe.shiftRight(acc, 8)
+        }
+    }
+    return append(out, byte(acc))
+}
+
+pub fun swap(a []int, b []int, bit int) {
+    for i in 0..10 {
+        t := unsafe.bitAnd(-bit, unsafe.bitXor(a[i], b[i]))
+        a[i] = unsafe.bitXor(a[i], t)
+        b[i] = unsafe.bitXor(b[i], t)
+    }
+}
+
+pub fun add(a []int, b []int) []int {
+    out := small(0)
+    for i in 0..10 { out[i] = a[i] + b[i] }
+    return out
+}
+
+// Inputs to add/sub are reduced products. Bias by 2p before subtraction.
+pub fun sub(a []int, b []int) []int {
+    out := small(0)
+    for i in 0..10 { out[i] = a[i] + unsafe.shiftLeft(1, 27 - i % 2) - 2 - b[i] }
+    out[0] = out[0] - 36
+    return out
+}
+
+// Explicit columns avoid hundreds of checked slice accesses per product.
+pub fun mul(a []int, b []int) []int {
+    a0 := a[0]
+    a1 := a[1]
+    a2 := a[2]
+    a3 := a[3]
+    a4 := a[4]
+    a5 := a[5]
+    a6 := a[6]
+    a7 := a[7]
+    a8 := a[8]
+    a9 := a[9]
+    b0 := b[0]
+    b1 := b[1]
+    b2 := b[2]
+    b3 := b[3]
+    b4 := b[4]
+    b5 := b[5]
+    b6 := b[6]
+    b7 := b[7]
+    b8 := b[8]
+    b9 := b[9]
+    h0 := a0 * b0 + 38 * a1 * b9 + 19 * a2 * b8 + 38 * a3 * b7 + 19 * a4 * b6 + 38 * a5 * b5 + 19 * a6 * b4 + 38 * a7 * b3 + 19 * a8 * b2 + 38 * a9 * b1
+    h1 := a0 * b1 + a1 * b0 + 19 * a2 * b9 + 19 * a3 * b8 + 19 * a4 * b7 + 19 * a5 * b6 + 19 * a6 * b5 + 19 * a7 * b4 + 19 * a8 * b3 + 19 * a9 * b2
+    h2 := a0 * b2 + 2 * a1 * b1 + a2 * b0 + 38 * a3 * b9 + 19 * a4 * b8 + 38 * a5 * b7 + 19 * a6 * b6 + 38 * a7 * b5 + 19 * a8 * b4 + 38 * a9 * b3
+    h3 := a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + 19 * a4 * b9 + 19 * a5 * b8 + 19 * a6 * b7 + 19 * a7 * b6 + 19 * a8 * b5 + 19 * a9 * b4
+    h4 := a0 * b4 + 2 * a1 * b3 + a2 * b2 + 2 * a3 * b1 + a4 * b0 + 38 * a5 * b9 + 19 * a6 * b8 + 38 * a7 * b7 + 19 * a8 * b6 + 38 * a9 * b5
+    h5 := a0 * b5 + a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1 + a5 * b0 + 19 * a6 * b9 + 19 * a7 * b8 + 19 * a8 * b7 + 19 * a9 * b6
+    h6 := a0 * b6 + 2 * a1 * b5 + a2 * b4 + 2 * a3 * b3 + a4 * b2 + 2 * a5 * b1 + a6 * b0 + 38 * a7 * b9 + 19 * a8 * b8 + 38 * a9 * b7
+    h7 := a0 * b7 + a1 * b6 + a2 * b5 + a3 * b4 + a4 * b3 + a5 * b2 + a6 * b1 + a7 * b0 + 19 * a8 * b9 + 19 * a9 * b8
+    h8 := a0 * b8 + 2 * a1 * b7 + a2 * b6 + 2 * a3 * b5 + a4 * b4 + 2 * a5 * b3 + a6 * b2 + 2 * a7 * b1 + a8 * b0 + 38 * a9 * b9
+    h9 := a0 * b9 + a1 * b8 + a2 * b7 + a3 * b6 + a4 * b5 + a5 * b4 + a6 * b3 + a7 * b2 + a8 * b1 + a9 * b0
+    h1 = h1 + unsafe.shiftRight(h0, 26)
+    h0 = unsafe.bitAnd(h0, 67108863)
+    h2 = h2 + unsafe.shiftRight(h1, 25)
+    h1 = unsafe.bitAnd(h1, 33554431)
+    h3 = h3 + unsafe.shiftRight(h2, 26)
+    h2 = unsafe.bitAnd(h2, 67108863)
+    h4 = h4 + unsafe.shiftRight(h3, 25)
+    h3 = unsafe.bitAnd(h3, 33554431)
+    h5 = h5 + unsafe.shiftRight(h4, 26)
+    h4 = unsafe.bitAnd(h4, 67108863)
+    h6 = h6 + unsafe.shiftRight(h5, 25)
+    h5 = unsafe.bitAnd(h5, 33554431)
+    h7 = h7 + unsafe.shiftRight(h6, 26)
+    h6 = unsafe.bitAnd(h6, 67108863)
+    h8 = h8 + unsafe.shiftRight(h7, 25)
+    h7 = unsafe.bitAnd(h7, 33554431)
+    h9 = h9 + unsafe.shiftRight(h8, 26)
+    h8 = unsafe.bitAnd(h8, 67108863)
+    h0 = h0 + 19 * unsafe.shiftRight(h9, 25)
+    h9 = unsafe.bitAnd(h9, 33554431)
+    h1 = h1 + unsafe.shiftRight(h0, 26)
+    h0 = unsafe.bitAnd(h0, 67108863)
+    h2 = h2 + unsafe.shiftRight(h1, 25)
+    h1 = unsafe.bitAnd(h1, 33554431)
+    h3 = h3 + unsafe.shiftRight(h2, 26)
+    h2 = unsafe.bitAnd(h2, 67108863)
+    h4 = h4 + unsafe.shiftRight(h3, 25)
+    h3 = unsafe.bitAnd(h3, 33554431)
+    h5 = h5 + unsafe.shiftRight(h4, 26)
+    h4 = unsafe.bitAnd(h4, 67108863)
+    h6 = h6 + unsafe.shiftRight(h5, 25)
+    h5 = unsafe.bitAnd(h5, 33554431)
+    h7 = h7 + unsafe.shiftRight(h6, 26)
+    h6 = unsafe.bitAnd(h6, 67108863)
+    h8 = h8 + unsafe.shiftRight(h7, 25)
+    h7 = unsafe.bitAnd(h7, 33554431)
+    h9 = h9 + unsafe.shiftRight(h8, 26)
+    h8 = unsafe.bitAnd(h8, 67108863)
+    h0 = h0 + 19 * unsafe.shiftRight(h9, 25)
+    h9 = unsafe.bitAnd(h9, 33554431)
+    h1 = h1 + unsafe.shiftRight(h0, 26)
+    h0 = unsafe.bitAnd(h0, 67108863)
+    return []int{h0, h1, h2, h3, h4, h5, h6, h7, h8, h9}
+}
+
+pub fun square(x []int) []int { return mul(x, x) }
+
+// x^(2^252-3), shared by inversion and Edwards point decoding.
+pub fun pow22523(x []int) []int {
+    var z = x
+    for i in 0..251 {
+        z = square(z)
+        if i != 249 { z = mul(z, x) }
+    }
+    return z
+}
+
+pub fun invert(x []int) []int {
+    z := pow22523(x)
+    return mul(square(square(square(z))), mul(x, square(x)))
+}
