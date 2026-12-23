@@ -26,6 +26,7 @@ EXPORT_PACKAGES = set("""
 NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     archive/tar asm crypto/aes crypto/chacha20 crypto/cipher embed encoding/proto
     errors io/fs iter math/rand net/grpc net/http2 numa simd
+    compress/gzip context crypto/jwt net/http io testing text/template
 """.split())
 
 
@@ -84,6 +85,48 @@ class StdlibChecks(unittest.TestCase):
         self.assertFalse(required - built, required - built)
         mode = "with a C export" if export else "without a C compiler"
         print(f"{len(built)} standard library packages built as native objects {mode}, {failed} failed")
+
+    def test_native_no_dce_examples(self):
+        # Run native-only features separately from the optional C exporter.
+        cases = [
+            ("defaults", None, "17 42 0 0\ntrue false\ntrue\n", ""),
+            ("dynamic", None, "run 18 true\n", ""),
+        ]
+        for name, package, stdout, stderr in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = ROOT / "tests/e2e/stdlib" / (name + ".run")
+                if package:
+                    shutil.copy(ROOT / "stdlib" / package / (name + ".run"), root / "library.run")
+                    shutil.copy(src, root / "main.run")
+                    src = root
+                app = root / ("app.exe" if os.name == "nt" else "app")
+                result = subprocess.run(
+                    [RUN.resolve(), "build", "--no-dce", "-o", app, src],
+                    env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = subprocess.run([app], cwd=root, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((result.stdout, result.stderr), (stdout, stderr))
+
+    def test_invalid_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "main.run"
+            for fields, literal, message in [
+                ("x int, y int", "x: 1", "missing field 'y'"),
+                ("children []Node = []Node{Node{}}", "", "recursive field default"),
+            ]:
+                with self.subTest(fields=fields):
+                    src.write_text(f"package main\ntype Node struct {{ {fields} }}\n"
+                                   f"pub fun main() {{ n := Node{{{literal}}} }}\n")
+                    result = subprocess.run(
+                        [RUN.resolve(), "build", "-c", "--no-dce", "-o", root / "out.o", src],
+                        env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=90,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(message, result.stderr)
 
     def test_jwk_lookup_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

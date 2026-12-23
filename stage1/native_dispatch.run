@@ -13,6 +13,17 @@ fun nativeTypeId(b &Backend,ty string) int {
     return 1 + nativeFormatKind(base)
 }
 
+// Structural types have no declaration node. Intern their checked type
+// names after the nominal tags so different element types never alias.
+fun nativeBoxTag(b &Backend,m &NativeLower,ty string) int {
+    if not (isSlice(ty) or isMap(ty) or rawFunctionType(ty)) { return nativeTypeId(b,ty) }
+    if not nativeSupported(b,ty) { return 0 }
+    if m.dynamicTypes[ty] == 0 {
+        m.dynamicTypes[ty] = 256 + len(b.nodes) + len(m.dynamicTypes)
+    }
+    return m.dynamicTypes[ty]
+}
+
 fun nativeReceiverMode(ty string) int {
     if constRef(ty) { return 2 }
     if isRef(ty) { return 1 }
@@ -86,7 +97,7 @@ fun nativeBoxValue(b &Backend,m &NativeLower,id int,ty string,value int,want str
         return nativeNarrowView(b,m,value,ty,want)
     }
     if ty == "null" { return nativeZero(b,m,want) }
-    tag := nativeTypeId(b,ty)
+    tag := nativeBoxTag(b,m,ty)
     if tag == 0 { backendError(b,id,"cannot box " + ty)
         return -1 }
     contract := b.interfaces[want]
@@ -100,7 +111,7 @@ fun nativeBoxValue(b &Backend,m &NativeLower,id int,ty string,value int,want str
     nativeObjectStore(b,m,obj,3,"int",nativeConst(b,m,contract))
     if contract != 0 { nativeFillMethods(b,m,obj,pointee(ty),want) }
     if tag >= 256 {
-        if m.publicAbi { dispatchReceiver(b,pointee(ty)) }
+        if m.publicAbi and dynamicConcrete(b,pointee(ty)) { dispatchReceiver(b,pointee(ty)) }
         label := nativeStringBytes(b,m,packageTypeName(b,pointee(ty)))
         nativeObjectStore(b,m,obj,size,"string",label)
     }
@@ -176,7 +187,7 @@ fun nativeAnyCast(b &Backend,m &NativeLower,id int,want string) int {
     tag := nativeObjectGet(b,m,value,0)
     var ok = tag
     if ty != "any" {
-        typeId := nativeTypeId(b,ty)
+        typeId := nativeBoxTag(b,m,ty)
         if typeId == 0 { backendError(b,id,"unsupported dynamic conversion to " + ty)
             return -1 }
         ok = nativeBinary(b,m,"eq",tag,nativeConst(b,m,typeId))
