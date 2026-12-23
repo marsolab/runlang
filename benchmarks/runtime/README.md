@@ -12,6 +12,27 @@ Both commands use an external C
 compiler for the measuring client. Set `RUN_BENCH_RESULTS` to a new file
 when running either executable to retain the raw JSON.
 
+### Native to translated ratios
+
+After building both ReleaseFast clients, run the following on an idle host.
+
+```sh
+python3 benchmarks/runtime/ratios.py --rounds 11 --check --output single.json
+python3 benchmarks/runtime/ratios.py --rounds 11 --procs default --output default.json
+```
+
+The script warms both clients once, alternates their order each round and
+reports median ns/op and the ratio of the two medians. It keeps each
+client's result file in a temporary directory. For a shorter CI run, omit
+`--rounds` to measure five pairs. The optional `--check` applies generous
+single-processor limits calibrated on Apple Silicon. Remeasure a failure
+on a quiet host. Use `--native` and `--translated` for saved executables.
+
+The client sets `RUN_MAXPROCS=1` when the variable is absent. The literal
+`default` selects the runtime CPU count. With multiple processors workers
+can finish tasks during spawning, before the scheduler timer starts.
+Interpret that measurement as time to drain the remaining work.
+
 ## Historical comparisons
 
 The historical harness measures the original C and native backends
