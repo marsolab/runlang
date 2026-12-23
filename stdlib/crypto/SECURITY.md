@@ -1,5 +1,44 @@
 # Crypto implementation notes
 
+## Curve25519, ChaCha20-Poly1305, Argon2 and JWT
+
+Native RFC vectors test interoperability. For the packages in this section
+**constant-time machine code has not been verified.** Run performs checked slice access, allocation, lifetime
+tracking and interface dispatch. There is no guarantee of secret erasure.
+The timings from the test drivers measure throughput only.
+
+- X25519 uses the 255-step Montgomery ladder with masked swaps. Ed25519
+  computes both point candidates for every scalar bit and selects with
+  masked swaps. Scalar reduction runs a fixed number of steps for a given
+  input width. Point decoding and verification branch on public inputs.
+  Verification requires canonical encodings, S below L, a nonidentity
+  prime-order public key and the exact group equation.
+- ChaCha20 uses fixed rounds. Poly1305 uses fixed carry passes and masked
+  arithmetic for final reduction. Opening checks all 16 tag bytes before
+  decrypting. Never reuse a nonce with a key. The root encryption wrapper
+  prepends a random 24-byte XChaCha20 nonce.
+- Argon2i uses data-independent indexing. Argon2d indexes memory using
+  intermediate data. Argon2id switches to data-dependent indexing after the
+  first two slices of pass zero. Lanes run sequentially. Bound memory and
+  iteration counts before accepting parameters from an external source.
+- Key generation and root nonces use `crypto/rand` through `os.fillRandom`.
+  The runtime loops over `runHostEntropy` and propagates errors. Desktop
+  macOS uses `getentropy`.
+- JWT byte keys select HS256/384/512 and must be at least the digest length.
+  Use distinct keys per algorithm and check the expected algorithm, issuer,
+  audience and required claims before authorizing a request. The typed key
+  API supports Ed25519. RS and ES methods return `unsupportedAlgorithm`.
+  Verified parsing checks expiry and not-before. Unverified parsing makes
+  no authenticity claim. The parser rejects duplicate object names,
+  unsupported critical headers and padded or noncanonical base64url.
+  Numeric dates accept up to 18 whole digits and nine fractional digits,
+  without exponent notation. The zero Time denotes an omitted claim when
+  signing. Explicit `exp: 0` in a received token is expired.
+
+Run `python3 tests/e2e/crypto_findings.py --required` for the native gate.
+The P-256 and P-384 ECDH, ECDSA and RSA vectors run in
+`tests/e2e/test_stdlib_checks.py`.
+
 ## ECDSA, ECDH and RSA: side channels
 
 `crypto/ecdsa`, `crypto/ecdh` (P-256 and P-384) and `crypto/rsa` use the

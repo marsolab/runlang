@@ -27,10 +27,39 @@ stream and checks a prepended byte in the final result.
   Python hashlib supplies a PBKDF2-HMAC-SHA512 case with a long password
   and a partial final block.
 
-Run `python3 tests/e2e/crypto_findings.py` separately for algorithms that
-still fail conformance. It exits nonzero on mismatches and runtime errors.
-Its package-local drivers can exercise internal operations such as Argon2id
-with secret and associated data and the RSA public operation.
+## Additional native conformance drivers
+
+Run `python3 tests/e2e/crypto_findings.py --required` for the same drivers
+as the stdlib gate, including the ECDH X25519 path in `ecdh_x25519.run`.
+The command returns nonzero for mismatches,
+runtime errors or build failures. Timings in nanoseconds exclude compilation.
+
+- [RFC 7748 §§5.2 and 6.1](https://www.rfc-editor.org/rfc/rfc7748#section-5.2)
+  supplies the first and thousandth X25519 iterations, Alice's and Bob's
+  public keys and the shared secret computed in both directions.
+- [RFC 8032 §7.1](https://www.rfc-editor.org/rfc/rfc8032#section-7.1)
+  supplies all five Ed25519 keys and signatures in `ed25519.json`.
+  The driver also checks invalid point encodings, signature length,
+  tampering and S plus the group order.
+- [RFC 9106 §5](https://www.rfc-editor.org/rfc/rfc9106#section-5)
+  specifies Argon2d/i/id inputs with secret and associated data.
+  The package-local driver calls the common internal entry point.
+  The external SDK client also exercises Argon2id with a 33-byte tag
+  and memory of 655 KiB, compared with OpenSSL 3.
+- `chacha20poly1305.json` follows the driver order. The first twelve tags
+  are from [RFC 8439 §2.5.2 and Appendix A.3](https://www.rfc-editor.org/rfc/rfc8439#appendix-A.3).
+  The next three pairs contain ciphertext with tag and recovered plaintext
+  prefixed with byte 42, from §§2.8.2 and A.5 and the
+  [XChaCha draft A.3.1](https://www.ietf.org/archive/id/draft-irtf-cfrg-xchacha-03.html#appendix-A.3.1).
+  The final two ciphertexts come from the draft's A.3.2.
+- [RFC 7515 Appendix A.1](https://www.rfc-editor.org/rfc/rfc7515#appendix-A.1)
+  and [RFC 8037 Appendix A.4](https://www.rfc-editor.org/rfc/rfc8037#appendix-A.4)
+  supply JWS MAC and signature examples. The first token is expired and
+  the second JWS payload is plain text. Additional JWT checks use Python
+  HMAC, malformed and ambiguous claims, invalid padding and key separation.
+
+See the [native security notes](../../../stdlib/crypto/SECURITY.md) for
+algorithm and timing limitations.
 
 ## ECDSA, ECDH and RSA
 
