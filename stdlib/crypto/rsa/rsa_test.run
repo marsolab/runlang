@@ -9,22 +9,6 @@ test "byteSizeFromBits computes correctly" (t &testing.T) {
     t.assert(byteSizeFromBits(9) == 2)
 }
 
-test "intToBytes encodes big-endian" (t &testing.T) {
-    var result = intToBytes(65537)
-    t.assert(len(result) == 4)
-    t.assert(result[0] == 0)
-    t.assert(result[1] == 1)
-    t.assert(result[2] == 0)
-    t.assert(result[3] == 1)
-}
-
-test "xorByte computes correctly" (t &testing.T) {
-    t.assert(xorByte(0xff, 0xff) == 0)
-    t.assert(xorByte(0x00, 0xff) == 0xff)
-    t.assert(xorByte(0x00, 0x00) == 0)
-    t.assert(xorByte(0xaa, 0x55) == 0xff)
-}
-
 test "xorBytes XORs slices" (t &testing.T) {
     var a = alloc([]byte, 0)
     a = append(a, 0xff)
@@ -58,11 +42,12 @@ test "generateKey produces valid 1024-bit key" (t &testing.T) {
 }
 
 test "generateKey rejects too-small key size" (t &testing.T) {
-    var priv = try generateKey(512)
-
-    // Should return empty key.
-    t.assert(len(priv.publicKey.n) == 0)
-    t.assert(len(priv.d) == 0)
+    var rejected = false
+    switch generateKey(512) {
+        .ok(priv) :: {},
+        .err(e) :: { rejected = true },
+    }
+    t.assert(rejected)
 }
 
 test "public returns correct public key" (t &testing.T) {
@@ -81,7 +66,7 @@ test "pkcs1v15Pad produces correct structure" (t &testing.T) {
         i = i + 1
     }
 
-    var padded = pkcs1v15Pad(hash, 128)
+    var padded = try pkcs1v15Pad(digestInfoPrefix(32, 64), hash, 128)
     t.assert(len(padded) == 128)
 
     // Starts with 0x00 0x01.
