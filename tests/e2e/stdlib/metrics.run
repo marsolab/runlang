@@ -1,0 +1,17 @@
+package metrics
+use "os"
+use "fmt"
+
+pub fun main() {
+    var metrics = newSet()
+    c := metrics.newCounter("queries")
+    c.add(42)
+    switch metrics.writePrometheus(os.stdout) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+    switch syscall.write(-1, "abc", 2) {
+        .ok(n) :: { fmt.println(n) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
