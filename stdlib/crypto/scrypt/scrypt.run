@@ -3,6 +3,7 @@ package scrypt
 use "crypto"
 use "crypto/pbkdf2"
 use "crypto/sha256"
+use "unsafe"
 
 // key derives a key using the scrypt key derivation function as defined in
 // RFC 7914. Parameters n, r, p control CPU/memory cost:
@@ -16,204 +17,82 @@ use "crypto/sha256"
 //   2. For each block Bi (128*r bytes), apply ROMix
 //   3. DK = PBKDF2-HMAC-SHA256(P, B, 1, dkLen)
 pub fun key(password []byte, salt []byte, n int, r int, p int, keyLen int) ![]byte {
-    // Validate n is a power of 2.
-    if n <= 1 {
-        return alloc([]byte, 0)
+    // RFC 7914 section 2. Check sizes before multiplying them.
+    if n <= 1 or unsafe.bitAnd(n, n - 1) != 0 or r <= 0 or p <= 0 or keyLen <= 0 {
+        return crypto.CryptoError.invalidParameter
     }
-    if !isPowerOf2(n) {
-        return alloc([]byte, 0)
+    if r > 0x3fffffff / p or keyLen > 0xffffffff * 32 or n > 0x7fffffffffffffff / 128 / r {
+        return crypto.CryptoError.invalidParameter
     }
-
-    // Step 1: Generate initial blocks B[0]..B[p-1] using PBKDF2.
-    // Each block is 128*r bytes; total = p * 128 * r bytes.
-    var blockSize = 128 * r
-    var totalLen = p * blockSize
-    var b = pbkdf2.key(password, salt, 1, totalLen, sha256.new)
-
-    // Step 2: Apply ROMix to each p-sized block.
-    var i = 0
-    for i < p {
-        var blockStart = i * blockSize
-        var block = alloc([]byte, blockSize)
-        var j = 0
-        for j < blockSize {
-            block[j] = b[blockStart + j]
-            j = j + 1
-        }
-
-        var mixed = roMix(block, n, r)
-
-        j = 0
-        for j < blockSize {
-            b[blockStart + j] = mixed[j]
-            j = j + 1
-        }
-        i = i + 1
+    if r < 4 and n >= unsafe.shiftLeft(1, 16 * r) {
+        return crypto.CryptoError.invalidParameter
     }
 
-    // Step 3: Derive final key using PBKDF2 with mixed B as salt.
+    blockSize := 128 * r
+    b := pbkdf2.key(password, salt, 1, p * blockSize, sha256.new)
+    // Reuse the same workspace across all p independent lanes.
+    v := zeros(n * blockSize)
+    x := zeros(blockSize)
+    y := zeros(blockSize)
+    scratch := zeros(64)
+    for i in 0..p {
+        start := i * blockSize
+        for j in 0..blockSize { x[j] = b[start + j] }
+        roMix(x, y, scratch, v, n, r)
+        for j in 0..blockSize { b[start + j] = x[j] }
+    }
     return pbkdf2.key(password, b, 1, keyLen, sha256.new)
 }
 
-// isPowerOf2 checks whether n is a power of 2.
-fun isPowerOf2(n int) bool {
-    if n <= 0 {
-        return false
-    }
-    var v = n
-    for v > 1 {
-        if v % 2 != 0 {
-            return false
-        }
-        v = v / 2
-    }
-    return true
+fun zeros(count int) []byte {
+    var data = alloc([]byte, count)
+    for i in 0..count { data = append(data, 0) }
+    return data
 }
 
-// roMix implements the ROMix function from RFC 7914.
-// ROMix(Block, N):
-//   1. X = Block
-//   2. For i = 0 to N-1: V[i] = X; X = BlockMix(X)
-//   3. For i = 0 to N-1: j = Integerify(X) mod N; X = BlockMix(X XOR V[j])
-//   4. Return X
-fun roMix(block []byte, n int, r int) []byte {
-    var blockLen = len(block)
-
-    // X = copy of input block.
-    var x = alloc([]byte, blockLen)
-    var k = 0
-    for k < blockLen {
-        x[k] = block[k]
-        k = k + 1
+// RFC 7914 section 5. Both loops run an even number of iterations,
+// so the final block is always in the caller's first buffer.
+fun roMix(first []byte, second []byte, scratch []byte, v []byte, n int, r int) {
+    var x = first
+    var y = second
+    width := len(x)
+    for i in 0..n {
+        offset := i * width
+        for k in 0..width { v[offset + k] = x[k] }
+        blockMix(x, y, scratch, r)
+        tmp := x
+        x = y
+        y = tmp
     }
-
-    // Build lookup table V[0..N-1].
-    // V is stored as a flat array of N * blockLen bytes.
-    var v = alloc([]byte, n * blockLen)
-    var i = 0
-    for i < n {
-        var offset = i * blockLen
-        k = 0
-        for k < blockLen {
-            v[offset + k] = x[k]
-            k = k + 1
-        }
-        x = blockMix(x, r)
-        i = i + 1
+    for i in 0..n {
+        // Integerify modulo a power of two only needs the low word.
+        off := width - 64
+        low := unsafe.bitOr(loadLE32(x, off), unsafe.shiftLeft(loadLE32(x, off + 4), 32))
+        offset := unsafe.bitAnd(low, n - 1) * width
+        for k in 0..width { x[k] = unsafe.bitXor(x[k], v[offset + k]) }
+        blockMix(x, y, scratch, r)
+        tmp := x
+        x = y
+        y = tmp
     }
-
-    // Mix phase: XOR with pseudorandom lookups.
-    i = 0
-    for i < n {
-        // j = Integerify(X) mod N.
-        var idx = integerify(x, blockLen) % n
-
-        // X = X XOR V[j]
-        var vOffset = idx * blockLen
-        k = 0
-        for k < blockLen {
-            x[k] = xorByte(x[k], v[vOffset + k])
-            k = k + 1
-        }
-        x = blockMix(x, r)
-        i = i + 1
-    }
-
-    return x
 }
 
-// integerify extracts a little-endian 32-bit integer from the last 64 bytes
-// of the block, as per RFC 7914.
-fun integerify(block []byte, blockLen int) int {
-    // The last 64-byte chunk starts at blockLen - 64.
-    var off = blockLen - 64
-    var val = block[off]
-    val = val + block[off + 1] * 256
-    val = val + block[off + 2] * 65536
-    val = val + block[off + 3] * 16777216
-    return val
-}
-
-// blockMix implements the scrypt BlockMix function (Salsa20/8 based).
-// BlockMix(B[0]..B[2r-1]):
-//   X = B[2r-1]
-//   For i = 0..2r-1: X = Salsa20/8(X XOR B[i]); Y[i] = X
-//   Return Y[0], Y[2], ..., Y[2r-2], Y[1], Y[3], ..., Y[2r-1]
-fun blockMix(block []byte, r int) []byte {
-    var numChunks = 2 * r
-    var chunkSize = 64
-
-    // X = last 64-byte chunk.
-    var x = alloc([]byte, chunkSize)
-    var lastOff = (numChunks - 1) * chunkSize
-    var k = 0
-    for k < chunkSize {
-        x[k] = block[lastOff + k]
-        k = k + 1
+// RFC 7914 section 4. Write even chunks to the first half and odd
+// chunks to the second half, avoiding an extra permutation buffer.
+fun blockMix(block []byte, result []byte, x []byte, r int) {
+    last := len(block) - 64
+    for k in 0..64 { x[k] = block[last + k] }
+    for i in 0..2 * r {
+        for k in 0..64 { x[k] = unsafe.bitXor(x[k], block[i * 64 + k]) }
+        salsa20Core(x)
+        dst := (i / 2 + (i % 2) * r) * 64
+        for k in 0..64 { result[dst + k] = x[k] }
     }
-
-    // Y stores all output chunks.
-    var y = alloc([]byte, numChunks * chunkSize)
-
-    var i = 0
-    for i < numChunks {
-        // X = X XOR B[i]
-        var bOff = i * chunkSize
-        k = 0
-        for k < chunkSize {
-            x[k] = xorByte(x[k], block[bOff + k])
-            k = k + 1
-        }
-
-        // X = Salsa20/8(X)
-        x = salsa20Core(x)
-
-        // Y[i] = X
-        var yOff = i * chunkSize
-        k = 0
-        for k < chunkSize {
-            y[yOff + k] = x[k]
-            k = k + 1
-        }
-        i = i + 1
-    }
-
-    // Interleave: even indices first, then odd indices.
-    var result = alloc([]byte, numChunks * chunkSize)
-    var dst = 0
-    i = 0
-    for i < numChunks {
-        if i % 2 == 0 {
-            var srcOff = i * chunkSize
-            k = 0
-            for k < chunkSize {
-                result[dst] = y[srcOff + k]
-                dst = dst + 1
-                k = k + 1
-            }
-        }
-        i = i + 1
-    }
-    i = 0
-    for i < numChunks {
-        if i % 2 == 1 {
-            var srcOff = i * chunkSize
-            k = 0
-            for k < chunkSize {
-                result[dst] = y[srcOff + k]
-                dst = dst + 1
-                k = k + 1
-            }
-        }
-        i = i + 1
-    }
-
-    return result
 }
 
 // salsa20Core applies 8 rounds of the Salsa20 core function on a 64-byte block.
 // The input is treated as 16 little-endian 32-bit words.
-fun salsa20Core(input []byte) []byte {
+fun salsa20Core(input []byte) {
     // Load 16 little-endian u32 words from 64 bytes.
     var x0 = loadLE32(input, 0)
     var x1 = loadLE32(input, 4)
@@ -317,7 +196,7 @@ fun salsa20Core(input []byte) []byte {
     x15 = add32(x15, s15)
 
     // Store results back as little-endian bytes.
-    var out = alloc([]byte, 64)
+    out := input
     storeLE32(out, 0, x0)
     storeLE32(out, 4, x1)
     storeLE32(out, 8, x2)
@@ -334,68 +213,13 @@ fun salsa20Core(input []byte) []byte {
     storeLE32(out, 52, x13)
     storeLE32(out, 56, x14)
     storeLE32(out, 60, x15)
-    return out
 }
 
-// mod32 is 2^32 = 4294967296.
-let mod32 = 4294967296
+inline fun add32(a int, b int) int { return unsafe.bitAnd(a + b, 0xffffffff) }
+inline fun xor32(a int, b int) int { return unsafe.bitXor(a, b) }
 
-// add32 adds two values modulo 2^32.
-fun add32(a int, b int) int {
-    return (a + b) % mod32
-}
-
-// xor32 computes XOR of two 32-bit values using arithmetic.
-fun xor32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var va = a % mod32
-    var vb = b % mod32
-    var i = 0
-    for i < 32 {
-        var bitA = (va / bitVal) % 2
-        var bitB = (vb / bitVal) % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// xorByte computes XOR of two byte values using arithmetic.
-fun xorByte(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var va = a % 256
-    var vb = b % 256
-    var i = 0
-    for i < 8 {
-        var bitA = (va / bitVal) % 2
-        var bitB = (vb / bitVal) % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// rotl32 rotates a 32-bit value left by n bits.
-fun rotl32(val int, n int) int {
-    var v = val % mod32
-    var i = 0
-    for i < n {
-        var msb = v / 2147483648
-        v = (v * 2) % mod32
-        if msb != 0 {
-            v = v + 1
-        }
-        i = i + 1
-    }
-    return v
+inline fun rotl32(val int, n int) int {
+    return unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(val, n), unsafe.shiftRight(val, 32 - n)), 0xffffffff)
 }
 
 // loadLE32 loads a little-endian 32-bit integer from buf at the given offset.
@@ -405,7 +229,7 @@ fun loadLE32(buf []byte, off int) int {
 
 // storeLE32 stores a 32-bit integer as little-endian bytes at the given offset.
 fun storeLE32(buf []byte, off int, val int) {
-    var v = val % mod32
+    v := val
     buf[off] = v % 256
     buf[off + 1] = (v / 256) % 256
     buf[off + 2] = (v / 65536) % 256
