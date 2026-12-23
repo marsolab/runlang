@@ -667,3 +667,39 @@ pub fun natGcd(x []int, y []int) []int {
     }
     return out
 }
+
+// reduceBytesBy reduces big-endian bytes modulo a nonzero modulus of any
+// parity given as limbs, such as p - 1. Constant-time in the byte and limb
+// values; the running time depends on the lengths.
+pub fun reduceBytesBy(be []byte, modulus []int) []int {
+    limbs := len(modulus)
+    var r = zeros(limbs)
+    for b in be {
+        var bit = 7
+        for bit >= 0 {
+            shiftInBit(r, unsafe.bitAnd(unsafe.shiftRight(int(b), bit), 1), modulus, limbs)
+            bit = bit - 1
+        }
+    }
+    return r
+}
+
+// natAdd returns x + y with one limb more than the longer operand.
+// Constant-time in the limb values.
+pub fun natAdd(x []int, y []int) []int {
+    var count = len(x)
+    if len(y) > count { count = len(y) }
+    var out = alloc([]int, count + 1)
+    var c = 0
+    for j in 0..count {
+        a := if j < len(x) :: x[j] else 0
+        b := if j < len(y) :: y[j] else 0
+        s0 := a + b
+        c1 := carry(a, b, s0)
+        s := s0 + c
+        c = unsafe.bitOr(c1, carry(s0, c, s))
+        out = append(out, s)
+    }
+    out = append(out, c)
+    return out
+}
