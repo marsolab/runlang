@@ -100,6 +100,7 @@ static void test_integer_formats_match_libc(void) {
                            "#-22.13", "08.0", "#08.4", "+012.5", "-08.4", " ", " #.0", " 07"};
     const uint64_t cases[] = {0, 1, 7, 10, 127, 65535, INT64_MAX, UINT64_MAX, UINT64_C(1) << 63};
     const char *suffix[] = {PRId64, PRIu64, PRIx64, PRIo64};
+    int mismatches = 0;
     for (size_t f = 0; f < sizeof(flags) / sizeof(*flags); ++f) {
         for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
             for (size_t k = 0; k < sizeof(suffix) / sizeof(*suffix); ++k) {
@@ -115,14 +116,17 @@ static void test_integer_formats_match_libc(void) {
                 run_string_t out = run_fmt_sprintf_args(run_string_from_cstr(input), &arg, 1);
                 if (!run_string_eq(out, run_string_from_cstr(expected))) {
                     // Name the case: a libc may differ from Run on flag combinations.
-                    fprintf(stderr, "\n    format mismatch: input \"%s\" value %" PRIu64 " libc \"%s\" run \"%.*s\"\n", input,
-                            cases[i], expected, (int)out.len, out.ptr);
+                    // Keep going so one run lists every difference.
+                    if (++mismatches <= 40) {
+                        fprintf(stderr, "\n    format mismatch: input \"%s\" value %" PRIu64 " libc \"%s\" run \"%.*s\"", input,
+                                cases[i], expected, (int)out.len, out.ptr);
+                    }
                 }
-                RUN_ASSERT(run_string_eq(out, run_string_from_cstr(expected)));
                 free((void *)out.ptr);
             }
         }
     }
+    RUN_ASSERT_EQ(mismatches, 0);
 }
 
 static bool check_decimal(double x, const char *spec) {

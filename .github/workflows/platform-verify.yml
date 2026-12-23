@@ -280,7 +280,7 @@ jobs:
         run: |
           test "$(sha256sum < bootstrap/run.c | cut -d' ' -f1)" = "$(cut -d' ' -f1 < bootstrap/SHA256SUMS)"
           zig cc -target aarch64-windows-gnu -O1 -fno-inline-functions -fno-stack-protector -mstack-arg-probe bootstrap/run.c -o run-seed.exe
-          file run-seed.exe | tee /dev/stderr | grep -q Aarch64
+          file run-seed.exe | tee /dev/stderr | grep -q ARM64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-arm64-seed
@@ -323,8 +323,28 @@ jobs:
           python-version: '3.12'
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        if: ${{ !matrix.cross_seed }}
         with:
           version: ${{ env.ZIG_VERSION }}
+
+      # Zig 0.16.0's own aarch64-windows build segfaults in `zig cc` on any input
+      # (run 51270611989, even a one-line C file). Use the x86-64 build, which the
+      # Arm64 runner executes under emulation; every use passes an explicit
+      # -target aarch64-windows-gnu. The download is checked against the
+      # shasum in ziglang.org's index.
+      - name: Install the x86-64 Zig build on the Arm64 runner
+        if: ${{ matrix.cross_seed }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, json, os, urllib.request, zipfile
+          index = json.load(urllib.request.urlopen("https://ziglang.org/download/index.json"))
+          entry = index[os.environ["ZIG_VERSION"]]["x86_64-windows"]
+          data = urllib.request.urlopen(entry["tarball"]).read()
+          assert hashlib.sha256(data).hexdigest() == entry["shasum"], "Zig archive checksum mismatch"
+          zipfile.ZipFile(io.BytesIO(data)).extractall("zig-x86_64")
+          PY
+          zigdir="$(dirname "$(find zig-x86_64 -name zig.exe | head -1)")"
+          echo "$PWD/$zigdir" >> "$GITHUB_PATH"
 
       - name: Confirm native hardware and a python3 command
         run: |
@@ -342,7 +362,7 @@ jobs:
         continue-on-error: true
         run: |
           printf 'int main(void) { return 7; }\n' > zigprobe.c
-          zig cc zigprobe.c -o zigprobe.exe
+          zig cc -target ${{ matrix.arch }}-windows-gnu zigprobe.c -o zigprobe.exe
           ./zigprobe.exe || test $? -eq 7
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
