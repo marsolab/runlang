@@ -15,6 +15,14 @@ on:
         description: API level of the x86-64 emulator image
         required: false
         default: "34"
+  # workflow_dispatch works only once this file is on the default branch, so
+  # changes to the Android runtime path also run it on push.
+  push:
+    paths:
+      - '.github/workflows/android-device.yml'
+      - 'src/runtime/**'
+      - 'tests/native_codegen/android_device.py'
+      - 'tests/native_codegen/matrix_bionic64.py'
 
 permissions:
   contents: read
