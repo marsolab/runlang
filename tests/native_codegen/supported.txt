@@ -23,6 +23,7 @@ closure_capture_counter.run
 closure_capture_nested.run
 closure_capture_spawn.run
 closure_capture_storage.run
+closure_capture_trap_callee.run
 closure_capture_trap_frame.run
 closure_capture_trap_owner.run
 closure_capture_values.run
