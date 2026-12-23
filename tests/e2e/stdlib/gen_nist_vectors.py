@@ -321,100 +321,9 @@ fun reject(label string, curve Curve, d string, peerCurve Curve, peer string) {
     return source, expected
 
 
-SHA1_RUN = """
-// TestSha1 is a fixture-local SHA-1 (FIPS 180-4) used only to reproduce the
-// RFC 8017 examples. It buffers the whole message.
-TestSha1 struct {
-    implements {
-        crypto.Hash
-    }
-
-    data []byte
-}
-
-fun newTestSha1() crypto.Hash {
-    var d TestSha1
-    d.data = alloc([]byte, 64)
-    return d
-}
-
-fun (d &TestSha1) write(data []byte) !int {
-    var buf = d.data
-    for b in data { buf = append(buf, b) }
-    d.data = buf
-    return len(data)
-}
-
-fun (d &TestSha1) reset() { d.data = alloc([]byte, 64) }
-fun (d @TestSha1) size() int { return 20 }
-fun (d @TestSha1) blockSize() int { return 64 }
-
-fun rotl32(x int, n int) int {
-    return unsafe.bitAnd(unsafe.bitOr(unsafe.shiftLeft(x, n), unsafe.shiftRight(unsafe.bitAnd(x, 0xffffffff), 32 - n)), 0xffffffff)
-}
-
-fun (d &TestSha1) sum(buf []byte) []byte {
-    var msg = alloc([]byte, len(d.data) + 72)
-    for b in d.data { msg = append(msg, b) }
-    msg = append(msg, 128)
-    for len(msg) % 64 != 56 { msg = append(msg, 0) }
-    for i in 0..8 { msg = append(msg, byte(unsafe.shiftRight(len(d.data) * 8, 56 - i * 8))) }
-    var h = []int{0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0}
-    var block = 0
-    for block < len(msg) {
-        var w = alloc([]int, 80)
-        for i in 0..16 {
-            var word = 0
-            for j in 0..4 { word = unsafe.shiftLeft(word, 8) + msg[block + i * 4 + j] }
-            w = append(w, word)
-        }
-        for i in 16..80 {
-            w = append(w, rotl32(unsafe.bitXor(unsafe.bitXor(w[i - 3], w[i - 8]), unsafe.bitXor(w[i - 14], w[i - 16])), 1))
-        }
-        var a = h[0]
-        var b = h[1]
-        var c = h[2]
-        var e4 = h[4]
-        var d3 = h[3]
-        for i in 0..80 {
-            var f = 0
-            var k = 0
-            if i < 20 {
-                f = unsafe.bitOr(unsafe.bitAnd(b, c), unsafe.bitAnd(unsafe.bitXor(b, 0xffffffff), d3))
-                k = 0x5a827999
-            } else if i < 40 {
-                f = unsafe.bitXor(unsafe.bitXor(b, c), d3)
-                k = 0x6ed9eba1
-            } else if i < 60 {
-                f = unsafe.bitOr(unsafe.bitOr(unsafe.bitAnd(b, c), unsafe.bitAnd(b, d3)), unsafe.bitAnd(c, d3))
-                k = 0x8f1bbcdc
-            } else {
-                f = unsafe.bitXor(unsafe.bitXor(b, c), d3)
-                k = 0xca62c1d6
-            }
-            t := unsafe.bitAnd(rotl32(a, 5) + f + e4 + k + w[i], 0xffffffff)
-            e4 = d3
-            d3 = c
-            c = rotl32(b, 30)
-            b = a
-            a = t
-        }
-        h[0] = unsafe.bitAnd(h[0] + a, 0xffffffff)
-        h[1] = unsafe.bitAnd(h[1] + b, 0xffffffff)
-        h[2] = unsafe.bitAnd(h[2] + c, 0xffffffff)
-        h[3] = unsafe.bitAnd(h[3] + d3, 0xffffffff)
-        h[4] = unsafe.bitAnd(h[4] + e4, 0xffffffff)
-        block = block + 64
-    }
-    var out = buf
-    for i in 0..20 { out = append(out, byte(unsafe.shiftRight(h[i / 4], (3 - i % 4) * 8))) }
-    return out
-}
-"""
-
 RSA_HELPERS = """
 fun hashFor(name string) crypto.Hash {
-    if name == "SHA-1" { return newTestSha1() }
+    if name == "SHA-1" { return sha1.new() }
     if name == "SHA-224" { return sha256.new224() }
     if name == "SHA-384" { return sha512.new384() }
     if name == "SHA-512" { return sha512.new() }
@@ -612,13 +521,6 @@ def rsa(vectors):
     expected.append("rfc7515 negative wrong hash invalid")
     lines.append(f'verifyLine("rfc7515 negative even exponent", "{n}", 65536, "SHA-256", "{digest}", "{sig}", -1)')
     expected.append("rfc7515 negative even exponent invalid")
-    # Fixture SHA-1 self-check (FIPS 180-4 "abc").
-    lines.append('fmt.println("sha1 abc " + hexOf(newTestSha1().sum(hexBytes(""))))')
-    expected.append("sha1 abc " + hashlib.sha1(b"").hexdigest())
-    lines.append('var h1 = newTestSha1()')
-    lines.append('h1.write(hexBytes("616263"))')
-    lines.append('fmt.println("sha1 abc " + hexOf(h1.sum(hexBytes(""))))')
-    expected.append("sha1 abc " + hashlib.sha1(b"abc").hexdigest())
     # RFC 8017 RSASSA-PSS and RSAES-OAEP examples (SHA-1, MGF1-SHA-1).
     for kind, fname in [("pss", "pss-vect.txt"), ("oaep", "oaep-vect.txt")]:
         keys = rfc8017_examples(vectors / fname, kind)
@@ -697,8 +599,8 @@ def rsa(vectors):
                 expected.append(f"{label} sign {sig}")
     lines.append("keygenLine(2048)")
     expected.append("keygen ok")
-    source = ("package rsa\n" + PRELUDE.replace('use "fmt"', 'use "fmt"\nuse "crypto"\nuse "unsafe"\nuse "crypto/sha256"\nuse "crypto/sha512"')
-              + SHA1_RUN + RSA_HELPERS + "\n" + chunks(lines))
+    source = ("package rsa\n" + PRELUDE.replace('use "fmt"', 'use "fmt"\nuse "crypto"\nuse "crypto/sha1"\nuse "crypto/sha256"\nuse "crypto/sha512"')
+              + RSA_HELPERS + "\n" + chunks(lines))
     return source, expected
 
 
