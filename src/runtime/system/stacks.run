@@ -39,12 +39,28 @@ pub fun runStackMaxSize() CSize {
     return CSize(size)
 }
 
+// Windows cannot recover from a fault at the edge of the committed region.
+// Before the VEH runs, the kernel must build the exception frame (a CONTEXT
+// and its extended state, several KB) below the faulting stack pointer, and
+// that write fails inside the uncommitted page. The process then ends with the
+// original access violation. A green stack is not the thread's own stack, so
+// the kernel does not grow it for us (run 51270611989: entry.exe and 20-math
+// died in ntdll with rsp at the committed edge). The foreign code that can
+// run before any stack check (C clients, ucrt, ntdll) therefore needs real
+// committed headroom, which the POSIX build gets from its signal stack.
+fun initialStackCommit() int {
+    if unsafe.defined(_WIN32) { return initialCommit + stackHeadroom }
+    return initialCommit
+}
+
 fun allocateStack(task &CGoroutine) {
     // The first page stays inaccessible for the lifetime of the mapping.
     size := int(runStackMaxSize())
     start := int(runVmemReserve(CSize(pageSize + size)))
     if start == 0 { failRuntime(CString("failed to reserve green stack")) }
-    initial := if initialCommit < pageSize :: pageSize else initialCommit
+    initial := initialStackCommit()
+    if initial < pageSize { initial = pageSize }
+    initial = alignedSize(initial, pageSize)
     if initial > size { initial = size }
     task.stackBase = CPtr(start + pageSize)
     task.stackSize = size
@@ -65,7 +81,13 @@ fun recordStack(task &CGoroutine, address int) int {
 // The fault path cannot allocate, acquire a lock, log or yield.
 fun growStack(task &CGoroutine, address int) {
     top := stackTop(task)
+    if top - address > task.stackSize { runStackOverflow() }
     needed := alignedSize(top - address, pageSize)
+    if unsafe.defined(_WIN32) {
+        // Leave room for the next exception frame below the new edge.
+        needed = alignedSize(top - address + stackHeadroom, pageSize)
+        if needed > task.stackSize { needed = task.stackSize }
+    }
     current := task.stackCommitted
     if needed <= current { return }
     if needed > task.stackSize { runStackOverflow() }
@@ -94,14 +116,16 @@ pub fun runHandleStackFault(ptr CPtr) bool {
 
 fun trimStack(task &CGoroutine, used int) {
     current := task.stackCommitted
-    if current <= initialCommit { return }
+    floor := initialStackCommit()
+    if current <= floor { return }
     high := task.stackWatermark
     task.stackWatermark = used
     // A single committed page can never be trimmed. Avoid division for
     // the common small stack while keeping the watermark for this turn.
-    if current <= pageSize or current / 4 < initialCommit { return }
+    if current <= pageSize or current / 4 < floor { return }
     if alignedSize(high, pageSize) > current / 4 { return }
     target := alignedSize(current / 2, pageSize)
+    if target < floor { target = alignedSize(floor, pageSize) }
     if target >= current { return }
     size := CSize(current - target)
     runVmemRelease(task.stackLo, size)
