@@ -151,6 +151,7 @@ fun irCallExpr(b &Backend, m &IrModule, id int, op string, node int) int {
                     irCall(m, "call", "run_require_present", "void", irArg(present), false, 0, 0)
                     return irReadField(m, slot, "value", irType(b, ty[1..]))
                 }
+                if formatBuiltin(name) { return irFormat(b, m, id, name[14..]) }
                 if name == "__builtin_to_string" {
                     arg := irCoerced(b, m, b.extra[n.rhs], "[]byte")
                     return irCall(m, "call", "run_string_from_bytes", "run_string_t", irArg(arg), false, 0, 0)

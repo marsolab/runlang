@@ -177,6 +177,7 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
                     ty := nativeValueType(b,b.extra[n.rhs])
                     if isMap(ty) { return nativeMapBuiltin(b,m,id,name,ty) }
                 }
+                if formatBuiltin(name) { return nativeStringPrint(b,m,id,name[14..]) }
                 if name == "__builtin_to_bytes" { return nativeExpectedValue(b,m,b.extra[n.rhs],"[]byte") }
                 if name == "__builtin_to_string" { return nativeExpectedValue(b,m,b.extra[n.rhs],"string") }
                 simd := nativeSimdBuiltin(name)

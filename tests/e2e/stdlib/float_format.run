@@ -1,0 +1,57 @@
+package main
+
+use "bytes"
+use "fmt"
+use "os"
+use "unsafe"
+
+// Reconstruct the supplied IEEE binary64 words without parsing decimal
+// text. Scaling by powers of two is exact, including for subnormals.
+fun unpack(word int) f64 {
+    var exponent = unsafe.bitAnd(unsafe.shiftRight(word, 52), 2047)
+    var mantissa = unsafe.bitAnd(word, 4503599627370495)
+    var zero = 0.0
+    if exponent == 2047 {
+        if mantissa != 0 { return zero / zero }
+        if word < 0 { return -1.0 / zero }
+        return 1.0 / zero
+    }
+    if exponent == 0 { exponent = 1 }
+    else { mantissa = mantissa + 4503599627370496 }
+    var x = f64(mantissa)
+    var shift = exponent - 1075
+    for shift > 0 {
+        x = x * 2.0
+        shift = shift - 1
+    }
+    for shift < 0 {
+        x = x * 0.5
+        shift = shift + 1
+    }
+    if word < 0 { return -x }
+    return x
+}
+
+fun exercise(path string) !void {
+    var data = try os.readFile(path)
+    for i in 0..len(data)/8 {
+        let x = unpack(unsafe.loadWord(unsafe.sliceData(data) + i * 8))
+        let pattern = "%e|%E|%.0e|%.2E|%.17e|%g|%G|%.0g|%.3G|%.17g|%v"
+        let line = fmt.sprintf(pattern, x, x, x, x, x, x, x, x, x, x, x)
+        var sink bytes.Buffer
+        let n = try fmt.fprintf(&sink, pattern, x, x, x, x, x, x, x, x, x, x, x)
+        if n != len(line) or sink.string() != line { return errors.new("writer mismatch") }
+        fmt.println(line)
+    }
+}
+
+pub fun main() {
+    let args = os.args()
+    switch exercise(args[1]) {
+        .ok :: {},
+        .err(e) :: {
+            fmt.eprintln(e)
+            os.exit(1)
+        },
+    }
+}
