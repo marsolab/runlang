@@ -369,6 +369,9 @@ pub fn build(b: *std.Build) void {
             smoke.setEnvironmentVariable("RUN_COMPILER", installed_run);
             smoke.step.dependOn(comparison);
             linker_tests.dependOn(&smoke.step);
+            const tls = b.addSystemCommand(&.{ "python3", "tests/linker/tls/run.py", "--compiler", b.getInstallPath(.bin, if (is_windows) "run.exe" else "run"), "--zig", b.graph.zig_exe });
+            tls.step.dependOn(b.default_step);
+            linker_tests.dependOn(&tls.step);
             if (target_info.os.tag == .macos and target_info.cpu.arch == .aarch64) {
                 const macho = b.addSystemCommand(&.{ "python3", "tests/e2e/test_native_linker.py" });
                 macho.setEnvironmentVariable("RUN_COMPILER", installed_run);
