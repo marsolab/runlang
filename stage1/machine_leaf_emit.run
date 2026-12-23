@@ -243,17 +243,71 @@ fun leafReturn(out &MachineBytes, p &MachineLeaf) {
     }
 }
 
+// Pair adjacent word operations after register assignment. Labels may
+// enter the first access, never the second or an intervening empty slot.
+fun leafArmPair(out &MachineBytes, p &MachineLeaf, first int, pc int) bool {
+    a := &p.body[first]
+    b := &p.body[pc]
+    if a.op != b.op or a.lhs != b.lhs or a.value + 8 != b.value or a.value % 8 != 0 or a.value < -512 or a.value > 504 {
+        return false
+    }
+    base := p.regs[a.lhs]
+    load := a.op == "load_word"
+    r1 := p.regs[if load :: a.dst else a.rhs]
+    r2 := p.regs[if load :: b.dst else b.rhs]
+    if base < 0 or r1 < 0 or r2 < 0 { return false }
+    if load and (base == r1 or r1 == r2) { return false }
+    if not load and (p.reads[a.dst] != 0 or p.reads[b.dst] != 0) { return false }
+    code := if load :: 0xa9400000 else 0xa9000000
+    machinePut32(out, out.used - 4, code + unsafe.bitAnd(a.value / 8, 127) * 32768 + r2 * 1024 + base * 32 + r1)
+    return true
+}
+
+// Inlined returns can leave a chain of jumps to a register return.
+// Only follow copies that register allocation made redundant.
+fun leafArmReturn(out &MachineBytes, p &MachineLeaf, target int) bool {
+    dest := target
+    for hops in 0..8 {
+        if dest >= len(p.body) { break }
+        ins := &p.body[dest]
+        if ins.op == "ret" {
+            if ins.count != 0 {
+                if p.constants[ins.lhs] { break }
+                leafRead(out, p, ins.lhs, 0)
+            }
+            leafReturn(out, p)
+            return true
+        }
+        if ins.op == "jump" { dest = ins.value }
+        else if ins.op == "skip" { dest = dest + 1 }
+        else if ins.op == "copy" and p.regs[ins.dst] >= 0 and p.regs[ins.dst] == p.regs[ins.lhs] { dest = dest + 1 }
+        else { break }
+    }
+    return false
+}
+
 fun leafEmit(out &MachineBytes, p &MachineLeaf, params int) {
     leafEntry(out, p, params)
     labels := alloc([]int, len(p.body))
     jumps := alloc([]int, 16)
     targets := alloc([]int, 16)
     flag := -1
+    previous := -1
     for pc in 0..len(p.body) {
         ins := &p.body[pc]
         labels = append(labels, out.used)
-        if ins.op == "skip" {
+        if p.targets[pc] { previous = -1 }
+        if ins.op == "skip" or (ins.op == "imm" and p.constants[ins.dst]) {
             continue
+        }
+        if not p.intel and leafWidth(ins.op) == 8 {
+            if previous >= 0 and leafArmPair(out, p, previous, pc) {
+                previous = -1
+                continue
+            }
+            previous = pc
+        } else {
+            previous = -1
         }
         if ins.op == "ret" {
             if ins.count != 0 {
@@ -261,25 +315,32 @@ fun leafEmit(out &MachineBytes, p &MachineLeaf, params int) {
             }
             leafReturn(out, p)
         } else if ins.op == "jump" or ins.op == "jump_zero" {
+            if not p.intel and not p.windows and ins.op == "jump" and leafArmReturn(out, p, ins.value) {
+                continue
+            }
+            // Bounded kernels fit the signed 19-bit conditional range.
+            // Branch directly on the inverse predicate.
+            op := 0
             if ins.op == "jump_zero" {
                 if flag >= 0 {
                     if p.intel {
                         machineByte(out, 0x0f)
                         machineByte(out, 0x80 + unsafe.bitXor(flag, 1))
                     } else {
-                        machineWord(out, 0x54000040 + flag)
+                        op = 0x54000000 + unsafe.bitXor(flag, 1)
                     }
                     flag = -1
                 } else if p.intel {
                     leafRead(out, p, ins.lhs, 0)
                     machineHex(out, "4885c00f84")
                 } else {
-                    machineWord(out, 0xb5000040 + leafReg(out, p, ins.lhs, 0))
+                    op = 0xb4000000 + leafReg(out, p, ins.lhs, 0)
                 }
             } else if p.intel {
                 machineByte(out, 0xe9)
             }
-            jumps = append(jumps, machineReserve(out, 4))
+            jumps = append(jumps, out.used)
+            machineWord(out, op)
             targets = append(targets, ins.value)
         } else {
             if x64Condition(ins.op) >= 0 and p.reads[ins.dst] == 1 and p.writes[ins.dst] == 1 and pc + 1 < len(p.body) and not p.targets[pc + 1] {
@@ -299,7 +360,14 @@ fun leafEmit(out &MachineBytes, p &MachineLeaf, params int) {
             x64Patch(out, at, target)
         }
         else {
-            machinePut32(out, at, armBranch(at, target, false))
+            op := unsafe.load32(unsafe.sliceData(out.bytes) + at)
+            if op == 0 {
+                machinePut32(out, at, armBranch(at, target, false))
+            } else {
+                delta := target - at
+                if delta < -1048576 or delta >= 1048576 { machineFatal("kernel branch out of range") }
+                machinePut32(out, at, op + unsafe.bitAnd(delta / 4, 0x7ffff) * 32)
+            }
         }
     }
 }
