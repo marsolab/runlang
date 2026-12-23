@@ -230,6 +230,11 @@ fun objectMach(image &MachineImage, obj &LinkObject, bytes []byte) string {
         if len(name) > 0 and name[0] == '_' {
             name = name[1..]
         }
+        // x86-64 macOS objects name the 64-bit-inode entry points explicitly.
+        // Run binds them again when it writes the image (see machInode64).
+        if len(name) > 8 and name[len(name) - 8..] == "$INODE64" and machInode64(name[..len(name) - 8]) {
+            name = name[..len(name) - 8]
+        }
         id := -1
         if flags < 32 and (flags % 16 < 2 or flags % 16 >= 14) {
             if section >= len(obj.sections) {
