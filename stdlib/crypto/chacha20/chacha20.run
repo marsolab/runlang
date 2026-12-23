@@ -1,6 +1,7 @@
 package chacha20
 
 use "crypto"
+use "unsafe"
 
 // Key and nonce sizes in bytes.
 pub let keySize = 32
@@ -390,139 +391,18 @@ fun hChaCha20(key []byte, nonce []byte) []byte {
     return subkey
 }
 
-// --- Bitwise helper functions (arithmetic-based) ---
+inline fun mask32(v int) int { return unsafe.bitAnd(v, 0xffffffff) }
+inline fun xor32(a int, b int) int { return unsafe.bitXor(a, b) }
+inline fun xorByte(a byte, b byte) byte { return byte(unsafe.bitXor(a, b)) }
 
-// mask32 masks a value to 32 bits.
-fun mask32(v int) int {
-    return v % 4294967296
+inline fun rotl32(v u32, n int) u32 {
+    return mask32(unsafe.bitOr(unsafe.shiftLeft(v, n), unsafe.shiftRight(v, 32 - n)))
 }
 
-// rotl32 rotates a 32-bit value left by n bits.
-fun rotl32(v u32, n int) u32 {
-    return mask32(or32(shl32(v, n), shr32(v, 32 - n)))
-}
-
-// xor32 returns the bitwise XOR of a and b for 32-bit values.
-fun xor32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// or32 returns the bitwise OR of a and b for 32-bit values.
-fun or32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA == 1 or bitB == 1 {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// and32 returns the bitwise AND of a and b for 32-bit values.
-fun and32(a int, b int) int {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 32 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA == 1 {
-            if bitB == 1 {
-                result = result + bitVal
-            }
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// shl32 returns a << n for 32-bit values.
-fun shl32(a int, n int) int {
-    var v = a
-    var i = 0
-    for i < n {
-        v = v * 2
-        i = i + 1
-    }
-    return v
-}
-
-// shr32 returns a >> n for 32-bit values.
-fun shr32(a int, n int) int {
-    var v = a
-    var i = 0
-    for i < n {
-        v = v / 2
-        i = i + 1
-    }
-    return v
-}
-
-// xorByte returns the bitwise XOR of two byte values.
-fun xorByte(a byte, b byte) byte {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 8 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
-}
-
-// loadU32LE loads a little-endian u32 from buf at offset.
 fun loadU32LE(buf []byte, offset int) u32 {
-    let b0 = buf[offset]
-    let b1 = shl32(buf[offset + 1], 8)
-    let b2 = shl32(buf[offset + 2], 16)
-    let b3 = shl32(buf[offset + 3], 24)
-    return or32(or32(b0, b1), or32(b2, b3))
+    return buf[offset] + 256 * buf[offset + 1] + 65536 * buf[offset + 2] + 16777216 * buf[offset + 3]
 }
 
-// storeU32LE stores a u32 as little-endian bytes into buf at offset.
 fun storeU32LE(buf []byte, offset int, val u32) {
-    buf[offset]     = and32(val, 255)
-    buf[offset + 1] = and32(shr32(val, 8), 255)
-    buf[offset + 2] = and32(shr32(val, 16), 255)
-    buf[offset + 3] = and32(shr32(val, 24), 255)
+    for i in 0..4 { buf[offset + i] = byte(unsafe.shiftRight(val, i * 8)) }
 }
