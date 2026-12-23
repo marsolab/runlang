@@ -20,8 +20,10 @@ stream and checks a prepended byte in the final result.
 - The [official BLAKE3 cases](https://github.com/BLAKE3-team/BLAKE3/blob/master/test_vectors/test_vectors.json)
   use bytes modulo 251, the supplied key and context, and the first 32 bytes
   of all three outputs. Run exposes a fixed 32-byte digest.
+- [RFC 5869 Appendix A.1](https://www.rfc-editor.org/rfc/rfc5869#appendix-A.1)
+  checks HKDF extraction and both direct and streaming expansion.
 - [RFC 7914 §§11–12](https://www.rfc-editor.org/rfc/rfc7914#section-11)
-  supplies both PBKDF2-HMAC-SHA256 cases and the first two scrypt cases.
+  supplies both PBKDF2-HMAC-SHA256 cases and the first three scrypt cases.
   Python hashlib supplies a PBKDF2-HMAC-SHA512 case with a long password
   and a partial final block. Run's SHA-1 compression is still incomplete.
 

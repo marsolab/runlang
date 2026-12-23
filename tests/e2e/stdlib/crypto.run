@@ -1,5 +1,25 @@
 package crypto
 
+use "crypto/hkdf"
+use "crypto/sha256"
+
 pub fun main() {
     show(hash([]byte{}))
+
+    // RFC 5869 Appendix A.1. Exercise both ways of expanding the key.
+    var secret = alloc([]byte, 22)
+    for i in 0..22 { secret = append(secret, 11) }
+    salt := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+    info := []byte{0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9}
+    prk := hkdf.extract(sha256.new, secret, salt)
+    show(prk)
+    switch hkdf.expand(sha256.new, prk, info, 42) {
+        .ok(key) :: { show(key) },
+        .err(e) :: { panic(e) },
+    }
+    reader := hkdf.new(sha256.new, secret, salt, info)
+    var data = alloc([]byte, 42)
+    for i in 0..42 { data = append(data, 0) }
+    reader.read(data)
+    show(data)
 }
