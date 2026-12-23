@@ -70,8 +70,9 @@ pub fun runCurrentM() &CMachine { return currentWorker }
 pub fun runHostYield() {
     if not unsafe.defined(__wasi__) {
         worker := currentWorker
-        if unsafe.address(worker) == 0 or unsafe.address(worker.currentG) == 0 { return }
+        if unsafe.address(worker) == 0 { return }
         task := worker.currentG
+        if unsafe.address(task) == 0 { return }
         unsafe.atomicStore(&task.status, CStatus(unsafe.constant(G_YIELDING)), seqCst)
         runContextSwitch(&task.context, &worker.g0.context)
     }
