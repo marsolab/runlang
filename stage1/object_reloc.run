@@ -49,6 +49,10 @@ fun objectFinalize(image &MachineImage, shared bool) string {
     }
     if cliEndsWith(image.target, "-windows-gnu") {
         objectCrt(image)
+        issue := coffTlsPrepare(image)
+        if issue != "" {
+            return issue
+        }
     } else if cliEndsWith(image.target, "-linux-gnu") or (cliAndroid(image.target) and not narrowTarget(image.target)) {
         issue := elfTlsPrepare(image, shared)
         if issue != "" {

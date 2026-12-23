@@ -361,6 +361,7 @@ fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared
     if wasmTarget(image.target) {
         woInit(&image.objects.wasm)
     }
+    image.objects.tls.parts = alloc([]CoffTlsPart, 4)
     image.objects.tls.sizes = alloc(map[int]int)
     image.objects.files = alloc([]string, len(paths))
     image.objects.members = alloc([]ObjectMember, len(paths))

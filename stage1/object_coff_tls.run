@@ -1,0 +1,124 @@
+package main
+
+type CoffTlsPart struct {
+    name string
+    alignment int
+    bytes MachineBytes
+    section int
+    offset int
+}
+
+fun coffTlsLabel(image &MachineImage, name string, section int, offset int) int {
+    if objectDefined(image, name) {
+        return image.names[name] - 1
+    }
+    return machineDefine(image, name, section, offset, false)
+}
+
+fun coffTlsPointer(image &MachineImage, at int, id int) {
+    image.objects.pointers = append(image.objects.pointers, ObjectPatch{section: 3, offset: at, symbol: id, kind: 257, addend: 0, minus: -1, got: false})
+}
+
+fun coffTlsRebase(parts []CoffTlsPart, patches []ObjectPatch) {
+    for i in 0..len(patches) {
+        if patches[i].section >= 7 {
+            part := parts[patches[i].section - 7]
+            patches[i].section = part.section
+            patches[i].offset = patches[i].offset + part.offset
+        }
+    }
+}
+
+// COFF sorts contributions by suffix, preserving input order on ties.
+// Keep .CRT$XL callbacks in ordinary data, not in each thread's copy.
+fun coffTlsPrepare(image &MachineImage) string {
+    tls := &image.objects.tls
+    if len(tls.parts) == 0 {
+        return ""
+    }
+    order := alloc([]int, len(tls.parts))
+    for i in 0..len(tls.parts) {
+        order = append(order, i)
+        j := i
+        for j > 0 and machBefore(tls.parts[i].name, tls.parts[order[j - 1]].name) {
+            order[j] = order[j - 1]
+            j = j - 1
+        }
+        order[j] = i
+    }
+    machinePad(&image.data, 8)
+    callbacks := image.data.used
+    tls.alignment = 1
+    for i in order {
+        part := tls.parts[i]
+        if part.name[..4] == ".CRT" {
+            if part.bytes.used % 8 != 0 {
+                return "InvalidTlsCallbackTable"
+            }
+            tls.parts[i].section = 3
+            tls.parts[i].offset = machineAppend(&image.data, &part.bytes)
+            if part.name == ".CRT$XLA" {
+                callbacks = image.data.used
+            }
+        } else {
+            if part.alignment > tls.alignment {
+                tls.alignment = part.alignment
+            }
+            machinePad(&tls.data, part.alignment)
+            tls.parts[i].section = 5
+            tls.parts[i].offset = machineAppend(&tls.data, &part.bytes)
+        }
+    }
+    machineQuad(&image.data, 0)
+    if tls.data.used == 0 {
+        machineByte(&tls.data, 0)
+    }
+    for i in 0..len(image.symbols) {
+        sym := image.symbols[i]
+        if sym.section >= 7 {
+            part := tls.parts[sym.section - 7]
+            image.symbols[i].section = part.section
+            image.symbols[i].offset = sym.offset + part.offset
+            if part.section == 5 {
+                image.symbols[i].exported = false
+            }
+        }
+    }
+    coffTlsRebase(tls.parts, image.objects.patches)
+    coffTlsRebase(tls.parts, image.objects.pointers)
+    start := coffTlsLabel(image, "_tls_start", 5, 0)
+    end := coffTlsLabel(image, "_tls_end", 5, tls.data.used)
+    if image.symbols[start].section != 5 or image.symbols[start].offset != 0 or image.symbols[end].section != 5 or image.symbols[end].offset < tls.data.used - 1 {
+        return "InvalidTlsTemplateBounds"
+    }
+    if not objectDefined(image, "_tls_index") {
+        machineDefine(image, "_tls_index", 3, machineReserve(&image.data, 4), false)
+    }
+    index := image.names["_tls_index"] - 1
+    if image.symbols[index].section != 3 or image.symbols[index].offset > image.data.used - 4 {
+        return "InvalidTlsIndex"
+    }
+    if objectDefined(image, "_tls_used") {
+        used := image.symbols[image.names["_tls_used"] - 1]
+        if used.section != 3 or used.offset > image.data.used - 40 {
+            return "InvalidTlsDirectory"
+        }
+        tls.directory = used.offset
+    } else {
+        machinePad(&image.data, 8)
+        tls.directory = machineReserve(&image.data, 40)
+        machineDefine(image, "_tls_used", 3, tls.directory, false)
+        coffTlsPointer(image, tls.directory, start)
+        coffTlsPointer(image, tls.directory + 8, end)
+        coffTlsPointer(image, tls.directory + 16, index)
+        coffTlsPointer(image, tls.directory + 24, objectLocal(image, "", 3, callbacks))
+    }
+    flags := 1
+    align := tls.alignment
+    for align > 1 {
+        align = align / 2
+        flags = flags + 1
+    }
+    machinePut32(&image.data, tls.directory + 36, flags * 1048576)
+    return ""
+}

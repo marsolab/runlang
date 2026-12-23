@@ -30,6 +30,9 @@ fun objectCoffRelocs(image &MachineImage, obj &LinkObject, bytes []byte, s Objec
         } else if kind == (if intel :: 3 else 2) {
             op = 258
         }
+        else if (intel and kind == 11) or (not intel and kind == 8) {
+            op = 8
+        }
         else if intel {
             if kind < 4 or kind > 9 {
                 return "UnsupportedAmd64Relocation"
@@ -56,6 +59,20 @@ fun objectCoffRelocs(image &MachineImage, obj &LinkObject, bytes []byte, s Objec
                     }
                     scale := if op == 299 :: 16 else if op >= 284 :: unsafe.shiftLeft(1, op - 283) else 1
                     addend = word / 1024 % 4096 * scale
+                }
+                9, 10, 11 :: {
+                    op = kind
+                    addend = word / 1024 % 4096
+                    if kind == 10 {
+                        addend = addend * 4096
+                    } else if kind == 11 {
+                        page := objectMachPage(word)
+                        if page < 278 {
+                            return "InvalidTlsLoad"
+                        }
+                        scale := if page == 299 :: 16 else if page >= 284 :: unsafe.shiftLeft(1, page - 283) else 1
+                        addend = addend * scale
+                    }
                 }
                 17 :: {
                     op = 261
@@ -123,11 +140,12 @@ fun objectCoff(image &MachineImage, obj &LinkObject, bytes []byte) string {
         if not objectRange(bytes, s.relocs, s.count * 10) {
             return "BadRelocationTable"
         }
-        if len(name) >= 4 and name[..4] == ".tls" {
-            return "UnsupportedCoffSection"
-        }
         if unsafe.bitAnd(flags, 0x02000800) != 0 or name == ".drectve" {
             s.segment = 0
+        }
+        else if name == ".tls" or (len(name) >= 5 and name[..5] == ".tls$") or (len(name) >= 7 and name[..7] == ".CRT$XL") {
+            // Keep each contribution distinct until archive extraction ends.
+            s.segment = 7 + len(image.objects.tls.parts)
         }
         else if name == ".pdata" {
             s.segment = 4
@@ -144,10 +162,18 @@ fun objectCoff(image &MachineImage, obj &LinkObject, bytes []byte) string {
         if s.segment == 2 and s.count > 0 and name != ".xdata" {
             s.segment = 3
         }
-        problem := objectSection(image, obj, bytes, &s, if align > 0 :: unsafe.shiftLeft(1, align - 1) else 1,
-        unsafe.bitAnd(flags, 0x80) != 0 and s.start == 0)
+        alignment := if align > 0 :: unsafe.shiftLeft(1, align - 1) else 1
+        zero := unsafe.bitAnd(flags, 0x80) != 0 and s.start == 0
+        problem := objectSection(image, obj, bytes, &s, alignment, zero)
         if problem != "" {
             return problem
+        }
+        if s.segment >= 7 and not obj.scan {
+            var part CoffTlsPart
+            part.name = name
+            part.alignment = alignment
+            objectCopy(&part.bytes, bytes, &s, 1, zero)
+            image.objects.tls.parts = append(image.objects.tls.parts, part)
         }
     }
     i := 0
