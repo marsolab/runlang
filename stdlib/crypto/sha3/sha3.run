@@ -1,6 +1,7 @@
 package sha3
 
 use "crypto"
+use "unsafe"
 
 // Output sizes in bytes.
 pub let size256 = 32
@@ -13,27 +14,9 @@ pub let blockSize512 = 72
 // Keccak state width in bytes.
 let stateSize = 200
 
-// --- Bitwise helper function ---
-
-fun xorByte(a byte, b byte) byte {
-    var ai = int(a)
-    var bi = int(b)
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    for i < 8 {
-        var bitA = ai % 2
-        var bitB = bi % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        ai = ai / 2
-        bi = bi / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return byte(result)
-}
+// FIPS 202 section 6: domain separation and the first padding bit.
+let sha3Suffix = 0x06
+let shakeSuffix = 0x1f
 
 // Digest represents the partial evaluation of a SHA3 checksum.
 pub Digest struct {
@@ -51,8 +34,8 @@ pub Digest struct {
 // new256 returns a new crypto.Hash computing the SHA3-256 checksum.
 pub fun new256() crypto.Hash {
     var d = Digest{
-        state: alloc([]byte, stateSize),
-        buf: alloc([]byte, 0),
+        state: zeroState(),
+        buf: alloc([]byte, blockSize256),
         totalLen: 0,
         outputSize: size256,
         rate: blockSize256,
@@ -63,8 +46,8 @@ pub fun new256() crypto.Hash {
 // new512 returns a new crypto.Hash computing the SHA3-512 checksum.
 pub fun new512() crypto.Hash {
     var d = Digest{
-        state: alloc([]byte, stateSize),
-        buf: alloc([]byte, 0),
+        state: zeroState(),
+        buf: alloc([]byte, blockSize512),
         totalLen: 0,
         outputSize: size512,
         rate: blockSize512,
@@ -74,39 +57,25 @@ pub fun new512() crypto.Hash {
 
 // write absorbs more data into the hash state.
 pub fun (d &Digest) write(data []byte) !int {
-    var n = len(data)
-    d.totalLen = d.totalLen + n
-    var i = 0
-    for i < n {
-        d.buf = append(d.buf, data[i])
-        if len(d.buf) == d.rate {
-            d.absorb()
-            d.buf = alloc([]byte, 0)
-        }
-        i = i + 1
-    }
-    return n
+    d.buf = absorb(d.state, d.buf, data, d.rate)
+    d.totalLen = d.totalLen + len(data)
+    return len(data)
 }
 
 // sum appends the current hash to buf and returns the resulting slice.
+// It pads a copy of the state, so writing can continue afterwards.
 pub fun (d &Digest) sum(buf []byte) []byte {
+    var state = copyState(d.state)
+    finish(state, d.buf, d.rate, sha3Suffix)
     var result = buf
-    var i = 0
-    for i < d.outputSize {
-        if i < len(d.state) {
-            result = append(result, d.state[i])
-        } else {
-            result = append(result, 0x00)
-        }
-        i = i + 1
-    }
+    for i in 0..d.outputSize { result = append(result, state[i]) }
     return result
 }
 
 // reset resets the hash to its initial state.
 pub fun (d &Digest) reset() {
-    d.state = alloc([]byte, stateSize)
-    d.buf = alloc([]byte, 0)
+    d.state = zeroState()
+    d.buf = alloc([]byte, d.rate)
     d.totalLen = 0
 }
 
@@ -118,34 +87,6 @@ pub fun (d @Digest) size() int {
 // blockSize returns the hash's underlying block size (rate).
 pub fun (d @Digest) blockSize() int {
     return d.rate
-}
-
-// absorb XORs the buffer into the state and applies the permutation.
-fun (d &Digest) absorb() {
-    var i = 0
-    for i < len(d.buf) {
-        if i < len(d.state) {
-            d.state[i] = xorByte(d.state[i], d.buf[i])
-        }
-        i = i + 1
-    }
-    d.keccakF()
-}
-
-// keccakF applies a simplified Keccak-f permutation to the state.
-// A real implementation would perform 24 rounds of theta, rho, pi, chi, iota.
-fun (d &Digest) keccakF() {
-    var rounds = 24
-    var r = 0
-    for r < rounds {
-        var i = 0
-        for i < stateSize {
-            var next = (i + 1) % stateSize
-            d.state[i] = xorByte(xorByte(d.state[i], d.state[next]), byte(r))
-            i = i + 1
-        }
-        r = r + 1
-    }
 }
 
 // ShakeHash is the interface for SHAKE extendable-output functions.
@@ -176,8 +117,8 @@ pub ShakeDigest struct {
 // newShake128 returns a new SHAKE128 variable-output-length hash function.
 pub fun newShake128() ShakeHash {
     var d = ShakeDigest{
-        state: alloc([]byte, stateSize),
-        buf: alloc([]byte, 0),
+        state: zeroState(),
+        buf: alloc([]byte, 168),
         rate: 168,
         squeezed: false,
         squeezeIdx: 0,
@@ -188,8 +129,8 @@ pub fun newShake128() ShakeHash {
 // newShake256 returns a new SHAKE256 variable-output-length hash function.
 pub fun newShake256() ShakeHash {
     var d = ShakeDigest{
-        state: alloc([]byte, stateSize),
-        buf: alloc([]byte, 0),
+        state: zeroState(),
+        buf: alloc([]byte, 136),
         rate: 136,
         squeezed: false,
         squeezeIdx: 0,
@@ -197,110 +138,279 @@ pub fun newShake256() ShakeHash {
     return d
 }
 
-// write absorbs more data into the SHAKE state.
+// write absorbs more data into the SHAKE state. Writing after the first
+// read is an error, because the output stream has already started.
 pub fun (d &ShakeDigest) write(data []byte) !int {
-    var n = len(data)
-    var i = 0
-    for i < n {
-        d.buf = append(d.buf, data[i])
-        if len(d.buf) == d.rate {
-            d.absorbBlock()
-            d.buf = alloc([]byte, 0)
-        }
-        i = i + 1
-    }
-    return n
+    if d.squeezed { return crypto.CryptoError.invalidParameter }
+    d.buf = absorb(d.state, d.buf, data, d.rate)
+    return len(data)
 }
 
-// read reads output from the SHAKE hash.
+// read fills buf with the next output bytes. Consecutive reads continue the
+// same output stream.
 pub fun (d &ShakeDigest) read(buf []byte) !int {
-    if !d.squeezed {
-        d.absorbBlock()
+    if not d.squeezed {
+        finish(d.state, d.buf, d.rate, shakeSuffix)
         d.buf = alloc([]byte, 0)
         d.squeezed = true
         d.squeezeIdx = 0
     }
-    var n = len(buf)
-    var i = 0
-    for i < n {
-        if d.squeezeIdx < len(d.state) {
-            buf[i] = d.state[d.squeezeIdx]
-        } else {
-            buf[i] = 0x00
-        }
-        d.squeezeIdx = d.squeezeIdx + 1
-        if d.squeezeIdx >= d.rate {
-            d.squeezePermute()
+    for i in 0..len(buf) {
+        if d.squeezeIdx == d.rate {
+            keccakF1600(d.state)
             d.squeezeIdx = 0
         }
-        i = i + 1
+        buf[i] = d.state[d.squeezeIdx]
+        d.squeezeIdx = d.squeezeIdx + 1
     }
-    return n
+    return len(buf)
 }
 
 // reset resets the SHAKE hash to its initial state.
 pub fun (d &ShakeDigest) reset() {
-    d.state = alloc([]byte, stateSize)
-    d.buf = alloc([]byte, 0)
+    d.state = zeroState()
+    d.buf = alloc([]byte, d.rate)
     d.squeezed = false
     d.squeezeIdx = 0
 }
 
-// absorbBlock XORs the buffer into the state.
-fun (d &ShakeDigest) absorbBlock() {
-    var i = 0
-    for i < len(d.buf) {
-        if i < len(d.state) {
-            d.state[i] = xorByte(d.state[i], d.buf[i])
-        }
-        i = i + 1
-    }
-    d.squeezePermute()
-}
-
-// squeezePermute applies the Keccak-f permutation for squeezing.
-fun (d &ShakeDigest) squeezePermute() {
-    var rounds = 24
-    var r = 0
-    for r < rounds {
-        var i = 0
-        for i < stateSize {
-            var next = (i + 1) % stateSize
-            d.state[i] = xorByte(xorByte(d.state[i], d.state[next]), byte(r))
-            i = i + 1
-        }
-        r = r + 1
-    }
-}
-
 // sum256 returns the SHA3-256 checksum of the data.
 pub fun sum256(data []byte) [32]byte {
-    var h = new256()
+    h := new256()
     h.write(data)
-    var result = h.sum(alloc([]byte, 0))
+    result := h.sum(alloc([]byte, 0))
     var out = [32]byte{}
-    var i = 0
-    for i < 32 {
-        if i < len(result) {
-            out[i] = result[i]
-        }
-        i = i + 1
-    }
+    for i in 0..32 { out[i] = result[i] }
     return out
 }
 
 // sum512 returns the SHA3-512 checksum of the data.
 pub fun sum512(data []byte) [64]byte {
-    var h = new512()
+    h := new512()
     h.write(data)
-    var result = h.sum(alloc([]byte, 0))
+    result := h.sum(alloc([]byte, 0))
     var out = [64]byte{}
-    var i = 0
-    for i < 64 {
-        if i < len(result) {
-            out[i] = result[i]
-        }
-        i = i + 1
-    }
+    for i in 0..64 { out[i] = result[i] }
     return out
+}
+
+fun zeroState() []byte {
+    var state = alloc([]byte, stateSize)
+    for i in 0..stateSize { state = append(state, 0) }
+    return state
+}
+
+fun copyState(src []byte) []byte {
+    var state = alloc([]byte, stateSize)
+    for b in src { state = append(state, b) }
+    return state
+}
+
+// absorb completes the pending block, then absorbs whole blocks directly
+// from data. It returns the new pending bytes.
+fun absorb(state []byte, pending []byte, data []byte, rate int) []byte {
+    var tail = pending
+    var pos = 0
+    if len(tail) != 0 {
+        for pos < len(data) and len(tail) < rate {
+            tail = append(tail, data[pos])
+            pos = pos + 1
+        }
+        if len(tail) == rate {
+            xorBlock(state, tail, 0, rate)
+            keccakF1600(state)
+            tail = alloc([]byte, rate)
+        }
+    }
+    for len(data) - pos >= rate {
+        xorBlock(state, data, pos, rate)
+        keccakF1600(state)
+        pos = pos + rate
+    }
+    for i in pos..len(data) { tail = append(tail, data[i]) }
+    return tail
+}
+
+// finish absorbs the pending bytes with the domain suffix and pad10*1.
+fun finish(state []byte, pending []byte, rate int, suffix int) {
+    xorBlock(state, pending, 0, len(pending))
+    n := len(pending)
+    state[n] = byte(unsafe.bitXor(int(state[n]), suffix))
+    state[rate - 1] = byte(unsafe.bitXor(int(state[rate - 1]), 0x80))
+    keccakF1600(state)
+}
+
+fun xorBlock(state []byte, data []byte, offset int, n int) {
+    for i in 0..n {
+        state[i] = byte(unsafe.bitXor(int(state[i]), int(data[offset + i])))
+    }
+}
+
+// Lanes are stored little-endian, FIPS 202 section 3.1.2 and appendix B.1.
+fun load64(state []byte, offset int) int {
+    var lane = 0
+    for j in 0..8 {
+        lane = unsafe.bitOr(lane, unsafe.shiftLeft(int(state[offset + j]), j * 8))
+    }
+    return lane
+}
+
+fun store64(state []byte, offset int, lane int) {
+    for j in 0..8 {
+        state[offset + j] = byte(unsafe.bitAnd(unsafe.shiftRight(lane, j * 8), 255))
+    }
+}
+
+// --- Generated by stdlib/crypto/sha3/gen_keccak.py. ---
+
+// FIPS 202 section 3.3 iota constants.
+let roundConstants = []int{
+    0x1, 0x8082, -0x7fffffffffff7f76, -0x7fffffff7fff8000,
+    0x808b, 0x80000001, -0x7fffffff7fff7f7f, -0x7fffffffffff7ff7,
+    0x8a, 0x88, 0x80008009, 0x8000000a,
+    0x8000808b, -0x7fffffffffffff75, -0x7fffffffffff7f77, -0x7fffffffffff7ffd,
+    -0x7fffffffffff7ffe, -0x7fffffffffffff80, 0x800a, -0x7fffffff7ffffff6,
+    -0x7fffffff7fff7f7f, -0x7fffffffffff7f80, 0x80000001, -0x7fffffff7fff7ff8,
+}
+
+// keccakF1600 applies the 24-round permutation to the 200-byte state.
+fun keccakF1600(state []byte) {
+    var a0 = load64(state, 0)
+    var a1 = load64(state, 8)
+    var a2 = load64(state, 16)
+    var a3 = load64(state, 24)
+    var a4 = load64(state, 32)
+    var a5 = load64(state, 40)
+    var a6 = load64(state, 48)
+    var a7 = load64(state, 56)
+    var a8 = load64(state, 64)
+    var a9 = load64(state, 72)
+    var a10 = load64(state, 80)
+    var a11 = load64(state, 88)
+    var a12 = load64(state, 96)
+    var a13 = load64(state, 104)
+    var a14 = load64(state, 112)
+    var a15 = load64(state, 120)
+    var a16 = load64(state, 128)
+    var a17 = load64(state, 136)
+    var a18 = load64(state, 144)
+    var a19 = load64(state, 152)
+    var a20 = load64(state, 160)
+    var a21 = load64(state, 168)
+    var a22 = load64(state, 176)
+    var a23 = load64(state, 184)
+    var a24 = load64(state, 192)
+    for r in 0..24 {
+        c0 := unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(a0, a5), unsafe.bitXor(a10, a15)), a20)
+        c1 := unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(a1, a6), unsafe.bitXor(a11, a16)), a21)
+        c2 := unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(a2, a7), unsafe.bitXor(a12, a17)), a22)
+        c3 := unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(a3, a8), unsafe.bitXor(a13, a18)), a23)
+        c4 := unsafe.bitXor(unsafe.bitXor(unsafe.bitXor(a4, a9), unsafe.bitXor(a14, a19)), a24)
+        d0 := unsafe.bitXor(c4, unsafe.bitOr(unsafe.shiftLeft(c1, 1), unsafe.shiftRight(c1, 63)))
+        d1 := unsafe.bitXor(c0, unsafe.bitOr(unsafe.shiftLeft(c2, 1), unsafe.shiftRight(c2, 63)))
+        d2 := unsafe.bitXor(c1, unsafe.bitOr(unsafe.shiftLeft(c3, 1), unsafe.shiftRight(c3, 63)))
+        d3 := unsafe.bitXor(c2, unsafe.bitOr(unsafe.shiftLeft(c4, 1), unsafe.shiftRight(c4, 63)))
+        d4 := unsafe.bitXor(c3, unsafe.bitOr(unsafe.shiftLeft(c0, 1), unsafe.shiftRight(c0, 63)))
+        e0 := unsafe.bitXor(a0, d0)
+        b0 := e0
+        e1 := unsafe.bitXor(a1, d1)
+        b10 := unsafe.bitOr(unsafe.shiftLeft(e1, 1), unsafe.shiftRight(e1, 63))
+        e2 := unsafe.bitXor(a2, d2)
+        b20 := unsafe.bitOr(unsafe.shiftLeft(e2, 62), unsafe.shiftRight(e2, 2))
+        e3 := unsafe.bitXor(a3, d3)
+        b5 := unsafe.bitOr(unsafe.shiftLeft(e3, 28), unsafe.shiftRight(e3, 36))
+        e4 := unsafe.bitXor(a4, d4)
+        b15 := unsafe.bitOr(unsafe.shiftLeft(e4, 27), unsafe.shiftRight(e4, 37))
+        e5 := unsafe.bitXor(a5, d0)
+        b16 := unsafe.bitOr(unsafe.shiftLeft(e5, 36), unsafe.shiftRight(e5, 28))
+        e6 := unsafe.bitXor(a6, d1)
+        b1 := unsafe.bitOr(unsafe.shiftLeft(e6, 44), unsafe.shiftRight(e6, 20))
+        e7 := unsafe.bitXor(a7, d2)
+        b11 := unsafe.bitOr(unsafe.shiftLeft(e7, 6), unsafe.shiftRight(e7, 58))
+        e8 := unsafe.bitXor(a8, d3)
+        b21 := unsafe.bitOr(unsafe.shiftLeft(e8, 55), unsafe.shiftRight(e8, 9))
+        e9 := unsafe.bitXor(a9, d4)
+        b6 := unsafe.bitOr(unsafe.shiftLeft(e9, 20), unsafe.shiftRight(e9, 44))
+        e10 := unsafe.bitXor(a10, d0)
+        b7 := unsafe.bitOr(unsafe.shiftLeft(e10, 3), unsafe.shiftRight(e10, 61))
+        e11 := unsafe.bitXor(a11, d1)
+        b17 := unsafe.bitOr(unsafe.shiftLeft(e11, 10), unsafe.shiftRight(e11, 54))
+        e12 := unsafe.bitXor(a12, d2)
+        b2 := unsafe.bitOr(unsafe.shiftLeft(e12, 43), unsafe.shiftRight(e12, 21))
+        e13 := unsafe.bitXor(a13, d3)
+        b12 := unsafe.bitOr(unsafe.shiftLeft(e13, 25), unsafe.shiftRight(e13, 39))
+        e14 := unsafe.bitXor(a14, d4)
+        b22 := unsafe.bitOr(unsafe.shiftLeft(e14, 39), unsafe.shiftRight(e14, 25))
+        e15 := unsafe.bitXor(a15, d0)
+        b23 := unsafe.bitOr(unsafe.shiftLeft(e15, 41), unsafe.shiftRight(e15, 23))
+        e16 := unsafe.bitXor(a16, d1)
+        b8 := unsafe.bitOr(unsafe.shiftLeft(e16, 45), unsafe.shiftRight(e16, 19))
+        e17 := unsafe.bitXor(a17, d2)
+        b18 := unsafe.bitOr(unsafe.shiftLeft(e17, 15), unsafe.shiftRight(e17, 49))
+        e18 := unsafe.bitXor(a18, d3)
+        b3 := unsafe.bitOr(unsafe.shiftLeft(e18, 21), unsafe.shiftRight(e18, 43))
+        e19 := unsafe.bitXor(a19, d4)
+        b13 := unsafe.bitOr(unsafe.shiftLeft(e19, 8), unsafe.shiftRight(e19, 56))
+        e20 := unsafe.bitXor(a20, d0)
+        b14 := unsafe.bitOr(unsafe.shiftLeft(e20, 18), unsafe.shiftRight(e20, 46))
+        e21 := unsafe.bitXor(a21, d1)
+        b24 := unsafe.bitOr(unsafe.shiftLeft(e21, 2), unsafe.shiftRight(e21, 62))
+        e22 := unsafe.bitXor(a22, d2)
+        b9 := unsafe.bitOr(unsafe.shiftLeft(e22, 61), unsafe.shiftRight(e22, 3))
+        e23 := unsafe.bitXor(a23, d3)
+        b19 := unsafe.bitOr(unsafe.shiftLeft(e23, 56), unsafe.shiftRight(e23, 8))
+        e24 := unsafe.bitXor(a24, d4)
+        b4 := unsafe.bitOr(unsafe.shiftLeft(e24, 14), unsafe.shiftRight(e24, 50))
+        a0 = unsafe.bitXor(b0, unsafe.bitAnd(unsafe.bitXor(b1, -1), b2))
+        a1 = unsafe.bitXor(b1, unsafe.bitAnd(unsafe.bitXor(b2, -1), b3))
+        a2 = unsafe.bitXor(b2, unsafe.bitAnd(unsafe.bitXor(b3, -1), b4))
+        a3 = unsafe.bitXor(b3, unsafe.bitAnd(unsafe.bitXor(b4, -1), b0))
+        a4 = unsafe.bitXor(b4, unsafe.bitAnd(unsafe.bitXor(b0, -1), b1))
+        a5 = unsafe.bitXor(b5, unsafe.bitAnd(unsafe.bitXor(b6, -1), b7))
+        a6 = unsafe.bitXor(b6, unsafe.bitAnd(unsafe.bitXor(b7, -1), b8))
+        a7 = unsafe.bitXor(b7, unsafe.bitAnd(unsafe.bitXor(b8, -1), b9))
+        a8 = unsafe.bitXor(b8, unsafe.bitAnd(unsafe.bitXor(b9, -1), b5))
+        a9 = unsafe.bitXor(b9, unsafe.bitAnd(unsafe.bitXor(b5, -1), b6))
+        a10 = unsafe.bitXor(b10, unsafe.bitAnd(unsafe.bitXor(b11, -1), b12))
+        a11 = unsafe.bitXor(b11, unsafe.bitAnd(unsafe.bitXor(b12, -1), b13))
+        a12 = unsafe.bitXor(b12, unsafe.bitAnd(unsafe.bitXor(b13, -1), b14))
+        a13 = unsafe.bitXor(b13, unsafe.bitAnd(unsafe.bitXor(b14, -1), b10))
+        a14 = unsafe.bitXor(b14, unsafe.bitAnd(unsafe.bitXor(b10, -1), b11))
+        a15 = unsafe.bitXor(b15, unsafe.bitAnd(unsafe.bitXor(b16, -1), b17))
+        a16 = unsafe.bitXor(b16, unsafe.bitAnd(unsafe.bitXor(b17, -1), b18))
+        a17 = unsafe.bitXor(b17, unsafe.bitAnd(unsafe.bitXor(b18, -1), b19))
+        a18 = unsafe.bitXor(b18, unsafe.bitAnd(unsafe.bitXor(b19, -1), b15))
+        a19 = unsafe.bitXor(b19, unsafe.bitAnd(unsafe.bitXor(b15, -1), b16))
+        a20 = unsafe.bitXor(b20, unsafe.bitAnd(unsafe.bitXor(b21, -1), b22))
+        a21 = unsafe.bitXor(b21, unsafe.bitAnd(unsafe.bitXor(b22, -1), b23))
+        a22 = unsafe.bitXor(b22, unsafe.bitAnd(unsafe.bitXor(b23, -1), b24))
+        a23 = unsafe.bitXor(b23, unsafe.bitAnd(unsafe.bitXor(b24, -1), b20))
+        a24 = unsafe.bitXor(b24, unsafe.bitAnd(unsafe.bitXor(b20, -1), b21))
+        a0 = unsafe.bitXor(a0, roundConstants[r])
+    }
+    store64(state, 0, a0)
+    store64(state, 8, a1)
+    store64(state, 16, a2)
+    store64(state, 24, a3)
+    store64(state, 32, a4)
+    store64(state, 40, a5)
+    store64(state, 48, a6)
+    store64(state, 56, a7)
+    store64(state, 64, a8)
+    store64(state, 72, a9)
+    store64(state, 80, a10)
+    store64(state, 88, a11)
+    store64(state, 96, a12)
+    store64(state, 104, a13)
+    store64(state, 112, a14)
+    store64(state, 120, a15)
+    store64(state, 128, a16)
+    store64(state, 136, a17)
+    store64(state, 144, a18)
+    store64(state, 152, a19)
+    store64(state, 160, a20)
+    store64(state, 168, a21)
+    store64(state, 176, a22)
+    store64(state, 184, a23)
+    store64(state, 192, a24)
 }
