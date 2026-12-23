@@ -344,7 +344,9 @@ jobs:
           zipfile.ZipFile(io.BytesIO(data)).extractall("zig-x86_64")
           PY
           zigdir="$(dirname "$(find zig-x86_64 -name zig.exe | head -1)")"
-          echo "$PWD/$zigdir" >> "$GITHUB_PATH"
+          # GITHUB_PATH takes Windows paths; a Git Bash /d/a/... entry is not understood
+          # by Windows processes such as python's subprocess (run 51284393380).
+          cygpath -w "$PWD/$zigdir" >> "$GITHUB_PATH"
 
       - name: Confirm native hardware and a python3 command
         run: |
@@ -406,11 +408,16 @@ jobs:
         if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         continue-on-error: true
         run: |
-          for exe in clients/${{ matrix.arch }}/entry.exe receipts/programs/20-math.exe; do
-            echo "=== $exe"
-            test -f "$exe" || { echo "not built"; continue; }
-            python3 tests/platforms/crashinfo.py "$exe" || true
+          # Every client and program, but report only those that do not exit cleanly.
+          for exe in clients/${{ matrix.arch }}/*.exe receipts/programs/*.exe; do
+            test -f "$exe" || continue
+            if ! report="$(python3 tests/platforms/crashinfo.py "$exe" 2>&1)"; then
+              echo "=== $exe"
+              echo "$report"
+            fi
           done
+          echo "--- one asm operation per program"
+          python3 tests/platforms/probe_asm.py --compiler run-out/bin/run.exe --prefix run-out
 
       - name: Linker tests with installed Run tools (as Runtime CI)
         if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
