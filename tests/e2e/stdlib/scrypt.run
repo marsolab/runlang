@@ -1,0 +1,16 @@
+package scrypt
+
+use "fmt"
+
+// RFC 7914 section 12.
+fun derive(password []byte, salt []byte, n int, r int, p int) {
+    switch key(password, salt, n, r, p, 64) {
+        .ok(data) :: { show(data) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    derive("", "", 16, 1, 1)
+    derive("password", "NaCl", 1024, 8, 16)
+}

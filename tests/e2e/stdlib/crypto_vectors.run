@@ -1,0 +1,106 @@
+package main
+
+use "crypto"
+use "crypto/sha256"
+use "crypto/sha512"
+use "crypto/blake2b"
+use "crypto/blake3"
+use "crypto/pbkdf2"
+
+fun show28(data [28]byte) {
+    var out = alloc([]byte, 28)
+    for i in 0..28 { out = append(out, data[i]) }
+    show(out)
+}
+
+fun show32(data [32]byte) {
+    var out = alloc([]byte, 32)
+    for i in 0..32 { out = append(out, data[i]) }
+    show(out)
+}
+
+fun show48(data [48]byte) {
+    var out = alloc([]byte, 48)
+    for i in 0..48 { out = append(out, data[i]) }
+    show(out)
+}
+
+fun show64(data [64]byte) {
+    var out = alloc([]byte, 64)
+    for i in 0..64 { out = append(out, data[i]) }
+    show(out)
+}
+
+// Compare a single write with uneven writes after reset. Finalizing
+// mid-stream must leave the state unchanged, including a pending block.
+fun stream(h crypto.Hash, data []byte) {
+    h.write(data)
+    show(h.sum([]byte{}))
+    h.reset()
+    var pos = 0
+    for pos < len(data) {
+        var end = pos + 61
+        if end > len(data) { end = len(data) }
+        h.write(data[pos..end])
+        if pos == 0 { h.sum([]byte{}) }
+        pos = end
+    }
+    show(h.sum([]byte{42}))
+}
+
+// FIPS 180-4, RFC 6234 section 8 and NIST SHA examples.
+fun sha(data []byte) {
+    show28(sha256.sum224(data))
+    stream(sha256.new224(), data)
+    show32(sha256.sum256(data))
+    stream(sha256.new(), data)
+    show48(sha512.sum384(data))
+    stream(sha512.new384(), data)
+    show64(sha512.sum512(data))
+    stream(sha512.new(), data)
+    stream(sha512.new512224(), data)
+    stream(sha512.new512256(), data)
+}
+
+pub fun main() {
+    sha("")
+    sha("abc")
+    sha("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+    sha("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
+    var million = alloc([]byte, 1000000)
+    for i in 0..1000000 { million = append(million, 97) }
+    sha(million)
+
+    // RFC 7693 Appendix A and keyed block boundaries.
+    show64(blake2b.sum512("abc"))
+    var input = alloc([]byte, 102400)
+    for i in 0..102400 { input = append(input, i % 251) }
+    for n in []int{0, 1, 127, 128, 129, 255} {
+        data := input[0..n]
+        key := input[0..64]
+        show32(blake2b.sum256(data))
+        stream(blake2b.new256([]byte{}), data)
+        stream(blake2b.new256(key), data)
+        stream(blake2b.new384(key), data)
+        stream(blake2b.new512(key), data)
+    }
+
+    // BLAKE3-team/BLAKE3 test_vectors/test_vectors.json, first 32 bytes.
+    var key = [32]byte{}
+    text := "whats the Elvish word for friend"
+    for i in 0..32 { key[i] = text[i] }
+    for n in []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 63, 64, 65, 127, 128, 129, 1023,
+                   1024, 1025, 2048, 2049, 3072, 3073, 4096, 4097, 5120, 5121,
+                   6144, 6145, 7168, 7169, 8192, 8193, 16384, 31744, 102400} {
+        data := input[0..n]
+        show32(blake3.sum256(data))
+        stream(blake3.new(), data)
+        stream(blake3.newKeyed(key), data)
+        stream(blake3.newDeriveKey("BLAKE3 2019-12-27 16:29:52 test vectors context"), data)
+    }
+
+    // RFC 7914 section 11 plus a long password and a partial last block.
+    show(pbkdf2.key("passwd", "salt", 1, 64, sha256.new))
+    show(pbkdf2.key("Password", "NaCl", 80000, 64, sha256.new))
+    show(pbkdf2.key(input[0..130], "salt", 3, 67, sha512.new))
+}
