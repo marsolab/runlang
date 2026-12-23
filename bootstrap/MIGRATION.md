@@ -168,6 +168,18 @@ compiler installation. One source installation also builds import-free
 | WASI | Hosted and freestanding objects, archives, standalone modules and independent `wasm-ld` links | Preview 1 via Node. The corpus matched 155 programs, rejected 61 invalid inputs and diagnosed both unsupported process cases. |
 | Browser | Import-free playground module built using the Run compiler | Five operations, both examples and repeated edits checked in Node. The site test suite ran without a CMS. |
 
+`.github/workflows/platform-verify.yml` adds execution on hosted runners for
+the rows above that lack it. **Pending first run:** the workflow has not run on
+GitHub, so none of it is a result yet. It bootstraps from `bootstrap/run.c`
+natively on `macos-15-intel` and compares generations 2 and 3. An Arm64 runner
+cross-links x86-64 macOS programs and the x86-64 compiler, which the Intel
+runner then executes, rebuilding itself to the native bytes. `macos-15` and
+`macos-15-intel` boot an iOS Simulator and `simctl spawn` the Run-built
+libraries with signatures checked. `windows-latest` and `windows-11-arm` run the
+compiler, the source runtime, the DLL and C clients and the program list on
+Windows hardware without Wine. Each job uploads a JSON receipt from
+`tests/platforms/`. A physical iPhone and a physical Windows PC stay unverified.
+
 `tests/native_codegen/runtime/probe.py` matched all 2,175 entries across the
 14 system profiles. For mobile verification, run
 `python3 tests/native_codegen/source_mobile.py --compiler run-out/bin/gen3 --prefix run-out --target aarch64-ios`

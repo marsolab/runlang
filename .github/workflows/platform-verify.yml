@@ -1,0 +1,363 @@
+name: Platform verification
+
+# Executes Run on platforms the maintainers' Apple Silicon host cannot run:
+# macOS x86-64 (Intel runner), the iOS Simulator and native Windows on x64 and
+# Arm64. Every job writes a JSON receipt (tests/platforms/receipt.py). The
+# existing Runtime CI already runs the Windows x64 steps below on
+# windows-latest; they are repeated here only so one receipt per platform
+# exists. Windows Arm64, Intel macOS and the simulator are covered nowhere else.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - '.github/workflows/platform-verify.yml'
+      - 'bootstrap/**'
+      - 'stage1/**'
+      - 'src/runtime/**'
+      - 'stdlib/**'
+      - 'tests/platforms/**'
+      - 'tests/native_codegen/**'
+      - 'tests/e2e/test_macho_*.py'
+      - 'tests/linker/**'
+      - 'tools/build_mobile_runtime.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: "0.16.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # macOS x86-64, executed natively on an Intel runner.
+  # ---------------------------------------------------------------------------
+  macos-x86_64-native:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Confirm an x86-64 kernel without translation
+        run: |
+          mkdir receipts
+          test "$(uname -m)" = x86_64
+          test "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0
+          sw_vers
+
+      - name: Bootstrap from bootstrap/run.c with the host C compiler
+        id: boot
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-run.c -- python3 bootstrap/native.py --prefix run-out
+
+      - name: Generation 1 and 2 are x86-64 Mach-O images; generation 3 matches generation 2
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name self-build-generation-check -- bash -ec '
+            file run-out/bin/run-seed run-out/bin/run | tee /dev/stderr | grep -c "Mach-O 64-bit executable x86_64" | grep -qx 2
+            codesign --verify run-out/bin/run
+            env PATH= ./run-out/bin/run build -o run-out/bin/gen3 stage1
+            cmp run-out/bin/run run-out/bin/gen3
+            env PATH= ./run-out/bin/gen3 run examples/hello
+            shasum -a 256 run-out/bin/run'
+
+      - name: Source-only fixed point (empty PATH, both generations, byte comparison)
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name source-bootstrap -- python3 tests/native_codegen/source_bootstrap.py --seed run-out/bin/run-seed --prefix run-out
+
+      - name: Runtime layouts and C clients
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name source-runtime-clients -- python3 tests/native_codegen/runtime/verify.py --compiler run-out/bin/run-seed --prefix run-out
+
+      - name: Native program corpus
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name native-corpus -- python3 tests/native_codegen/corpus.py --require-all --compiler run-out/bin/run-seed --prefix run-out
+
+      - name: Build and execute the shared program list natively
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name execute-programs -- python3 tests/platforms/programs.py native --compiler run-out/bin/run --prefix run-out --out receipts/programs --results receipts/programs.json
+
+      - name: Receipt
+        if: always()
+        run: |
+          python3 tests/platforms/receipt.py --platform macos-x86_64-native --log receipts/steps.jsonl \
+            --results receipts/programs.json --output receipts/receipt-macos-x86_64-native.json \
+            --proves "bootstrap/run.c builds and installs on an Intel Mac" \
+            --proves "generation 2 and 3 compilers are byte-identical on x86-64" \
+            --proves "source runtime, C clients and native corpus execute on x86-64 macOS" \
+            --proves "the shared program list produces the expected output as native x86-64 Mach-O"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: receipt-macos-x86_64-native
+          path: receipts/*.json
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # An Arm64 runner cross-links x86-64 macOS output; an Intel runner runs it.
+  # ---------------------------------------------------------------------------
+  macos-x86_64-cross-build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Confirm an Arm64 host
+        run: |
+          mkdir receipts
+          test "$(uname -m)" = arm64
+
+      - name: Bootstrap from bootstrap/run.c
+        id: boot
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-run.c -- python3 bootstrap/native.py --prefix run-out
+
+      - name: Cross-build the x86-64 programs and the x86-64 compiler SDK
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name cross-build-programs -- python3 tests/platforms/programs.py build --compiler run-out/bin/run --prefix run-out --target x86_64-macos --out handoff/programs
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name cross-install-x86_64-compiler -- env PATH= ./run-out/bin/run install --prefix handoff/x64 --sdk --target x86_64-macos .
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name inspect-cross-output -- bash -ec '
+            file handoff/x64/bin/run | grep -q "Mach-O 64-bit executable x86_64"
+            codesign --verify handoff/x64/bin/run
+            shasum -a 256 handoff/x64/bin/run
+            tar -cf x86_64-macos-handoff.tar -C handoff programs x64'
+
+      - name: Receipt
+        if: always()
+        run: |
+          python3 tests/platforms/receipt.py --platform macos-arm64-cross-build --log receipts/steps.jsonl \
+            --output receipts/receipt-macos-arm64-cross-build.json \
+            --proves "an Arm64 host produces x86-64 Mach-O programs and an x86-64 compiler (not executed on this runner)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: receipt-macos-arm64-cross-build
+          path: receipts/*.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: x86_64-macos-handoff
+          path: x86_64-macos-handoff.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  macos-x86_64-run-crosslinked:
+    needs: macos-x86_64-cross-build
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Confirm an x86-64 kernel without translation
+        run: |
+          mkdir receipts
+          test "$(uname -m)" = x86_64
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: x86_64-macos-handoff
+          path: handoff-download
+
+      - name: Unpack the cross-linked output
+        run: |
+          mkdir handoff
+          tar -xf handoff-download/x86_64-macos-handoff.tar -C handoff
+
+      - name: Bootstrap natively (reference generation for the comparison)
+        id: boot
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name native-bootstrap -- python3 bootstrap/native.py --prefix run-out
+
+      - name: Execute the Arm64-built x86-64 programs
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name run-crosslinked-programs -- python3 tests/platforms/programs.py run handoff/programs --results receipts/programs.json
+
+      - name: The cross-linked compiler runs, rebuilds itself and equals the native build
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name crosslinked-compiler-fixed-point -- bash -ec '
+            env PATH= ./handoff/x64/bin/run --version
+            env PATH= ./handoff/x64/bin/run install --prefix cross-next .
+            native=$(shasum -a 256 < run-out/bin/run)
+            cross=$(shasum -a 256 < handoff/x64/bin/run)
+            rebuilt=$(shasum -a 256 < cross-next/bin/run)
+            echo "native    $native"; echo "cross     $cross"; echo "rebuilt   $rebuilt"
+            test "$native" = "$cross"
+            test "$native" = "$rebuilt"
+            env PATH= ./cross-next/bin/run run examples/hello'
+
+      - name: Receipt
+        if: always()
+        run: |
+          python3 tests/platforms/receipt.py --platform macos-x86_64-run-crosslinked --log receipts/steps.jsonl \
+            --results receipts/programs.json --output receipts/receipt-macos-x86_64-run-crosslinked.json \
+            --proves "x86-64 Mach-O programs linked on Arm64 run on Intel with the expected output" \
+            --proves "the Arm64-linked x86-64 compiler executes, rebuilds the compiler and is byte-identical to the native Intel build"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: receipt-macos-x86_64-run-crosslinked
+          path: receipts/*.json
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # iOS Simulator: libraries built by Run are spawned inside a booted simulator.
+  # ---------------------------------------------------------------------------
+  ios-simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ios-simulator-arm64
+            os: macos-15
+            target: aarch64-ios-simulator
+          - name: ios-simulator-x86_64
+            os: macos-15-intel
+            target: x86_64-ios-simulator
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Show the Xcode toolchain and simulator runtimes
+        run: |
+          mkdir receipts
+          xcodebuild -version
+          xcrun simctl list runtimes available
+
+      - name: Bootstrap from bootstrap/run.c
+        id: boot
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-run.c -- python3 bootstrap/native.py --prefix run-out
+
+      - name: Plan (dry run)
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/ios_simulator.py --compiler run-out/bin/run --prefix run-out --target ${{ matrix.target }} --out ios-plan --dry-run
+
+      - name: Build, verify signatures, boot a simulator and run every client
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name ios-simulator-execute -- python3 tests/platforms/ios_simulator.py --compiler run-out/bin/run --prefix run-out --target ${{ matrix.target }} --out ios-out --results receipts/simulator.json
+
+      - name: Receipt
+        if: always()
+        run: |
+          python3 tests/platforms/receipt.py --platform ${{ matrix.name }} --log receipts/steps.jsonl \
+            --results receipts/simulator.json --output receipts/receipt-${{ matrix.name }}.json \
+            --proves "Run builds ${{ matrix.target }} shared libraries and objects with its own linker" \
+            --proves "codesign --verify, Mach-O platform IOSSIMULATOR and architecture hold for every image" \
+            --proves "two ABI probes and the 21-program list execute in a booted iOS Simulator via simctl spawn with the expected output"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: receipt-${{ matrix.name }}
+          path: receipts/*.json
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Windows on real runners. windows-latest repeats Runtime CI's native steps
+  # for the receipt. windows-11-arm is not covered by any other workflow.
+  # ---------------------------------------------------------------------------
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64
+            os: windows-latest
+            arch: x86_64
+            experimental: false
+          - name: windows-arm64
+            os: windows-11-arm
+            arch: aarch64
+            # No workflow has ever run Run on Windows Arm64: the comparison
+            # linker suite (zig build test-linker) is informational until seen green.
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Confirm native hardware and a python3 command
+        run: |
+          mkdir receipts
+          echo "PROCESSOR_ARCHITECTURE=$PROCESSOR_ARCHITECTURE RUNNER_ARCH=$RUNNER_ARCH"
+          if ! command -v python3 >/dev/null; then
+            py="$(command -v python)"
+            cp "$py" "$(dirname "$py")/python3.exe"
+          fi
+          python3 --version
+          zig version
+          python3 -c "import platform,sys; m=platform.machine().lower(); a='${{ matrix.arch }}'; sys.exit(0 if m in ({'x86_64':('amd64','x86_64'),'aarch64':('arm64','aarch64')}[a]) else 1)"
+
+      - name: Bootstrap from bootstrap/run.c (Zig cc builds generation 1)
+        id: boot
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name bootstrap-from-run.c -- python3 bootstrap/native.py --prefix run-out
+
+      - name: Source-only fixed point (PE imports, byte comparison of generations 2 and 3)
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name source-bootstrap -- python3 tests/native_codegen/source_bootstrap.py --seed run-out/bin/run-seed.exe --prefix run-out
+
+      - name: Runtime layouts and C clients
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          zigexe="$(command -v zig)"
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name source-runtime-clients -- python3 tests/native_codegen/runtime/verify.py --compiler run-out/bin/run-seed.exe --prefix run-out --zig "$zigexe"
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name platform-probe -- python3 tests/native_codegen/runtime/probe.py --zig "$zigexe" --windows-arch ${{ matrix.arch }}
+
+      - name: Run-built DLLs, COFF archives and C clients (executed natively on the matching architecture)
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          zigexe="$(command -v zig)"
+          python3 tests/platforms/step.py --log receipts/steps.jsonl --name windows-sdk-clients -- python3 tests/native_codegen/source_windows.py --compiler run-out/bin/run-seed.exe --prefix run-out --zig "$zigexe"
+
+      - name: Build and execute the shared program list natively
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name execute-programs -- python3 tests/platforms/programs.py native --compiler run-out/bin/run.exe --prefix run-out --out receipts/programs --results receipts/programs.json
+
+      - name: Linker tests with installed Run tools (as Runtime CI)
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        continue-on-error: ${{ matrix.experimental }}
+        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker -- zig build test-linker
+
+      - name: Receipt
+        if: always()
+        run: |
+          python3 tests/platforms/receipt.py --platform ${{ matrix.name }} --log receipts/steps.jsonl \
+            --results receipts/programs.json --output receipts/receipt-${{ matrix.name }}.json \
+            --proves "the native Windows compiler bootstraps and reaches a byte-identical fixed point on real ${{ matrix.arch }} hardware" \
+            --proves "Run-built DLL, COFF archives and C clients execute without Wine" \
+            --proves "the shared program list produces the expected output as native PE32+ executables"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: receipt-${{ matrix.name }}
+          path: receipts/*.json
+          if-no-files-found: error
+
+  summary:
+    if: always()
+    needs: [macos-x86_64-native, macos-x86_64-cross-build, macos-x86_64-run-crosslinked, ios-simulator, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: receipt-*
+          path: all-receipts
+          merge-multiple: true
+      - name: Tabulate receipts
+        run: python3 tests/platforms/summarize.py all-receipts | tee -a "$GITHUB_STEP_SUMMARY"
