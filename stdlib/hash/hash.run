@@ -64,8 +64,10 @@ fun xor64(a int, b int) int {
     var result = 0
     var bitVal = 1
     var i = 0
-    var x = a
-    var y = b
+    // FNV's offset basis has its high bit set. Divide unsigned words so
+    // each remainder is a bit even when the signed input is negative.
+    var x u64 = a
+    var y u64 = b
     for i < 64 {
         var bitA = x % 2
         var bitB = y % 2

@@ -5,7 +5,6 @@ package io
 
 // Optional conversions let each formatting verb try its supported dynamic types.
 fun toStringWriter(val any) StringWriter? { return val }
-fun toBytes(val any) []byte { return val }
 
 // Reader is the interface for types that can read bytes.
 pub type Reader interface {
@@ -628,7 +627,7 @@ pub fun writeString(w Writer, s string) !int {
         .some(sw) :: { return try sw.writeString(s) },
         .null :: {},
     }
-    var buf = toBytes(s)
+    var buf []byte = s
     return try w.write(buf)
 }
 

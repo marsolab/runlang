@@ -164,6 +164,14 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
                     result := nativeInvoke(b, m, prefix + name[10..], ty != "void", args)
                     return nativeResult(b, m, ty, result)
                 }
+                if name == "panic" and not m.freestanding {
+                    message := nativeExpectedValue(b,m,b.extra[n.rhs],"string")
+                    stream := nativeConst(b,m,1)
+                    nativeInvoke(b,m,"run_native_str_write",false,[]int{stream,message})
+                    nativeWriteByte(b,m,stream,10)
+                    nativeInvoke(b,m,"abort",false,[]int{})
+                    return -1
+                }
                 if name == "close" { return nativeChannelClose(b,m,id) }
                 if name == "len" or name == "hasKey" or name == "delete" {
                     ty := nativeValueType(b,b.extra[n.rhs])
@@ -205,6 +213,9 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
         name := backendText(b,callee.mainToken+1)
         imported := b.imports[importKey(b,id,pkg)]
         if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets[pkg]) {
+            if pkg == "syscall" and name == "write" and not m.freestanding {
+                return nativeSyscallWrite(b,m,id)
+            }
             if pkg == "simd" { return nativeSimdCall(b,m,id,name) }
             if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and atomicSignature(name) != "" {
                 if b.borrowAtomic { return borrowedAtomicNative(b,m,id,name) }

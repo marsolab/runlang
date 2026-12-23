@@ -246,7 +246,19 @@ pub fun (h @JsonHandler) enabled(level Level) bool {
 }
 
 // Package-level default logger using a TextHandler on stderr.
-var defaultLogger = new(newTextHandler(os.stderr))
+// A handler borrows its writer read-only. File.write takes a mutable
+// receiver, so give it a local copy of the captured descriptor.
+defaultWriter struct {
+    implements { io.Writer }
+    file os.File
+}
+
+fun (w @defaultWriter) write(data []byte) !int {
+    var file = w.file
+    return file.write(data)
+}
+
+var defaultLogger = new(newTextHandler(defaultWriter{ file: os.stderr }))
 
 // setDefault sets the default logger.
 pub fun setDefault(logger Logger) {
