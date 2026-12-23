@@ -67,7 +67,25 @@ fun machSymCommands(out &MachineBytes, pos int, symoff int, strings int, size in
     machinePut32(out, pos + 52, total - defined)
 }
 
-fun machSym(out &MachineBytes, at int, strtab int, name string, section int, address int, exported bool) {
+// x86-64 macOS keeps the pre-10.6 32-bit-inode stat and dirent entry points
+// under the plain names. The 64-bit-inode layout in abi/x86_64-macos.abi is
+// what the SDK headers select through these $INODE64 variants.
+fun machInode64(name string) bool {
+    switch name {
+        "stat", "lstat", "fstatat", "opendir", "readdir" :: { return true }
+    }
+    return false
+}
+
+fun machSymbolName(out &MachineBytes, name string, inode64 bool) {
+    machineByte(out, 95)
+    machineText(out, name)
+    if inode64 and machInode64(name) {
+        machineText(out, "$INODE64")
+    }
+}
+
+fun machSym(out &MachineBytes, at int, strtab int, name string, section int, address int, exported bool, inode64 bool) {
     machinePut32(out, at, out.used - strtab)
     flag := if exported :: 1 else 0
     if section != 0 {
@@ -76,8 +94,7 @@ fun machSym(out &MachineBytes, at int, strtab int, name string, section int, add
     out.bytes[at + 4] = byte(flag)
     out.bytes[at + 5] = byte(section)
     machinePut64(out, at + 8, address)
-    machineByte(out, 95)
-    machineText(out, name)
+    machSymbolName(out, name, inode64 and section == 0)
     machineByte(out, 0)
 }
 
@@ -189,7 +206,7 @@ fun machObject(image &MachineImage, out &MachineBytes) {
                 address = address + data - start
             }
             indices[i] = index
-            machSym(out, symoff + index * 16, strtab, sym.name, sym.section, address, group != 0)
+            machSym(out, symoff + index * 16, strtab, sym.name, sym.section, address, group != 0, intel and cliEndsWith(image.target, "-macos"))
             if sym.weak {
                 // ld64 coalesces weak definitions only when individual
                 // symbol subsections can be discarded.
