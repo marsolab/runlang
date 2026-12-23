@@ -4,7 +4,7 @@
 
 ## Goal and scope
 
-Bind `bufio.Scanner` natively and implement the declared buffer limit. API mirrors Go `bufio.Scanner`.
+Fix the zero-length buffers in `bufio.Scanner` and its split functions, implement the declared buffer limit and bind the package natively. API mirrors Go `bufio.Scanner`.
 
 - Package path: `bufio`; catalog entry in `stdlib/packages.txt`: `bufio` (plain line: SDK contract).
 - Files: `stdlib/bufio/bufio.run`.
@@ -16,19 +16,21 @@ Audit counts (functions and methods): contract-only 9, partial 2.
 
 | Declaration | Location | Body (heuristic) | Native probe | Status | Problem / evidence |
 | --- | --- | --- | --- | --- | --- |
-| `newScanner` | `stdlib/bufio/bufio.run:25` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `(&Scanner).scan` | `stdlib/bufio/bufio.run:41` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `newScanner` | `stdlib/bufio/bufio.run:25` | implemented (—) | contract-only | **partial** | Scanner buffer `alloc([]byte, 4096)` (`bufio.run:29`) has length 0: `scan` reads nothing. |
+| `(&Scanner).scan` | `stdlib/bufio/bufio.run:41` | implemented (—) | contract-only | **partial** | Grows into `alloc([]byte, len(s.buf) * 2)` (`bufio.run:76`), length 0; inherits the empty buffer. |
 | `(@Scanner).text` | `stdlib/bufio/bufio.run:116` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(@Scanner).bytes` | `stdlib/bufio/bufio.run:121` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(@Scanner).err` | `stdlib/bufio/bufio.run:126` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(&Scanner).split` | `stdlib/bufio/bufio.run:131` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(&Scanner).buffer` | `stdlib/bufio/bufio.run:137` | partial (ignores:max) | contract-only | **partial** | Ignores `max` (`bufio.run:137`); Go: the scanner may grow the buffer up to `max` and fails with "token too long" beyond it (default `MaxScanTokenSize` = 64 KiB). |
-| `scanLines` | `stdlib/bufio/bufio.run:145` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `scanWords` | `stdlib/bufio/bufio.run:189` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `scanBytes` | `stdlib/bufio/bufio.run:234` | partial (ignores:atEof) | contract-only | **contract-only** | OK (ignoring `atEof` is correct for a one-byte split); not natively callable. |
-| `scanRunes` | `stdlib/bufio/bufio.run:245` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `scanLines` | `stdlib/bufio/bufio.run:145` | implemented (—) | contract-only | **partial** | Indexes `token[j]` of `alloc([]byte, end)` (`bufio.run:158,175`): abort for any non-empty line. |
+| `scanWords` | `stdlib/bufio/bufio.run:189` | implemented (—) | contract-only | **partial** | Same pattern at `bufio.run:223`. |
+| `scanBytes` | `stdlib/bufio/bufio.run:234` | partial (ignores:atEof) | contract-only | **partial** | Indexes `token[0]` of `alloc([]byte, 1)` (`bufio.run:238`): abort. (Ignoring `atEof` is fine.) |
+| `scanRunes` | `stdlib/bufio/bufio.run:245` | implemented (—) | contract-only | **partial** | Same pattern at `bufio.run:267`. |
 
 ## What to implement
+
+**First fix the zero-length buffers.** `alloc([]T, n)` sets capacity only; every site listed in the table must either `append` or create a length-`n` slice (for example by appending `n` zero bytes, as `crypto/rand.bytes` does). Add a native fixture that reads a 10 000-byte source through each affected function.
 
 - `buffer(buf, max)`: record `max`; `scan()` grows the buffer geometrically up to `max` and then stops with `err() == true`; before `buffer` is called the limit is 64 KiB (Go `MaxScanTokenSize`). Panic or ignore if called after scanning started (Go panics; choose and document).
 - Verify `scanLines` (strips `\r\n`, final line without newline), `scanWords` (Unicode white space per Go `isSpace`), `scanRunes` (invalid UTF-8 → U+FFFD encoded), `scan` loop with custom `SplitFunc` and the `err` flag.

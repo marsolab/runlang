@@ -4,7 +4,7 @@
 
 ## Goal and scope
 
-Bind `io` natively. Only `writeString` (and the private `toStringWriter`) are allowlisted today; every other helper is an SDK contract with a plausible Run body.
+Bind `io` natively. Only `writeString` (and the private `toStringWriter`) are allowlisted today; every other helper is an SDK contract, and most buffered paths read into zero-length `alloc` buffers (see the table).
 
 - Package path: `io`; catalog entry in `stdlib/packages.txt`: `io` (plain line: SDK contract).
 - Files: `stdlib/io/io.run`.
@@ -16,31 +16,33 @@ Audit counts (functions and methods): contract-only 22, implemented 1.
 
 | Declaration | Location | Body (heuristic) | Native probe | Status | Problem / evidence |
 | --- | --- | --- | --- | --- | --- |
-| `newBufferedReader` | `stdlib/io/io.run:110` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `(&BufferedReader).read` | `stdlib/io/io.run:120` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `newBufferedWriter` | `stdlib/io/io.run:175` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `(&BufferedWriter).write` | `stdlib/io/io.run:184` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `(&BufferedWriter).flush` | `stdlib/io/io.run:216` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `(&SectionReader).read` | `stdlib/io/io.run:368` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `newBufferedReader` | `stdlib/io/io.run:110` | implemented (—) | contract-only | **partial** | Buffer is `alloc([]byte, 4096)` (`io.run:113`): `alloc([]byte, n)` reserves capacity with length 0 (verified: `len(alloc([]byte, 4)) == 0`), so the reader's buffer is empty and reads return 0. |
+| `(&BufferedReader).read` | `stdlib/io/io.run:120` | implemented (—) | contract-only | **partial** | Fills the zero-length buffer from `newBufferedReader`; returns 0 bytes. Fix with the constructor. |
+| `newBufferedWriter` | `stdlib/io/io.run:175` | implemented (—) | contract-only | **partial** | Buffer is `alloc([]byte, 4096)` (`io.run:178`): `alloc([]byte, n)` reserves capacity with length 0 (verified: `len(alloc([]byte, 4)) == 0`). |
+| `(&BufferedWriter).write` | `stdlib/io/io.run:184` | implemented (—) | contract-only | **partial** | Writes into the zero-length buffer from `newBufferedWriter`; fix with the constructor and `flush`. |
+| `(&BufferedWriter).flush` | `stdlib/io/io.run:216` | implemented (—) | contract-only | **partial** | Indexes `tmp[i]` of `alloc([]byte, bw.pos - written)` (`io.run:222`): out-of-bounds abort on the first flush. |
+| `(&SectionReader).read` | `stdlib/io/io.run:368` | implemented (—) | contract-only | **partial** | Reads into `alloc([]byte, max)` (`io.run:375`), length 0: returns 0 bytes. |
 | `(&SectionReader).seek` | `stdlib/io/io.run:391` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(&PipeReader).read` | `stdlib/io/io.run:439` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `(&PipeReader).close` | `stdlib/io/io.run:464` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `(&PipeWriter).write` | `stdlib/io/io.run:481` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `(&PipeWriter).write` | `stdlib/io/io.run:481` | implemented (—) | contract-only | **partial** | Indexes `pw.reader.buf[i]` after `alloc([]byte, len(buf))` (`io.run:490`): abort. |
 | `(&PipeWriter).close` | `stdlib/io/io.run:504` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `readAll` | `stdlib/io/io.run:510` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `copy` | `stdlib/io/io.run:529` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `readAll` | `stdlib/io/io.run:510` | implemented (—) | contract-only | **partial** | Reads into `alloc([]byte, 4096)` (`io.run:512`), length 0: the first `read` returns 0 and `readAll` returns an empty result for any reader. |
+| `copy` | `stdlib/io/io.run:529` | implemented (—) | contract-only | **partial** | Same zero-length buffer (`io.run:530`) and indexed `tmp[i]` (`io.run:539`): copies nothing. |
 | `copyN` | `stdlib/io/io.run:555` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `readFull` | `stdlib/io/io.run:562` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `limitReader` | `stdlib/io/io.run:586` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `readFull` | `stdlib/io/io.run:562` | implemented (—) | contract-only | **partial** | Indexes `tmp[i]` of a zero-length `alloc` (`io.run:565`): abort on a short first read. |
+| `limitReader` | `stdlib/io/io.run:586` | implemented (—) | contract-only | **partial** | Its private reader reads into `alloc([]byte, lr.remain)` (`io.run:267`), length 0. |
 | `multiReader` | `stdlib/io/io.run:593` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
-| `multiWriter` | `stdlib/io/io.run:600` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `multiWriter` | `stdlib/io/io.run:600` | implemented (—) | contract-only | **partial** | Its private writer indexes `wbuf[i]` of `alloc([]byte, n)` (`io.run:342`): abort. |
 | `teeReader` | `stdlib/io/io.run:607` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `sectionReader` | `stdlib/io/io.run:613` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `nopCloser` | `stdlib/io/io.run:618` | implemented (doc-marker:no-op) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
 | `writeString` | `stdlib/io/io.run:625` | implemented (—) | callable | **implemented** | OK; allowlisted in `nativeContractBody`. |
-| `pipe` | `stdlib/io/io.run:638` | implemented (—) | contract-only | **contract-only** | No stub pattern found on review; the body is not reachable from native programs (SDK contract). |
+| `pipe` | `stdlib/io/io.run:638` | implemented (—) | contract-only | **partial** | Initial pipe buffer `alloc([]byte, 4096)` (`io.run:640`) has length 0; see `PipeWriter.write`. |
 
 ## What to implement
+
+**First fix the zero-length buffers.** `alloc([]T, n)` sets capacity only; every site listed in the table must either `append` or create a length-`n` slice (for example by appending `n` zero bytes, as `crypto/rand.bytes` does). Add a native fixture that reads a 10 000-byte source through each affected function.
 
 - Exercise every helper natively as a local package, fix defects, then bind
   (allowlist the whole package in `nativeContractBody` — the interfaces
