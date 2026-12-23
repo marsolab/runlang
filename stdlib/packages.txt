@@ -24,6 +24,7 @@ crypto/ed25519
 crypto/hkdf
 crypto/hmac
 +crypto/internal/bigmod
++crypto/internal/field25519
 +crypto/internal/nistec
 crypto/jwk
 crypto/jwt

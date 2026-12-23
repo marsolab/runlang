@@ -11,3 +11,18 @@ fun show(data []byte) {
     }
     fmt.println(string(out))
 }
+
+fun hexDigit(c byte) int {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 97 and c <= 102 { return c - 87 }
+    panic("invalid test vector")
+    return 0
+}
+
+fun unhex(text string) []byte {
+    var out = alloc([]byte, len(text) / 2)
+    for i in 0..len(text) / 2 {
+        out = append(out, 16 * hexDigit(text[2 * i]) + hexDigit(text[2 * i + 1]))
+    }
+    return out
+}
