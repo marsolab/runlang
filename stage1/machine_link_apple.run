@@ -132,11 +132,10 @@ fun machPath(out &MachineBytes, pos int, kind int, path string) int {
     return pos + size
 }
 
-fun machBind(out &MachineBytes, offset int, name string, ordinal int, shared bool) {
+fun machBind(out &MachineBytes, offset int, name string, ordinal int, shared bool, inode64 bool) {
     machineByte(out, 0x10 + ordinal)
     machineByte(out, 0x40)
-    machineByte(out, 95)
-    machineText(out, name)
+    machSymbolName(out, name, inode64 and ordinal == 1)
     machineByte(out, 0)
     machineByte(out, 0x51)
     machineByte(out, if shared :: 0x71 else 0x72)
@@ -177,6 +176,7 @@ fun machUnwind(image &MachineImage, out &MachineBytes, text int, intel bool) int
 
 fun machLink(image &MachineImage, out &MachineBytes, runtime string, shared bool, output string) string {
     intel := image.target[..6] == "x86_64"
+    inode64 := intel and cliEndsWith(image.target, "-macos")
     var rt MachRuntime
     problem := machRuntimeLoad(&rt, runtime, intel)
     if problem != "" {
@@ -247,7 +247,7 @@ fun machLink(image &MachineImage, out &MachineBytes, runtime string, shared bool
         }
         else {
             ptr = machineReserve(out, 8)
-            machBind(&binds, ptr - data, sym.name, if runtime == "" or sym.name == "abort" :: 1 else 2, shared)
+            machBind(&binds, ptr - data, sym.name, if runtime == "" or sym.name == "abort" :: 1 else 2, shared, inode64)
             machineImportStub(out, address, ptr, intel)
         }
         addresses = append(addresses, address)
@@ -282,7 +282,7 @@ fun machLink(image &MachineImage, out &MachineBytes, runtime string, shared bool
             if ref.addend != 0 {
                 return "UnsupportedImportAddend"
             }
-            machBind(&binds, ref.offset, sym.name, 1, shared)
+            machBind(&binds, ref.offset, sym.name, 1, shared, inode64)
         } else {
             machinePut64(out, data + ref.offset, base + addresses[ref.symbol] + ref.addend)
             machineByte(&rebases, 0x11)
@@ -332,12 +332,12 @@ fun machLink(image &MachineImage, out &MachineBytes, runtime string, shared bool
         if (shared and image.symbols[id].exported) or (not shared and id == program) {
             continue
         }
-        machSym(out, symbols + index * 16, strings, image.symbols[id].name, 1, base + addresses[id], false)
+        machSym(out, symbols + index * 16, strings, image.symbols[id].name, 1, base + addresses[id], false, false)
         index = index + 1
     }
     for id in exported {
         sym := image.symbols[id]
-        machSym(out, symbols + index * 16, strings, sym.name, if sym.section == 3 :: 3 else 1, base + addresses[id], true)
+        machSym(out, symbols + index * 16, strings, sym.name, if sym.section == 3 :: 3 else 1, base + addresses[id], true, false)
         index = index + 1
     }
     stringSize := out.used - strings
