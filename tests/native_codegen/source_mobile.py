@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Link Run mobile objects and libraries against independent platform clients."""
+"""Link Run mobile objects and libraries against independent platform clients.
+
+With --bionic-sdk, 64-bit Android programs run twice: normally and with
+Bionic's GWP-ASan sampling every allocation. On x86-64 an NDK control first
+shows that freeing sampled memory from an mmap'd stack on the main thread
+faults in android_unsafe_frame_pointer_chase. Run must not fault there.
+"""
 import argparse
 import os
 from pathlib import Path
@@ -33,9 +39,22 @@ def check(compiler, prefix, folder, target, sdk, source):
     def execute(binary, expected):
         if target in IOS or not sdk:
             return
-        actual = run32(sdk, target, binary) if target in GUESTS else run64(sdk, target, binary, source_runtime=True)
-        if actual != expected:
-            raise AssertionError(f"{target} {binary.name}: {actual!r}, expected {expected!r}")
+        if target in GUESTS:
+            runs = [run32(sdk, target, binary)]
+        else:
+            runs = [run64(sdk, target, binary, source_runtime=True, gwp_asan=gwp) for gwp in (False, True)]
+        for actual in runs:
+            if actual != expected:
+                raise AssertionError(f"{target} {binary.name}: {actual!r}, expected {expected!r}")
+
+    if target == "x86_64-linux-android" and sdk:
+        control = client("gwp-control", HERE / "bionic_gwp_control.c", "-lc", "-O1")
+        for mode in ("main", "thread-mmap"):
+            actual = run64(sdk, target, control, source_runtime=True, gwp_asan=True, arguments=[mode])
+            if actual != f"{mode} ok\n".encode():
+                raise AssertionError(f"{target} GWP-ASan control {mode}: {actual!r}")
+        run64(sdk, target, control, source_runtime=True, gwp_asan=True, arguments=["main-mmap"], expect_fault=True)
+        print(f"{target} GWP-ASan control faults only on an mmap'd main-thread stack", flush=True)
 
     def library(name, package):
         dest = folder / f"lib{name}.{ext}"
