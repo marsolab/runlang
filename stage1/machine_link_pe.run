@@ -60,19 +60,19 @@ fun peSection(out &MachineBytes, index int, name string, start int, size int, fl
     machinePad(out, 512)
 }
 
-fun peHeader(out &MachineBytes, intel bool, count int, end int, code int, entry int) {
+fun peHeader(out &MachineBytes, intel bool, count int, end int, code int, entry int, dll bool) {
     machineTextAt(out, 0, "MZ")
     machinePut32(out, 60, 128)
     machineTextAt(out, 128, "PE")
     machinePut32(out, 132, coffMachine(intel) + count * 65536)
-    machinePut32(out, 148, 240 + (if entry == 0 :: 0x2022 else 0x22) * 65536)
+    machinePut32(out, 148, 240 + (if dll :: 0x2022 else 0x22) * 65536)
     opt := 152
     machinePut32(out, opt, 0x20b)
     machinePut32(out, opt + 4, code)
     machinePut32(out, opt + 8, out.used - code - 4096)
     machinePut32(out, opt + 16, entry)
     machinePut32(out, opt + 20, 4096)
-    machinePut64(out, opt + 24, if entry == 0 :: 0x180000000 else 0x140000000)
+    machinePut64(out, opt + 24, if dll :: 0x180000000 else 0x140000000)
     machinePut32(out, opt + 32, 4096)
     machinePut32(out, opt + 36, 512)
     machinePut16(out, opt + 40, 6)
@@ -85,6 +85,23 @@ fun peHeader(out &MachineBytes, intel bool, count int, end int, code int, entry 
     machinePut64(out, opt + 88, 0x100000)
     machinePut64(out, opt + 96, 4096)
     machinePut32(out, opt + 108, 16)
+}
+
+// DllMain that reports success. Windows runs a DLL's TLS callbacks for new
+// threads only when the loader treats the module as initialized, and a DLL
+// without an entry point is skipped. Run 51284393380: with entry point 0 the
+// callbacks ran for the first thread (process attach) but never for threads
+// created later, so tests/linker/tls exited 24 on real Windows.
+fun peDllMain(out &MachineBytes, intel bool) int {
+    machinePad(out, 16)
+    at := out.used
+    if intel {
+        machineHex(out, "b801000000c3")
+    } else {
+        machineWord(out, 0x52800020)
+        machineWord(out, 0xd65f03c0)
+    }
+    return at
 }
 
 fun peStart(out &MachineBytes, intel bool, main int, boot int, exit int) int {
@@ -243,6 +260,9 @@ fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string)
     else if not shared {
         entry = peStart(out, intel, addresses[main], addresses[boot], addresses[exit])
     }
+    else if len(image.objects.tls.parts) > 0 {
+        entry = peDllMain(out, intel)
+    }
     peSection(out, 0, ".text", text, out.used - text, 0x60000020)
     code := out.used - text
     machinePad(out, 4096)
@@ -348,7 +368,7 @@ fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string)
         sections = sections + 3
         end = out.used
     }
-    peHeader(out, intel, sections, end, code, entry)
+    peHeader(out, intel, sections, end, code, entry, shared)
     problem := machineFixups(image, out, text, addresses, got, intel)
     if problem != "" {
         return problem
