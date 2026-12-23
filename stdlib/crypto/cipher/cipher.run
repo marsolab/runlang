@@ -1,6 +1,7 @@
 package cipher
 
 use "crypto"
+use "unsafe"
 
 // Block represents a cipher operating in a given key's block size.
 pub Block interface {
@@ -30,7 +31,8 @@ pub BlockMode interface {
     cryptBlocks(dst []byte, src []byte)
 }
 
-// gcmAEAD implements the crypto.AEAD interface using GCM mode.
+// GCM implements the crypto.AEAD interface with Galois/Counter Mode,
+// NIST SP 800-38D. The tag is always 16 bytes.
 GCM struct {
     implements {
         crypto.AEAD
@@ -57,6 +59,8 @@ pub fun newGCM(block Block) !crypto.AEAD {
 }
 
 // newGCMWithNonceSize returns an AEAD with a non-standard nonce size.
+// Nonces other than 12 bytes are hashed into the initial counter block
+// (SP 800-38D section 7.1, step 2).
 pub fun newGCMWithNonceSize(block Block, size int) !crypto.AEAD {
     let bs = block.blockSize()
     if bs != 16 {
@@ -74,121 +78,52 @@ pub fun newGCMWithNonceSize(block Block, size int) !crypto.AEAD {
     }
 }
 
-// seal encrypts and authenticates plaintext with GCM.
+// seal encrypts and authenticates plaintext and additionalData, appending
+// the ciphertext and the tag to dst. A nonce of the wrong length returns
+// dst unchanged.
 pub fun (g @GCM) seal(dst []byte, nonce []byte, plaintext []byte, additionalData []byte) []byte {
     if len(nonce) != g.nonceLen {
         return dst
     }
-
-    // Counter mode encryption: XOR plaintext with keystream blocks.
+    h := hashKey(g.block)
+    j0 := counterBlock(h, nonce)
+    var counter = copyBlock(j0)
+    increment32(counter)
+    ciphertext := gctr(g.block, counter, plaintext)
+    tag := computeTag(g.block, h, j0, additionalData, ciphertext)
     var out = dst
-    var counter = alloc([]byte, 16)
-
-    // Copy nonce into counter block (first nonceLen bytes).
-    var i = 0
-    for i < g.nonceLen {
-        counter[i] = nonce[i]
-        i = i + 1
-    }
-
-    // Set initial counter value to 2 (counter 1 reserved for tag).
-    counter[15] = 2
-
-    // Encrypt plaintext blocks using CTR mode.
-    var pos = 0
-    var keystreamBlock = alloc([]byte, 16)
-    for pos < len(plaintext) {
-        g.block.encrypt(keystreamBlock, counter)
-
-        var j = 0
-        for j < 16 {
-            if pos + j < len(plaintext) {
-                out = append(out, xorByte(plaintext[pos + j], keystreamBlock[j]))
-            }
-            j = j + 1
-        }
-
-        // Increment counter.
-        counter[15] = counter[15] + 1
-        pos = pos + 16
-    }
-
-    // Compute and append authentication tag (simplified).
-    // In a real implementation this would use GHASH.
-    var tag = alloc([]byte, 0)
-    counter[15] = 1
-    g.block.encrypt(keystreamBlock, counter)
-    var t = 0
-    for t < g.tagLen {
-        tag = append(tag, keystreamBlock[t])
-        t = t + 1
-    }
-
-    var k = 0
-    for k < g.tagLen {
-        out = append(out, tag[k])
-        k = k + 1
-    }
-
+    for b in ciphertext { out = append(out, b) }
+    for i in 0..g.tagLen { out = append(out, tag[i]) }
     return out
 }
 
-// open decrypts and authenticates ciphertext with GCM.
+// open authenticates ciphertext and additionalData and, only if the tag
+// matches, appends the plaintext to dst.
 pub fun (g @GCM) open(dst []byte, nonce []byte, ciphertext []byte, additionalData []byte) ![]byte {
     if len(nonce) != g.nonceLen {
         return crypto.CryptoError.invalidParameter
     }
-
     if len(ciphertext) < g.tagLen {
         return crypto.CryptoError.authenticationFailed
     }
-
-    let ctLen = len(ciphertext) - g.tagLen
-
-    // Verify authentication tag (simplified).
-    var counter = alloc([]byte, 16)
-    var i = 0
-    for i < g.nonceLen {
-        counter[i] = nonce[i]
-        i = i + 1
+    ctLen := len(ciphertext) - g.tagLen
+    body := ciphertext[0..ctLen]
+    h := hashKey(g.block)
+    j0 := counterBlock(h, nonce)
+    expected := computeTag(g.block, h, j0, additionalData, body)
+    // Compare every tag byte before deciding.
+    var diff = 0
+    for i in 0..g.tagLen {
+        diff = unsafe.bitOr(diff, unsafe.bitXor(int(expected[i]), int(ciphertext[ctLen + i])))
     }
-    counter[15] = 1
-
-    var keystreamBlock = alloc([]byte, 16)
-    g.block.encrypt(keystreamBlock, counter)
-
-    var tagMatch = true
-    var t = 0
-    for t < g.tagLen {
-        if ciphertext[ctLen + t] != keystreamBlock[t] {
-            tagMatch = false
-        }
-        t = t + 1
-    }
-
-    if !tagMatch {
+    if diff != 0 {
         return crypto.CryptoError.authenticationFailed
     }
-
-    // Decrypt using CTR mode.
+    var counter = copyBlock(j0)
+    increment32(counter)
+    plaintext := gctr(g.block, counter, body)
     var out = dst
-    counter[15] = 2
-    var pos = 0
-    for pos < ctLen {
-        g.block.encrypt(keystreamBlock, counter)
-
-        var j = 0
-        for j < 16 {
-            if pos + j < ctLen {
-                out = append(out, xorByte(ciphertext[pos + j], keystreamBlock[j]))
-            }
-            j = j + 1
-        }
-
-        counter[15] = counter[15] + 1
-        pos = pos + 16
-    }
-
+    for b in plaintext { out = append(out, b) }
     return out
 }
 
@@ -200,6 +135,143 @@ pub fun (g @GCM) nonceSize() int {
 // overhead returns the tag size overhead for GCM.
 pub fun (g @GCM) overhead() int {
     return g.tagLen
+}
+
+fun zeroBlock() []byte {
+    return zeroed(16)
+}
+
+fun zeroed(n int) []byte {
+    var out = alloc([]byte, n)
+    for i in 0..n { out = append(out, 0) }
+    return out
+}
+
+fun copyBlock(src []byte) []byte {
+    var out = alloc([]byte, 16)
+    for i in 0..16 { out = append(out, src[i]) }
+    return out
+}
+
+// hashKey returns H = CIPH_K(0^128) as two big-endian 64-bit halves.
+fun hashKey(block Block) []int {
+    var h = zeroBlock()
+    block.encrypt(h, zeroBlock())
+    return []int{load64(h, 0), load64(h, 8)}
+}
+
+fun load64(data []byte, offset int) int {
+    var v = 0
+    for i in 0..8 { v = unsafe.bitOr(unsafe.shiftLeft(v, 8), int(data[offset + i])) }
+    return v
+}
+
+fun store64(data []byte, offset int, v int) {
+    for i in 0..8 { data[offset + i] = byte(unsafe.bitAnd(unsafe.shiftRight(v, 56 - 8 * i), 255)) }
+}
+
+// gfMul multiplies x by h in GF(2^128) with the GCM bit order
+// (SP 800-38D section 6.3, Algorithm 1). Every iteration does the same
+// work: the bit tests become masks, so the time does not depend on x or h.
+fun gfMul(x []int, h []int) {
+    var zh = 0
+    var zl = 0
+    var vh = h[0]
+    var vl = h[1]
+    for i in 0..128 {
+        var word = x[1]
+        if i < 64 { word = x[0] }
+        bit := unsafe.bitAnd(unsafe.shiftRight(word, 63 - i % 64), 1)
+        mask := 0 - bit
+        zh = unsafe.bitXor(zh, unsafe.bitAnd(vh, mask))
+        zl = unsafe.bitXor(zl, unsafe.bitAnd(vl, mask))
+        carry := 0 - unsafe.bitAnd(vl, 1)
+        vl = unsafe.bitOr(unsafe.shiftRight(vl, 1), unsafe.shiftLeft(vh, 63))
+        vh = unsafe.bitXor(unsafe.shiftRight(vh, 1), unsafe.bitAnd(-0x1f00000000000000, carry))
+    }
+    x[0] = zh
+    x[1] = zl
+}
+
+// ghashUpdate absorbs data zero-padded to whole blocks into y.
+fun ghashUpdate(y []int, h []int, data []byte) {
+    var pos = 0
+    for pos < len(data) {
+        var block = zeroBlock()
+        var n = len(data) - pos
+        if n > 16 { n = 16 }
+        for i in 0..n { block[i] = data[pos + i] }
+        y[0] = unsafe.bitXor(y[0], load64(block, 0))
+        y[1] = unsafe.bitXor(y[1], load64(block, 8))
+        gfMul(y, h)
+        pos = pos + 16
+    }
+}
+
+// ghashLengths absorbs the final block [len(A)]_64 || [len(C)]_64 in bits.
+fun ghashLengths(y []int, h []int, aLen int, cLen int) {
+    y[0] = unsafe.bitXor(y[0], aLen * 8)
+    y[1] = unsafe.bitXor(y[1], cLen * 8)
+    gfMul(y, h)
+}
+
+// counterBlock derives J0 from the nonce, SP 800-38D section 7.1 step 2.
+fun counterBlock(h []int, nonce []byte) []byte {
+    var j0 = zeroBlock()
+    if len(nonce) == 12 {
+        for i in 0..12 { j0[i] = nonce[i] }
+        j0[15] = 1
+        return j0
+    }
+    var y = []int{0, 0}
+    ghashUpdate(y, h, nonce)
+    ghashLengths(y, h, 0, len(nonce))
+    store64(j0, 0, y[0])
+    store64(j0, 8, y[1])
+    return j0
+}
+
+// increment32 adds one to the last 32 bits of the counter block modulo 2^32.
+fun increment32(counter []byte) {
+    var carry = 1
+    for k in 0..4 {
+        i := 15 - k
+        v := int(counter[i]) + carry
+        counter[i] = byte(unsafe.bitAnd(v, 255))
+        carry = unsafe.shiftRight(v, 8)
+    }
+}
+
+// gctr encrypts data in counter mode starting at the given counter block.
+fun gctr(block Block, counter []byte, data []byte) []byte {
+    var out = alloc([]byte, len(data))
+    var stream = zeroBlock()
+    var pos = 0
+    for pos < len(data) {
+        block.encrypt(stream, counter)
+        increment32(counter)
+        var n = len(data) - pos
+        if n > 16 { n = 16 }
+        for i in 0..n { out = append(out, byte(unsafe.bitXor(int(data[pos + i]), int(stream[i])))) }
+        pos = pos + 16
+    }
+    return out
+}
+
+// computeTag returns MSB_128(GCTR(J0, GHASH(A || C || lengths))).
+fun computeTag(block Block, h []int, j0 []byte, aad []byte, ciphertext []byte) []byte {
+    var y = []int{0, 0}
+    ghashUpdate(y, h, aad)
+    ghashUpdate(y, h, ciphertext)
+    ghashLengths(y, h, len(aad), len(ciphertext))
+    var s = zeroBlock()
+    store64(s, 0, y[0])
+    store64(s, 8, y[1])
+    var mask = zeroBlock()
+    block.encrypt(mask, j0)
+    var tag = alloc([]byte, 16)
+    for i in 0..16 { tag = append(tag, byte(unsafe.bitXor(int(s[i]), int(mask[i])))) }
+    return tag
 }
 
 // ctrStream implements the Stream interface for CTR mode.
@@ -229,7 +301,7 @@ pub fun newCTR(block Block, iv []byte) Stream {
     return CTRStream{
         block:   block,
         counter: counter,
-        buffer:  alloc([]byte, bs),
+        buffer:  zeroed(bs),
         used:    bs,
     }
 }
@@ -244,15 +316,13 @@ pub fun (c &CTRStream) xorKeyStream(dst []byte, src []byte) {
             c.block.encrypt(c.buffer, c.counter)
             c.used = 0
 
-            // Increment counter (big-endian).
-            var j = bs - 1
-            for j >= 0 {
-                c.counter[j] = c.counter[j] + 1
-                if c.counter[j] != 0 {
-                    j = -1
-                } else {
-                    j = j - 1
-                }
+            // Increment the whole counter block as a big-endian number.
+            var carry = 1
+            for k in 0..bs {
+                j := bs - 1 - k
+                v := int(c.counter[j]) + carry
+                c.counter[j] = byte(unsafe.bitAnd(v, 255))
+                carry = unsafe.shiftRight(v, 8)
             }
         }
 
@@ -304,15 +374,11 @@ pub fun (c &CBCEncrypter) cryptBlocks(dst []byte, src []byte) {
             j = j + 1
         }
 
-        // Encrypt the XORed block.
-        c.block.encrypt(dst[pos..pos + bs], dst[pos..pos + bs])
-
-        // Update IV to current ciphertext block.
-        var k = 0
-        for k < bs {
-            c.iv[k] = dst[pos + k]
-            k = k + 1
-        }
+        // Encrypt the XORed block; it becomes the next chaining value.
+        var mixed = alloc([]byte, bs)
+        for k in 0..bs { mixed = append(mixed, dst[pos + k]) }
+        c.block.encrypt(c.iv, mixed)
+        for k in 0..bs { dst[pos + k] = c.iv[k] }
 
         pos = pos + bs
     }
@@ -353,23 +419,17 @@ pub fun (c &CBCDecrypter) cryptBlocks(dst []byte, src []byte) {
     let bs = c.block.blockSize()
     var pos = 0
     for pos + bs <= len(src) {
-        // Decrypt the ciphertext block.
-        var tmp = alloc([]byte, bs)
-        c.block.decrypt(tmp, src[pos..pos + bs])
+        // Keep the ciphertext block first, so dst may overlap src.
+        var block = alloc([]byte, bs)
+        for k in 0..bs { block = append(block, src[pos + k]) }
+        var plain = zeroed(bs)
+        c.block.decrypt(plain, block)
 
         // XOR with previous ciphertext (or IV) to get plaintext.
-        var j = 0
-        for j < bs {
-            dst[pos + j] = xorByte(tmp[j], c.iv[j])
-            j = j + 1
-        }
+        for j in 0..bs { dst[pos + j] = xorByte(plain[j], c.iv[j]) }
 
         // Update IV to current ciphertext block.
-        var k = 0
-        for k < bs {
-            c.iv[k] = src[pos + k]
-            k = k + 1
-        }
+        for k in 0..bs { c.iv[k] = block[k] }
 
         pos = pos + bs
     }
@@ -402,7 +462,7 @@ pub fun newOFB(block Block, iv []byte) Stream {
     return OFBStream{
         block:  block,
         state:  state,
-        buffer: alloc([]byte, bs),
+        buffer: zeroed(bs),
         used:   bs,
     }
 }
@@ -521,22 +581,6 @@ pub fun (c &CFBDecrypter) xorKeyStream(dst []byte, src []byte) {
 // --- Bitwise helper functions ---
 
 // xorByte returns the bitwise XOR of two byte values.
-fun xorByte(a byte, b byte) byte {
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    var x = a
-    var y = b
-    for i < 8 {
-        var bitA = x % 2
-        var bitB = y % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        x = x / 2
-        y = y / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return result
+inline fun xorByte(a byte, b byte) byte {
+    return byte(unsafe.bitXor(int(a), int(b)))
 }
