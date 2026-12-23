@@ -17,7 +17,7 @@ EXPORT_PACKAGES = set("""
     crypto/blake2b crypto/blake3 crypto/md5 crypto/sha1 crypto/sha256 crypto/sha3 crypto/sha512
     crypto/x509 flag net
     crypto/jwk crypto/rand crypto/subtle debug encoding/base64 encoding/csv
-    encoding/hex encoding/json encoding/toml encoding/xml encoding/yaml hash hash/crc32 html maps
+    encoding/hex encoding/json encoding/toml encoding/xml encoding/yaml hash hash/crc32 html io maps
     math math/bits mime os/exec os/signal path regex runtime slices sort
     strconv strings sync time unicode unicode/utf8 unsafe unsafe/memory url
 """.split())
@@ -26,7 +26,7 @@ EXPORT_PACKAGES = set("""
 NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     archive/tar asm crypto/aes crypto/chacha20 crypto/cipher embed encoding/proto
     errors io/fs iter math/rand net/grpc net/http2 numa simd
-    compress/gzip context crypto/jwt net/http io testing text/template
+    compress/gzip context crypto/jwt net/http testing text/template
     cli crypto/chacha20poly1305 crypto/hkdf crypto/hmac crypto/pbkdf2
     fmt hash/fnv log metrics
 """.split())
@@ -93,6 +93,7 @@ class StdlibChecks(unittest.TestCase):
         cases = [
             ("defaults", None, "17 42 0 0\ntrue false\ntrue\n", ""),
             ("dynamic", None, "run 18 true\n", ""),
+            ("metrics", "metrics", "# TYPE queries counter\nqueries 42\ninvalidArgument\n", ""),
             ("log", "log", "redirected10\n", "INFO ready port=42\n"),
             ("fnv", "hash/fnv", "1335831723 4\n2166136261\n11831194018420276491 8\n", ""),
             ("bindings", None, "true false\nCryptoError.invalidKeyLength\n118 184 224 173\n0\n", ""),
