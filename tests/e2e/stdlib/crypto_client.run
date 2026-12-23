@@ -1,0 +1,48 @@
+package main
+
+use "crypto"
+use "crypto/ed25519"
+use "crypto/x25519"
+use "crypto/argon2"
+use "crypto/subtle"
+use "time"
+use "fmt"
+
+fun check() !void {
+    key := try crypto.randBytes(32)
+    message := "native wrapper"
+    sealed := try crypto.encrypt(key, message)
+    again := try crypto.encrypt(key, message)
+    if subtle.constantTimeCompare(sealed, again) { panic("repeated nonce") }
+    plain := try crypto.decrypt(key, sealed)
+    if string(plain) != message { panic("bad plaintext") }
+    sealed[24] = byte(int(sealed[24]) + 1)
+    switch crypto.decrypt(key, sealed) {
+        .ok(_) :: { panic("accepted tampering") },
+        .err(_) :: {},
+    }
+    start := time.monotonicNanos()
+    keys := try ed25519.generateKey()
+    fmt.println("ns/op Ed25519-random-key", time.monotonicNanos() - start)
+    sig := try crypto.sign(keys[1], message)
+    valid := try crypto.verify(keys[0], message, sig)
+    altered := try crypto.verify(keys[0], "other", sig)
+    if not valid or altered { panic("signature verification failed") }
+    a := try x25519.generateKey()
+    b := try x25519.generateKey()
+    alice := a[1]
+    bob := b[1]
+    alicePub := a[0]
+    bobPub := b[0]
+    sharedA := try alice.ecdh(@bobPub)
+    sharedB := try bob.ecdh(@alicePub)
+    if not subtle.constantTimeCompare(sharedA, sharedB) { panic("bad DH") }
+    fmt.println("wrappers ok")
+    show(argon2.idKey("password", "somesalt", 2, 655, 1, 33))
+}
+pub fun main() {
+    switch check() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

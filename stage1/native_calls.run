@@ -57,13 +57,10 @@ fun nativeContractBody(b &Backend,fid int) bool {
     if pkg == b.targets["crypto/chacha20"] or pkg == b.targets["crypto/subtle"] or pkg == b.targets["crypto/hmac"] { return true }
     if pkg == b.targets["crypto/sha256"] or pkg == b.targets["crypto/sha512"] or pkg == b.targets["crypto/pbkdf2"] { return true }
     if pkg == b.targets["crypto/blake2b"] or pkg == b.targets["crypto/blake3"] or pkg == b.targets["crypto/hkdf"] { return true }
-    // Only the crypto package itself needs these dependencies for its
-    // wrappers. Keep incomplete algorithms out of general SDK dispatch.
-    if b.rootName == "crypto" and (pkg == b.targets["crypto/ed25519"] or pkg == b.targets["crypto/chacha20poly1305"]) { return true }
+    if pkg == b.targets["crypto/ed25519"] or pkg == b.targets["crypto/chacha20poly1305"] or pkg == b.targets["crypto/x25519"] { return true }
+    if pkg == b.targets["crypto"] or pkg == b.targets["crypto/argon2"] or pkg == b.targets["crypto/jwt"] { return true }
     // ECDSA, ECDH and RSA run on the shipped crypto/internal arithmetic.
-    // ECDH delegates X25519, so bind that package where ECDH is compiled.
     if pkg == b.targets["crypto/ecdsa"] or pkg == b.targets["crypto/ecdh"] or pkg == b.targets["crypto/rsa"] { return true }
-    if pkg == b.targets["crypto/x25519"] and (b.rootName == "ecdh" or b.targets["crypto/ecdh"] > 0) { return true }
     if pkg == b.targets["crypto/sha1"] or pkg == b.targets["crypto/md5"] or pkg == b.targets["crypto/sha3"] { return true }
     if pkg == b.targets["crypto/aes"] or pkg == b.targets["crypto/cipher"] { return true }
     if pkg == b.targets["os"] { return true }
