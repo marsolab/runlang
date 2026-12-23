@@ -129,6 +129,41 @@ static void test_integer_formats_match_libc(void) {
     RUN_ASSERT_EQ(mismatches, 0);
 }
 
+// Fixed expectations for the combinations where printf implementations have
+// historically disagreed. test_integer_formats_match_libc uses the host libc as
+// the oracle, so a branch that Run only takes for one ABI (for example under
+// _WIN32) is checked only where that libc agrees with it. These strings come
+// from C11 7.21.6.1 and are the same on every target.
+static void test_integer_format_fixed_expectations(void) {
+    struct {
+        const char *format;
+        bool is_signed;
+        uint64_t value;
+        const char *expected;
+    } cases[] = {
+        {"%#o", false, 0, "0"},         {"%#.0o", false, 0, "0"},       {"% #.0o", false, 0, "0"},
+        {"%#.0o", false, 8, "010"},     {"%#o", false, 8, "010"},       {"%#.3o", false, 8, "010"},
+        {"%#.5o", false, 8, "00010"},   {"%#8.0o", false, 0, "       0"}, {"%-#8.0o|", false, 0, "0       |"},
+        {"%.0o", false, 0, ""},         {"%.0d", true, 0, ""},          {"%+.0d", true, 0, "+"},
+        {"%.0x", false, 0, ""},         {"%#.0x", false, 0, ""},        {"%#x", false, 0, "0"},
+        {"%#x", false, 255, "0xff"},    {"%08.4d", true, 0, "    0000"}, {"%08.4d", true, 42, "    0042"},
+        {"%-08.4d|", true, 42, "0042    |"}, {"%08d", true, 42, "00000042"}, {"%+08d", true, 42, "+0000042"},
+        {"%+.0d", true, 5, "+5"},       {"% d", true, 42, " 42"},       {"% d", true, (uint64_t)-42, "-42"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        run_any_t arg = cases[i].is_signed ? run_any_int((int64_t)cases[i].value)
+                                           : run_any_uint(cases[i].value);
+        run_string_t out = run_fmt_sprintf_args(run_string_from_cstr(cases[i].format), &arg, 1);
+        bool ok = run_string_eq(out, run_string_from_cstr(cases[i].expected));
+        if (!ok) {
+            fprintf(stderr, "\n    fixed mismatch: format \"%s\" expected \"%s\" run \"%.*s\"",
+                    cases[i].format, cases[i].expected, (int)out.len, out.ptr);
+        }
+        RUN_ASSERT(ok);
+        free((void *)out.ptr);
+    }
+}
+
 static bool check_decimal(double x, const char *spec) {
     // Even %.1074f on DBL_MAX fits. The reference is independent of the
     // decimal powers and the two rounding paths in system/decimal.run.
@@ -272,6 +307,7 @@ void run_test_fmt(void) {
     RUN_TEST(test_format_verbs);
     RUN_TEST(test_binary_format);
     RUN_TEST(test_integer_formats_match_libc);
+    RUN_TEST(test_integer_format_fixed_expectations);
     RUN_TEST(test_float_formats_match_libc);
 #if defined(__APPLE__) || defined(__linux__)
     RUN_TEST(test_float_rounding_mode);

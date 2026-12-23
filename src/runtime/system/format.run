@@ -170,7 +170,10 @@ fun appendInteger(buf &FormatBuffer, bits u64, signed bool, verb int, prefix int
     hex := spec.alternate and verb == 'x' and magnitude != 0
     zeroes := spec.precision - (end - at)
     if zeroes < 0 { zeroes = 0 }
-    if spec.alternate and verb == 'o' and zeroes == 0 and (magnitude != 0 or (at == end and not abiWindows())) {
+    // C11 7.21.6.1: with # the precision of %o is raised so the first digit is
+    // zero. That includes a suppressed zero ("%#.0o" of 0 is "0"), on every
+    // target. A Wine-calibrated exception for Windows was wrong (run 51298092197).
+    if spec.alternate and verb == 'o' and zeroes == 0 and (magnitude != 0 or at == end) {
         zeroes = 1
     }
     pad := spec.width - (end - at) - zeroes - flag(sign != 0) - 2 * flag(hex)
