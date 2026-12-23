@@ -1,0 +1,263 @@
+package main
+
+type RawPlace struct {
+    ty string
+    shape RawShape
+    direct bool
+}
+
+fun rawPlace(b &Backend, rt &RawTarget, id int) RawPlace {
+    n := b.nodes[id]
+    var ty = ""
+    width := 0
+    direct := false
+    switch n.tag {
+        "ident" :: {
+            name := rawName(b, id)
+            local := rawFind(rt, name)
+            if local >= 0 {
+                value := rt.locals[local]
+                rawSlotAddress(rt, 0, value.slot)
+                ty = value.ty
+            } else if rt.globals[name] != "" {
+                ty = rt.globals[name]
+                if rt.keys[name] != 0 {
+                    backendError(b, id, "cannot retain an address across a thread switch")
+                }
+                else {
+                    rawAddress(rt, machineSymbol(&rt.image, rawSymbol(b, rt, name)))
+                    direct = rt.arrays[name]
+                }
+            } else {
+                backendError(b, id, "unknown native ABI name " + name)
+            }
+        }
+        "deref" :: {
+            ptr := rawExpr(b, rt, n.lhs)
+            if not isRef(ptr) {
+                backendError(b, id, "cannot dereference " + ptr)
+            }
+            else {
+                ty = pointee(ptr)
+            }
+        }
+        "field_access" :: {
+            base := rawExpr(b, rt, n.lhs)
+            if isRef(base) {
+                base = pointee(base)
+            }
+            if b.diagnostic == "" {
+                name := rawDeclName(b, id)
+                key := rawFieldKey(b, rt, id, base, name)
+                ty = rawFieldType(b, rt, id, base, name)
+                rawPlus(rt, 0, 0, rt.offsets[key] - 1)
+                width = rt.widths[key]
+            }
+        }
+        "index_access" :: {
+            base := rawExpr(b, rt, n.lhs)
+            if isRef(base) {
+                base = pointee(base)
+            }
+            if not isFixedArray(base) {
+                backendError(b, id, "index requires a fixed array, got " + base)
+            }
+            else {
+                ty = arrayElementType(base)
+                addr := rawSpill(rt)
+                rawExpr(b, rt, n.rhs)
+                rawImmediate(rt, 1, arrayLength(arrayLengthText(base)))
+                rawMove(rt, 9, 0)
+                rawOp(rt, "ult")
+                ok := rawBranch(rt, 2)
+                rawCall(rt, "abort")
+                rawEnd(rt, ok)
+                rawMove(rt, 0, 9)
+                rawImmediate(rt, 1, rawLayout(b, rt, ty).size)
+                rawOp(rt, "mul")
+                rawLoad(rt, 1, addr)
+                rawOp(rt, "add")
+            }
+        }
+        _ :: {
+            backendError(b, id, "expected addressable native ABI value")
+        }
+    }
+    shape := rawLayout(b, rt, ty)
+    if width == -1 {
+        direct = true
+    }
+    if width > 0 and width != shape.size {
+        if width > 8 and shape.kind != "record" {
+            direct = true
+        }
+        else {
+            shape.size = width
+        }
+    }
+    return RawPlace{ty: ty, shape: shape, direct: direct}
+}
+
+fun rawRecord(b &Backend, rt &RawTarget, id int) string {
+    n := b.nodes[id]
+    ty := rawName(b, n.lhs)
+    shape := rawLayout(b, rt, ty)
+    slot := rawTemp(rt, shape.size)
+    rawSlotAddress(rt, 0, slot)
+    rawTransfer(rt, shape.size, true)
+    for i in 0..listCount(b, n.rhs) {
+        field := b.extra[n.rhs + i]
+        name := rawName(b, field)
+        key := rawFieldKey(b, rt, field, ty, name)
+        item := rawFieldType(b, rt, field, ty, name)
+        rawExpr(b, rt, b.nodes[field].lhs)
+        if b.diagnostic != "" {
+            return "invalid"
+        }
+        rawMove(rt, 1, 0)
+        rawSlotAddress(rt, 0, slot)
+        rawPlus(rt, 0, 0, rt.offsets[key] - 1)
+        storage := rawLayout(b, rt, item)
+        storage.size = rt.widths[key]
+        rawWrite(rt, storage)
+    }
+    rawSlotAddress(rt, 0, slot)
+    return ty
+}
+
+fun rawString(b &Backend, rt &RawTarget, id int, ty string) string {
+    text := rawName(b, id)
+    hex := nativeLiteralHex(b, id, text[1..len(text) - 1])
+    key := "raw:" + hex
+    symbol := rt.image.strings[key]
+    if symbol == 0 {
+        symbol = machineConstant(&rt.image) + 1
+        rt.image.strings[key] = symbol
+        for i in 0..len(hex) / 2 {
+            machineByte(&rt.image.constants, machineDigit(hex[i * 2]) * 16 + machineDigit(hex[i * 2 + 1]))
+        }
+        machineByte(&rt.image.constants, 0)
+    }
+    rawAddress(rt, symbol - 1)
+    if ty == "CString" {
+        slot := rawTemp(rt, rawLayout(b, rt, ty).size)
+        width := rt.shapes["pointer"].size
+        rawMemory(rt, false, 0, 31, slot * 8, width, false)
+        rawImm(rt, len(hex) / 2)
+        rawMemory(rt, false, 0, 31, slot * 8 + width, width, false)
+        if rawLayout(b, rt, ty).size > width * 2 {
+            rawMemory(rt, false, 31, 31, slot * 8 + 2 * width, width, false)
+        }
+        rawSlotAddress(rt, 0, slot)
+    }
+    return ty
+}
+
+fun rawExpr(b &Backend, rt &RawTarget, id int) string {
+    if b.diagnostic != "" {
+        return "invalid"
+    }
+    n := b.nodes[id]
+    text := rawName(b, id)
+    switch n.tag {
+        "int_literal" :: {
+            rawImm(rt, integerBits(b, id, text, false, true))
+            return "int"
+        }
+        "char_literal" :: {
+            rawImm(rt, n.lhs)
+            return "int"
+        }
+        "bool_literal" :: {
+            rawImm(rt, if text == "true" :: 1 else 0)
+            return "bool"
+        }
+        "float_literal" :: {
+            rawImm(rt, machineFloatBits(text, false))
+            return "f64"
+        }
+        "string_literal" :: {
+            return rawString(b, rt, id, "CChars")
+        }
+        "null_literal" :: {
+            rawImm(rt, 0)
+            return "int"
+        }
+        "struct_literal" :: {
+            return rawRecord(b, rt, id)
+        }
+        "addr_of", "addr_of_const" :: {
+            place := rawPlace(b, rt, n.lhs)
+            return (if n.tag == "addr_of" :: "&" else "@") + place.ty
+        }
+        "ident", "field_access", "index_access", "deref" :: {
+            direct := rawSimpleOperand(b, rt, id, 0)
+            if direct != "" {
+                return direct
+            }
+            if n.tag == "ident" and rawFind(rt, text) < 0 {
+                if rt.keys[text] != 0 {
+                    rawImm(rt, rt.keys[text] - 1)
+                    rawCallWords(rt, "run_native_tls_get", 1)
+                    return rt.globals[text]
+                }
+                if b.functions[text] != 0 {
+                    symbol := rawSymbol(b, rt, text)
+                    if rt.wasm {
+                        wasmRequire(&rt.image, symbol, wasmRawSignature(b, rt, b.functions[text]))
+                    }
+                    rawAddress(rt, machineSymbol(&rt.image, symbol))
+                    return "pointer"
+                }
+            }
+            place := rawPlace(b, rt, id)
+            if not place.direct and b.diagnostic == "" {
+                rawRead(rt, place.shape)
+            }
+            return place.ty
+        }
+        "if_expr" :: {
+            guard := rawGuard(b, rt, n.lhs)
+            if guard >= 0 {
+                return rawExpr(b, rt, b.extra[n.rhs + 1 - guard])
+            }
+            rawExpr(b, rt, n.lhs)
+            other := rawBranch(rt, 1)
+            ty := rawExpr(b, rt, b.extra[n.rhs])
+            end := rawBranch(rt, 0)
+            rawEnd(rt, other)
+            rawExpr(b, rt, b.extra[n.rhs + 1])
+            rawEnd(rt, end)
+            return ty
+        }
+        "unary_op" :: {
+            ty := rawExpr(b, rt, n.lhs)
+            rawMove(rt, 1, 0)
+            rawImm(rt, 0)
+            if text == "not" or text == "!" {
+                rawOp(rt, "eq")
+                return "bool"
+            }
+            if text == "-" {
+                if isFloat(ty) {
+                    rawOp(rt, if ty == "f64" :: "fsub" else "ssub")
+                }
+                else {
+                    rawOp(rt, "sub")
+                }
+                return ty
+            }
+        }
+        "binary_op" :: {
+            return rawBinary(b, rt, id)
+        }
+        "call" :: {
+            return rawInvokeExpr(b, rt, id)
+        }
+        "asm_expr" :: {
+            return rawArmAssembly(b, rt, id)
+        }
+    }
+    backendError(b, id, "unsupported native ABI expression " + text)
+    return "invalid"
+}

@@ -1,0 +1,148 @@
+package rtwinthreads
+
+use "unsafe"
+
+abi {
+    bind(CSize, size_t)
+    bind(CLong, LONG)
+    bind(CDword, DWORD)
+    bind(CChars, constPtr(char))
+    bind(CString, run_string_t)
+    bind(CException, EXCEPTION_RECORD)
+    bind(CFault, EXCEPTION_POINTERS)
+    bind(CPtr, ptr(void))
+    bind(CThread, run_thread_t)
+    bind(CStart, run_thread_fn)
+    bind(CTimerFn, run_timer_fn)
+    layout(CThreadStart, run_thread_start_t)
+    layout(CTimer, run_platform_timer_t, field(handle, HANDLE))
+    bind(CUintPtr, uintptr_t)
+    bind(CThreadProc, _beginthreadex_proc_type)
+    bind(CTimerProc, WAITORTIMERCALLBACK)
+    bind(CHandlerProc, PVECTORED_EXCEPTION_HANDLER)
+}
+
+type CSize int
+type CPtr int
+type CStart = fun(CPtr) CPtr
+type CThread int
+type CTimerFn = fun(CPtr)
+type CThreadStart struct {
+    fn CStart
+    arg CPtr
+}
+type CTimer struct {
+    handle CPtr
+    fn CTimerFn
+    arg CPtr
+}
+type CException struct {
+    _ExceptionCode u32
+    _NumberParameters u32
+}
+type CFault struct {
+    _ExceptionRecord &CException
+}
+type CLong int
+
+fun malloc(size CSize) CPtr
+fun free(ptr CPtr)
+fun abort()
+type CThreadProc int
+type CTimerProc int
+type CHandlerProc int
+type CUintPtr int
+fun __beginthreadex(attrs CPtr, size u32, entry CThreadProc, arg &CThreadStart, flags u32, id CPtr) CUintPtr
+fun _CreateTimerQueueTimer(out &CPtr, queue CPtr, callback CTimerProc, arg &CTimer, delay u32, period u32, flags u32) bool
+fun _DeleteTimerQueueTimer(queue CPtr, handle CPtr, wait CPtr) bool
+fun _AddVectoredExceptionHandler(first u32, handler CHandlerProc) CPtr
+
+fun abiFaultAddress(record &CException) CPtr {
+    data := unsafe.address(record) + unsafe.fieldOffset(CException, _ExceptionInformation)
+    return CPtr(int(unsafe.offset(unsafe.pointer(CUintPtr, data), 1).*))
+}
+fun runPreemptTick(arg CPtr)
+fun runHandleStackFault(address CPtr) bool
+
+// _beginthreadex owns the argument only after successful creation. Keep
+// the callback and argument in locals before handing the storage back.
+pub fun runThreadTrampoline(arg CPtr) u32 {
+    start := unsafe.pointer(CThreadStart, int(arg))
+    callback := start.fn
+    param := start.arg
+    free(arg)
+    callback(param)
+    return 0
+}
+
+pub fun runThreadCreate(thread &CThread, callback CStart, arg CPtr) i32 {
+    storage := malloc(CSize(unsafe.sizeOf(CThreadStart)))
+    if int(storage) == 0 { return -1 }
+    start := unsafe.pointer(CThreadStart, int(storage))
+    start.fn = callback
+    start.arg = arg
+    proc := CThreadProc(unsafe.address(runThreadTrampoline))
+    handle := CThread(int(__beginthreadex(CPtr(0), 0, proc, start, 0, CPtr(0))))
+    if int(handle) == 0 {
+        free(storage)
+        return -1
+    }
+    thread.* = handle
+    return 0
+}
+
+pub fun runTimerTrampoline(arg CPtr, fired byte) {
+    timer := unsafe.pointer(CTimer, int(arg))
+    timer.fn(timer.arg)
+}
+
+pub fun runTimerStart(timer &CTimer, micros u32, callback CTimerFn, arg CPtr) bool {
+    timer.handle = CPtr(0)
+    timer.fn = callback
+    timer.arg = arg
+    ms := (int(micros) + 999) / 1000
+    if ms == 0 { ms = 1 }
+    proc := CTimerProc(unsafe.address(runTimerTrampoline))
+    return _CreateTimerQueueTimer(&timer.handle, CPtr(0), proc, timer, u32(ms), u32(ms), u32(unsafe.constant(WT_EXECUTEDEFAULT)))
+}
+
+pub fun runTimerStop(timer &CTimer) {
+    if int(timer.handle) != 0 {
+        // Wait for pending callbacks before the next timer can reuse arg.
+        _DeleteTimerQueueTimer(CPtr(0), timer.handle, unsafe.hostValue(CPtr, INVALID_HANDLE_VALUE))
+        timer.handle = CPtr(0)
+    }
+}
+
+var preemptionTimer CTimer
+pub fun runHostTimerStart(micros u32) bool {
+    return runTimerStart(&preemptionTimer, micros, CTimerFn(unsafe.address(runPreemptTick)), CPtr(0))
+}
+pub fun runHostTimerStop() { runTimerStop(&preemptionTimer) }
+
+pub fun runStackException(exception &CFault) CLong {
+    record := exception._ExceptionRecord
+    if record._ExceptionCode == unsafe.constant(EXCEPTION_ACCESS_VIOLATION) and record._NumberParameters >= 2 and runHandleStackFault(abiFaultAddress(record)) {
+        return CLong(unsafe.constant(EXCEPTION_CONTINUE_EXECUTION))
+    }
+    return CLong(unsafe.constant(EXCEPTION_CONTINUE_SEARCH))
+}
+
+pub fun runStackGrowthInit() {
+    handler := CHandlerProc(unsafe.address(runStackException))
+    if int(_AddVectoredExceptionHandler(1, handler)) == 0 { abort() }
+}
+
+type CDword int
+type CChars int
+type CString struct { ptr CChars len int }
+fun _GetStdHandle(stream u32) CPtr
+fun _WriteFile(handle CPtr, data CChars, len u32, count &CDword, overlapped CPtr) bool
+fun _ExitProcess(status u32)
+
+pub fun runStackOverflow() {
+    var written CDword
+    message := CString("run: stack overflow in green thread\n")
+    _WriteFile(_GetStdHandle(u32(unsafe.constant(STD_ERROR_HANDLE))), message.ptr, u32(message.len), &written, CPtr(0))
+    _ExitProcess(1)
+}

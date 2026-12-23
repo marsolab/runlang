@@ -16,9 +16,10 @@ fun nativeExprContext(b &Backend,m &NativeLower,id int,expected string) int {
     if n.tag == "simd_literal" and b.records[b.irTypes[id]] != 0 {
         return nativeRecord(b,m,id,b.irTypes[id])
     }
-    gid := nativeGlobalId(b,id)
+    gid := referencedGlobalId(b,id)
     if gid != 0 { return nativeGlobalLoad(b,m,gid) }
     switch n.tag {
+        "asm_expr" :: { return nativeAssembly(b,m,id) }
         "closure" :: { return nativeFunctionValue(b,m,id) }
         "struct_literal","anon_struct_literal" :: {
             ty := if b.irTypes[id] == "" :: expected else b.irTypes[id]
@@ -149,6 +150,20 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
         name := backendText(b,callee.mainToken)
         if lookupLocal(b,name) < 0 { key = backendSymbol(b,id,name)
             if b.functions[key] == 0 and b.globals.byName[key] == 0 {
+                system := nativeSystemIntrinsic(name)
+                if system or runtimeSignature(b, id, name) != "" {
+                    if m.freestanding {
+                        backendError(b, id, name + " requires a runtime")
+                        return -1
+                    }
+                    count := listCount(b, n.rhs)
+                    var args = alloc([]int, count)
+                    for i in 0..count { args = append(args, nativeExpr(b, m, b.extra[n.rhs+i])) }
+                    ty := b.irTypes[id]
+                    prefix := if system or ty == "string" or runtimeTimer(name) :: "run_native_" else "run_"
+                    result := nativeInvoke(b, m, prefix + name[10..], ty != "void", args)
+                    return nativeResult(b, m, ty, result)
+                }
                 if name == "close" { return nativeChannelClose(b,m,id) }
                 if name == "len" or name == "hasKey" or name == "delete" {
                     ty := nativeValueType(b,b.extra[n.rhs])
@@ -164,12 +179,21 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
                 if callScalar(name) { return nativeScalarConversion(b,m,id,name) }
                 if nativeArchPredicate(name) { return nativeArchValue(b,m,id,name) }
             }
-            if (name == "len" or name == "append") and b.functions[key] == 0 and listCount(b,n.rhs) > 0 {
+            if (name == "len" or name == "append" or name == "copy") and b.functions[key] == 0 and listCount(b,n.rhs) > 0 {
                 arg := b.extra[n.rhs]
                 ty := nativeValueType(b,arg)
+                if name == "len" and isFixedArray(ty) {
+                    // Evaluate calls, bounds checks and indirections exactly once.
+                    if b.nodes[arg].tag != "ident" { nativeExpr(b,m,arg) }
+                    return nativeConst(b,m,arrayLength(arrayLengthText(ty)))
+                }
                 if nativeSliceType(b,ty) {
                     src := nativeExpr(b,m,arg)
                     if name == "len" { return nativeInvoke(b,m,"run_native_slice_len",true,[]int{src}) }
+                    if name == "copy" {
+                        from := nativeExpectedValue(b,m,b.extra[n.rhs+1],ty)
+                        return nativeInvoke(b,m,"run_native_slice_copy_into",true,[]int{nativeSliceFrame(b,m),src,from})
+                    }
                     item := nativeExpectedValue(b,m,b.extra[n.rhs+1],ty[2..])
                     return nativeAppend(b,m,src,item,ty)
                 }
@@ -182,9 +206,36 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
         imported := b.imports[importKey(b,id,pkg)]
         if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets[pkg]) {
             if pkg == "simd" { return nativeSimdCall(b,m,id,name) }
+            if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and atomicSignature(name) != "" {
+                if b.borrowAtomic { return borrowedAtomicNative(b,m,id,name) }
+                count := listCount(b, n.rhs)
+                var args = alloc([]int, count)
+                for i in 0..count { args = append(args, nativeExpr(b, m, b.extra[n.rhs+i])) }
+                // A native bool occupies a full word in its checked cell.
+                if name == "atomicLoadBool" or name == "atomicStoreBool" or name == "atomicSwapBool" { name = name[0..len(name)-4] }
+                return nativeInvoke(b, m, "run_native_" + abiName(name), b.irTypes[id] != "void", args)
+            }
+            if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and name == "sliceData" {
+                bytes := nativeExpr(b,m,b.extra[n.rhs])
+                return nativeInvoke(b,m,"run_native_slice_byte_address",true,[]int{bytes})
+            }
+            if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and memoryOpcode(name) != "" {
+                address := nativeExpr(b, m, b.extra[n.rhs])
+                op := memoryOpcode(name)
+                if memoryUnary(name) {
+                    dst := nativeSlot(m)
+                    backendLine(b, fmt.sprintf("%s %d %d", op, dst, address))
+                    if name == "zeroBlock" { return -1 }
+                    return dst
+                }
+                value := nativeExpr(b, m, b.extra[n.rhs+1])
+                result := nativeBinary(b, m, op, address, value)
+                if memoryBinaryResult(name) { return result }
+                return -1
+            }
             if pkg == "unsafe" and name == "alignof" {
                 ty := backendText(b,b.nodes[b.extra[n.rhs]].mainToken)
-                if simdElement(ty) != "" { return nativeConst(b,m,nativeSimdAlignment(ty)) }
+                if simdElement(ty) != "" { return nativeConst(b,m,simdAlignment(ty)) }
             }
         }
         if lookupLocal(b,pkg) < 0 and imported != 0 {

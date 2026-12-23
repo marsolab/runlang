@@ -1,0 +1,80 @@
+package rtsystem
+
+use "unsafe"
+
+// Fatal paths may run before startup or after an allocation failed. Avoid
+// managed strings, format buffers and re-entry into the allocator.
+fun __lock_file(file CFile)
+fun __unlock_file(file CFile)
+fun flockfile(file CFile)
+fun funlockfile(file CFile)
+fun abiStderrLock() {
+    if unsafe.defined(_WIN32) { __lock_file(outputFile(1)) }
+    else if unsafe.defined(__wasi__) { return }
+    else { flockfile(outputFile(1)) }
+}
+fun abiStderrUnlock() {
+    if unsafe.defined(_WIN32) { __unlock_file(outputFile(1)) }
+    else if unsafe.defined(__wasi__) { return }
+    else { funlockfile(outputFile(1)) }
+}
+
+fun diagnostic(text CString) {
+    if text.len <= 0 { return }
+    end := findByte(int(text.ptr), 0, text.len)
+    n := if end < 0 :: text.len else end
+    abiWrite(1, text.ptr, n)
+}
+
+fun diagnosticNumber(value u64) {
+    var buffer Bytes64
+    end := unsafe.address(&buffer) + 64
+    start := digits(end, value, 10)
+    abiWrite(1, CChars(start), end - start)
+}
+
+fun fatalPrefix() {
+    abiStderrLock()
+    diagnostic(CString("run: "))
+}
+
+fun terminate() {
+    abiChar(1, 10)
+    abiStderrUnlock()
+    abort()
+}
+
+fun failRuntime(message CString) {
+    fatalPrefix()
+    diagnostic(message)
+    terminate()
+}
+
+fun generationFailure(expected u64, current u64) {
+    fatalPrefix()
+    diagnostic(CString("generation check failed (expected "))
+    diagnosticNumber(expected)
+    diagnostic(CString(", got "))
+    diagnosticNumber(current)
+    abiChar(1, ')')
+    terminate()
+}
+
+fun indexFailure(kind CString, index u64, length int) {
+    fatalPrefix()
+    diagnostic(kind)
+    diagnostic(CString(" index out of bounds ("))
+    diagnosticNumber(index)
+    diagnostic(CString(" >= "))
+    diagnosticNumber(u64(length))
+    abiChar(1, ')')
+    terminate()
+}
+
+fun dynamicFailure(primitive bool, name CString) {
+    fatalPrefix()
+    diagnostic(if primitive :: CString("any") else CString("dynamic"))
+    diagnostic(CString(" value does not contain "))
+    diagnostic(name)
+    terminate()
+}

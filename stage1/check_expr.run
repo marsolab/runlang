@@ -249,7 +249,7 @@ fun checkExprValue(b &Backend,id int,expected string) string {
                 if op == "%" { return checkFail(b, id, "remainder requires integer operands") }
                 return "f64"
             }
-            if op == "/" or op == "%" { checkConstantDivisor(b, id) }
+            if op == "/" or op == "%" { constantDivisor(b, id) }
             return "int"
         }
         "unary_op" :: {
@@ -334,6 +334,7 @@ fun checkExprValue(b &Backend,id int,expected string) string {
             if n.tag == "tuple_literal" { return anonymousType(b,id) }
             if ty == "" and elem != "" { return "[]" + elem }
             if elem == "" { return checkFail(b,id,"missing array element type") }
+            if isFixedArray(ty) and listCount(b,n.rhs) > arrayLength(arrayLengthText(ty)) { return checkFail(b,id,"too many elements in fixed array literal") }
             if n.tag == "simd_literal" and listCount(b,n.rhs) != checkLaneCount(ty) { return checkFail(b,id,"wrong SIMD lane count") }
             return ty
         }

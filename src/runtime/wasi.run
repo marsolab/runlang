@@ -1,0 +1,21 @@
+package rtwasi
+
+abi {
+    header("run_stacktrace.h")
+    bind(CTraceEntry, run_stack_entry_t)
+    bind(CSize, size_t)
+}
+
+// Preview 1 executes on a single bounded linear-memory stack. There is no
+// asynchronous preemption, page-fault handler or native unwinder here.
+type CSize int
+type CTraceEntry struct {}
+fun ___builtin_trap()
+
+pub fun runStackOverflow() { ___builtin_trap() }
+pub fun runHostTimerStart(micros u32) bool { return false }
+pub fun runHostTimerStop() {}
+pub fun runStackGrowthInit() {}
+/// Capture at most count frames, skipping the first skip entries.
+/// A zero skip includes the caller. Targets without an unwinder return zero.
+pub fun runStacktraceCapture(out &CTraceEntry, count CSize, skip CSize) CSize { return CSize(0) }

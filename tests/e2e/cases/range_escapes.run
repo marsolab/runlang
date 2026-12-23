@@ -1,0 +1,43 @@
+// expect: 4096 abc pqr 256 256 abc
+// expect: abc pqr 0
+// expect: abc xxx
+package main
+
+use "fmt"
+
+fun delayed(gate chan bool, answer chan string, word string) {
+    if <-gate { answer <- word }
+}
+
+fun replace(p &string) {
+    p.* = "x" + "xx"
+}
+
+fun copies(text string) {
+    gate := alloc(chan[bool])
+    answer := alloc(chan[string])
+    words := alloc([]string, 1)
+    counts := alloc(map[string]int)
+    saved := ""
+    for i in 0..4096 {
+        at := i % 16
+        key := text[at..at+3]
+        if i == 0 {
+            run delayed(gate, answer, key)
+            saved = key
+        }
+        counts[key] = counts[key] + 1
+        words = append(words, key)
+    }
+    fmt.println(len(words), words[0], words[4095], counts["abc"], counts["pqr"], saved)
+    gate <- true
+    fmt.println(<-answer, words[15], len(text[3..3]))
+    part := text[..3]
+    alias := part
+    replace(&part)
+    fmt.println(alias, part)
+}
+
+pub fun main() {
+    copies("abcdefgh" + "ijklmnopqr")
+}

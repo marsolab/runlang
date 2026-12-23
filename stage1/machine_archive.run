@@ -1,0 +1,175 @@
+package main
+
+use "fmt"
+
+// Each member has its own symbol list. An application may supply main
+// itself, in which case the linker must never extract the entry member.
+type ArchiveMember struct {
+    name string
+    data MachineBytes
+    exports []string
+}
+
+fun archiveObject(image &MachineImage, name string) ArchiveMember {
+    var member ArchiveMember
+    member.name = name
+    darwin := cliEndsWith(image.target, "-macos") or cliIOS(image.target)
+    if darwin {
+        machObject(image, &member.data)
+    }
+    else if cliEndsWith(image.target, "-windows-gnu") {
+        coffObject(image, &member.data)
+    }
+    else if image.target == "wasm32-wasi" {
+        image.diagnostic = wasmLink(image, &member.data, true)
+    }
+    else if narrowTarget(image.target) {
+        elf32Object(image, &member.data)
+    }
+    else {
+        elfObject(image, &member.data)
+    }
+    member.exports = alloc([]string, len(image.symbols))
+    for sym in image.symbols {
+        if sym.exported and sym.section != 0 {
+            member.exports = append(member.exports, if darwin :: "_" + sym.name else sym.name)
+        }
+    }
+    return member
+}
+
+fun archiveHeader(out &MachineBytes, name string, size int, darwin bool) {
+    // BSD extended member names have 12 bytes including NUL padding.
+    // Together with the 60-byte header this keeps objects 8-byte aligned.
+    extra := if darwin :: 12 else 0
+    field := if darwin :: "#1/12" else name + "/"
+    at := machineReserve(out, 60)
+    for i in 0..58 {
+        out.bytes[at + i] = byte(32)
+    }
+    machineTextAt(out, at + 58, "`\n")
+    machineTextAt(out, at, field)
+    machineTextAt(out, at + 16, "0")
+    machineTextAt(out, at + 28, "0")
+    machineTextAt(out, at + 34, "0")
+    machineTextAt(out, at + 40, "100644")
+    machineTextAt(out, at + 48, fmt.sprint(size + extra))
+    if darwin {
+        machineTextAt(out, machineReserve(out, 12), name)
+    }
+}
+
+fun archiveIndexWord(out &MachineBytes, value int, darwin bool) {
+    if darwin {
+        machineWord(out, value)
+        return
+    }
+    machineByte(out, value / 16777216)
+    machineByte(out, value / 65536)
+    machineByte(out, value / 256)
+    machineByte(out, value)
+}
+
+fun archiveWrite(out &MachineBytes, members []ArchiveMember, darwin bool) {
+    machineText(out, "!<arch>\n")
+    count := 0
+    size := 0
+    for item in members {
+        count = count + len(item.exports)
+        for name in item.exports {
+            size = size + len(name) + 1
+        }
+    }
+    alignment := if darwin :: 8 else 2
+    header := if darwin :: 72 else 60
+    index := if darwin :: 8 + 8 * count else 4 + 4 * count
+    padded := machineAlign(index + size, alignment)
+    archiveHeader(out, if darwin :: "__.SYMDEF" else "", padded, darwin)
+    offset := out.used + padded
+    archiveIndexWord(out, if darwin :: count * 8 else count, darwin)
+    var names MachineBytes
+    for item in members {
+        for name in item.exports {
+            if darwin {
+                machineWord(out, names.used)
+            }
+            archiveIndexWord(out, offset, darwin)
+            machineText(&names, name)
+            machineByte(&names, 0)
+        }
+        offset = offset + header + machineAlign(item.data.used, alignment)
+    }
+    if darwin {
+        machineWord(out, padded - index)
+    }
+    machineAppend(out, &names)
+    machinePad(out, alignment)
+    for i in 0..len(members) {
+        item := &members[i]
+        length := if darwin :: machineAlign(item.data.used, alignment) else item.data.used
+        archiveHeader(out, item.name, length, darwin)
+        machineAppend(out, &item.data)
+        for out.used % alignment != 0 {
+            machineByte(out, 10)
+        }
+    }
+}
+
+fun runtimeLibrary(opts &CliBuild, prefix string, target string, archive bool, events bool, importName string) int {
+    root := opts.runtimeSource
+    darwin := cliEndsWith(target, "-macos") or cliIOS(target)
+    var rt RawTarget
+    rt.output = opts.output
+    image := &rt.image
+    machineInit(image, target)
+    machineDeployment(image, opts)
+    if events {
+        rt.standaloneEvents = true
+        image.diagnostic = rawProfile(&rt, root)
+        units := []string{"events"}
+        if rt.windows or rt.wasm {
+            units = append(units, if rt.windows :: "winpoll" else "wasipoll")
+            units = append(units, "descriptors")
+        } else {
+            units = append(units, if darwin :: "kqueue" else "uring")
+        }
+        for unit in units {
+            if image.diagnostic != "" {
+                break
+            }
+            rt.unit = unit
+            image.diagnostic = rawCompilePackage(&rt, driverJoin(root, unit + ".run"), prefix, false)
+        }
+    } else {
+        image.diagnostic = rawRuntime(&rt, root, prefix)
+    }
+    if importName != "" and image.diagnostic == "" {
+        var library MachineBytes
+        peImportArchive(image, &library, importName)
+        return machineWriteOutput(image, opts, &library)
+    }
+    if not archive or image.diagnostic != "" {
+        return machineOutput(image, opts, "", target)
+    }
+    members := alloc([]ArchiveMember, 2)
+    members = append(members, archiveObject(image, if events :: "events.o" else "runtime.o"))
+    if not events and not rt.wasm and not cliIOS(target) and not cliAndroid(target) and image.diagnostic == "" {
+        var entry RawTarget
+        entry.output = opts.output
+        entry.unit = "entry"
+        machineInit(&entry.image, target)
+        image.diagnostic = rawProfile(&entry, root)
+        if image.diagnostic == "" {
+            image.diagnostic = rawCompilePackage(&entry, driverJoin(root, "entry.run"), prefix, false)
+        }
+        if image.diagnostic == "" {
+            members = append(members, archiveObject(&entry.image, "entry.o"))
+            image.diagnostic = entry.image.diagnostic
+        }
+    }
+    var out MachineBytes
+    if image.diagnostic == "" {
+        archiveWrite(&out, members, darwin)
+    }
+    return machineWriteOutput(image, opts, &out)
+}

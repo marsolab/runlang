@@ -1,0 +1,59 @@
+// expect: 17 -9223372036854775808 false true -7 9
+// expect: true false true false
+// expect: 15 16 17 18
+// expect: 8 12 12
+// expect: 11 21
+package main
+
+use "fmt"
+use "sync"
+use "unsafe"
+
+type Counter struct {
+    guard int
+    n int
+}
+
+inline fun (c &Counter) add(x int) int { return unsafe.atomicAdd(&c.n, x) }
+inline fun (c &Counter) load() int { return unsafe.atomicLoad(@c.n) }
+
+// Reassigning a parent must be visible inside an inlined method too.
+inline fun (c &Counter) update(f fun()) int {
+    unsafe.atomicAdd(&c.n, 100)
+    f()
+    return unsafe.atomicAdd(&c.n, 1)
+}
+
+// This reference escapes. It must remain tied to the checked generation.
+inline fun (c &Counter) expose() &int {
+    unsafe.atomicAdd(&c.n, 1)
+    return &c.n
+}
+
+var current Counter
+fun replace() { current = Counter{guard: 11, n: 20} }
+
+pub fun main() {
+    var a sync.Atomic
+    a.store(17)
+    first := a.swap(9223372036854775807)
+    wrapped := a.add(1)
+    fmt.println(first, wrapped, a.compareAndSwap(7, 2), a.compareAndSwap(wrapped, -7), a.swap(9), a.load())
+
+    var yes sync.AtomicBool
+    yes.store(true)
+    fmt.println(yes.load(), yes.swap(false) == false, yes.swap(true) == false, not yes.load())
+
+    local := Counter{guard: 15, n: 15}
+    ref := &local
+    x := local.add(1)
+    y := ref.add(1)
+    saved := local.expose()
+    fmt.println(local.guard, x, y, saved.*)
+
+    var items = alloc([]Counter, 1)
+    items = append(items, Counter{guard: 8, n: 9})
+    fmt.println(items[0].guard, items[0].add(3), items[0].load())
+    answer := current.update(replace)
+    fmt.println(current.guard, answer)
+}

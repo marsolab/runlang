@@ -1,0 +1,234 @@
+package main
+
+use "fmt"
+
+use "os"
+
+// The source map is shared with diagnostics and the C compatibility emitter.
+// A location occupies an instruction index but emits no machine instruction,
+// so forward and backward branches use the same labels in both build modes.
+fun nativeLocation(b &Backend, id int) {
+    token := b.nodes[id].mainToken
+    file := backendFile(b, b.tokens[token].start)
+    backendLine(b, fmt.sprintf("loc %d ", b.debug.lines[token]) + nativeLiteralHex(b, 0, b.paths[file]))
+}
+
+type MachineDebug struct {
+    files []string
+    ids map[string]int
+    rows []int
+}
+
+fun machineDebugFile(debug &MachineDebug, hex string) int {
+    if len(debug.files) == 0 {
+        debug.files = alloc([]string, 16)
+        debug.ids = alloc(map[string]int)
+        debug.rows = alloc([]int, 256)
+    }
+    old := debug.ids[hex]
+    if old != 0 {
+        return old
+    }
+    var bytes MachineBytes
+    machineHex(&bytes, hex)
+    var name string = bytes.bytes[..bytes.used]
+    debug.files = append(debug.files, name)
+    id := len(debug.files)
+    debug.ids[hex] = id
+    return id
+}
+
+fun machineDebugLine(image &MachineImage, at int, file int, line int) {
+    debug := &image.debug
+    count := len(debug.rows)
+    if count >= 4 and debug.rows[count - 4] == at {
+        debug.rows[count - 3] = file
+        debug.rows[count - 2] = line
+        return
+    }
+    rows := append(debug.rows, at)
+    rows = append(rows, file)
+    rows = append(rows, line)
+    debug.rows = append(rows, len(image.frames) - 1)
+}
+
+type Dwarf struct {
+    info MachineBytes
+    abbrev MachineBytes
+    line MachineBytes
+    infoAt int
+    abbrevAt int
+    lineAt int
+}
+
+fun dwarfAddress(out &MachineBytes, value int, narrow bool) {
+    if narrow {
+        machineWord(out, value)
+    }
+    else {
+        machineQuad(out, value)
+    }
+}
+
+// One DWARF v4 compilation unit with a subprogram DIE per Run function.
+// Use explicit end_sequence records so native runtime ranges between user
+// functions do not get attributed to the last Run source statement.
+fun dwarfGenerate(image &MachineImage, d &Dwarf, base int) {
+    debug := &image.debug
+    if len(debug.rows) == 0 {
+        return
+    }
+    narrow := narrowTarget(image.target) or wasmTarget(image.target)
+    size := if narrow :: 4 else 8
+    info := &d.info
+    line := &d.line
+    machineHex(&d.abbrev, "0111012508130503081b081017110112060000")
+    machineHex(&d.abbrev, "022e0003083a0f3b0f11011206000000")
+    machineReserve(info, 4)
+    machineHex(info, "040000000000")
+    machineByte(info, size)
+    machineByte(info, 1)
+    elfString(info, "Run native compiler")
+    machineHex(info, "0080")
+    elfString(info, debug.files[0])
+    dir := "."
+    switch os.cwd() {
+        .ok(path) :: {
+            dir = path
+        }, .err(_) :: {}
+    }
+    elfString(info, dir)
+    machineWord(info, 0)
+    dwarfAddress(info, base, narrow)
+    machineWord(info, image.text.used)
+    machineReserve(line, 4)
+    machineHex(line, "040000000000")
+    // Minimum instruction length, operations, is_stmt, line base, range,
+    // first special opcode and operand counts for the twelve standard ops.
+    machineHex(line, "010101fb0e0d00010101010000000100000100")
+    for name in debug.files {
+        elfString(line, name)
+        machineReserve(line, 3)
+    }
+    machineByte(line, 0)
+    machinePut32(line, 6, line.used - 10)
+    i := 0
+    for i < len(debug.rows) {
+        frame := debug.rows[i + 3]
+        sym := image.symbols[image.frames[frame]]
+        end := image.text.used
+        if frame + 1 < len(image.frames) {
+            end = image.symbols[image.frames[frame + 1]].offset
+        }
+        start := sym.offset
+        if wasmTarget(image.target) {
+            start = debug.rows[i]
+        }
+        machineByte(info, 2)
+        elfString(info, sym.name)
+        machineUleb(info, debug.rows[i + 1])
+        machineUleb(info, debug.rows[i + 2])
+        dwarfAddress(info, base + start, narrow)
+        machineWord(info, end - start)
+        pc := start
+        file := 1
+        number := 1
+        machineByte(line, 0)
+        machineByte(line, size + 1)
+        machineByte(line, 2)
+        dwarfAddress(line, base + pc, narrow)
+        for i < len(debug.rows) and debug.rows[i + 3] == frame {
+            if file != debug.rows[i + 1] {
+                file = debug.rows[i + 1]
+                wasmIndex(line, 4, file)
+            }
+            if pc != debug.rows[i] {
+                wasmIndex(line, 2, debug.rows[i] - pc)
+                pc = debug.rows[i]
+            }
+            if number != debug.rows[i + 2] {
+                machineByte(line, 3)
+                wasmSigned(line, debug.rows[i + 2] - number)
+                number = debug.rows[i + 2]
+            }
+            machineByte(line, 1)
+            i = i + 4
+        }
+        if pc < end {
+            wasmIndex(line, 2, end - pc)
+        }
+        machineHex(line, "000101")
+    }
+    machineByte(info, 0)
+    machinePut32(info, 0, info.used - 4)
+    machinePut32(line, 0, line.used - 4)
+}
+
+fun dwarfAppend(image &MachineImage, out &MachineBytes, d &Dwarf, base int) {
+    dwarfGenerate(image, d, base)
+    d.infoAt = machineAppend(out, &d.info)
+    d.abbrevAt = machineAppend(out, &d.abbrev)
+    d.lineAt = machineAppend(out, &d.line)
+}
+
+fun dwarfMach(out &MachineBytes, at int, d &Dwarf, base int) {
+    machSection(out, at, "__DWARF", "__debug_info", base + d.infoAt, d.info.used, d.infoAt, 0, 0x02000000)
+    machSection(out, at + 80, "__DWARF", "__debug_abbrev", base + d.abbrevAt, d.abbrev.used, d.abbrevAt, 0, 0x02000000)
+    machSection(out, at + 160, "__DWARF", "__debug_line", base + d.lineAt, d.line.used, d.lineAt, 0, 0x02000000)
+}
+
+fun dwarfElf(out &MachineBytes, at int, names &MachineBytes, d &Dwarf, narrow bool) {
+    if narrow {
+        elf32Section(out, at, names, ".debug_info", 1, 0, 0, d.infoAt, d.info.used, 0, 0, 1, 0)
+        elf32Section(out, at + 40, names, ".debug_abbrev", 1, 0, 0, d.abbrevAt, d.abbrev.used, 0, 0, 1, 0)
+        elf32Section(out, at + 80, names, ".debug_line", 1, 0, 0, d.lineAt, d.line.used, 0, 0, 1, 0)
+    } else {
+        elfSection(out, at, names, ".debug_info", 1, 0, 0, d.infoAt, d.info.used, 0, 0, 1, 0)
+        elfSection(out, at + 64, names, ".debug_abbrev", 1, 0, 0, d.abbrevAt, d.abbrev.used, 0, 0, 1, 0)
+        elfSection(out, at + 128, names, ".debug_line", 1, 0, 0, d.lineAt, d.line.used, 0, 0, 1, 0)
+    }
+}
+
+fun dwarfWasm(image &MachineImage, out &MachineBytes, base int) {
+    var d Dwarf
+    dwarfGenerate(image, &d, base)
+    var body MachineBytes
+    for name in []string{".debug_info", ".debug_abbrev", ".debug_line"} {
+        wasmBlob(&body, name)
+        if name == ".debug_info" {
+            machineAppend(&body, &d.info)
+        }
+        else if name == ".debug_abbrev" {
+            machineAppend(&body, &d.abbrev)
+        }
+        else {
+            machineAppend(&body, &d.line)
+        }
+        wasmSection(out, 0, &body)
+    }
+}
+
+// Long COFF names are offsets in the string table after the symbols.
+fun dwarfCoffStrings(out &MachineBytes) {
+    elfString(out, ".debug_info")
+    elfString(out, ".debug_abbrev")
+    elfString(out, ".debug_line")
+}
+
+fun dwarfPe(image &MachineImage, out &MachineBytes, index int, end int, base int) {
+    var d Dwarf
+    dwarfGenerate(image, &d, base)
+    if end > out.used {
+        machineReserve(out, end - out.used)
+    }
+    machinePad(out, 4096)
+    peSection(out, index, "/4", machineAppend(out, &d.info), d.info.used, 0x42000040)
+    machinePad(out, 4096)
+    peSection(out, index + 1, "/16", machineAppend(out, &d.abbrev), d.abbrev.used, 0x42000040)
+    machinePad(out, 4096)
+    peSection(out, index + 2, "/30", machineAppend(out, &d.line), d.line.used, 0x42000040)
+    machinePut32(out, 140, out.used)
+    table := machineReserve(out, 4)
+    dwarfCoffStrings(out)
+    machinePut32(out, table, out.used - table)
+}

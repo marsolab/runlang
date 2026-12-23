@@ -1,0 +1,122 @@
+package rtdescriptors
+
+use "unsafe"
+
+abi {
+    if unsafe.defined(_WIN32) {
+        header("run_winpoll_snapshot.inc")
+        bind(CPollFd, s_PollRecord)
+    } else {
+        header("run_wasipoll_snapshot.inc")
+    }
+}
+
+// Descriptor polling for WASI and Windows. The fixed ABI layout of the
+// pollfd array is followed by matching 64-bit registration ids.
+type CSize int
+type CPtr int
+type CPollFd struct {
+    fd i32
+    events i16
+    revents i16
+}
+fun calloc(count CSize, size CSize) CPtr
+fun free(ptr CPtr)
+fun waitDescriptors(set &CPollFd, count CSize, millis i32) i32
+fun openSignal() i32
+fun closeSignal()
+fun postSignal() i32
+fun inputMask() i16
+fun outputMask() i16
+
+var watches CPtr
+var watchCount int
+var watchCap int
+var watchCursor int
+
+fun descriptor(i int) &CPollFd {
+    return unsafe.pointer(CPollFd, int(watches) + i * unsafe.sizeOf(CPollFd))
+}
+
+fun tokenAt(i int) &int {
+    return unsafe.pointer(int, int(watches) + watchCap * unsafe.sizeOf(CPollFd) + i * unsafe.sizeOf(int))
+}
+
+fun addWatch(fd i32, output bool, token int) i32 {
+    if watchCount == watchCap {
+        next := if watchCap == 0 :: 16 else watchCap * 2
+        unit := unsafe.sizeOf(CPollFd)
+        if next * (unit + unsafe.sizeOf(int)) > unsafe.constant(PTRDIFF_MAX) { return -1 }
+        memory := calloc(CSize(next), CSize(unit + unsafe.sizeOf(int)))
+        if int(memory) == 0 { return -1 }
+        for i in 0..watchCount {
+            unsafe.pointer(CPollFd, int(memory) + i * unit).* = descriptor(i).*
+            unsafe.pointer(int, int(memory) + unit * next + i * unsafe.sizeOf(int)).* = tokenAt(i).*
+        }
+        free(watches)
+        watches = memory
+        watchCap = next
+    }
+    entry := descriptor(watchCount)
+    entry.fd = fd
+    entry.events = if output :: outputMask() else inputMask()
+    entry.revents = 0
+    tokenAt(watchCount).* = token
+    watchCount = watchCount + 1
+    return 0
+}
+
+fun removeWatch(i int) {
+    watchCount = watchCount - 1
+    if i != watchCount {
+        descriptor(i).* = descriptor(watchCount).*
+        tokenAt(i).* = tokenAt(watchCount).*
+    }
+}
+
+inline pub fun kernelInit() i32 { return openSignal() }
+
+inline pub fun kernelClose() {
+    closeSignal()
+    free(watches)
+    watches = CPtr(0)
+    watchCount = 0
+    watchCap = 0
+    watchCursor = 0
+}
+
+inline pub fun kernelWatch(fd i32, output bool, token int) i32 {
+    return addWatch(fd, output, token)
+}
+
+inline pub fun kernelCancel(fd i32, output bool, token int) {
+    if token == 0 { return }
+    for i in 0..watchCount {
+        if tokenAt(i).* == token {
+            removeWatch(i)
+            if i < watchCursor { watchCursor = i }
+            return
+        }
+    }
+}
+
+inline pub fun kernelNotify() i32 { return postSignal() }
+
+inline pub fun kernelWait(ms int) i32 {
+    limit := if ms > 2147483647 :: 2147483647 else if ms < 0 :: -1 else i32(ms)
+    ready := waitDescriptors(descriptor(0), CSize(watchCount), i32(limit))
+    watchCursor = if ready > 0 :: 0 else watchCount
+    return ready
+}
+
+inline pub fun kernelNext() int {
+    for watchCursor < watchCount {
+        if descriptor(watchCursor).revents != 0 {
+            token := tokenAt(watchCursor).*
+            removeWatch(watchCursor)
+            return token
+        }
+        watchCursor = watchCursor + 1
+    }
+    return 0
+}

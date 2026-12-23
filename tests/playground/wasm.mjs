@@ -6,6 +6,9 @@ const bytes = readFileSync(process.argv[2] || new URL("website/public/run-playgr
 const module = new WebAssembly.Module(bytes);
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const wasm = new WebAssembly.Instance(module).exports;
+assert.deepEqual(Object.keys(wasm).sort(), [
+  "alloc", "check", "dealloc", "format", "getResultLen", "getResultPtr", "memory", "parse", "run", "tokenize",
+]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -79,10 +82,25 @@ assert.equal(call("run", nested).ok, false);
 assert.match(call("run", program("for {}")).error, /execution limit/);
 assert.equal(call("check", 'package main\nuse "strings"\npub fun main(){println(strings.contains("a","a"))}').ok, true);
 assert.equal(call("check", 'package main\nuse "missing/import"\npub fun main(){}').ok, false);
+const memory = 'package main\nuse "unsafe/memory"\npub fun main(){println(memory.memcmp(0,0,0))}';
+assert.equal(call("check", memory).ok, true);
+assert.equal(call("check", memory.replace("unsafe/memory", "unsafe/missing")).ok, false);
+assert.equal(call("check", memory).ok, true);
 
+assert.deepEqual(call("run", program('println(3.5 * 2.0, true and not false, 0x10 + 0b11)')), {
+  ok: true, output: "7 true 19\n",
+});
+const recursion = "package main\nfun f(n int) int {if n == 0 {return 1}\nreturn n*f(n-1)}\npub fun main(){println(f(6))}\n";
+assert.deepEqual(call("run", recursion), {ok: true, output: "720\n"});
+assert.match(call("run", recursion.replace("f(6)", "f(256)")).error, /call depth/);
+const comment = call("format", program("println((2+3)*4) // group"));
+assert.equal(comment.ok, true);
+assert.match(comment.result, /println\(\(2 \+ 3\) \* 4\) \/\/ group/);
+const before = wasm.memory.buffer.byteLength;
 for (let i = 0; i < 40; ++i) {
   assert.equal(call("check", invalid).ok, false);
   assert.equal(call("run", initial).ok, true);
   assert.deepEqual(call("tokenize", ""), [{tag: "eof", text: "", line: 1, col: 1}]);
 }
+assert.ok(wasm.memory.buffer.byteLength <= before + 4 * 1024 * 1024, "editor memory grew across repeated calls");
 console.log("Playground passed all five WebAssembly operations, both examples and repeated edits.");

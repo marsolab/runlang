@@ -22,7 +22,7 @@ fun nativeWordType(ty string) bool {
 }
 
 fun nativeNumeric(ty string) bool {
-    return nativeWordType(ty) or ty == "byte" or ty == "i8" or ty == "i16" or ty == "i32" or ty == "u32"
+    return nativeWordType(ty) or ty == "byte" or ty == "i8" or ty == "i16" or ty == "u16" or ty == "i32" or ty == "u32"
 }
 
 fun nativeScalarType(b &Backend,ty string) bool {
@@ -59,6 +59,7 @@ fun nativeNarrow(b &Backend,m &NativeLower,ty string,slot int) int {
         "byte" :: { mask = 255 }
         "i8" :: { mask = 255
             sign = 128 }
+        "u16" :: { mask = 65535 }
         "i16" :: { mask = 65535
             sign = 32768 }
         "i32" :: { mask = 4294967295
@@ -124,12 +125,16 @@ fun nativeScalarConversion(b &Backend,m &NativeLower,id int,ty string) int {
 }
 
 fun nativeArchPredicate(name string) bool {
-    return name == "__builtin_is_x86_64" or name == "__builtin_is_aarch64" or name == "__builtin_is_riscv64" or name == "__builtin_is_wasm32"
+    return isArchitectureQuery(name)
 }
 
 fun nativeArchValue(b &Backend,m &NativeLower,id int,name string) int {
     if listCount(b,b.nodes[id].rhs) != 0 { backendError(b,id,"architecture query expects no arguments")
         return -1 }
+    return nativeConst(b,m,if nativeArchMatches(m,name) :: 1 else 0)
+}
+
+fun nativeArchMatches(m &NativeLower,name string) bool {
     var result = false
     if m.target == "native" or m.target == "" {
         switch name {
@@ -143,7 +148,7 @@ fun nativeArchValue(b &Backend,m &NativeLower,id int,name string) int {
         for end < len(m.target) and m.target[end] != '-' { end = end+1 }
         result = m.target[..end] == name[len("__builtin_is_")..]
     }
-    return nativeConst(b,m,if result :: 1 else 0)
+    return result
 }
 
 fun nativeWideUnsigned(ty string) bool { return ty == "u64" or ty == "uint" }
@@ -168,6 +173,11 @@ fun nativeIntegerBinary(b &Backend,m &NativeLower,id int,left int,right int) int
                 return -1 } },
             .null :: {},
         }
+        if m.freestanding {
+            code := if op == "/" :: "idiv" else "irem"
+            if unsigned { code = if op == "/" :: "udiv" else "urem" }
+            return nativeBinary(b,m,code,left,right)
+        }
         var symbol = if op == "/" :: "run_native_div" else "run_native_rem"
         if unsigned { symbol = if op == "/" :: "run_native_udiv" else "run_native_urem" }
         return nativeInvoke(b,m,symbol,true,[]int{left,right})
@@ -179,6 +189,14 @@ fun nativeIntegerBinary(b &Backend,m &NativeLower,id int,left int,right int) int
     var a = left
     var z = right
     if unsigned {
+        if b.sdk.unsignedConditions {
+            switch op {
+                "<" :: { return nativeBinary(b,m,"ult",a,z) }
+                ">" :: { return nativeBinary(b,m,"ult",z,a) }
+                ">=" :: { return nativeBinary(b,m,"uge",a,z) }
+                "<=" :: { return nativeBinary(b,m,"uge",z,a) }
+            }
+        }
         if op != "==" and op != "!=" {
             sign := nativeConst(b,m,-9223372036854775807-1)
             a = nativeBinary(b,m,"bit_xor",a,sign)

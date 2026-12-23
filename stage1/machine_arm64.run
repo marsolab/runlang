@@ -1,0 +1,457 @@
+package main
+
+use "unsafe"
+
+// Native calls use the platform's integer argument registers. The fixed
+// frame holds the complete outgoing stack area below the numbered slots.
+// x9..x11 are scratch, x18 belongs to the platform.
+fun armImmediate(out &MachineBytes, reg int, value int) {
+    invert := value < 0
+    bits := if invert :: unsafe.bitXor(value, -1) else value
+    first := if invert :: 0x92800000 else 0xd2800000
+    machineWord(out, first + unsafe.bitAnd(bits, 65535) * 32 + reg)
+    for i in 1..4 {
+        part := unsafe.bitAnd(unsafe.shiftRight(bits, i * 16), 65535)
+        if part != 0 {
+            if invert {
+                part = 65535 - part
+            }
+            machineWord(out, 0xf2800000 + i * 2097152 + part * 32 + reg)
+        }
+    }
+}
+
+fun armEnter(out &MachineBytes, frame int) {
+    machineWord(out, 0xa9bf7bfd)
+    machineWord(out, 0x910003fd)
+    // Probe every intervening page, including when the frame exceeds the
+    // initial commit of a green stack.
+    if frame >= 4096 {
+        armImmediate(out, 10, frame / 4096)
+        machineWord(out, 0xd14007ff)
+        machineWord(out, 0xf90003ff)
+        machineWord(out, 0xf100054a)
+        machineWord(out, 0x54ffffa1)
+    }
+    if frame % 4096 != 0 {
+        machineWord(out, 0xd10003ff + (frame % 4096) * 1024)
+        machineWord(out, 0xf90003ff)
+    }
+}
+
+fun armLeave(out &MachineBytes) {
+    machineWord(out, 0x910003bf)
+    machineWord(out, 0xa8c17bfd)
+    machineWord(out, 0xd65f03c0)
+}
+
+fun armStack(out &MachineBytes, load bool, base int, reg int, slot int) {
+    read := if load :: 0x400000 else 0
+    if slot < 4096 {
+        machineWord(out, 0xf9000000 + read + slot * 1024 + base * 32 + reg)
+    } else {
+        armImmediate(out, 11, slot * 8)
+        machineWord(out, 0xf82b6800 + read + base * 32 + reg)
+    }
+}
+
+fun armLoad(out &MachineBytes, reg int, slot int) {
+    armStack(out, true, 31, reg, slot)
+}
+
+fun armSave(out &MachineBytes, reg int, slot int) {
+    armStack(out, false, 31, reg, slot)
+}
+
+fun armCondition(op string) int {
+    switch op {
+        "eq", "feq", "seq" :: {
+            return 0
+        }
+        "ne", "fne", "sne" :: {
+            return 1
+        }
+        "ult", "flt", "slt" :: {
+            return 3
+        }
+        "uge" :: {
+            return 2
+        }
+        "lt" :: {
+            return 11
+        }
+        "le" :: {
+            return 13
+        }
+        "fle", "sle" :: {
+            return 9
+        }
+        "gt", "fgt", "sgt" :: {
+            return 12
+        }
+        "ge", "fge", "sge" :: {
+            return 10
+        }
+    }
+    return -1
+}
+
+fun armCset(out &MachineBytes, condition int) {
+    machineWord(out, 0x9a9f07e0 + unsafe.bitXor(condition, 1) * 4096)
+}
+
+fun armFloat(out &MachineBytes, op string) {
+    single := op[0] == 's'
+    precision := if single :: 0 else 0x400000
+    machineWord(out, if single :: 0x1e270000 else 0x9e670000)
+    if op == "ftos" or op == "stof" {
+        machineWord(out, if single :: 0x1e22c000 else 0x1e624000)
+        machineWord(out, if single :: 0x9e660000 else 0x1e260000)
+        return
+    }
+    machineWord(out, if single :: 0x1e270021 else 0x9e670021)
+    switch op {
+        "fadd", "sadd" :: {
+            machineWord(out, 0x1e212800 + precision)
+        }
+        "fsub", "ssub" :: {
+            machineWord(out, 0x1e213800 + precision)
+        }
+        "fmul", "smul" :: {
+            machineWord(out, 0x1e210800 + precision)
+        }
+        "fdiv", "sdiv" :: {
+            machineWord(out, 0x1e211800 + precision)
+        }
+        _ :: {
+            machineWord(out, 0x1e212000 + precision)
+            armCset(out, armCondition(op))
+            return
+        }
+    }
+    machineWord(out, if single :: 0x1e260000 else 0x9e660000)
+}
+
+// Sequentially consistent word operations without requiring ARMv8.1 LSE.
+// LDAXR and STLXR preserve the comparison flags used by the CAS result.
+fun armAtomic(out &MachineBytes, op string) {
+    switch op {
+        "load" :: {
+            machineWord(out, 0xc8dffc00)
+        }
+        "store" :: {
+            machineWord(out, 0xc89ffc01)
+        }
+        "swap", "add" :: {
+            machineWord(out, 0xc85ffc03)
+            if op == "add" {
+                machineWord(out, 0x8b010063)
+            }
+            machineWord(out, if op == "add" :: 0xc804fc03 else 0xc804fc01)
+            machineWord(out, if op == "add" :: 0x35ffffa4 else 0x35ffffc4)
+            machineWord(out, 0xaa0303e0)
+        }
+        "cas" :: {
+            machineWord(out, 0xc85ffc03)
+            machineWord(out, 0xeb01007f)
+            machineWord(out, 0x54000081)
+            machineWord(out, 0xc804fc02)
+            machineWord(out, 0x35ffff84)
+            machineWord(out, 0x14000002)
+            machineWord(out, 0xd5033f5f)
+            armCset(out, 0)
+        }
+        _ :: {
+            machineFatal("invalid atomic " + op)
+        }
+    }
+}
+
+fun armBlocks(out &MachineBytes, op string) {
+    if op == "can_zero_block" {
+        machineWord(out, 0xf240141f)
+        machineWord(out, 0xd53b00e0)
+        machineWord(out, 0x92401000)
+        machineWord(out, 0xfa440800)
+        armCset(out, 0)
+        return
+    }
+    if op == "zero_block" {
+        machineWord(out, 0xd50b7420)
+    }
+    else if op == "move_block" or op == "move_block32" or op == "stream_block" {
+        // Snapshot both halves before writing overlapping ranges.
+        pair := if op == "stream_block" :: 0xac000000 else 0xad000000
+        machineWord(out, pair + 0x400420)
+        if op != "move_block32" {
+            machineWord(out, pair + 0x410c22)
+        }
+        machineWord(out, pair + 0x400)
+        if op != "move_block32" {
+            machineWord(out, pair + 0x10c02)
+        }
+    } else if op == "equal16" or op == "equal_block" or op == "first_different_word" {
+        if op == "equal16" {
+            machineWord(out, 0x3dc00020)
+            machineWord(out, 0x3dc00004)
+            machineWord(out, 0x6e241c00)
+        } else {
+            machineWord(out, 0xad400420)
+            machineWord(out, 0xad410c22)
+            machineWord(out, 0xad401404)
+            machineWord(out, 0xad411c06)
+            for i in 0..4 {
+                machineWord(out, 0x6e241c00 + i * 65569)
+            }
+            if op == "first_different_word" {
+                machineWord(out, 0x6e21a400)
+                machineWord(out, 0x6e23a442)
+                machineWord(out, 0x6e22a400)
+                machineWord(out, 0x6e20a400)
+                machineWord(out, 0x9e660000)
+                machineWord(out, 0xdac00000)
+                machineWord(out, 0xdac01000)
+                machineWord(out, 0x927d0c00)
+                return
+            }
+            machineWord(out, 0x4ea11c00)
+            machineWord(out, 0x4ea31c42)
+            machineWord(out, 0x4ea21c00)
+        }
+        machineWord(out, 0x6e30a800)
+        machineWord(out, 0x0e013c00)
+        machineWord(out, 0x7100001f)
+        machineWord(out, 0x1a9f17e0)
+        return
+    } else {
+        machineWord(out, 0x4e010c20)
+        if op == "fill_block16" {
+            machineWord(out, 0x3d800000)
+        }
+        else {
+            pair := if op == "stream_fill_block" :: 0xac000000 else 0xad000000
+            machineWord(out, pair)
+            if op != "fill_block32" {
+                machineWord(out, pair + 0x10000)
+            }
+        }
+    }
+    machineWord(out, 0xd2800000)
+}
+
+fun armOperation(out &MachineBytes, op string) {
+    switch op {
+        "copy" :: {}
+        "add" :: {
+            machineWord(out, 0x8b010000)
+        }
+        "sub" :: {
+            machineWord(out, 0xcb010000)
+        }
+        "mul" :: {
+            machineWord(out, 0x9b017c00)
+        }
+        "mul_high" :: {
+            machineWord(out, 0x9bc17c00)
+        }
+        "bit_and" :: {
+            machineWord(out, 0x8a010000)
+        }
+        "bit_or" :: {
+            machineWord(out, 0xaa010000)
+        }
+        "bit_xor" :: {
+            machineWord(out, 0xca010000)
+        }
+        "word_shl" :: {
+            machineWord(out, 0x9ac12000)
+        }
+        "word_shr" :: {
+            machineWord(out, 0x9ac12400)
+        }
+        "clz", "ctz" :: {
+            if op == "ctz" {
+                machineWord(out, 0xdac00000)
+            }
+            machineWord(out, 0xdac01000)
+        }
+        "eq", "ne", "lt", "le", "gt", "ge", "ult", "uge" :: {
+            machineWord(out, 0xeb01001f)
+            armCset(out, armCondition(op))
+        }
+        "idiv", "irem", "udiv", "urem" :: {
+            machineWord(out, 0xb5000041)
+            machineWord(out, 0xd4200000)
+            code := if op == "idiv" or op == "irem" :: 0x9ac10c00 else 0x9ac10800
+            if op == "irem" or op == "urem" {
+                machineWord(out, code + 2)
+                machineWord(out, 0x9b018040)
+            } else {
+                machineWord(out, code)
+            }
+        }
+        "load_byte" :: {
+            machineWord(out, 0x39400000)
+        }
+        "load16" :: {
+            machineWord(out, 0x79400000)
+        }
+        "load32" :: {
+            machineWord(out, 0xb9400000)
+        }
+        "load_word" :: {
+            machineWord(out, 0xf9400000)
+        }
+        "store_byte", "store16", "store32", "store_word" :: {
+            switch op {
+                "store_byte" :: {
+                    machineWord(out, 0x39000001)
+                }
+                "store16" :: {
+                    machineWord(out, 0x79000001)
+                }
+                "store32" :: {
+                    machineWord(out, 0xb9000001)
+                }
+                "store_word" :: {
+                    machineWord(out, 0xf9000001)
+                }
+            }
+            machineWord(out, 0xd2800000)
+        }
+        "fill_block16", "fill_block32", "fill_block", "stream_fill_block",
+        "can_zero_block", "zero_block", "move_block32", "move_block",
+        "stream_block", "equal16", "equal_block", "first_different_word" :: {
+            armBlocks(out, op)
+        }
+        "fadd", "sadd", "fsub", "ssub", "fmul", "smul", "fdiv", "sdiv",
+        "feq", "seq", "fne", "sne", "flt", "slt", "fle", "sle",
+        "fgt", "sgt", "fge", "sge", "ftos", "stof" :: {
+            armFloat(out, op)
+        }
+        _ :: {
+            machineFatal("invalid native instruction " + op)
+        }
+    }
+}
+
+fun armBranch(from int, to int, call bool) int {
+    delta := to - from
+    if delta % 4 != 0 or delta < -134217728 or delta >= 134217728 {
+        machineFatal("branch out of range")
+    }
+    return (if call :: 0x94000000 else 0x14000000) + unsafe.bitAnd(delta / 4, 0x3ffffff)
+}
+
+fun armAdrp(from int, to int, reg int) int {
+    pages := to / 4096 - from / 4096
+    if pages < -1048576 or pages >= 1048576 {
+        machineFatal("page address out of range")
+    }
+    bits := unsafe.bitAnd(pages, 0x1fffff)
+    return 0x90000000 + (bits % 4) * 536870912 + (bits / 4) * 32 + reg
+}
+
+// Relocation kind 1 is a direct call, kind 2 is an ADRP + ADD pair.
+fun armAddress(image &MachineImage, symbol int) {
+    machineRelocate(image, symbol, 2)
+    machineWord(&image.text, 0x90000000)
+    machineWord(&image.text, 0x91000000)
+}
+
+fun armCall(image &MachineImage, name string) {
+    id := machineSymbol(image, name)
+    machineRelocate(image, id, 1)
+    machineWord(&image.text, 0x94000000)
+}
+
+fun armProcedure(image &MachineImage, f &MachineFunction) {
+    out := &image.text
+    base := if f.outgoing > 8 :: f.outgoing - 8 else 0
+    armEnter(out, machineAlign((f.slots + base) * 8, 16))
+    for i in 0..f.params {
+        if i < 8 {
+            armSave(out, i, base + i)
+        }
+        else {
+            armStack(out, true, 29, 9, i - 8 + 2)
+            armSave(out, 9, base + i)
+        }
+    }
+    labels := alloc([]int, len(f.body))
+    branches := alloc([]int, 16)
+    targets := alloc([]int, 16)
+    for ins in f.body {
+        labels = append(labels, out.used)
+        op := ins.op
+        switch op {
+            "loc" :: {
+                machineDebugLine(image, out.used, ins.lhs, ins.value)
+            }
+            "jump", "jump_zero" :: {
+                if op == "jump_zero" {
+                    armLoad(out, 0, base + ins.lhs)
+                    machineWord(out, 0xb5000040)
+                }
+                branches = append(branches, out.used)
+                targets = append(targets, ins.value)
+                machineWord(out, 0)
+            }
+            "ret" :: {
+                if ins.count != 0 {
+                    armLoad(out, 0, base + ins.lhs)
+                }
+                armLeave(out)
+            }
+            "imm" :: {
+                armImmediate(out, 0, ins.value)
+            }
+            "literal", "literal_table", "addr" :: {
+                armAddress(image, ins.value)
+            }
+            "assembly" :: {
+                machineAssembly(out, f, ins, base, true)
+            }
+            "call", "atomic", "indirect" :: {
+                for j in 0..ins.count {
+                    slot := base + f.args[ins.first + j]
+                    if j < 8 {
+                        armLoad(out, j, slot)
+                    }
+                    else {
+                        armLoad(out, 9, slot)
+                        armSave(out, 9, j - 8)
+                    }
+                }
+                if op == "atomic" {
+                    armAtomic(out, ins.name)
+                }
+                else if op == "call" {
+                    armCall(image, ins.name)
+                }
+                else {
+                    armLoad(out, 9, base + ins.lhs)
+                    machineWord(out, 0xd63f0120)
+                }
+            }
+            _ :: {
+                armLoad(out, 0, base + ins.lhs)
+                if ins.count == 2 {
+                    armLoad(out, 1, base + ins.rhs)
+                }
+                armOperation(out, op)
+            }
+        }
+        if ins.dst >= 0 {
+            armSave(out, 0, base + ins.dst)
+        }
+    }
+    for i in 0..len(branches) {
+        at := branches[i]
+        if targets[i] < 0 or targets[i] >= len(labels) {
+            image.diagnostic = "InvalidBranch"
+            return
+        }
+        machinePut32(out, at, armBranch(at, labels[targets[i]], false))
+    }
+}

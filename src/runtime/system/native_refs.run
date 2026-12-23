@@ -1,0 +1,166 @@
+package rtsystem
+
+use "unsafe"
+
+// A reference projects a path from one checked allocation. Resolve the path
+// again on each use so assigning an enclosing record updates its children.
+type Reference struct {
+    root CRef
+    sliceKind int
+    readOnly bool
+    length int
+}
+
+type Location struct {
+    ptr int
+    kind int
+    narrow bool
+}
+
+fun referenceAt(value int) &Reference {
+    if value == 0 { failRuntime(CString("invalid null reference")) }
+    return unsafe.pointer(Reference, value)
+}
+
+fun pathStart(ref &Reference) int { return unsafe.address(ref) + unsafe.sizeOf(Reference) }
+
+fun newRef(count int) &Reference {
+    size := allocationSize(unsafe.sizeOf(Reference), count, 8)
+    ptr := int(calloc(CSize(1), CSize(size)))
+    if ptr == 0 { failRuntime(CString("out of memory allocating reference")) }
+    ref := referenceAt(ptr)
+    ref.sliceKind = -1
+    ref.length = count
+    return ref
+}
+
+fun copyRef(src &Reference, readOnly bool, extra int) &Reference {
+    ref := newRef(src.length + extra)
+    ref.root = runGenRefBorrow(src.root)
+    ref.readOnly = readOnly or src.readOnly
+    ref.sliceKind = src.sliceKind
+    copyBytes(pathStart(ref), pathStart(src), src.length * 8)
+    return ref
+}
+
+/// A reference keeps its root generation even when projecting through a
+/// record stored in a slice. Resolving the path again observes reassignment.
+pub fun runNativeObjectRef(obj int, index int, readOnly int) int {
+    field(objectAt(obj), index)
+    ref := newRef(1)
+    ref.root = runGenRefCreate(CPtr(obj))
+    unsafe.storeWord(pathStart(ref), index)
+    ref.readOnly = readOnly != 0
+    return unsafe.address(ref)
+}
+
+pub fun runNativeRefAlloc(frame int, kind int, initial int) int {
+    obj := runNativeObjectNew(1)
+    runNativeObjectPut(frame, obj, 0, kind, initial, 0)
+    ref := newRef(1)
+    ref.root = runGenRefOwned(CPtr(obj))
+    return unsafe.address(ref)
+}
+
+pub fun runNativeRefSlice(value int, index int, readOnly int) int {
+    slice := runNativeSlicePtr(value)
+    ref := newRef(0)
+    pos := elementIndex(index)
+    ref.root = if readOnly != 0 :: runSliceRef(slice, pos) else runSliceRefMut(slice, pos)
+    ref.sliceKind = runNativeSliceKind(value)
+    ref.readOnly = readOnly != 0 or slice.readOnly
+    return unsafe.address(ref)
+}
+
+pub fun runNativeRefProject(value int, index int, readOnly int) int {
+    parent := referenceAt(value)
+    if u64(index) > u64(int(CSize(-1))) { failRuntime(CString("invalid native projection")) }
+    ref := copyRef(parent, readOnly != 0, 1)
+    ref.root.ownership = borrowed
+    unsafe.storeWord(pathStart(ref) + parent.length * 8, index)
+    return unsafe.address(ref)
+}
+
+fun resolve(ref &Reference, write bool) Location {
+    base := int(runGenRefDeref(ref.root))
+    if write and ref.readOnly { failRuntime(CString("cannot mutate a read-only reference")) }
+    if ref.sliceKind == numaReference {
+        if ref.length != 0 { failRuntime(CString("field access on a byte")) }
+        return Location{ptr: int(liveRegion(base).data), kind: wordKind, narrow: true}
+    }
+    if ref.sliceKind >= 0 {
+        if ref.length == 0 {
+            return Location{ptr: base, kind: runNativeSliceValueKind(ref.sliceKind), narrow: ref.sliceKind == 2}
+        }
+        if ref.sliceKind != 3 { failRuntime(CString("field access on a scalar element")) }
+        base = unsafe.loadWord(base)
+    }
+    obj := objectAt(base)
+    for i in 0..ref.length {
+        slot := field(obj, unsafe.loadWord(pathStart(ref) + i * 8))
+        if i + 1 == ref.length {
+            return Location{ptr: unsafe.address(&slot.word), kind: slot.kind, narrow: false}
+        }
+        if slot.kind != objectKind { failRuntime(CString("field access on a scalar")) }
+        obj = objectAt(slot.word)
+    }
+    failRuntime(CString("invalid native address"))
+    var invalid Location
+    return invalid
+}
+
+fun readWord(loc Location) int {
+    if loc.narrow { return unsafe.loadByte(loc.ptr) }
+    return unsafe.loadWord(loc.ptr)
+}
+
+pub fun runNativeRefCheck(value int, write int) { resolve(referenceAt(value), write != 0) }
+pub fun runNativeRefGet(value int, write int) int { return readWord(resolve(referenceAt(value), write != 0)) }
+
+pub fun runNativeRefLoad(value int) int {
+    ref := referenceAt(value)
+    loc := resolve(ref, false)
+    return runNativeValueCopy(loc.kind, readWord(loc), if ref.readOnly :: 1 else 0)
+}
+
+pub fun runNativeRefFieldLoad(value int, index int) int {
+    ref := referenceAt(value)
+    loc := resolve(ref, false)
+    if loc.kind != objectKind { failRuntime(CString("field access on a scalar")) }
+    obj := objectAt(readWord(loc))
+    member := field(obj, index)
+    return runNativeValueCopy(member.kind, member.word, if ref.readOnly or obj.readOnly :: 1 else 0)
+}
+
+fun replaceWord(frame int, dst Location, item CCell) {
+    old := CCell{kind: dst.kind, word: readWord(dst)}
+    copy := item
+    move := Transfer{window: CPtr(0), frame: frame, depth: 0, outgoing: &old, destination: CConstPtr(dst.ptr)}
+    claimReplacement(&move, &copy)
+    runNativeCellVisit(&old, unsafe.pointer(CTarget, 0))
+    unsafe.storeWord(dst.ptr, copy.word)
+}
+
+pub fun runNativeRefSet(frame int, ref int, kind int, value int) {
+    loc := resolve(referenceAt(ref), true)
+    if kind != loc.kind { failRuntime(CString("incompatible native store")) }
+    if loc.narrow {
+        unsafe.storeByte(loc.ptr, value)
+        return
+    }
+    replaceWord(frame, loc, runNativeCellCopy(CCell{kind: kind, word: value}, false))
+}
+
+pub fun runNativeRefMove(frame int, ref int, source int) {
+    dst := resolve(referenceAt(ref), true)
+    src := resolve(referenceAt(source), true)
+    if src.kind != dst.kind or src.narrow or dst.narrow { failRuntime(CString("incompatible native field transfer")) }
+    from := CCell{kind: src.kind, word: readWord(src)}
+    copy := runNativeCellCopy(from, false)
+    runNativeCellTake(&from, &copy, CConstPtr(dst.ptr))
+    replaceWord(frame, dst, copy)
+}
+
+pub fun runNativeRequireSome(tag int) {
+    if tag == 0 { failRuntime(CString("cannot unwrap null")) }
+}

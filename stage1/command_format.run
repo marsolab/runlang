@@ -1,0 +1,99 @@
+package main
+
+use "fmt"
+
+use "os"
+
+fun cliFormatFile(path string, check bool) bool {
+    source := ""
+    switch os.readFile(path) {
+        .ok(data) :: {
+            source = data
+        },
+        .err(e) :: {
+            fmt.eprintln("error: could not read '" + path + "': " + e)
+            return false
+        },
+    }
+    result := formatRunSource(source)
+    if result.diagnostic != "" {
+        fmt.eprintln("error: " + result.diagnostic + " '" + path + "'")
+        return false
+    }
+    if source == result.code {
+        return true
+    }
+    if check {
+        fmt.println(path)
+        return false
+    }
+    switch os.writeFile(path, result.code) {
+        .ok :: {
+            fmt.println("formatted: " + path)
+            return true
+        },
+        .err(e) :: {
+            fmt.eprintln("error: could not write '" + path + "': " + e)
+            return false
+        },
+    }
+}
+
+fun cliFormatDir(path string, check bool) bool {
+    ok := true
+    switch os.readDirFileNames(path) {
+        .ok(files) :: {
+            for name in files {
+                if cliEndsWith(name, ".run") and not cliFormatFile(driverJoin(path, name), check) {
+                    ok = false
+                }
+            }
+        }
+        .err(e) :: {
+            fmt.eprintln("error: could not read '" + path + "': " + e)
+            return false
+        },
+    }
+    switch os.readDirDirectoryNames(path) {
+        .ok(dirs) :: {
+            for name in dirs {
+                if not cliFormatDir(driverJoin(path, name), check) {
+                    ok = false
+                }
+            }
+        }
+        .err(e) :: {
+            fmt.eprintln("error: could not process '" + path + "': " + e)
+            return false
+        },
+    }
+    return ok
+}
+
+fun cliFormat(args []string) int {
+    check := false
+    paths := alloc([]string, len(args))
+    for i in 2..len(args) {
+        if args[i] == "--check" {
+            check = true
+        }
+        else {
+            paths = append(paths, args[i])
+        }
+    }
+    if len(paths) == 0 {
+        fmt.eprintln("Error: no input file or directory")
+        return 1
+    }
+    status := 0
+    for path in paths {
+        if os.isFile(path) {
+            if not cliFormatFile(path, check) {
+                status = 1
+            }
+        } else if not cliFormatDir(path, check) {
+            status = 1
+        }
+    }
+    return status
+}

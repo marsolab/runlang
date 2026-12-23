@@ -93,7 +93,7 @@ def main():
             targets.append((opts.wasi_prefix.resolve(), ['--target', 'wasm32-wasi'], ['-target', 'wasm32-wasi']))
         for sdk, native_target, cc_target in targets:
             build('lib.o', HERE / 'managed', ['-c', *native_target], sdk=sdk)
-            run(zig, 'cc', *cc_target, '-O1', '-fsanitize=undefined', '-c', runtime / 'run_native_string.c',
+            run(zig, 'cc', *cc_target, '-O1', '-D_GNU_SOURCE', '-ffunction-sections', '-fsanitize=undefined', '-x', 'c', '-c', runtime / 'run_system_snapshot.inc',
                 '-Dmalloc=probe_malloc', '-Dcalloc=probe_calloc', '-Dfree=probe_free', '-o', 'instrumented.o')
             run(zig, 'cc', *cc_target, '-c', HERE / 'lifetime.c', '-o', 'caller.o')
             run(zig, 'cc', *cc_target, '-fsanitize=undefined', 'caller.o', 'lib.o', 'instrumented.o',

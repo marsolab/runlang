@@ -1,0 +1,19 @@
+// expect: reset! value!
+
+package main
+
+use "fmt"
+
+fun mutate(word &string) { word.* = "reset" + "!" }
+
+fun useWord(word string) string {
+    mutate(&word)
+    return word
+}
+
+fun test(s string) {
+    w := s + "!"
+    fmt.println(useWord(w), w)
+}
+
+pub fun main() { test("value") }

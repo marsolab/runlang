@@ -1,0 +1,17 @@
+Build Summary: 11/11 steps succeeded
+wasm success
++- install generated to bin/run-playground.wasm success
+   +- run python3 (run-playground.wasm) success 54s
+      +- compile exe run-seed ReleaseSafe native cached 196ms MaxRSS:38M
+      |  +- WriteFile cached
+      |  +- compile lib runrt ReleaseSafe native cached 33ms MaxRSS:38M
+      |  |  +- WriteFile cached
+      |  |  +- compile obj run_xev_bridge ReleaseSafe native cached 150ms MaxRSS:39M
+      |  |  +- compile obj run_xev_bridge ReleaseSafe native (reused)
+      |  +- compile lib runrt ReleaseSafe native (+3 more reused dependencies)
+      +- WriteFile share/run/stdlib cached
+      +- WriteFile stage1 cached
+      +- WriteFile tools/playground success
+
+14de4c22e3c84002728906757214037aadb2a7ef69755d4a406b413294121646  /out/bin/run-playground.wasm
+Playground passed all five WebAssembly operations, both examples and repeated edits.

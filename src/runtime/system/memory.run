@@ -1,0 +1,88 @@
+package rtsystem
+
+use "unsafe"
+use "unsafe/memory"
+
+fun moveBytes(dst int, src int, count int) { runMemmove(CPtr(dst), CConstPtr(src), CSize(count)) }
+fun copyBytes(dst int, src int, count int) { runMemcpy(CPtr(dst), CConstPtr(src), CSize(count)) }
+fun compareBytes(a int, b int, count int) int { return int(runMemcmp(CConstPtr(a), CConstPtr(b), CSize(count))) }
+fun findByte(address int, value int, count int) int { return memory.indexByte(address, value, count) }
+
+// Equality need not identify or order a mismatching byte. Once the
+// first vector matches, align one input inside that prefix. The final
+// window always ends at the caller's boundary, including at n == 64.
+inline fun sameBytes(a int, b int, n int) bool {
+    if a == b { return true }
+    if n >= 16 {
+        if not unsafe.equal16(a, b) { return false }
+        if n <= 32 { return unsafe.equal16(a + n - 16, b + n - 16) }
+        if n < 64 {
+            if not unsafe.equal16(a + 16, b + 16) { return false }
+            return unsafe.equal16(a + n - 32, b + n - 32) and unsafe.equal16(a + n - 16, b + n - 16)
+        }
+        pos := 16 - int(u64(b) % 16)
+        for n - pos > 64 {
+            if not unsafe.equalBlock(a + pos, b + pos) { return false }
+            pos = pos + 64
+        }
+        return unsafe.equalBlock(a + n - 64, b + n - 64)
+    }
+    if n >= 8 {
+        return unsafe.loadWord(a) == unsafe.loadWord(b) and unsafe.loadWord(a + n - 8) == unsafe.loadWord(b + n - 8)
+    }
+    if n >= 4 {
+        return unsafe.load32(a) == unsafe.load32(b) and unsafe.load32(a + n - 4) == unsafe.load32(b + n - 4)
+    }
+    if n >= 2 {
+        return unsafe.load16(a) == unsafe.load16(b) and unsafe.load16(a + n - 2) == unsafe.load16(b + n - 2)
+    }
+    return n <= 0 or unsafe.loadByte(a) == unsafe.loadByte(b)
+}
+
+/// The buffers must cover count bytes. Only memmove permits overlapping
+/// copies. Zero-length calls accept null pointers.
+pub fun runMemcpy(dst CPtr, src CConstPtr, count CSize) CPtr {
+    memory.memcpy(int(dst), int(src), int(count))
+    return dst
+}
+
+pub fun runMemmove(dst CPtr, src CConstPtr, count CSize) CPtr {
+    memory.memmove(int(dst), int(src), int(count))
+    return dst
+}
+
+pub fun runMemset(dst CPtr, value i32, count CSize) CPtr {
+    memory.memset(int(dst), int(value), int(count))
+    return dst
+}
+
+pub fun runMemcmp(a CConstPtr, b CConstPtr, count CSize) i32 {
+    return i32(memory.memcmp(int(a), int(b), int(count)))
+}
+
+// Use full address words at native call sites. In particular, a negative
+// length must not become a large positive size_t on a 32-bit host.
+/// Scalar word ABI used by hosted code on both 32- and 64-bit targets.
+pub fun runNativeMemcpy(dst int, src int, count int) int { return memory.memcpy(dst, src, count) }
+pub fun runNativeMemmove(dst int, src int, count int) int { return memory.memmove(dst, src, count) }
+pub fun runNativeMemset(dst int, value int, count int) int { return memory.memset(dst, value, count) }
+pub fun runNativeMemcmp(left int, right int, count int) int { return memory.memcmp(left, right, count) }
+
+fun zeroBytes(dst CPtr, count int) { runMemset(dst, 0, CSize(count)) }
+
+// The unaligned load/store intrinsics copy the object representation
+// without type punning or floating-point conversion (including NaN payloads).
+fun asDouble(word int) f64 {
+    var value f64
+    unsafe.storeWord(unsafe.address(&value), word)
+    return value
+}
+
+fun asSingle(word int) f32 {
+    var value f32
+    unsafe.store32(unsafe.address(&value), word)
+    return value
+}
+
+fun doubleWord(value f64) int { return unsafe.loadWord(unsafe.address(@value)) }
+fun singleWord(value f32) int { return unsafe.load32(unsafe.address(@value)) }

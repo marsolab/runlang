@@ -1,0 +1,146 @@
+package main
+
+use "unsafe"
+
+// Each row has one bit per validated virtual slot. The byte slices are
+// fixed in length for this pass, so their addresses remain stable. Constants
+// are materialized at their use and never need a live register.
+fun leafBit(index int) int {
+    return unsafe.shiftLeft(1, index % 64)
+}
+
+fun leafSet(row int, slot int) {
+    address := row + slot / 64 * 8
+    unsafe.storeWord(address, unsafe.bitOr(unsafe.loadWord(address), leafBit(slot)))
+}
+
+fun leafLiveness(p &MachineLeaf, live int, width int) bool {
+    scratch := machineZeros(width)
+    tmp := unsafe.sliceData(scratch)
+    for pass in 0..16 {
+        changed := false
+        pc := len(p.body)
+        for pc > 0 {
+            pc = pc - 1
+            ins := &p.body[pc]
+            row := live + pc * width
+            branch := ins.op == "jump" or ins.op == "jump_zero"
+            falls := ins.op != "jump" and ins.op != "ret"
+            for i in 0..width / 8 {
+                off := i * 8
+                bits := if falls :: unsafe.loadWord(row + width + off) else 0
+                if branch {
+                    bits = unsafe.bitOr(bits, unsafe.loadWord(live + ins.value * width + off))
+                }
+                unsafe.storeWord(tmp + off, bits)
+            }
+            if ins.op != "skip" {
+                if ins.dst >= 0 {
+                    ptr := tmp + ins.dst / 64 * 8
+                    unsafe.storeWord(ptr, unsafe.bitAnd(unsafe.loadWord(ptr), unsafe.bitXor(leafBit(ins.dst), -1)))
+                }
+                if (ins.count > 0 or ins.op == "jump_zero") and not p.constants[ins.lhs] {
+                    leafSet(tmp, ins.lhs)
+                }
+                if ins.count == 2 and not p.constants[ins.rhs] {
+                    leafSet(tmp, ins.rhs)
+                }
+            }
+            for i in 0..width / 8 {
+                ptr := row + i * 8
+                bits := unsafe.loadWord(tmp + i * 8)
+                if unsafe.loadWord(ptr) != bits {
+                    unsafe.storeWord(ptr, bits)
+                    changed = true
+                }
+            }
+        }
+        if not changed {
+            return true
+        }
+    }
+    return false
+}
+
+fun leafPool(p &MachineLeaf) []int {
+    // Reserve X0..X2 on ARM and AX/CX/DX on Intel for implicit operands.
+    // The first entries are also the parallel input copy destinations.
+    if not p.intel {
+        return []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+    }
+    if p.windows {
+        return []int{10, 11, 8, 9}
+    }
+    return []int{7, 6, 10, 11, 8, 9, 3, 12, 13, 14, 15}
+}
+
+// A definition interferes with the live-out set. Assign a single register
+// across all paths, including back edges. Fall back if spilling is needed.
+fun leafColor(p &MachineLeaf, params int) bool {
+    width := (p.slots + 63) / 64 * 8
+    sets := machineZeros(width * (len(p.body) + 1))
+    live := unsafe.sliceData(sets)
+    if not leafLiveness(p, live, width) {
+        return false
+    }
+    graph := machineZeros(width * p.slots)
+    edges := unsafe.sliceData(graph)
+    for pc in 0..len(p.body) {
+        ins := &p.body[pc]
+        dst := ins.dst
+        if ins.op == "skip" or dst < 0 or p.reads[dst] == 0 or p.constants[dst] {
+            continue
+        }
+        for i in 0..width / 8 {
+            bits := unsafe.loadWord(live + (pc + 1) * width + i * 8)
+            ptr := edges + dst * width + i * 8
+            unsafe.storeWord(ptr, unsafe.bitOr(unsafe.loadWord(ptr), bits))
+            for bits != 0 {
+                slot := i * 64 + unsafe.trailingZeros(bits)
+                leafSet(edges + slot * width, dst)
+                bits = unsafe.bitAnd(bits, bits - 1)
+            }
+        }
+    }
+    pool := leafPool(p)
+    for i in 0..params {
+        if p.reads[i] > 0 {
+            p.regs[i] = pool[i]
+        }
+    }
+    used := 0
+    for index in params..p.slots {
+        if p.reads[index] == 0 or p.constants[index] {
+            continue
+        }
+        blocked := 0
+        for i in 0..width / 8 {
+            bits := unsafe.loadWord(edges + index * width + i * 8)
+            for bits != 0 {
+                reg := p.regs[i * 64 + unsafe.trailingZeros(bits)]
+                if reg >= 0 {
+                    blocked = unsafe.bitOr(blocked, leafBit(reg))
+                }
+                bits = unsafe.bitAnd(bits, bits - 1)
+            }
+        }
+        for reg in pool {
+            if unsafe.bitAnd(blocked, leafBit(reg)) == 0 {
+                p.regs[index] = reg
+                used = unsafe.bitOr(used, leafBit(reg))
+                break
+            }
+        }
+        if p.regs[index] < 0 {
+            return false
+        }
+    }
+    if p.intel and not p.windows {
+        for i in 6..len(pool) {
+            if unsafe.bitAnd(used, leafBit(pool[i])) != 0 {
+                p.saved = append(p.saved, pool[i])
+            }
+        }
+    }
+    return true
+}

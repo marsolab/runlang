@@ -1,0 +1,92 @@
+package rtwasi
+
+use "unsafe"
+
+// A freestanding reactor has no inherited process or host descriptors.
+// Report capability errors through the same ABI as the Preview 1 adapter.
+// Exiting a reactor traps the current call instead of exiting the embedder.
+pub fun _wasi_path_filestat_get(fd i32, flags i32, path CChars, length CSize, out &FileStat) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_fd_readdir(fd i32, data CPtr, capacity CSize, cookie u64, used &u32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_fd_prestat_get(fd i32, result &u64) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_fd_prestat_dir_name(fd i32, name CPtr, size CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_path_open(fd i32, follow i32, name CChars, size CSize, flags i32, rights u64, inherit u64, mode i32, result &i32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_path_unlink_file(fd i32, name CChars, size CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_path_remove_directory(fd i32, name CChars, size CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_path_create_directory(fd i32, name CChars, size CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_path_rename(src i32, a CChars, n CSize, dest i32, b CChars, m CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_path_link(src i32, follow i32, a CChars, n CSize, dest i32, b CChars, m CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_clock_time_get(clock u32, precision u64, nanos &u64) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_random_get(data CPtr, length CSize) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_environ_sizes_get(count &u32, length &u32) i32 {
+    unsafe.store32(unsafe.address(count), 0)
+    unsafe.store32(unsafe.address(length), 0)
+    return 0
+}
+
+pub fun _wasi_environ_get(entries CPtr, data CPtr) i32 {
+    return 0
+}
+
+pub fun _wasi_poll_oneoff(input CPtr, output CPtr, count u32, ready &u32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_args_sizes_get(count &u32, bytes &u32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_args_get(argv CArgv, bytes CPtr) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_proc_exit(status i32) {
+    ___builtin_trap()
+}
+
+pub fun _wasi_fd_write(fd i32, vec &IoVec, count i32, used &u32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_fd_read(fd i32, vec &IoVec, count i32, used &u32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun _wasi_fd_close(fd i32) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}

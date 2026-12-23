@@ -1,0 +1,130 @@
+package rtwasi
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// The VM owns the initial pages (static data and the downward-growing
+// stack). Only claim pages returned by a successful memory.grow. Keep
+// holes in address order so free can coalesce both neighbours. Each
+// block holds its total byte length and a link before its aligned payload.
+fun runWasmPages() i32
+
+fun runWasmGrow(pages i32) i32
+
+var holes int
+
+fun release(block int, size int) {
+    prev := 0
+    next := holes
+    for next != 0 and next < block {
+        prev = next
+        next = unsafe.loadWord(next + 8)
+    }
+    if next == block + size {
+        size = size + unsafe.loadWord(next)
+        next = unsafe.loadWord(next + 8)
+    }
+    if prev != 0 and prev + unsafe.loadWord(prev) == block {
+        size = size + unsafe.loadWord(prev)
+        block = prev
+    } else if prev == 0 {
+        holes = block
+    }
+    else {
+        unsafe.storeWord(prev + 8, block)
+    }
+    unsafe.storeWord(block, size)
+    unsafe.storeWord(block + 8, next)
+}
+
+pub fun free(ptr CPtr) {
+    if int(ptr) == 0 {
+        return
+    }
+    block := int(ptr) - 16
+    release(block, unsafe.loadWord(block))
+}
+
+pub fun malloc(size CSize) CPtr {
+    need := 16 + ((int(size) + 15) / 16) * 16
+    if need < 32 {
+        need = 32
+    }
+    before := 0
+    block := holes
+    for block != 0 and unsafe.loadWord(block) < need {
+        before = block
+        block = unsafe.loadWord(block + 8)
+    }
+    available := 0
+    if block != 0 {
+        available = unsafe.loadWord(block)
+        next := unsafe.loadWord(block + 8)
+        if before == 0 {
+            holes = next
+        }
+        else {
+            unsafe.storeWord(before + 8, next)
+        }
+    } else {
+        pages := (need + 65535) / 65536
+        if pages + int(runWasmPages()) > 65536 {
+            return CPtr(0)
+        }
+        start := runWasmGrow(i32(pages))
+        if start < 0 {
+            return CPtr(0)
+        }
+        block = int(start) * 65536
+        available = pages * 65536
+    }
+    if available - need >= 32 {
+        release(block + need, available - need)
+    }
+    else {
+        need = available
+    }
+    unsafe.storeWord(block, need)
+    return CPtr(block + 16)
+}
+
+pub fun calloc(count CSize, size CSize) CPtr {
+    if int(size) != 0 and int(count) > 4294967295 / int(size) {
+        return CPtr(0)
+    }
+    length := int(count) * int(size)
+    data := malloc(CSize(length))
+    if int(data) != 0 {
+        memory.memset(int(data), 0, length)
+    }
+    return data
+}
+
+pub fun realloc(ptr CPtr, size CSize) CPtr {
+    if int(ptr) == 0 {
+        return malloc(size)
+    }
+    if int(size) == 0 {
+        free(ptr)
+        return CPtr(0)
+    }
+    old := unsafe.loadWord(int(ptr) - 16) - 16
+    if old >= int(size) {
+        return ptr
+    }
+    data := malloc(size)
+    if int(data) != 0 {
+        memory.memcpy(int(data), int(ptr), old)
+        free(ptr)
+    }
+    return data
+}
+
+pub fun strlen(s CChars) int {
+    n := 0
+    for unsafe.loadByte(int(s) + n) != 0 {
+        n = n + 1
+    }
+    return n
+}

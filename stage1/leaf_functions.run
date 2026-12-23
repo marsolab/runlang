@@ -1,0 +1,60 @@
+package main
+
+// Only small, statically bounded call chains can use the stack headroom
+// reserved by the caller. A loop, indirect call, callback, global, aggregate
+// or unrecognized syntax always keeps its probe. Limit depth to two frames,
+// including the caller. The native inliner also bounds their combined size.
+fun smallLeaf(b &Backend, id int, allowChild bool) bool {
+    if b.debug.enabled or b.unsafeAbi { return false }
+    f := b.nodes[id]
+    if f.tag != "fn_decl" or f.rhs == 0 or receiverId(b,id) != 0 { return false }
+    count := listCount(b,f.lhs)
+    result := b.extra[f.lhs + count + 2]
+    if count > 6 or result == 0 or f.rhs <= result or f.rhs-result > 64 { return false }
+    if not leafWord(b,result) {
+        if b.nodes[result].tag != "type_name" or backendText(b,b.nodes[result].mainToken) != "string" or stringResultClass(b,id) < 2 { return false }
+    }
+    for i in 0..count {
+        p := b.nodes[b.extra[f.lhs+i]]
+        if p.tag != "param" or not leafWord(b,p.lhs) { return false }
+    }
+    var child = false
+    for i in result + 1..f.rhs {
+        n := b.nodes[i]
+        switch n.tag {
+            "ident" :: {
+                name := backendText(b,n.mainToken)
+                if b.globals.byName[backendSymbol(b,i,name)] != 0 { return false }
+            }
+            "short_var_decl" :: {
+                kind := b.nodes[n.rhs].tag
+                if kind != "call" and kind != "string_literal" and kind != "int_literal" { return false }
+            }
+            "call" :: {
+                fnNode := b.nodes[n.lhs]
+                if fnNode.tag != "ident" { return false }
+                name := backendText(b,fnNode.mainToken)
+                callee := b.functions[backendSymbol(b,i,name)]
+                if callee == 0 {
+                    if name != "int" and name != "byte" and name != "len" { return false }
+                } else {
+                    if child or not allowChild or not smallLeaf(b,callee,false) { return false }
+                    child = true
+                }
+            }
+            "int_literal", "bool_literal", "char_literal", "string_literal", "index_access",
+            "if_stmt", "block", "switch_stmt", "switch_arm", "return_stmt", "binary_op", "unary_op" :: {}
+            _ :: { return false }
+        }
+    }
+    return true
+}
+
+fun leafWord(b &Backend, id int) bool {
+    ty := b.nodes[id]
+    if ty.tag != "type_name" { return false }
+    switch backendText(b,ty.mainToken) {
+        "int", "bool", "byte", "u64", "i64" :: { return true }
+    }
+    return false
+}

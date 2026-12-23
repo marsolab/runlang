@@ -1,0 +1,54 @@
+package rtwasi
+
+use "unsafe"
+
+abi {
+    bind(CPtr, ptr(void))
+    bind(CChars, constPtr(char))
+    bind(CSize, size_t)
+    bind(CFile, ptr(FILE))
+    bind(CArgv, ptr(ptr(char)))
+    callback(CEntry)
+}
+
+type CPtr int
+
+type CChars int
+
+type CSize int
+
+type CFile int
+
+type CArgv int
+
+type CEntry = fun()
+
+pub var runWasmErrno i32
+
+fun runStartProgram(argc i32, argv CArgv, entry CEntry) i32
+
+fun _run_main__main()
+
+pub fun __start() {
+    if not unsafe.defined(RUN_WASM_REACTOR) {
+        var count u32
+        var size u32
+        if _wasi_args_sizes_get(&count, &size) != 0 {
+            _wasi_proc_exit(1)
+        }
+        argv := CArgv(int(calloc(CSize(int(count) + 1), CSize(4))))
+        bytes := malloc(CSize(size))
+        if int(argv) == 0 or int(bytes) == 0 or _wasi_args_get(argv, bytes) != 0 {
+            _wasi_proc_exit(1)
+        }
+        _wasi_proc_exit(runStartProgram(i32(count), argv, CEntry(unsafe.address(_run_main__main))))
+    }
+}
+
+pub fun __Exit(status i32) {
+    _wasi_proc_exit(status)
+}
+
+pub fun exit(status i32) {
+    _wasi_proc_exit(status)
+}

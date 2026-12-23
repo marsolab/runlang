@@ -1,0 +1,319 @@
+package main
+
+// Android uses REL (in-place addends) on both 32-bit architectures.
+fun elf32Header(out &MachineBytes, x86 bool, programs int, table int, count int, names int) {
+    machinePut32(out, 0, 0x464c457f)
+    machinePut32(out, 4, 0x10101)
+    kind := if programs == 0 :: 1 else 3
+    machinePut32(out, 16, kind + 65536 * (if x86 :: 3 else 40))
+    machinePut32(out, 20, 1)
+    if programs > 0 {
+        machinePut32(out, 28, 52)
+    }
+    machinePut32(out, 32, table)
+    if not x86 {
+        machinePut32(out, 36, if programs > 0 :: 0x05000200 else 0x05000000)
+    }
+    machinePut32(out, 40, 52 + (if programs > 0 :: 32 * 65536 else 0))
+    machinePut32(out, 44, programs + 40 * 65536)
+    machinePut32(out, 48, count + names * 65536)
+}
+
+fun elf32Section(out &MachineBytes, at int, strings &MachineBytes, name string, kind int, flags int, address int, offset int, size int, link int, info int, alignment int, entry int) {
+    machinePut32(out, at, elfString(strings, name))
+    machinePut32(out, at + 4, kind)
+    machinePut32(out, at + 8, flags)
+    machinePut32(out, at + 12, address)
+    machinePut32(out, at + 16, offset)
+    machinePut32(out, at + 20, size)
+    machinePut32(out, at + 24, link)
+    machinePut32(out, at + 28, info)
+    machinePut32(out, at + 32, alignment)
+    machinePut32(out, at + 36, entry)
+}
+
+fun elf32Symbol(out &MachineBytes, strings &MachineBytes, sym MachineSymbol, addr int, global bool) {
+    machineWord(out, elfString(strings, sym.name))
+    machineWord(out, addr)
+    machineWord(out, 0)
+    kind := if sym.section == 1 :: 2 else if sym.section == 0 :: 0 else 1
+    machineWord(out, sym.section * 65536 + kind + (if sym.weak :: 32 else if global :: 16 else 0))
+}
+
+fun elf32Object(image &MachineImage, out &MachineBytes) {
+    x86 := image.target == "x86-linux-android"
+    var strings MachineBytes
+    machineByte(&strings, 0)
+    machineReserve(out, 64)
+    text := machineAppend(out, &image.text)
+    machinePad(out, 16)
+    constants := machineAppend(out, &image.constants)
+    machinePad(out, 16)
+    data := machineAppend(out, &image.data)
+    machinePad(out, 4)
+    symbols := machineReserve(out, 16)
+    indices := alloc([]int, len(image.symbols))
+    for sym in image.symbols {
+        indices = append(indices, 0)
+    }
+    first := 0
+    for pass in 0..2 {
+        for i in 0..len(image.symbols) {
+            sym := image.symbols[i]
+            global := sym.exported or sym.section == 0
+            if global != (pass == 1) {
+                continue
+            }
+            indices[i] = (out.used - symbols) / 16
+            elf32Symbol(out, &strings, sym, sym.offset, global)
+        }
+        if pass == 0 {
+            first = (out.used - symbols) / 16
+        }
+    }
+    got := (out.used - symbols) / 16
+    if x86 {
+        elf32Symbol(out, &strings, MachineSymbol{name: "_GLOBAL_OFFSET_TABLE_", section: 0, offset: 0, exported: false}, 0, true)
+    }
+    rel := out.used
+    for i in 0..len(image.fixups) / 3 {
+        f := machineFixup(image, i)
+        symbol := indices[f.symbol]
+        kind := 0
+        if x86 {
+            if f.kind == 5 {
+                kind = 10
+                symbol = got
+            }
+            else {
+                kind = if f.kind == 1 :: 4 else if f.kind == 2 :: 2 else 3
+            }
+        } else {
+            kind = if f.kind == 1 :: 28 else if f.kind == 2 :: 3 else 96
+        }
+        machineWord(out, f.at)
+        machineWord(out, symbol * 256 + kind)
+    }
+    count := 8
+    end := out.used
+    var debug Dwarf
+    if len(image.debug.rows) != 0 {
+        dwarfAppend(image, out, &debug, 0)
+        machinePad(out, 4)
+        count = count + 3
+    }
+    table := machineReserve(out, count * 40)
+    elf32Section(out, table + 40, &strings, ".text", 1, 6, 0, text, image.text.used, 0, 0, 16, 0)
+    elf32Section(out, table + 80, &strings, ".rodata", 1, 2, 0, constants, image.constants.used, 0, 0, 16, 0)
+    elf32Section(out, table + 120, &strings, ".data", 1, 3, 0, data, image.data.used, 0, 0, 16, 0)
+    elf32Section(out, table + 160, &strings, ".rel.text", 9, 0x40, 0, rel, end - rel, 5, 1, 4, 8)
+    elf32Section(out, table + 200, &strings, ".symtab", 2, 0, 0, symbols, rel - symbols, 6, first, 4, 16)
+    elf32Section(out, table + 280, &strings, ".note.GNU-stack", 1, 0, 0, 0, 0, 0, 0, 1, 0)
+    if debug.info.used > 0 {
+        dwarfElf(out, table + 320, &strings, &debug, true)
+    }
+    elf32Section(out, table + 240, &strings, ".strtab", 3, 0, 0, out.used, strings.used + 8, 0, 0, 1, 0)
+    machineAppend(out, &strings)
+    elf32Header(out, x86, 0, table, count, 6)
+}
+
+fun elf32Program(out &MachineBytes, index int, kind int, flags int, at int, size int, alignment int) {
+    pos := 52 + index * 32
+    machinePut32(out, pos, kind)
+    machinePut32(out, pos + 4, at)
+    machinePut32(out, pos + 8, at)
+    machinePut32(out, pos + 12, at)
+    machinePut32(out, pos + 16, size)
+    machinePut32(out, pos + 20, size)
+    machinePut32(out, pos + 24, flags)
+    machinePut32(out, pos + 28, alignment)
+}
+
+fun elf32Dynamic(out &MachineBytes, tag int, value int) {
+    machineWord(out, tag)
+    machineWord(out, value)
+}
+
+fun elf32Patch(image &MachineImage, out &MachineBytes, text int, addresses []int, got []int, rw int, x86 bool) {
+    for i in 0..len(image.fixups) / 3 {
+        f := machineFixup(image, i)
+        at := text + f.at
+        dest := addresses[f.symbol]
+        if x86 {
+            if f.kind == 5 {
+                machinePut32(out, at, rw - at + int(out.bytes[at]))
+            }
+            else if f.kind == 4 {
+                machinePut32(out, at, got[f.symbol] - rw)
+            }
+            else {
+                machinePut32(out, at, dest - at + (if f.kind == 1 :: -4 else 2))
+            }
+        } else {
+            if f.kind == 1 {
+                machinePut32(out, at, 0xeb000000 + arm32Displacement(at, dest))
+            }
+            else if f.kind == 4 {
+                machinePut32(out, at, got[f.symbol] - at)
+            }
+            else {
+                machinePut32(out, at, dest - at)
+            }
+        }
+    }
+}
+
+fun elf32Link(image &MachineImage, out &MachineBytes, output string) string {
+    x86 := image.target == "x86-linux-android"
+    page := 16384
+    programs := 7
+    machineReserve(out, 52 + programs * 32)
+    elf32Program(out, 0, 6, 4, 52, programs * 32, 4)
+    machinePad(out, 16)
+    text := machineAppend(out, &image.text)
+    total := len(image.symbols)
+    addresses := alloc([]int, total)
+    indices := alloc([]int, total)
+    got := alloc([]int, total)
+    imports := 0
+    for sym in image.symbols {
+        address := 0
+        if sym.section == 1 {
+            address = text + sym.offset
+        }
+        if sym.section == 0 {
+            if len(sym.name) >= 4 and sym.name[..4] == "run_" {
+                return "missing runtime definition: " + sym.name
+            }
+            address = machineReserve(out, 12)
+            imports = imports + 1
+        }
+        addresses = append(addresses, address)
+        got = append(got, 0)
+        indices = append(indices, 0)
+    }
+    end := out.used
+    elf32Program(out, 1, 1, 5, 0, end, page)
+    machinePad(out, page)
+    constants := machineAppend(out, &image.constants)
+    machinePad(out, 4)
+    var strings MachineBytes
+    machineByte(&strings, 0)
+    soname := elfString(&strings, cliBase(output))
+    libs := alloc([]int, 3)
+    for lib in []string{"libc.so", "libm.so", "libdl.so"} {
+        libs = append(libs, elfString(&strings, lib))
+    }
+    symbols := machineReserve(out, 16)
+    for i in 0..total {
+        sym := image.symbols[i]
+        if sym.section == 2 {
+            addresses[i] = constants + sym.offset
+        }
+        if sym.section != 0 and not sym.exported {
+            continue
+        }
+        indices[i] = (out.used - symbols) / 16
+        elf32Symbol(out, &strings, sym, if sym.section == 1 :: addresses[i] else 0, true)
+    }
+    symbolSize := out.used - symbols
+    strtab := machineAppend(out, &strings)
+    machinePad(out, 4)
+    buckets := 1031
+    hashSize := 8 + (buckets + symbolSize / 16) * 4
+    hash := machineReserve(out, hashSize)
+    machinePut32(out, hash, buckets)
+    machinePut32(out, hash + 4, symbolSize / 16)
+    for i in 0..total {
+        if indices[i] != 0 and image.symbols[i].section != 0 {
+            elfBucket(out, hash, buckets, image.symbols[i].name, indices[i])
+        }
+    }
+    rel := machineReserve(out, imports * 8)
+    elf32Program(out, 2, 1, 4, constants, out.used - constants, page)
+    machinePad(out, page)
+    rw := out.used
+    for i in 0..total {
+        if image.symbols[i].section != 0 {
+            continue
+        }
+        slot := machineReserve(out, 4)
+        got[i] = slot
+        entry := rel + 2 * (slot - rw)
+        machinePut32(out, entry, slot)
+        machinePut32(out, entry + 4, indices[i] * 256 + (if x86 :: 6 else 21))
+        at := addresses[i]
+        if x86 {
+            // call next, pop eax, jmp *disp32(eax)
+            out.bytes[at] = 0xe8
+            machinePut32(out, at + 5, 0x00a0ff58)
+            machinePut32(out, at + 8, slot - at - 5)
+        } else {
+            machinePut32(out, at, 0xe59fc000)
+            machinePut32(out, at + 4, 0xe79ff00c)
+            machinePut32(out, at + 8, slot - at - 12)
+        }
+    }
+    dynamic := out.used
+    for lib in libs {
+        elf32Dynamic(out, 1, lib)
+    }
+    elf32Dynamic(out, 4, hash)
+    elf32Dynamic(out, 5, strtab)
+    elf32Dynamic(out, 6, symbols)
+    elf32Dynamic(out, 10, strings.used)
+    elf32Dynamic(out, 11, 16)
+    elf32Dynamic(out, 14, soname)
+    elf32Dynamic(out, 17, rel)
+    elf32Dynamic(out, 18, imports * 8)
+    elf32Dynamic(out, 19, 8)
+    elf32Dynamic(out, 0x6ffffffb, 1)
+    elf32Dynamic(out, 0, 0)
+    dynSize := out.used - dynamic
+    machinePad(out, page)
+    data := machineAppend(out, &image.data)
+    for i in 0..total {
+        if image.symbols[i].section == 3 {
+            addresses[i] = data + image.symbols[i].offset
+            if indices[i] != 0 {
+                machinePut32(out, symbols + indices[i] * 16 + 4, addresses[i])
+            }
+        }
+    }
+    elf32Program(out, 3, 1, 6, rw, out.used - rw, page)
+    elf32Program(out, 4, 2, 6, dynamic, dynSize, 4)
+    elf32Program(out, 5, 0x6474e551, 6, 0, 0, 16)
+    elf32Program(out, 6, 0x6474e552, 4, rw, data - rw, 1)
+    elf32Patch(image, out, text, addresses, got, rw, x86)
+    problem := objectApply(image, out, text, constants, data, addresses, got)
+    if problem != "" {
+        return problem
+    }
+    var names MachineBytes
+    machineByte(&names, 0)
+    machinePad(out, 4)
+    count := 11
+    var debug Dwarf
+    if len(image.debug.rows) != 0 {
+        dwarfAppend(image, out, &debug, text)
+        machinePad(out, 4)
+        count = count + 3
+    }
+    table := machineReserve(out, count * 40)
+    elf32Section(out, table + 40, &names, ".text", 1, 6, text, text, end - text, 0, 0, 16, 0)
+    elf32Section(out, table + 80, &names, ".rodata", 1, 2, constants, constants, image.constants.used, 0, 0, 8, 0)
+    elf32Section(out, table + 120, &names, ".data", 1, 3, data, data, image.data.used, 0, 0, 16, 0)
+    elf32Section(out, table + 160, &names, ".dynsym", 11, 2, symbols, symbols, symbolSize, 5, 1, 4, 16)
+    elf32Section(out, table + 200, &names, ".dynstr", 3, 2, strtab, strtab, strings.used, 0, 0, 1, 0)
+    elf32Section(out, table + 240, &names, ".hash", 5, 2, hash, hash, hashSize, 4, 0, 4, 4)
+    elf32Section(out, table + 280, &names, ".rel.dyn", 9, 2, rel, rel, imports * 8, 4, 0, 4, 8)
+    elf32Section(out, table + 320, &names, ".got", 1, 3, rw, rw, imports * 4, 0, 0, 4, 4)
+    elf32Section(out, table + 360, &names, ".dynamic", 6, 3, dynamic, dynamic, dynSize, 5, 0, 4, 8)
+    if debug.info.used > 0 {
+        dwarfElf(out, table + 440, &names, &debug, true)
+    }
+    elf32Section(out, table + 400, &names, ".shstrtab", 3, 0, 0, out.used, names.used + 10, 0, 0, 1, 0)
+    machineAppend(out, &names)
+    elf32Header(out, x86, programs, table, count, 10)
+    return ""
+}

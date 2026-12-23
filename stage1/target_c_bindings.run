@@ -1,0 +1,288 @@
+package main
+
+// A file-scope abi block describes the SDK used to compile a raw unit.
+// Its operands are names and type constructors, never fragments of C.
+// Resolve Run declarations first, so bindings may refer to later types.
+fun emitAbiDeclarations(b &Backend, slot int, headerOnly bool) {
+    start := b.lineCount
+    // A comparison can introduce a bool temporary even when the module
+    // exposes only integers. Keep executable units self-contained, while
+    // leaving declaration-only headers under the caller's include policy.
+    if not headerOnly {
+        backendLine(b, "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>")
+    }
+    root := b.nodes[0]
+    seen := alloc(map[string]int)
+    for i in 0..root.rhs {
+        decl := b.nodes[b.extra[root.lhs + i]]
+        if decl.tag == "abi_decl" { abiDirectives(b, decl.lhs, seen, false, headerOnly) }
+        if b.diagnostic != "" { return }
+    }
+    if start != b.lineCount {
+        b.lines[slot] = backendJoin(b, start, b.lineCount)
+        b.lineCount = start
+    }
+}
+
+fun abiDirectives(b &Backend, id int, seen map[string]int, conditional bool, headerOnly bool) {
+    n := b.nodes[id]
+    if n.tag == "block" {
+        for i in 0..n.rhs {
+            abiDirectives(b, b.extra[n.lhs + i], seen, conditional, headerOnly)
+            if b.diagnostic != "" { return }
+        }
+        return
+    }
+    if n.tag == "if_stmt" {
+        guard := abiGuard(b, n.lhs)
+        if guard == "" {
+            backendError(b, id, "abi condition requires a target feature test")
+            return
+        }
+        // Branches are mutually exclusive, so a host type can have a
+        // different SDK spelling on each target.
+        other := b.extra[n.rhs + 1]
+        alternative := alloc(map[string]int)
+        if other != 0 {
+            for key, value in seen { alternative[key] = value }
+        }
+        backendLine(b, "#if " + guard)
+        abiDirectives(b, b.extra[n.rhs], seen, true, headerOnly)
+        if other != 0 {
+            backendLine(b, "#else")
+            abiDirectives(b, other, alternative, true, headerOnly)
+            for key, value in alternative { seen[key] = value }
+        }
+        backendLine(b, "#endif")
+        return
+    }
+    if n.tag != "expr_stmt" or b.nodes[n.lhs].tag != "call" {
+        backendError(b, id, "expected an abi directive")
+        return
+    }
+    call := b.nodes[n.lhs]
+    name := abiHostName(b, call.lhs, "abi")
+    args := call.rhs
+    count := listCount(b, args)
+    sdkOnly := name == "define" or name == "alias" or name == "feature" or name == "enumeration" or name == "initializer"
+    hostPair := name == "bind" or name == "tag" or name == "external" or name == "typedef" or name == "macro"
+    expected := if hostPair or sdkOnly :: 2 else 1
+    if name == "tag" and count == 3 { expected = 3 }
+    if name == "layout" or name == "cold" or sdkOnly or (name == "tag" and count == 3) {
+        if conditional {
+            backendError(b, n.lhs, "abi " + name + " requires an unconditional declaration")
+            return
+        }
+    }
+    if name == "layout" or name == "declare" or name == "enumeration" {
+        expected = if count >= 2 :: count else 2
+    }
+    if count != expected {
+        backendError(b, n.lhs, "wrong argument count for abi " + name)
+        return
+    }
+    first := b.extra[args]
+    if name == "header" {
+        file := b.nodes[first]
+        path := backendText(b, file.mainToken)
+        if file.tag != "string_literal" or not abiHeaderPath(path) {
+            backendError(b, first, "abi header requires a relative header path")
+            return
+        }
+        backendLine(b, "#include " + path)
+        return
+    }
+    target := abiHostName(b, first, name)
+    if b.diagnostic != "" { return }
+    if sdkOnly {
+        b.abiLayouts = append(b.abiLayouts, n.lhs)
+        return
+    }
+    if name == "flag" {
+        backendLine(b, "#ifndef " + target + "\n#define " + target + " 1\n#endif")
+        return
+    }
+    if name == "typedef" or name == "macro" {
+        key := "sdk:" + target
+        if seen[key] != 0 {
+            backendError(b, first, "duplicate abi declaration for " + target)
+            return
+        }
+        seen[key] = first
+        if name == "macro" {
+            // Forward a target SDK token such as a static lock initializer.
+            // Neither side accepts strings or arbitrary expressions.
+            keyName := abiConstant(b, first)
+            value := abiConstant(b, b.extra[args+1])
+            backendLine(b, "#define " + keyName + " " + value)
+        } else {
+            backendLine(b, "typedef " + sdkStorage(b, b.extra[args+1], target) + ";")
+        }
+        return
+    }
+    if name == "external" {
+        backendLine(b, "extern " + abiHostType(b, b.extra[args+1]) + " " + target + ";")
+        return
+    }
+    if name == "cold" {
+        fid := b.functions[target]
+        if fid == 0 or b.nodes[fid].rhs == 0 {
+            backendError(b, first, "abi cold requires a function definition")
+        } else if b.inlineDecls[fid] {
+            backendError(b, first, "abi cold conflicts with inline")
+        } else if b.coldDecls[fid] {
+            backendError(b, first, "duplicate abi cold directive for " + target)
+        } else { b.coldDecls[fid] = true }
+        return
+    }
+    if name == "prototype" or name == "weak" or name == "noreturn" {
+        fid := b.functions[target]
+        if fid == 0 or (b.nodes[fid].rhs != 0 and (name != "weak" or b.exports[target] != 1)) {
+            backendError(b, first, "abi " + name + " requires an imported function or a weak export")
+            return
+        }
+        if name == "noreturn" and functionResult(b, fid) != "void" {
+            backendError(b, first, "abi noreturn requires a void import")
+            return
+        }
+        prefix := if name == "weak" :: "__attribute__((weak)) " else if name == "noreturn" :: "extern _Noreturn " else "extern "
+        if headerOnly {
+            backendLine(b, prefix + publicPrototype(b, fid, abiName(target), false) + ";")
+        } else { backendLine(b, prefix + abiPrototype(b, fid, abiName(target)) + ";") }
+        return
+    }
+    if name != "tag" and name != "bind" and name != "callback" and name != "layout" and name != "declare" {
+        backendError(b, n.lhs, "unknown abi directive " + name)
+        return
+    }
+    if seen[target] != 0 {
+        backendError(b, first, "duplicate abi binding for " + target)
+        return
+    }
+    seen[target] = first
+    if name == "layout" and simdElement(target) != "" {
+        publicName := abiHostName(b, b.extra[args+1], name)
+        if count != 2 or publicName != backendCType(target) {
+            backendError(b, first, "abi vector layout requires its canonical SDK name")
+            return
+        }
+        abiPublicType(b, target, publicName)
+        b.abiLayouts = append(b.abiLayouts, n.lhs)
+        return
+    }
+    if name == "tag" {
+        if b.records[target] == 0 or abiImported(target) {
+            backendError(b, first, "abi tag requires a local record")
+            return
+        }
+        tag := abiHostName(b, b.extra[args+1], "tag")
+        if count == 3 {
+            abiPublicType(b, target, abiHostName(b, b.extra[args+2], "tag"))
+            b.abiLayouts = append(b.abiLayouts, n.lhs)
+        } else { abiPublicType(b, target, "struct " + tag) }
+        backendLine(b, "#define s_" + target + " " + tag)
+        b.abiCleanup = b.abiCleanup + "#undef s_" + target + "\n"
+        return
+    }
+    if not abiImported(target) or (b.records[target] == 0 and b.calls.aliases[target] == 0) {
+        backendError(b, first, "abi " + name + " requires a declared imported type")
+        return
+    }
+    symbol := backendCType(target)
+    if name == "callback" {
+        sig := b.nodes[b.calls.aliases[target]].lhs
+        if b.calls.aliases[target] == 0 or b.nodes[sig].tag != "type_fn" {
+            backendError(b, first, "abi callback requires a function type")
+            return
+        }
+        if not headerOnly { backendLine(b, "typedef " + abiPrototype(b, sig, "(*" + symbol + ")") + ";") }
+        abiPublicType(b, target, "<callback>")
+        return
+    }
+    if name == "layout" or name == "declare" {
+        sdk := abiHostName(b, b.extra[args+1], name)
+        abiPublicType(b, target, sdk)
+        if name == "declare" {
+            // Unlike a portable layout, a local definition belongs to the
+            // current target branch and is usable by subsequent directives.
+            key := "sdk:" + sdk
+            if seen[key] != 0 {
+                backendError(b, first, "duplicate abi declaration for " + sdk)
+                return
+            }
+            seen[key] = first
+            emitAbiLayout(b, n.lhs, alloc(map[string]int))
+        } else {
+            b.abiLayouts = append(b.abiLayouts, n.lhs)
+        }
+        if not headerOnly { backendLine(b, "typedef " + sdk + " " + symbol + ";") }
+        return
+    }
+    value := b.extra[args+1]
+    expr := b.nodes[value]
+    shape := if expr.tag == "call" :: abiHostName(b, expr.lhs, "bind") else ""
+    if (shape == "array" or shape == "aligned") and listCount(b, expr.rhs) == 2 {
+        b.abiArrays[target] = value
+        field := sdkStorage(b, value, symbol)
+        if not headerOnly { backendLine(b, "typedef " + field + ";") }
+    } else {
+        sdk := abiHostType(b, value)
+        abiPublicType(b, target, sdk)
+        if not headerOnly { backendLine(b, "typedef " + sdk + " " + symbol + ";") }
+    }
+}
+
+fun abiPrototype(b &Backend, id int, symbol string) string {
+    n := b.nodes[id]
+    count := listCount(b, n.lhs)
+    params := ""
+    for i in 0..count {
+        if i > 0 { params = params + ", " }
+        param := parameterType(b, b.extra[n.lhs+i], i, count)
+        params = params + cStorageType(b, param)
+    }
+    if count == 0 { params = "void" }
+    return cStorageType(b, functionResult(b, id)) + " " + symbol + "(" + params + ")"
+}
+
+fun abiHostType(b &Backend, id int) string {
+    n := b.nodes[id]
+    if n.tag == "ident" { return backendText(b, n.mainToken) }
+    if n.tag == "call" {
+        name := abiHostName(b, n.lhs, "bind")
+        count := listCount(b, n.rhs)
+        if count == 1 {
+            arg := b.extra[n.rhs]
+            if name == "record" { return "struct " + abiHostName(b, arg, name) }
+            if name == "ptr" { return abiHostType(b, arg) + " *" }
+            if name == "constPtr" { return abiHostType(b, arg) + " const *" }
+            if name == "volatile" { return "volatile " + abiHostType(b, arg) }
+            if name == "atomic" { return "_Atomic(" + abiHostType(b, arg) + ")" }
+            if name == "element" { return "__typeof__(*((" + abiHostType(b, arg) + ")0))" }
+        }
+        if count == 2 and name == "member" {
+            ty := abiHostType(b, b.extra[n.rhs])
+            field := abiHostName(b, b.extra[n.rhs+1], name)
+            return "__typeof__(((" + ty + " *)0)->" + field + ")"
+        }
+    }
+    backendError(b, id, "invalid abi host type")
+    return ""
+}
+
+fun abiHeaderPath(path string) bool {
+    if len(path) < 3 or path[0] != '"' or path[len(path)-1] != '"' { return false }
+    segment := 1
+    for i in 1..len(path)-1 {
+        c := path[i]
+        if c == '/' {
+            if i == segment { return false }
+            segment = i + 1
+        } else if c == '.' {
+            if i == segment { return false }
+        } else if c != '_' and c != '-' and not (c >= 'a' and c <= 'z') and not (c >= 'A' and c <= 'Z') and not (c >= '0' and c <= '9') {
+            return false
+        }
+    }
+    return segment < len(path)-1
+}

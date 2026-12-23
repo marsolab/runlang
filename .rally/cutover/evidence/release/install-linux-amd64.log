@@ -1,0 +1,22 @@
+formatted: /tmp/tmpchqno5sd/app.run
+compiled: /tmp/tmpchqno5sd/app
+Verified 120 installed files in a relocated prefix.
+bin/run
+  Class:                             ELF64
+  Machine:                           Advanced Micro Devices X86-64
+      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]
+GLIBC_2.29
+bin/run-tools
+  Class:                             ELF64
+  Machine:                           Advanced Micro Devices X86-64
+      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]
+GLIBC_2.28
+lib/librunrt.a
+     20   Machine:                           Advanced Micro Devices X86-64
+lib/librunxev.a
+      1   Machine:                           Advanced Micro Devices X86-64
+x86_64
+glibc 2.36
+0.16.0
+run 0.1.0-alpha.1
+79ce89894ff5b3f42374e3c7248c8eb791e79452a7b075c66ec163db5cc4fd78  /tmp/generated.c

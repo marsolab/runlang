@@ -1,0 +1,26 @@
+// expect: 65535 32768 0 1
+// expect: true false true
+// expect: 32768 65535 65533
+// expect: 255 43981 65535
+package main
+
+use "fmt"
+use "unsafe"
+
+fun extract(n any) u16? { return n }
+
+fun narrow(n int) u16 { return u16(n) }
+
+pub fun main() {
+    var high u16 = 32768
+    max := narrow(-1)
+    fmt.println(max, high, narrow(65536), narrow(65537))
+    fmt.println(extract(max) != null, extract(i16(-1)) != null, extract(u32(65535)) == null)
+    var words = []u16{high, max, narrow(-3)}
+    fmt.println(words[0], words[1], words[2])
+    var data []byte = "12345678"
+    p := unsafe.sliceData(data)
+    unsafe.store16(p + 1, -1)
+    unsafe.store16(p + 3, 43981)
+    fmt.println(data[1], unsafe.load16(p + 3), unsafe.load16(p + 1))
+}

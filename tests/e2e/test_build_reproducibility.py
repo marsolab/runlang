@@ -54,7 +54,11 @@ class BuildArtifacts(unittest.TestCase):
                           "int main(void) { return run_main__twice(21) == 42 ? 0 : 1; }\n")
         prefix = Path(os.environ.get("RUN_RUNTIME_PREFIX", COMPILER.parent.parent))
         libraries = [prefix / "lib/librunrt.a"]
-        if (prefix / "lib/librunxev.a").exists():
+        marker = prefix / "share/run/source-runtime"
+        if marker.is_file() and marker.read_text().strip() == "1":
+            self.cli("build-runtime", "-o", "runtime.o", prefix / "share/run/runtime")
+            libraries = [self.root / "runtime.o"]
+        elif (prefix / "lib/librunxev.a").exists():
             libraries.append(prefix / "lib/librunxev.a")
         subprocess.run(["zig", "cc", "-c", caller, "-o", "caller.o"], cwd=self.root, check=True)
         subprocess.run(["zig", "cc", "-fsanitize=undefined", "caller.o", "library.o", *libraries,

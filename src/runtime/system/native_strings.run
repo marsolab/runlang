@@ -1,0 +1,186 @@
+package rtsystem
+
+use "unsafe"
+
+// The word ABI reserves zero for the empty string. The bytes follow the
+// descriptor and are immutable after publication. A zero reference count
+// denotes a static descriptor in the native object's read-only section.
+type NativeString struct {
+    refs CAtomicSize
+    len CSize
+}
+
+pub fun runNativeStrDrop(value int) {
+    if value == 0 { return }
+    text := unsafe.pointer(NativeString, value)
+    if unsafe.atomicLoad(&text.refs, relaxed) == 0 { return }
+    if lastReference(&text.refs) { free(CPtr(value)) }
+}
+
+pub fun runNativeStrRetain(value int) {
+    if value == 0 { return }
+    text := unsafe.pointer(NativeString, value)
+    if unsafe.atomicLoad(&text.refs, relaxed) == 0 { return }
+    if retainCount(&text.refs) == int(CSize(-1)) {
+        failRuntime(CString("native string reference count overflow"))
+    }
+}
+
+/// Zero represents the empty string. Parameters borrow their values.
+/// String results transfer one reference. Each call owns its own frame.
+pub fun runNativeStrFrameOpen(slots int) int {
+    bytes := _run_rtcore__sliceBytes(slots, 8, abiLimit() - 8)
+    if bytes < 0 { failRuntime(CString("invalid native string frame size")) }
+    frame := int(calloc(CSize(1), CSize(8 + bytes)))
+    if frame == 0 { failRuntime(CString("out of memory allocating native string frame")) }
+    unsafe.storeWord(frame, slots)
+    return frame
+}
+
+// Handles point to aligned descriptors. Only the private frame word
+// uses the low bit, and only for ranges allocated with spare capacity.
+// The marker never crosses the string ABI, including a return or a copy.
+let shortRange = 16
+
+fun frameText(word int) int { return unsafe.bitAnd(word, -2) }
+
+pub fun runNativeStrFrameClose(frame int) {
+    for i in 0..unsafe.loadWord(frame) {
+        value := unsafe.loadWord(frame + 8 + i * 8)
+        if value != 0 { runNativeStrDrop(frameText(value)) }
+    }
+    free(CPtr(frame))
+}
+
+pub fun runNativeStrAdopt(frame int, slot int, owned int) {
+    if u64(slot) >= u64(unsafe.loadWord(frame)) { failRuntime(CString("invalid native string frame slot")) }
+    ptr := frame + 8 + slot * 8
+    runNativeStrDrop(frameText(unsafe.loadWord(ptr)))
+    unsafe.storeWord(ptr, owned)
+}
+
+pub fun runNativeStrStore(frame int, slot int, borrowed int) {
+    runNativeStrRetain(borrowed)
+    runNativeStrAdopt(frame, slot, borrowed)
+}
+
+/// Allocate a string literal once and fill consecutive little-endian chunks.
+/// Strings become immutable when published.
+pub fun runNativeStrNew(size int) int {
+    if size == 0 { return 0 }
+    if size < 0 or size > abiLimit() - unsafe.sizeOf(NativeString) { failRuntime(CString("native string too large")) }
+    result := int(malloc(CSize(unsafe.sizeOf(NativeString) + size)))
+    if result == 0 { failRuntime(CString("out of memory allocating native string")) }
+    text := unsafe.pointer(NativeString, result)
+    unsafe.atomicStore(&text.refs, 1, relaxed)
+    text.len = CSize(size)
+    return result
+}
+
+/// Copy the supplied bytes and return one owned native string reference.
+pub fun runNativeStrFromBytes(bytes CChars, size CSize) int {
+    result := runNativeStrNew(int(size))
+    if result != 0 { copyBytes(result + unsafe.sizeOf(NativeString), int(bytes), int(size)) }
+    return result
+}
+
+/// Borrow run_native_str_len(value) bytes while the string remains alive.
+pub fun runNativeStrBytes(value int) CChars {
+    if value == 0 { return abiEmpty() }
+    return CChars(value + unsafe.sizeOf(NativeString))
+}
+
+pub fun runNativeStrLen(value int) int {
+    if value == 0 { return 0 }
+    return int(unsafe.pointer(NativeString, value).len)
+}
+
+fun textView(value int) CString {
+    return runStringFromParts(runNativeStrBytes(value), CSize(runNativeStrLen(value)))
+}
+
+pub fun runNativeStrChunk(value int, offset int, word int, count int) {
+    text := unsafe.pointer(NativeString, value)
+    if value == 0 or referenceCount(&text.refs) != 1 or _run_rtcore__stringChunk(value + unsafe.sizeOf(NativeString), int(text.len), offset, u64(word), count) < 0 {
+        failRuntime(CString("invalid native string literal chunk"))
+    }
+}
+
+pub fun runNativeStrConcat(left int, right int) int {
+    if left == 0 or right == 0 {
+        text := if left != 0 :: left else right
+        runNativeStrRetain(text)
+        return text
+    }
+    a := textView(left)
+    b := textView(right)
+    result := runNativeStrNew(checkedLength(a.len, b.len))
+    ptr := result + unsafe.sizeOf(NativeString)
+    copyBytes(ptr, int(a.ptr), a.len)
+    copyBytes(ptr + a.len, int(b.ptr), b.len)
+    return result
+}
+
+pub fun runNativeStrEqual(left int, right int) int {
+    if left == right or runStringEq(textView(left), textView(right)) { return 1 }
+    return 0
+}
+
+pub fun runNativeStrRange(value int, lo int, hi int) int {
+    original := textView(value)
+    slice := runStringRange(original, u64(lo), u64(hi))
+    if slice.len == original.len {
+        runNativeStrRetain(value)
+        return value
+    }
+    return runNativeStrFromBytes(slice.ptr, CSize(slice.len))
+}
+
+/// Own the result in the indicated frame slot. Borrow the returned
+/// handle until the next write to that slot or the end of the frame.
+pub fun runNativeStrFrameRange(frame int, slot int, value int, lo int, hi int) int {
+    if u64(slot) >= u64(unsafe.loadWord(frame)) { failRuntime(CString("invalid native string frame slot")) }
+    ptr := frame + 8 + slot * 8
+    word := unsafe.loadWord(ptr)
+    old := frameText(word)
+    original := textView(value)
+    slice := runStringRange(original, u64(lo), u64(hi))
+    var result = 0
+    var marker = 0
+    if slice.len == original.len {
+        runNativeStrRetain(value)
+        result = value
+    } else if slice.len != 0 {
+        // Acquire pairs with the last departing reader's release. Other
+        // frames, containers and deferred callers must retain their own
+        // reference. Never modify literals or the current input in place.
+        if slice.len <= shortRange {
+            marker = 1
+            if word != old and old != value and unsafe.atomicLoad(&unsafe.pointer(NativeString, old).refs, acquire) == 1 {
+                result = old
+            } else { result = runNativeStrNew(shortRange) }
+            text := unsafe.pointer(NativeString, result)
+            text.len = CSize(slice.len)
+            copyBytes(result + unsafe.sizeOf(NativeString), int(slice.ptr), slice.len)
+            if result == old { return old }
+        } else { result = runNativeStrFromBytes(slice.ptr, CSize(slice.len)) }
+    }
+    runNativeStrDrop(old)
+    unsafe.storeWord(ptr, result + marker)
+    return result
+}
+
+pub fun runNativeStrIndex(value int, index int) int {
+    text := textView(value)
+    if u64(index) >= u64(text.len) { indexFailure(CString("string"), u64(index), text.len) }
+    return unsafe.loadByte(int(text.ptr) + index)
+}
+
+pub fun runNativeStrWrite(err int, value int) {
+    if value != 0 { abiWrite(err, runNativeStrBytes(value), runNativeStrLen(value)) }
+}
+
+/// Returns Unicode scalar * 8 + UTF-8 width (1..4).
+pub fun runNativeStrDecode(value int, offset int) int {
+    return runStringDecode(textView(value), offset)
+}

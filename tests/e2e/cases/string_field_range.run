@@ -1,0 +1,32 @@
+// expect: 6
+// expect: 98
+// expect: bcd
+// expect: abc
+// expect: bcd
+// expect: x
+package main
+
+use "fmt"
+
+type Source struct { text string }
+type Span struct { start int, end int }
+
+fun replace(src &Source) int {
+    src.text = "x"
+    return 3
+}
+
+fun read(src &Source, span Span) {
+    fmt.println(len(src.text))
+    fmt.println(src.text[span.start])
+    piece := src.text[span.start..span.end]
+    fmt.println(piece)
+    fmt.println(src.text[..replace(src)])
+    fmt.println(piece)
+    fmt.println(src.text)
+}
+
+pub fun main() {
+    input := Source{text: "abc" + "def"}
+    read(&input, Span{start: 1, end: 4})
+}

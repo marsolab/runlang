@@ -72,7 +72,7 @@ fun interfaceConversion(b &Backend, id int, v CValue, ty string) CValue {
     }
     if b.interfaces[pointee(v.ty)] == 0 { return boxReceiver(b, v, ty) }
     var source = v
-    if isRef(v.ty) { source = loadStorage(b, checkedStorage(v)) }
+    if isRef(v.ty) { source = loadStorage(b, checkedStorage(b, v)) }
     if source.ty == ty { return source }
     view := dispatchView(b, ty)
     return copiedValue(b, ty, view + "_project(" + source.code + ", false)")

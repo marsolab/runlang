@@ -51,6 +51,33 @@ async def lsp(channel):
     assert "variable" in hover["contents"]["value"]
     completion = (await call("textDocument/completion", pos, 4))["result"]
     assert any(item["label"] == "value" for item in completion)
+    # Keep the original document live while another client buffer contains
+    # surrogate pairs, escaped quotes, CRLF and a UTF-16 column after emoji.
+    other = {"uri": 'file:///β/"💾".run'}
+    text = 'package main\r\nfun main() {\r\n    text := 5\r\n    fmt.println("🧭", text)\r\n}\r\n'
+    opened = await call("textDocument/didOpen", {"textDocument": dict(other, text=text)})
+    assert opened["params"] == {"uri": other["uri"], "diagnostics": []}, opened
+    at = {"textDocument": other, "position": {"line": 3, "character": 23}}
+    lookup = await call("textDocument/definition", at, 'str\"🧭')
+    assert lookup["id"] == 'str\"🧭' and lookup["result"]["uri"] == other["uri"]
+    assert lookup["result"]["range"]["start"] == {"line": 2, "character": 4}
+    hover = (await call("textDocument/hover", at, 6))["result"]
+    assert hover["range"]["start"] == {"line": 3, "character": 22}, hover
+    assert (await call("textDocument/didClose", {"textDocument": other}))["params"]["uri"] == other["uri"]
+    assert (await call("textDocument/hover", at, 7))["result"] is None
+    assert (await call("textDocument/definition", pos, 8))["result"] == definition
+    assert (await call("run/unknown", {"id": 123}, 9))["error"]["code"] == -32601
+    # Two frames in one write. The first is invalid JSON with a lone high
+    # surrogate and the next has an additional header and a numeric id.
+    bad = b'{"method":"\\uD83E"}'
+    good = b'{"id":10,"method":"textDocument/hover","params":{}}'
+    channel.process.stdin.write(
+        b"Content-Length: %d\r\n\r\n" % len(bad) + bad +
+        b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length: %d\r\n\r\n" % len(good) + good)
+    await channel.process.stdin.drain()
+    assert (await channel.receive())["error"]["code"] == -32700
+    assert (await channel.receive()) == {"jsonrpc": "2.0", "id": 10, "result": None}
+
     changed = await call("textDocument/didChange", {
         "textDocument": doc, "contentChanges": [{"text": "package main\nfun {"}]})
     assert changed["params"]["diagnostics"]
@@ -71,6 +98,11 @@ async def dap(channel, work, debug):
     assert (await channel.receive())["event"] == "initialized"
     assert not (await request("launch"))["success"]
     assert (await request("threads"))["body"]["threads"][0]["name"] == "main"
+    assert not (await request("evaluate", expression="missing"))["success"]
+    assert not (await request("run/inspectMap", expression="missing"))["success"]
+    batch = await request("runBatch", commands=[{"command": "threads"}, {"command": "evaluate"}])
+    thread, missing = batch["body"]["results"]
+    assert thread["body"]["threads"][0]["id"] == 1 and not missing["success"]
     if debug:
         source = work / "debug program.run"
         source.write_text('package main\nuse "fmt"\npub fun main() {\n    fmt.println(42)\n}\n')
@@ -82,6 +114,13 @@ async def dap(channel, work, debug):
         assert (await request("continue"))["success"]
         stop = await channel.receive()
         assert stop["event"] == "stopped" and stop["body"]["reason"] == "breakpoint", stop
+        frames = await request("stackTrace", threadId=stop["body"]["threadId"])
+        top = frames["body"]["stackFrames"][0]
+        assert top["line"] == 4 and Path(top["source"]["path"]).resolve() == source, frames
+        scopes = await request("scopes", frameId=top["id"])
+        assert scopes["success"] and scopes["body"]["scopes"], scopes
+        result = await request("evaluate", expression="19 + 23", frameId=top["id"])
+        assert result["body"]["result"] == "42", result
     assert (await request("disconnect"))["success"]
 
 
@@ -138,7 +177,7 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--formatter-goldens", type=Path, default=ROOT / "tests/unit/formatter.json")
-    parser.add_argument("--debugger", action="store_true", help="exercise an installed GDB or LLDB-MI with a source breakpoint")
+    parser.add_argument("--debugger", action="store_true", help="exercise an installed GDB, LLDB-MI or LLDB-DAP with a source breakpoint")
     args = parser.parse_args()
     compiler = args.compiler.resolve()
     with tempfile.TemporaryDirectory() as td:

@@ -1,0 +1,34 @@
+package cpuabi
+
+use "unsafe"
+
+abi {
+    bind(CProcessorCount, long)
+    if unsafe.defined(_WIN32) {
+        header("windows.h")
+        bind(CProcessorInfo, SYSTEM_INFO)
+    } else {
+        header("unistd.h")
+    }
+}
+
+type CProcessorCount int
+
+type CProcessorInfo struct {
+    _dwNumberOfProcessors u32
+}
+
+fun _GetSystemInfo(info &CProcessorInfo)
+
+fun sysconf(name int) CProcessorCount
+
+// Preserve the signed result, including a failed sysconf, for both callers.
+inline pub fun runCpuCount() CProcessorCount {
+    if unsafe.defined(_WIN32) {
+        var info CProcessorInfo
+        _GetSystemInfo(&info)
+        return CProcessorCount(int(info._dwNumberOfProcessors))
+    } else {
+        return sysconf(unsafe.constant(_SC_NPROCESSORS_ONLN))
+    }
+}

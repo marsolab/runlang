@@ -1,0 +1,57 @@
+package platformabi
+
+use "unsafe"
+
+// The SDK defines the actual size and alignment of each native primitive.
+// Never copy the build host's pthread or Win32 structures into a target.
+abi {
+    header("stdbool.h")
+    header("stdint.h")
+    header("stdio.h")
+    header("stdlib.h")
+    if unsafe.defined(_WIN32) {
+        flag(WIN32_LEAN_AND_MEAN)
+        flag(NOMINMAX)
+        header("fcntl.h")
+        header("io.h")
+        header("process.h")
+        header("windows.h")
+        macro(RUN_THREAD_LOCAL, _Thread_local)
+        macro(RUN_MUTEX_INITIALIZER, SRWLOCK_INIT)
+        typedef(run_thread_t, HANDLE)
+        typedef(run_mutex_t, SRWLOCK)
+        typedef(run_cond_t, CONDITION_VARIABLE)
+    } else {
+        header("pthread.h")
+        header("unistd.h")
+        macro(RUN_THREAD_LOCAL, __thread)
+        macro(RUN_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER)
+        typedef(run_thread_t, pthread_t)
+        typedef(run_mutex_t, pthread_mutex_t)
+        typedef(run_cond_t, pthread_cond_t)
+    }
+    bind(CArg, ptr(void))
+    declare(CTimerCallback, run_timer_fn)
+    declare(CThreadCallback, run_thread_fn)
+    if unsafe.defined(_WIN32) {
+        header("run_platform_windows_decls.h")
+    } else {
+        declare(CUnusedTimer, run_platform_timer_t, field(unused, int))
+    }
+    header("run_cpu_count.h")
+
+    // A source build uses freshly translated inline functions. The installed
+    // SDK carries identical headers and needs no Run compiler at include time.
+    if unsafe.defined(RUN_BUILD_RUNTIME) {
+        header("run_platform_snapshot.inc")
+        if not unsafe.defined(_WIN32) { header("run_posix_threads_snapshot.inc") }
+    } else {
+        header("run_platform_snapshot.h")
+        if not unsafe.defined(_WIN32) { header("run_posix_threads_snapshot.h") }
+    }
+}
+
+type CArg int
+type CTimerCallback = fun(CArg)
+type CThreadCallback = fun(CArg) CArg
+type CUnusedTimer struct { unused i32 }

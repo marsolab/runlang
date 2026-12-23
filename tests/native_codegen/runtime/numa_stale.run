@@ -1,0 +1,11 @@
+package main
+
+use "numa"
+use "fmt"
+
+pub fun main() {
+    ptr := __builtin_unwrap(numa.localAlloc(32))
+    alias := ptr
+    numa.free(ptr, 32)
+    fmt.println(int(alias.*))
+}

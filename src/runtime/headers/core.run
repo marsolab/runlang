@@ -1,0 +1,9 @@
+package coreabi
+
+abi { bind(CAddress, constPtr(void)) }
+
+type CAddress int
+
+// Preserve the addressable C helper. The conversion goes through uintptr_t
+// so an address on a 32-bit machine zero-extends into a Run word.
+inline pub fun runAddress(ptr CAddress) int { return int(ptr) }

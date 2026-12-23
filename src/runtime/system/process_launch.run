@@ -1,0 +1,273 @@
+package rtsystem
+
+use "unsafe"
+
+// Visit literal candidates. Shell fallback for unrecognized executables
+// would change both argument handling and the reported status.
+fun visitCandidate(name CChars, length int, launch &CLaunch, found &CChars) i32 {
+    if unsafe.defined(RUN_POSIX_SPAWN) {
+        var info CFileInfo
+        if unsafe.address(launch) != 0 {
+            // POSIX permits a failed exec to return a child with status 127.
+            // Skip missing PATH entries before spawn so the search continues.
+            // Relative names after a child chdir resolve in another directory.
+            if int(launch.dir) == 0 or unsafe.loadByte(int(name)) == '/' {
+                status := runHostStat(name, true, &info)
+                if status == abiMissing() or status == abiNotDir() { return status }
+            }
+            return runHostSpawn(launch, name)
+        }
+        code := runHostStat(name, true, &info)
+        if code != 0 { return code }
+        if info.kind != 0 { return abiPermission() }
+        code = runHostExecutable(name)
+        if code != 0 { return code }
+        found.* = CChars(int(malloc(CSize(length + 1))))
+        if int(found.*) == 0 { return abiOom() }
+        copyBytes(int(found.*), int(name), length + 1)
+        return 0
+    } else {
+        return abiNotSupported()
+    }
+}
+
+fun searchPath(name CChars, launch &CLaunch, found &CChars) i32 {
+    width := strlen(name)
+    if findByte(int(name), '/', width) >= 0 { return visitCandidate(name, width, launch, found) }
+    path := getenv(CString("PATH").ptr)
+    if int(path) == 0 { path = CString("/bin:/usr/bin").ptr }
+    size := strlen(path)
+    if size > abiLimit() - width - 2 { return abiOom() }
+    candidate := int(malloc(CSize(size + width + 2)))
+    if candidate == 0 { return abiOom() }
+    code := abiMissing()
+    pos := 0
+    for pos <= size {
+        start := pos
+        for pos < size and unsafe.loadByte(int(path) + pos) != ':' { pos = pos + 1 }
+        n := pos - start
+        if n > 0 {
+            copyBytes(candidate, int(path) + start, n)
+            unsafe.storeByte(candidate + n, '/')
+            n = n + 1
+        }
+        copyBytes(candidate + n, int(name), width + 1)
+        status := visitCandidate(CChars(candidate), n + width, launch, found)
+        if status != abiMissing() and status != abiNotDir() {
+            code = status
+            if status != abiPermission() { break }
+        }
+        pos = pos + 1
+    }
+    free(CPtr(candidate))
+    return code
+}
+
+/// Search PATH for an executable. On error, *err is set.
+pub fun runExecLookPath(file CString, error &CError) CString {
+    var empty CString
+    if not unsafe.defined(RUN_HAS_EXEC) {
+        error.* = processError(CString("exec: lookPath unavailable on this platform"))
+        return empty
+    }
+    var code i32
+    name := copyPath(file, &code)
+    if code != 0 {
+        error.* = processError(CString("exec: invalid executable"))
+        if code == abiOom() { error.* = launchError(code) }
+        return empty
+    }
+    var found CChars
+    if unsafe.defined(_WIN32) { code = runHostFindExecutable(name, &found) }
+    else { code = searchPath(name, unsafe.pointer(CLaunch, 0), &found) }
+    free(CPtr(int(name)))
+    error.* = launchError(code)
+    return runStringFromCstr(found)
+}
+
+// Quote each element using the Microsoft CRT rules. Backslashes preceding
+// the closing quote or a literal quote must be doubled.
+fun windowsLine(cmd &Command) CChars {
+    var line FormatBuffer
+    for i in 0..cmd.argc {
+        if i > 0 { appendChar(&line, ' ') }
+        appendChar(&line, 34)
+        pos := int(abiArg(cmd.launch.argv, i))
+        for unsafe.loadByte(pos) != 0 {
+            start := pos
+            for unsafe.loadByte(pos) == 92 { pos = pos + 1 }
+            count := pos - start
+            c := unsafe.loadByte(pos)
+            if c == 0 or c == 34 { count = count * 2 }
+            repeatChar(&line, 92, count)
+            if c == 34 { appendChar(&line, 92) }
+            if c != 0 {
+                appendChar(&line, c)
+                pos = pos + 1
+            }
+        }
+        appendChar(&line, 34)
+    }
+    appendChar(&line, 0)
+    return CChars(line.data)
+}
+
+/// Start the command without waiting.
+pub fun runExecStart(cmd &Command) CError {
+    if unsafe.defined(RUN_HAS_EXEC) {
+        if unsafe.address(cmd) == 0 { return processError(CString("exec: null command")) }
+        if int(cmd.configError) != 0 { return processFailure(cmd.configError) }
+        if cmd.started { return processError(CString("exec: already started")) }
+        path := abiArg(cmd.launch.argv, 0)
+        var code i32
+        if unsafe.defined(_WIN32) {
+            if findByte(int(path), 34, strlen(path)) >= 0 { return processError(CString("exec: invalid executable")) }
+            line := windowsLine(cmd)
+            code = runHostSpawn(&cmd.launch, line)
+            free(CPtr(int(line)))
+        } else {
+            code = runHostPrepare(&cmd.launch)
+            if code != 0 { return launchError(code) }
+            code = searchPath(path, &cmd.launch, unsafe.pointer(CChars, 0))
+            runHostFinish(&cmd.launch)
+        }
+        if code != 0 { return launchError(code) }
+        cmd.started = true
+        closeChild(&cmd.launch)
+        return processOk()
+    } else {
+        return unavailable()
+    }
+}
+
+/// Wait for a started command to exit.
+pub fun runExecWait(cmd &Command) CError {
+    if unsafe.defined(RUN_HAS_EXEC) {
+        if unsafe.address(cmd) == 0 or not cmd.started { return processError(CString("exec: not started")) }
+        if cmd.waited { return processError(CString("exec: already waited")) }
+        code := runHostWait(&cmd.launch)
+        for code == abiInterrupted() { code = runHostWait(&cmd.launch) }
+        if code != 0 {
+            if abiWindows() { return processError(CString("exec: wait failed")) }
+            return processError(CString("exec: waitpid failed"))
+        }
+        cmd.waited = true
+        if cmd.launch.signal != 0 { return processError(CString("exec: killed by signal")) }
+        if cmd.launch.code != 0 { return processError(CString("exec: non-zero exit")) }
+        return processOk()
+    } else {
+        return unavailable()
+    }
+}
+
+/// Start the command and wait for it to complete.
+pub fun runExecRun(cmd &Command) CError {
+    error := runExecStart(cmd)
+    if error.isError { return error }
+    return runExecWait(cmd)
+}
+
+/// Get the process state after wait() completes.
+pub fun runExecProcessState(cmd &Command) CProcessState {
+    var state CProcessState
+    if unsafe.address(cmd) != 0 and cmd.waited {
+        state.pid = cmd.launch.pid
+        state.exitCode = cmd.launch.code
+        state.success = cmd.launch.code == 0
+    }
+    return state
+}
+
+fun newPipe(rd &i32, wr &i32) CError {
+    if unsafe.defined(RUN_HAS_EXEC) {
+        code := runHostPipe(rd, wr)
+        if code == 1 { return processError(CString("exec: pipe failed")) }
+        if code != 0 { return processError(CString("exec: could not configure pipe")) }
+        return processOk()
+    } else {
+        return unavailable()
+    }
+}
+
+fun commandPipe(cmd &Command, stream int, error &CError) int {
+    if not unsafe.defined(RUN_HAS_EXEC) {
+        error.* = processError(CString("exec: pipes unavailable on this platform"))
+        return -1
+    }
+    if unsafe.address(cmd) == 0 or cmd.started {
+        error.* = processError(CString("exec: cannot configure pipe"))
+        return -1
+    }
+    child := &cmd.launch.input
+    if stream == 1 { child = &cmd.launch.output }
+    if stream == 2 { child = &cmd.launch.errorFd }
+    if child.* >= 0 {
+        error.* = processError(CString("exec: cannot configure pipe"))
+        return -1
+    }
+    var parent i32 = -1
+    if stream == 0 { error.* = newPipe(child, &parent) }
+    else { error.* = newPipe(&parent, child) }
+    return int(parent)
+}
+
+/// Create a pipe connected to the command's stdin. Returns write-end fd.
+pub fun runExecStdinPipe(cmd &Command, error &CError) int { return commandPipe(cmd, 0, error) }
+/// Create a pipe connected to the command's stdout. Returns read-end fd.
+pub fun runExecStdoutPipe(cmd &Command, error &CError) int { return commandPipe(cmd, 1, error) }
+/// Create a pipe connected to the command's stderr. Returns read-end fd.
+pub fun runExecStderrPipe(cmd &Command, error &CError) int { return commandPipe(cmd, 2, error) }
+
+fun captureOutput(cmd &Command, combined bool, error &CError) CSlice {
+    if unsafe.defined(RUN_HAS_EXEC) {
+        var output CSlice
+        if unsafe.address(cmd) == 0 or cmd.started or cmd.launch.output >= 0 or (combined and cmd.launch.errorFd >= 0) {
+            error.* = processError(CString("exec: cannot configure output"))
+            return output
+        }
+        error.* = newPipe(&cmd.launch.reader, &cmd.launch.output)
+        if error.isError { return output }
+        if combined { cmd.launch.errorFd = cmd.launch.output }
+        error.* = runExecStart(cmd)
+        if error.isError {
+            runHostClose(cmd.launch.output)
+            cmd.launch.output = -1
+            if combined { cmd.launch.errorFd = -1 }
+        } else {
+            // Read straight into the final slice. A growth invalidates the
+            // previous epoch only after its entire live range has been copied.
+            output = runSliceNew(CSize(1), CSize(4096))
+            for true {
+                if output.len == output.cap {
+                    capacity := _run_rtcore__sliceCapacity(output.cap, abiLimit())
+                    data := sliceStorage(1, output.elemAlignment, capacity, CConstPtr(int(output.ptr)), output.len)
+                    runGenFree(output.ptr)
+                    output.ptr = data
+                    output.generation = runGenGet(data)
+                    output.cap = capacity
+                }
+                count := runHostRead(cmd.launch.reader, CPtr(int(output.ptr) + output.len), CSize(output.cap - output.len))
+                if count < 0 and abiError() == abiInterrupted() { continue }
+                if count < 0 { error.* = processError(CString("exec: read output failed")) }
+                if count <= 0 { break }
+                output.len = output.len + count
+            }
+        }
+        runHostClose(cmd.launch.reader)
+        cmd.launch.reader = -1
+        if cmd.started {
+            waited := runExecWait(cmd)
+            if not error.isError { error.* = waited }
+        }
+        return output
+    } else {
+        var empty CSlice
+        error.* = processError(CString("exec: output capture unavailable on this platform"))
+        return empty
+    }
+}
+
+/// Run and capture stdout. On error, *err is set.
+pub fun runExecOutput(cmd &Command, error &CError) CSlice { return captureOutput(cmd, false, error) }
+/// Run and capture stdout+stderr combined. On error, *err is set.
+pub fun runExecCombinedOutput(cmd &Command, error &CError) CSlice { return captureOutput(cmd, true, error) }

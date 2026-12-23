@@ -82,7 +82,7 @@ def check_target(opts, arch, work):
     work.mkdir()
     sdk = opts.sdk_root / target if opts.sdk_root else work / "sdk"
     if not opts.sdk_root:
-        subprocess.run([opts.zig, "build", "runtime", "-j3", "-Dtarget=" + target, "-p", sdk],
+        subprocess.run([opts.zig, "build", "comparison-runtime", "-j3", "-Dtarget=" + target, "-p", sdk],
                        cwd=ROOT, check=True, timeout=600)
     dll = sdk / "bin" / DLL
     exports = PE(dll, machine).exports()
@@ -109,8 +109,8 @@ def check_target(opts, arch, work):
             raise AssertionError(f"invalid formatter import from UCRT in {exe}")
         if BRIDGE in required and "__acrt_iob_func" not in imports["ucrtbase.dll"]:
             raise AssertionError(f"missing UCRT stderr provider in {exe}")
-        if "run_native_dispatch_prepare" in required and BRIDGE in actual:
-            raise AssertionError(f"unexpected native formatter import in {exe}")
+        if "run_start_program" in required and BRIDGE in actual:
+            raise AssertionError(f"unexpected inline diagnostic formatter in {exe}")
         if execute:
             p = subprocess.run([*([runner] if runner else []), exe], capture_output=True, timeout=30)
             streams = p.stdout.replace(b"\r\n", b"\n"), p.stderr.replace(b"\r\n", b"\n")
@@ -128,7 +128,7 @@ def check_target(opts, arch, work):
             if native:
                 required.update(("run_native_dispatch_prepare", "run_native_dispatch_receiver"))
             elif stem == "interface_dynamic":
-                required.add(BRIDGE)
+                required.update(("run_interface_require", "run_interface_check", "run_fmt_println_args"))
             check_image(exe, required, expected)
 
     # Force the diagnostic's MinGW call even on the success path. Include

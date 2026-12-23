@@ -1,0 +1,254 @@
+package rtsystem
+
+use "unsafe"
+
+type CMutex struct {}
+type CCond struct {}
+
+fun runMutexInit(lock &CMutex)
+fun runMutexLock(lock &CMutex)
+fun runMutexUnlock(lock &CMutex)
+fun runMutexDestroy(lock &CMutex)
+fun runCondInit(cond &CCond)
+fun runCondWait(cond &CCond, lock &CMutex)
+fun runCondDestroy(cond &CCond)
+fun _WakeAllConditionVariable(cond &CCond)
+fun _pthread_cond_broadcast(cond &CCond) i32
+fun abiBroadcast(cond &CCond) {
+    if unsafe.defined(_WIN32) { _WakeAllConditionVariable(cond) }
+    else { _pthread_cond_broadcast(cond) }
+}
+
+// A channel unlocks before parking, waking a peer or running a drop
+// callback. Its lock never moves and never crosses a context switch.
+type CChannelLock struct {}
+fun _os_unfair_lock_lock(lock &CChannelLock)
+fun _os_unfair_lock_unlock(lock &CChannelLock)
+
+fun channelMutex(ch &Channel) &CMutex {
+    return unsafe.pointer(CMutex, unsafe.address(&ch.lock))
+}
+
+fun lockChannel(ch &Channel) {
+    if unsafe.defined(RUN_CHANNEL_UNFAIR_LOCK) { _os_unfair_lock_lock(&ch.lock) }
+    else { runMutexLock(channelMutex(ch)) }
+}
+
+fun unlockChannel(ch &Channel) {
+    if unsafe.defined(RUN_CHANNEL_UNFAIR_LOCK) { _os_unfair_lock_unlock(&ch.lock) }
+    else { runMutexUnlock(channelMutex(ch)) }
+}
+
+type CConvertMessage = fun(CPtr, CPtr, bool)
+
+type Channel struct {
+    lock CChannelLock
+    references CAtomicSize
+    drop CDestroy
+    elemSize int
+    capacity int
+    length int
+    sendIndex int
+    recvIndex int
+    buffer CPtr
+    senders CQueue
+    receivers CQueue
+    closed bool
+    alarm &Alarm
+    // Only channels crossing a public function boundary need conversion.
+    // The queue always retains its original element size and drop function.
+    abi CAtomicSize
+    cells bool
+    convert CConvertMessage
+}
+
+/// Create a channel with the given element size in bytes. A zero capacity
+/// selects synchronous handoff, a positive capacity bounds the buffer.
+pub fun runChanNew(size CSize, capacity CSize) &Channel {
+    return runChanNewManaged(size, capacity, CDestroy(0))
+}
+
+/// Managed elements transfer one reference into send and out of receive.
+/// Destruction visits values still in the buffer.
+pub fun runChanNewManaged(size CSize, capacity CSize, drop CDestroy) &Channel {
+    mem := calloc(CSize(1), CSize(unsafe.sizeOf(Channel)))
+    if int(mem) == 0 { failRuntime(CString("failed to allocate channel")) }
+    ch := unsafe.pointer(Channel, int(mem))
+    unsafe.atomicStore(&ch.references, 1, relaxed)
+    ch.drop = drop
+    if unsafe.defined(RUN_CHANNEL_UNFAIR_LOCK) { ch.lock = unsafe.hostValue(CChannelLock, OS_UNFAIR_LOCK_INIT) }
+    else { runMutexInit(channelMutex(ch)) }
+    ch.elemSize = int(size)
+    ch.capacity = int(capacity)
+    if int(capacity) != 0 {
+        ch.buffer = calloc(capacity, size)
+        if int(ch.buffer) == 0 { failRuntime(CString("failed to allocate channel buffer")) }
+    }
+    return ch
+}
+
+pub fun runChanRetain(ch &Channel) &Channel {
+    if unsafe.address(ch) != 0 { retainCount(&ch.references) }
+    return ch
+}
+
+fun nextSlot(index int, capacity int) int {
+    if index + 1 == capacity { return 0 }
+    return index + 1
+}
+
+fun ringSlot(ch &Channel, index int) int {
+    return int(ch.buffer) + index * ch.elemSize
+}
+
+pub fun runChanRelease(ch &Channel) {
+    if unsafe.address(ch) == 0 or not lastReference(&ch.references) { return }
+    if unsafe.address(ch.alarm) != 0 { releaseAlarm(ch.alarm) }
+    if int(ch.drop) != 0 {
+        slot := ch.recvIndex
+        for i in 0..ch.length {
+            ch.drop(CPtr(ringSlot(ch, slot)))
+            slot = nextSlot(slot, ch.capacity)
+        }
+    }
+    if not unsafe.defined(RUN_CHANNEL_UNFAIR_LOCK) { runMutexDestroy(channelMutex(ch)) }
+    free(ch.buffer)
+    descriptor := unsafe.atomicLoad(&ch.abi, acquire)
+    if descriptor != 0 { free(CPtr(descriptor)) }
+    free(CPtr(unsafe.address(ch)))
+}
+
+/// Free the channel. Must be closed with no waiting Gs.
+pub fun runChanFree(ch &Channel) { runChanRelease(ch) }
+
+// The parked stack owns the slot until its peer has copied it. Never call
+// the scheduler with the mutex held, even when closing the channel.
+fun parkChannel(ch &Channel, queue &CQueue, slot CPtr, send bool) {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 {
+        unlockChannel(ch)
+        if send { failRuntime(CString("channel send would block on main thread")) }
+        failRuntime(CString("channel recv would block on main thread"))
+    }
+    storeStatus(task, waiting)
+    task.chanDataPtr = slot
+    task.chanPanic = false
+    runGQueuePush(queue, task)
+    unlockChannel(ch)
+    runSchedule()
+}
+
+fun transfer(dst int, src int, size int) {
+    if size == 8 {
+        unsafe.storeWord(dst, unsafe.loadWord(src))
+        return
+    }
+    copyBytes(dst, src, size)
+}
+
+/// Send data to channel. Blocks if buffer is full or no receiver (unbuffered).
+pub fun runChanSend(ch &Channel, data CConstPtr) {
+    if unsafe.atomicLoad(&ch.abi, acquire) != 0 and ch.cells {
+        ch.convert(CPtr(unsafe.address(ch)), CPtr(int(data)), true)
+    } else { sendChannel(ch, data, true) }
+}
+
+// The signal dispatcher lives outside the scheduler. Notifications to a
+// full channel are coalesced without parking an OS thread.
+inline fun sendChannel(ch &Channel, data CConstPtr, blocking bool) {
+    lockChannel(ch)
+    if ch.closed {
+        unlockChannel(ch)
+        if blocking { failRuntime(CString("send on closed channel")) }
+        return
+    }
+    if ch.receivers.len != 0 or ch.length < ch.capacity { publishChannel(ch, data) }
+    else if blocking { parkChannel(ch, &ch.senders, CPtr(int(data)), true) }
+    else { unlockChannel(ch) }
+}
+
+// Requires a locked channel with a receiver or a free buffer slot.
+inline fun publishChannel(ch &Channel, data CConstPtr) {
+    if ch.receivers.len != 0 {
+        receiver := runGQueuePop(&ch.receivers)
+        transfer(int(receiver.chanDataPtr), int(data), ch.elemSize)
+        unlockChannel(ch)
+        runGReady(receiver)
+    } else {
+        transfer(ringSlot(ch, ch.sendIndex), int(data), ch.elemSize)
+        ch.sendIndex = nextSlot(ch.sendIndex, ch.capacity)
+        ch.length = ch.length + 1
+        unlockChannel(ch)
+    }
+}
+
+/// Receive data from channel. Blocks if buffer is empty and no sender.
+pub fun runChanRecv(ch &Channel, data CPtr) {
+    if unsafe.atomicLoad(&ch.abi, acquire) != 0 and ch.cells {
+        ch.convert(CPtr(unsafe.address(ch)), data, false)
+    } else { receiveChannel(ch, data) }
+}
+
+fun receiveChannel(ch &Channel, data CPtr) {
+    lockChannel(ch)
+    if ch.senders.len != 0 {
+        sender := runGQueuePop(&ch.senders)
+        if ch.length > 0 {
+            // A blocked sender implies a full ring. Reuse its oldest slot.
+            slot := ringSlot(ch, ch.recvIndex)
+            transfer(int(data), slot, ch.elemSize)
+            transfer(slot, int(sender.chanDataPtr), ch.elemSize)
+            ch.recvIndex = nextSlot(ch.recvIndex, ch.capacity)
+            ch.sendIndex = ch.recvIndex
+        } else {
+            transfer(int(data), int(sender.chanDataPtr), ch.elemSize)
+        }
+        unlockChannel(ch)
+        runGReady(sender)
+    } else if ch.length > 0 {
+        transfer(int(data), ringSlot(ch, ch.recvIndex), ch.elemSize)
+        ch.recvIndex = nextSlot(ch.recvIndex, ch.capacity)
+        ch.length = ch.length - 1
+        unlockChannel(ch)
+    } else if ch.closed {
+        zeroBytes(data, ch.elemSize)
+        unlockChannel(ch)
+    } else {
+        parkChannel(ch, &ch.receivers, data, false)
+    }
+}
+
+/// Close the channel. Wakes all waiting receivers (zero values) and senders (panic).
+pub fun runChanClose(ch &Channel) {
+    // Hold the poller lock through close so reset cannot rearm the timer
+    // between removal and publication of the closed state.
+    if unsafe.address(ch.alarm) != 0 { lockPoller() }
+    lockChannel(ch)
+    if ch.closed {
+        unlockChannel(ch)
+        failRuntime(CString("close of closed channel"))
+    }
+    ch.closed = true
+    size := ch.elemSize
+    receivers := ch.receivers
+    senders := ch.senders
+    runGQueueInit(&ch.receivers)
+    runGQueueInit(&ch.senders)
+    unlockChannel(ch)
+    if unsafe.address(ch.alarm) != 0 {
+        if removeAlarm(ch.alarm) { publishWaiters() }
+        unlockPoller()
+    }
+
+    for receivers.len != 0 {
+        receiver := runGQueuePop(&receivers)
+        zeroBytes(receiver.chanDataPtr, size)
+        receiver.chanPanic = false
+        runGReady(receiver)
+    }
+    for senders.len != 0 {
+        sender := runGQueuePop(&senders)
+        sender.chanPanic = true
+        runGReady(sender)
+    }
+}

@@ -1,0 +1,261 @@
+package main
+
+use "unsafe"
+
+fun objectMachSections(image &MachineImage, obj &LinkObject, bytes []byte, cmd int, size int) string {
+    if size < 72 {
+        return "BadLoadCommand"
+    }
+    count := objectWord(bytes, cmd + 64)
+    if count * 80 + 72 > size {
+        return "BadLoadCommand"
+    }
+    for i in 0..count {
+        at := cmd + 72 + 80 * i
+        name := objectString(bytes, at, at + 16, true)
+        segment := objectString(bytes, at + 16, at + 32, true)
+        kind := int(bytes[at + 64])
+        align := objectWord(bytes, at + 52)
+        if align > 14 {
+            return "BadSectionAlignment"
+        }
+        var s ObjectSection
+        s.address = objectQuad(bytes, at + 32)
+        s.size = objectQuad(bytes, at + 40)
+        s.start = objectWord(bytes, at + 48)
+        s.relocs = objectWord(bytes, at + 56)
+        s.count = objectWord(bytes, at + 60)
+        if s.address < 0 or not objectRange(bytes, s.relocs, s.count * 8) {
+            return "TruncatedMachO"
+        }
+        if segment == "__DWARF" or name == "__compact_unwind" or name == "__eh_frame" {
+            s.segment = 0
+        }
+        else if segment == "__TEXT" {
+            s.segment = if name == "__text" or unsafe.bitAnd(objectWord(bytes, at + 64), 0x80000400) != 0 :: 1 else 2
+        }
+        else if segment == "__DATA" or segment == "__DATA_CONST" {
+            s.segment = 3
+        }
+        else {
+            return "UnsupportedInputSegment: " + segment
+        }
+        if s.segment != 0 and kind > 16 {
+            return "UnsupportedSectionType"
+        }
+        problem := objectSection(image, obj, bytes, &s, unsafe.shiftLeft(1, align), kind == 1)
+        if problem != "" {
+            return problem
+        }
+    }
+    return ""
+}
+
+fun objectMachPage(word int) int {
+    if unsafe.bitAnd(word, 0x3b000000) == 0x39000000 {
+        shift := word / 1073741824
+        if unsafe.bitAnd(word, 0x04800000) == 0x04800000 and shift == 0 {
+            return 299
+        }
+        return if shift == 0 :: 278 else 283 + shift
+    }
+    if unsafe.bitAnd(word, 0x7f000000) == 0x11000000 {
+        return 277
+    }
+    return 0
+}
+
+fun objectMachRelocs(image &MachineImage, obj &LinkObject, bytes []byte, s ObjectSection, intel bool) string {
+    i := 0
+    for i < s.count {
+        at := s.relocs + i * 8
+        offset := objectWord(bytes, at)
+        flags := objectWord(bytes, at + 4)
+        i = i + 1
+        extra := 0
+        if not intel and flags / 268435456 == 10 {
+            if flags / 16777216 != 0xa4 or i >= s.count or objectWord(bytes, at + 8) != offset {
+                return "BadAddend"
+            }
+            extra = objectSigned(flags % 16777216, 16777216)
+            at = at + 8
+            flags = objectWord(bytes, at + 4)
+            i = i + 1
+        }
+        kind := flags / 268435456
+        index := flags % 16777216
+        width := unsafe.shiftLeft(1, flags / 33554432 % 4)
+        external := flags / 134217728 % 2 != 0
+        relative := flags / 16777216 % 2 != 0
+        if width < 4 or offset > s.size - width or not objectRange(bytes, s.start + offset, width) {
+            return "BadRelocationOffset"
+        }
+        symbol := -1
+        local := 0
+        if external {
+            if index >= len(obj.symbols) {
+                return "BadRelocationSymbol"
+            }
+            symbol = obj.symbols[index]
+        } else {
+            if index == 0 or index >= len(obj.sections) {
+                return "BadLocalRelocation"
+            }
+            source := obj.sections[index]
+            if source.segment == 0 {
+                return "BadLocalRelocation"
+            }
+            local = source.address
+            symbol = objectLocal(image, "", source.segment, source.offset)
+        }
+        if symbol < 0 {
+            return "BadRelocationSymbol"
+        }
+        word := objectWord(bytes, s.start + offset)
+        raw := if width == 8 :: objectQuad(bytes, s.start + offset) else objectSigned(word, 4294967296)
+        problem := ""
+        if kind == (if intel :: 5 else 1) {
+            if relative or not external or i >= s.count or objectWord(bytes, at + 8) != offset {
+                return "BadSubtractor"
+            }
+            plus := objectWord(bytes, at + 12)
+            if plus / 16777216 != (if width == 8 :: 14 else 12) or plus % 16777216 >= len(obj.symbols) {
+                return "BadSubtractor"
+            }
+            i = i + 1
+            problem = objectPatch(image, s, offset, obj.symbols[plus % 16777216], if width == 8 :: 260 else 261, raw, symbol, false)
+        } else if kind == 0 and width == 8 and not relative {
+            if not external and (raw < local or raw - local > obj.sections[index].size) {
+                return "BadLocalRelocation"
+            }
+            problem = objectPatch(image, s, offset, symbol, 257, raw - local, -1, false)
+        } else if intel {
+            if not relative or width != 4 or kind < 1 or kind > 8 {
+                return "UnsupportedX86Relocation"
+            }
+            if not external {
+                raw = raw + s.address + offset + 4 - local
+            }
+            problem = objectPatch(image, s, offset, symbol, 261, raw - 4, -1, kind == 3 or kind == 4)
+        } else {
+            if not external or width != 4 or relative != (kind == 2 or kind == 3 or kind == 5 or kind == 8) {
+                return "UnsupportedArmRelocation"
+            }
+            op := 0
+            if kind == 2 {
+                if unsafe.bitAnd(word, 0x7fffffff) != 0x14000000 {
+                    return "BadBranch"
+                }
+                op = 283
+            } else if kind == 3 or kind == 5 or kind == 8 {
+                op = 275
+            }
+            else if kind == 4 or kind == 6 or kind == 9 {
+                op = objectMachPage(word)
+            }
+            if op == 0 {
+                return "UnsupportedArmRelocation"
+            }
+            problem = objectPatch(image, s, offset, symbol, op, extra, -1, kind >= 5)
+        }
+        if problem != "" {
+            return problem
+        }
+    }
+    return ""
+}
+
+fun objectMach(image &MachineImage, obj &LinkObject, bytes []byte) string {
+    intel := image.target[..6] == "x86_64"
+    if len(bytes) < 32 {
+        return "TruncatedMachO"
+    }
+    if objectWord(bytes, 0) != 0xfeedfacf or objectWord(bytes, 12) != 1 {
+        return "ExpectedMachOObject"
+    }
+    if objectWord(bytes, 4) != (if intel :: 0x1000007 else 0x100000c) {
+        return "MachOArchitectureMismatch"
+    }
+    end := 32 + objectWord(bytes, 20)
+    if end > len(bytes) {
+        return "TruncatedMachO"
+    }
+    pos := 32
+    sym := 0
+    for i in 0..objectWord(bytes, 16) {
+        if pos > end - 8 {
+            return "BadLoadCommand"
+        }
+        cmd := objectWord(bytes, pos)
+        size := objectWord(bytes, pos + 4)
+        if size < 8 or size % 8 != 0 or size > end - pos {
+            return "BadLoadCommand"
+        }
+        if cmd == 2 {
+            if size < 24 or sym != 0 {
+                return "BadSymbolTable"
+            }
+            sym = pos
+        } else if cmd == 0x19 {
+            problem := objectMachSections(image, obj, bytes, pos, size)
+            if problem != "" {
+                return problem
+            }
+        } else if cmd == 0x32 {
+            platform := if cliEndsWith(image.target, "-ios") :: 2 else if cliEndsWith(image.target, "-simulator") :: 7 else 1
+            if size < 24 or objectWord(bytes, pos + 8) != platform {
+                return "MachOPlatformMismatch"
+            }
+        }
+        pos = pos + size
+    }
+    if pos != end or sym == 0 {
+        return "MissingSymbolTable"
+    }
+    first := objectWord(bytes, sym + 8)
+    count := objectWord(bytes, sym + 12)
+    start := objectWord(bytes, sym + 16)
+    limit := start + objectWord(bytes, sym + 20)
+    if first + count * 16 > len(bytes) or limit > len(bytes) {
+        return "TruncatedMachO"
+    }
+    for i in 0..count {
+        at := first + i * 16
+        name := objectString(bytes, start + objectWord(bytes, at), limit, false)
+        flags := int(bytes[at + 4])
+        external := flags % 2 == 1
+        section := int(bytes[at + 5])
+        weak := unsafe.bitAnd(int(bytes[at + 6]), 0xc0) != 0
+        value := objectQuad(bytes, at + 8)
+        if len(name) > 0 and name[0] == '_' {
+            name = name[1..]
+        }
+        id := -1
+        if flags < 32 and (flags % 16 < 2 or flags % 16 >= 14) {
+            if section >= len(obj.sections) {
+                return "BadSymbolSection"
+            }
+            if section == 0 and value != 0 {
+                return "UnsupportedCommonSymbol"
+            }
+            frame := external or (len(name) > 0 and name[0] != 'l' and name[0] != 'L')
+            id = objectSymbol(image, obj, name, section, value - obj.sections[section].address, external, weak, frame)
+            if image.diagnostic != "" {
+                return image.diagnostic
+            }
+        }
+        obj.symbols = append(obj.symbols, id)
+    }
+    if not obj.scan {
+        for section in obj.sections {
+            if section.segment == 0 {
+                continue
+            }
+            problem := objectMachRelocs(image, obj, bytes, section, intel)
+            if problem != "" {
+                return problem
+            }
+        }
+    }
+    return ""
+}

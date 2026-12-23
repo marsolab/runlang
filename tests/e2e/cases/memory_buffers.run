@@ -1,0 +1,46 @@
+// expect: 0 0
+// expect: .UUUUUUUUUUUUUUUU.
+// expect: .0123456789abcdef.
+// expect: .XXX0123456789abc.
+// expect: 0
+// expect: .0123456789abcabc.
+// expect: 0 0 1 254 255 199 0
+// expect: 0 15 -1 -1
+// expect: 2 165 165 2
+package main
+
+use "fmt"
+use "unsafe"
+use "unsafe/memory"
+
+fun show(data []byte) {
+    var text string = data
+    fmt.println(text)
+}
+
+pub fun main() {
+    var source []byte = "0123456789abcdef"
+    var data []byte = ".................."
+    fmt.println(unsafe.sliceData(alloc([]byte, 8)), unsafe.sliceData(data[3..3]))
+    src := unsafe.sliceData(source)
+    dst := unsafe.sliceData(data[1..17])
+    unsafe.fillBlock16(dst, 0x155)
+    show(data)
+    memory.memcpy(dst, src, len(source))
+    show(data)
+    memory.memmove(dst + 3, dst, 13)
+    memory.memset(dst, 'X', 3)
+    show(data)
+    memory.memmove(dst, dst + 3, 13)
+    fmt.println(memory.memcmp(dst, src, 13))
+    show(data)
+
+    large := alloc([]byte, 2048)
+    for i in 0..2048 { large = append(large, byte(i)) }
+    addr := unsafe.sliceData(large)
+    memory.memmove(addr + 65, addr, 1025)
+    fmt.println(memory.memcmp(addr, addr + 65, 65), large[65], large[66], large[319], large[320], large[1032], large[1089])
+    fmt.println(memory.indexByte(src, '0', 16), memory.indexByte(src, 'f', 16), memory.indexByte(src, 'f', 15), memory.indexByte(0, 0, -1))
+    unsafe.streamFillBlock(addr + 3, 0x1a5)
+    fmt.println(large[2], large[3], large[66], large[67])
+}

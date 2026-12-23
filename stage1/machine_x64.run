@@ -1,0 +1,515 @@
+package main
+
+// Intel hardware register numbers. Arithmetic lives in rax/rcx with rdx
+// available for the high half. r10/r11 and xmm0..4 are volatile on both
+// supported x86-64 calling conventions.
+fun x64Arg(index int, windows bool) int {
+    if windows {
+        if index == 0 {
+            return 1
+        }
+        if index == 1 {
+            return 2
+        }
+        return index + 6
+    }
+    switch index {
+        0 :: {
+            return 7
+        }
+        1 :: {
+            return 6
+        }
+        2 :: {
+            return 2
+        }
+        3 :: {
+            return 1
+        }
+    }
+    return index + 4
+}
+
+fun x64Move(out &MachineBytes, dst int, src int) {
+    if dst == src {
+        return
+    }
+    machineByte(out, 0x48 + src / 8 * 4 + dst / 8)
+    machineByte(out, 0x89)
+    machineByte(out, 0xc0 + src % 8 * 8 + dst % 8)
+}
+
+fun x64Immediate(out &MachineBytes, reg int, value int) {
+    if value >= 0 and value <= 4294967295 {
+        if reg >= 8 {
+            machineByte(out, 0x41)
+        }
+        machineByte(out, 0xb8 + reg % 8)
+        machineWord(out, value)
+    } else if value >= -2147483648 and value < 0 {
+        machineByte(out, 0x48 + reg / 8)
+        machineByte(out, 0xc7)
+        machineByte(out, 0xc0 + reg % 8)
+        machineWord(out, value)
+    } else {
+        machineByte(out, 0x48 + reg / 8)
+        machineByte(out, 0xb8 + reg % 8)
+        machineQuad(out, value)
+    }
+}
+
+fun x64Operand(out &MachineBytes, reg int, base int, disp int) {
+    mode := if disp >= -128 and disp <= 127 :: 0x40 else 0x80
+    if disp == 0 and base % 8 != 5 {
+        mode = 0
+    }
+    machineByte(out, mode + reg % 8 * 8 + base % 8)
+    if base % 8 == 4 {
+        machineByte(out, 0x24)
+    }
+    if mode == 0x40 {
+        machineByte(out, disp)
+    }
+    else if mode == 0x80 {
+        machineWord(out, disp)
+    }
+}
+
+fun x64Lea(out &MachineBytes, reg int, base int, disp int) {
+    machineByte(out, 0x48 + reg / 8 * 4 + base / 8)
+    machineByte(out, 0x8d)
+    x64Operand(out, reg, base, disp)
+}
+
+fun x64Memory(out &MachineBytes, load bool, reg int, base int, disp int, size int, signed bool) {
+    prefix := 0x40 + reg / 8 * 4 + base / 8
+    if size == 8 or (load and signed) {
+        prefix = prefix + 8
+    }
+    if not load and size == 2 {
+        machineByte(out, 0x66)
+    }
+    if prefix != 0x40 or (size == 1 and reg >= 4) {
+        machineByte(out, prefix)
+    }
+    if not load {
+        machineByte(out, if size == 1 :: 0x88 else 0x89)
+    }
+    else if size < 4 {
+        machineByte(out, 0x0f)
+        machineByte(out, (if signed :: 0xbe else 0xb6) + size - 1)
+    } else if size == 4 and signed {
+        machineByte(out, 0x63)
+    }
+    else {
+        machineByte(out, 0x8b)
+    }
+    x64Operand(out, reg, base, disp)
+}
+
+fun x64Load(out &MachineBytes, reg int, slot int) {
+    x64Memory(out, true, reg, 4, slot * 8, 8, false)
+}
+
+fun x64Save(out &MachineBytes, reg int, slot int) {
+    x64Memory(out, false, reg, 4, slot * 8, 8, false)
+}
+
+fun x64Probe(out &MachineBytes, size int) {
+    machineHex(out, "4881ec")
+    machineWord(out, size)
+    machineHex(out, "c6042400")
+}
+
+fun x64Enter(out &MachineBytes, frame int) {
+    machineHex(out, "554889e5")
+    if frame >= 4096 {
+        x64Immediate(out, 11, frame / 4096)
+        start := out.used
+        x64Probe(out, 4096)
+        machineHex(out, "49ffcb75")
+        machineByte(out, start - out.used - 1)
+    }
+    if frame % 4096 != 0 {
+        x64Probe(out, frame % 4096)
+    }
+}
+
+fun x64Leave(out &MachineBytes) {
+    machineHex(out, "488d65005dc3")
+}
+
+fun x64Jump(out &MachineBytes, mode int) int {
+    if mode == 0 {
+        machineByte(out, 0xe9)
+    }
+    else {
+        machineHex(out, if mode == 1 :: "4885c00f84" else "4885c00f85")
+    }
+    return machineReserve(out, 4)
+}
+
+fun x64Patch(out &MachineBytes, at int, dest int) {
+    machinePut32(out, at, dest - at - 4)
+}
+
+fun x64Relocate(image &MachineImage, symbol int, kind int) {
+    if kind == 1 {
+        machineByte(&image.text, 0xe8)
+    }
+    else {
+        machineHex(&image.text, if kind == 4 :: "488b05" else "488d05")
+    }
+    machineRelocate(image, symbol, kind)
+    machineReserve(&image.text, 4)
+}
+
+fun x64Condition(op string) int {
+    switch op {
+        "eq" :: {
+            return 4
+        }
+        "ne" :: {
+            return 5
+        }
+        "ult" :: {
+            return 2
+        }
+        "uge" :: {
+            return 3
+        }
+        "lt" :: {
+            return 12
+        }
+        "le" :: {
+            return 14
+        }
+        "gt" :: {
+            return 15
+        }
+        "ge" :: {
+            return 13
+        }
+    }
+    return -1
+}
+
+fun x64Set(out &MachineBytes, condition int) {
+    machineByte(out, 0x0f)
+    machineByte(out, 0x90 + condition)
+    machineHex(out, "c00fb6c0")
+}
+
+fun x64FloatBits(out &MachineBytes, fp int, reg int, size int, toFloat bool) {
+    machineByte(out, 0x66)
+    prefix := 0x40 + (if size == 8 :: 8 else 0) + fp / 8 * 4 + reg / 8
+    if prefix != 0x40 {
+        machineByte(out, prefix)
+    }
+    machineByte(out, 0x0f)
+    machineByte(out, if toFloat :: 0x6e else 0x7e)
+    machineByte(out, 0xc0 + fp % 8 * 8 + reg % 8)
+}
+
+fun x64Float(out &MachineBytes, op string) {
+    size := if op[0] == 's' :: 4 else 8
+    x64FloatBits(out, 0, 0, size, true)
+    if op == "ftos" or op == "stof" {
+        machineHex(out, if size == 4 :: "f30f5ac0" else "f20f5ac0")
+        x64FloatBits(out, 0, 0, 12 - size, false)
+        return
+    }
+    x64FloatBits(out, 1, 1, size, true)
+    if x86Scalar(out, op[1..], size) {
+        x64FloatBits(out, 0, 0, size, false)
+    }
+}
+
+fun x86Scalar(out &MachineBytes, code string, size int) bool {
+    if code == "add" or code == "sub" or code == "mul" or code == "div" {
+        machineByte(out, if size == 4 :: 0xf3 else 0xf2)
+        machineByte(out, 0x0f)
+        switch code {
+            "add" :: {
+                machineByte(out, 0x58)
+            }
+            "sub" :: {
+                machineByte(out, 0x5c)
+            }
+            "mul" :: {
+                machineByte(out, 0x59)
+            }
+            "div" :: {
+                machineByte(out, 0x5e)
+            }
+        }
+        machineByte(out, 0xc1)
+        return true
+    }
+    if size == 8 {
+        machineByte(out, 0x66)
+    }
+    machineHex(out, if code == "lt" or code == "le" :: "0f2ec8" else "0f2ec1")
+    // Unordered compares set PF, CF and ZF together.
+    if code == "eq" {
+        machineHex(out, "0f94c00f9bc120c80fb6c0")
+    }
+    else if code == "ne" {
+        machineHex(out, "0f95c00f9ac108c80fb6c0")
+    }
+    else {
+        x64Set(out, if code == "lt" or code == "gt" :: 7 else 3)
+    }
+    return false
+}
+
+fun x64Blocks(out &MachineBytes, op string) {
+    count := if cliEndsWith(op, "16") :: 1 else if cliEndsWith(op, "32") :: 2 else 4
+    compare := op == "equal_block" or op == "equal16" or op == "first_different_word"
+    fill := op == "fill_block" or op == "fill_block16" or op == "fill_block32" or op == "stream_fill_block"
+    if fill {
+        machineHex(out, "660f6ec1660f60c0660f61c0660f70c000")
+    }
+    else {
+        for i in 0..count {
+            machineHex(out, "f30f6f")
+            x64Operand(out, i, if compare :: 0 else 1, i * 16)
+            if compare {
+                machineHex(out, "f30f6f")
+                x64Operand(out, 4, 1, i * 16)
+                machineHex(out, if op == "first_different_word" :: "660f76" else "660f74")
+                machineByte(out, 0xc4 + i * 8)
+            }
+        }
+    }
+    if op == "first_different_word" {
+        machineHex(out, "660f6bc1660f6bd3660f63c2660fd7c035ffff01000fbcc083e01ec1e002")
+    } else if compare {
+        if count == 4 {
+            machineHex(out, "660fdbc1660fdbd3660fdbc2")
+        }
+        machineHex(out, "660fd7c03dffff0000")
+        x64Set(out, 4)
+    } else {
+        for i in 0..count {
+            machineHex(out, "f30f7f")
+            x64Operand(out, if fill :: 0 else i, 0, i * 16)
+        }
+        machineHex(out, "31c0")
+    }
+}
+
+fun x64Operation(out &MachineBytes, op string) {
+    switch op {
+        "copy" :: {}
+        "add" :: {
+            machineHex(out, "4801c8")
+        }
+        "sub" :: {
+            machineHex(out, "4829c8")
+        }
+        "mul" :: {
+            machineHex(out, "480fafc1")
+        }
+        "mul_high" :: {
+            machineHex(out, "48f7e14889d0")
+        }
+        "bit_and" :: {
+            machineHex(out, "4821c8")
+        }
+        "bit_or" :: {
+            machineHex(out, "4809c8")
+        }
+        "bit_xor" :: {
+            machineHex(out, "4831c8")
+        }
+        "word_shl" :: {
+            machineHex(out, "48d3e0")
+        }
+        "word_shr" :: {
+            machineHex(out, "48d3e8")
+        }
+        "clz" :: {
+            machineHex(out, "b97f000000480fbdc00f44c183f03f")
+        }
+        "ctz" :: {
+            machineHex(out, "b940000000480fbcc0480f44c1")
+        }
+        "idiv", "irem", "udiv", "urem" :: {
+            if op[0] == 'i' {
+                machineHex(out, "4883f9ff750748f7d831d2eb05489948f7f9")
+            }
+            else {
+                machineHex(out, "31d248f7f1")
+            }
+            if op[1] == 'r' {
+                machineHex(out, "4889d0")
+            }
+        }
+        "load_word" :: {
+            machineHex(out, "488b00")
+        }
+        "load32" :: {
+            machineHex(out, "8b00")
+        }
+        "load16" :: {
+            machineHex(out, "0fb700")
+        }
+        "load_byte" :: {
+            machineHex(out, "0fb600")
+        }
+        "store_word" :: {
+            machineHex(out, "48890831c0")
+        }
+        "store32" :: {
+            machineHex(out, "890831c0")
+        }
+        "store16" :: {
+            machineHex(out, "66890831c0")
+        }
+        "store_byte" :: {
+            machineHex(out, "880831c0")
+        }
+        "can_zero_block" :: {
+            machineHex(out, "31c0")
+        }
+        "zero_block" :: {
+            machineHex(out, "0f0b")
+        }
+        "fill_block16", "fill_block32", "fill_block", "stream_fill_block", "move_block32", "move_block", "stream_block", "equal16", "equal_block", "first_different_word" :: {
+            x64Blocks(out, op)
+        }
+        "fadd", "sadd", "fsub", "ssub", "fmul", "smul", "fdiv", "sdiv",
+        "feq", "seq", "fne", "sne", "flt", "slt", "fle", "sle",
+        "fgt", "sgt", "fge", "sge", "ftos", "stof" :: {
+            x64Float(out, op)
+        }
+        _ :: {
+            condition := x64Condition(op)
+            if condition < 0 {
+                machineFatal("unsupported x86-64 operation " + op)
+            }
+            machineHex(out, "4839c8")
+            x64Set(out, condition)
+        }
+    }
+}
+
+fun x64WordAtomic(out &MachineBytes, op string) {
+    switch op {
+        "load" :: {
+            machineHex(out, "488b01")
+        }
+        "store", "swap" :: {
+            machineHex(out, "488701")
+        }
+        "add" :: {
+            machineHex(out, "4889c2f0480fc1014801d0")
+        }
+        "cas" :: {
+            machineHex(out, "f0480fb111")
+            x64Set(out, 4)
+        }
+        _ :: {
+            machineFatal("invalid x86-64 atomic " + op)
+        }
+    }
+}
+
+fun x64Procedure(image &MachineImage, f &MachineFunction) {
+    out := &image.text
+    windows := cliEndsWith(image.target, "-windows-gnu")
+    regs := if windows :: 4 else 6
+    home := if windows :: 4 else 0
+    base := if f.outgoing > regs :: f.outgoing - regs + home else home
+    x64Enter(out, machineAlign((f.slots + base) * 8, 16))
+    for i in 0..f.params {
+        if i < regs {
+            x64Save(out, x64Arg(i, windows), base + i)
+        }
+        else {
+            x64Memory(out, true, 11, 5, 16 + (i - regs + home) * 8, 8, false)
+            x64Save(out, 11, base + i)
+        }
+    }
+    labels := alloc([]int, len(f.body))
+    branches := alloc([]int, 16)
+    targets := alloc([]int, 16)
+    for ins in f.body {
+        labels = append(labels, out.used)
+        op := ins.op
+        switch op {
+            "loc" :: {
+                machineDebugLine(image, out.used, ins.lhs, ins.value)
+            }
+            "jump", "jump_zero" :: {
+                if op == "jump_zero" {
+                    x64Load(out, 0, base + ins.lhs)
+                }
+                branches = append(branches, x64Jump(out, if op == "jump_zero" :: 1 else 0))
+                targets = append(targets, ins.value)
+            }
+            "ret" :: {
+                if ins.count != 0 {
+                    x64Load(out, 0, base + ins.lhs)
+                }
+                x64Leave(out)
+            }
+            "imm" :: {
+                x64Immediate(out, 0, ins.value)
+            }
+            "literal", "literal_table", "addr" :: {
+                x64Relocate(image, ins.value, 2)
+            }
+            "assembly" :: {
+                machineAssembly(out, f, ins, base, false)
+            }
+            "atomic" :: {
+                x64Load(out, 1, base + f.args[ins.first])
+                if ins.count > 1 {
+                    x64Load(out, 0, base + f.args[ins.first + 1])
+                }
+                if ins.count > 2 {
+                    x64Load(out, 2, base + f.args[ins.first + 2])
+                }
+                x64WordAtomic(out, ins.name)
+            }
+            "call", "indirect" :: {
+                for j in 0..ins.count {
+                    slot := base + f.args[ins.first + j]
+                    if j < regs {
+                        x64Load(out, x64Arg(j, windows), slot)
+                    }
+                    else {
+                        x64Load(out, 11, slot)
+                        x64Save(out, 11, home + j - regs)
+                    }
+                }
+                if op == "call" {
+                    x64Relocate(image, machineSymbol(image, ins.name), 1)
+                }
+                else {
+                    x64Load(out, 11, base + ins.lhs)
+                    machineHex(out, "41ffd3")
+                }
+            }
+            _ :: {
+                x64Load(out, 0, base + ins.lhs)
+                if ins.count == 2 {
+                    x64Load(out, 1, base + ins.rhs)
+                }
+                x64Operation(out, op)
+            }
+        }
+        if ins.dst >= 0 {
+            x64Save(out, 0, base + ins.dst)
+        }
+    }
+    for i in 0..len(branches) {
+        if targets[i] < 0 or targets[i] >= len(labels) {
+            image.diagnostic = "InvalidBranch"
+            return
+        }
+        x64Patch(out, branches[i], labels[targets[i]])
+    }
+}

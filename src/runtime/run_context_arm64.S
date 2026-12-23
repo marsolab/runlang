@@ -132,6 +132,11 @@ run_context_init:
  * x19 = entry function, x20 = arg
  */
 .Ltrampoline_arm64:
+#ifndef _WIN32
+    /* The scheduler jumped here on a fresh stack. There is no caller. */
+    .cfi_startproc
+    .cfi_undefined x30
+#endif
     mov     x0, x20                   /* arg -> first parameter */
     blr     x19                       /* call entry(arg) */
     /* entry returned -- clean exit */
@@ -142,6 +147,9 @@ run_context_init:
 #endif
     /* Should never reach here */
     brk     #0
+#ifndef _WIN32
+    .cfi_endproc
+#endif
 
 #if defined(__linux__)
 /* Mark stack as non-executable */

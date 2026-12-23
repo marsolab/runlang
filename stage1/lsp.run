@@ -1,0 +1,115 @@
+package main
+
+use "fmt"
+
+type LspServer struct {
+    documents map[string]LspDocument
+    shutdown bool
+}
+
+fun lspResult(id string, result string) bool {
+    if id == "" {
+        return true
+    }
+    return editorSend("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}")
+}
+
+fun lspError(id string, code int, message string) bool {
+    if id == "" {
+        return true
+    }
+    return editorSend(fmt.sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":%d,\"message\":%s}}", id, code, editorQuote(message)))
+}
+
+fun lspPublish(uri string, items string) bool {
+    return editorSend("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + editorQuote(uri) + ",\"diagnostics\":" + items + "}}")
+}
+
+fun lspHandle(s &LspServer, m &EditorMessage) bool {
+    method := editorString(m, 1, "method")
+    id := editorRaw(m, editorField(m, 1, "id"))
+    if s.shutdown {
+        return lspError(id, -32600, "Server shut down")
+    }
+    params := editorField(m, 1, "params")
+    td := editorField(m, params, "textDocument")
+    uri := editorString(m, td, "uri")
+    switch method {
+        "initialize" :: {
+            return lspResult(id, "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}")
+        }
+        "initialized" :: {
+            return true
+        }
+        "shutdown" :: {
+            s.shutdown = true
+            return lspResult(id, "null")
+        }
+        "textDocument/didOpen", "textDocument/didChange" :: {
+            if uri == "" {
+                return true
+            }
+            field := editorField(m, td, "text")
+            if method == "textDocument/didChange" {
+                changes := editorField(m, params, "contentChanges")
+                current := changes + 1
+                for current < m.fields[changes].next {
+                    field = editorField(m, current, "text")
+                    current = m.fields[current].next
+                }
+            }
+            if field == 0 {
+                return true
+            }
+            doc := lspParse(m.fields[field].value)
+            issues := lspDiagnostics(&doc)
+            s.documents[uri] = doc
+            return lspPublish(uri, issues)
+        }
+        "textDocument/didClose" :: {
+            delete(s.documents, uri)
+            return lspPublish(uri, "[]")
+        }
+        "textDocument/hover", "textDocument/definition", "textDocument/completion" :: {
+            doc := s.documents[uri]
+            if method == "textDocument/completion" {
+                if len(doc.starts) == 0 {
+                    return lspResult(id, "[]")
+                }
+                return lspResult(id, lspCompletion(&doc.parser))
+            }
+            pos := editorField(m, params, "position")
+            offset := lspOffset(&doc, editorInt(m, pos, "line", -1), editorInt(m, pos, "character", -1))
+            if offset < 0 {
+                return lspResult(id, "null")
+            }
+            return lspResult(id, lspLookup(&doc, uri, offset, method == "textDocument/hover"))
+        }
+    }
+    return lspError(id, -32601, "Method not found")
+}
+
+fun lspCommand() int {
+    var input EditorInput
+    state := LspServer{documents: alloc(map[string]LspDocument), shutdown: false}
+    for true {
+        request := editorReceive(&input)
+        if request == "" {
+            return 0
+        }
+        msg := editorNewMessage(request, false)
+        if not editorParse(&msg) {
+            if not lspError("null", -32700, "Parse error") {
+                return 1
+            }
+            continue
+        }
+        if editorString(&msg, 1, "method") == "exit" {
+            return 0
+        }
+        if not lspHandle(&state, &msg) {
+            return 1
+        }
+    }
+    return 0
+}

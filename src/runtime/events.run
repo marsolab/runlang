@@ -1,0 +1,219 @@
+package rtevents
+
+use "unsafe"
+
+abi {
+    header("run_runtime.h")
+    header("run_xev.h")
+    header("errno.h")
+    header("limits.h")
+    header("stdlib.h")
+    if not unsafe.defined(_WIN32) { header("unistd.h") }
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    layout(CReady, run_xev_ready_cb)
+
+    if unsafe.defined(__APPLE__) {
+        header("run_kqueue_snapshot.inc")
+    } else if unsafe.defined(__linux__) {
+        header("run_uring_snapshot.inc")
+    } else if unsafe.defined(_WIN32) or unsafe.defined(__wasi__) {
+        header("run_descriptors_snapshot.inc")
+    }
+}
+
+// Keep only registration ids in kernel queues. Callbacks, descriptor
+// pointers and task state are resolved under the scheduler's poll lock.
+// The exported names preserve the run_xev.h ABI.
+type CPtr int
+type CSize int
+type CReady = fun(i32, u32, CPtr, CPtr)
+type Interest struct {
+    token int
+    context CPtr
+}
+type Slot struct {
+    read Interest
+    write Interest
+    active bool
+}
+
+fun calloc(count CSize, size CSize) CPtr
+fun free(ptr CPtr)
+fun kernelInit() i32
+fun kernelClose()
+fun kernelWatch(fd i32, write bool, token int) i32
+fun kernelCancel(fd i32, write bool, token int)
+fun kernelWait(timeout int) i32
+fun kernelNext() int
+fun kernelNotify() i32
+
+var callback CReady
+var active int
+var generation int
+
+// Descriptors can be sparse (dup2, inherited files and WASI resources).
+// Allocate only populated pages and keep registration addresses stable
+// while a callback opens a new fd. The common low range takes one probe.
+type SlotPage struct {
+    number int
+    used int
+    next &SlotPage
+    items [64]Slot
+}
+type Bucket struct { head &SlotPage }
+var buckets [256]Bucket
+
+inline fun pageNumber(fd i32) int { return unsafe.shiftRight(int(fd), 6) }
+inline fun pageBucket(fd i32) &Bucket {
+    return &buckets[unsafe.bitAnd(pageNumber(fd), len(buckets) - 1)]
+}
+inline fun pageFor(fd i32) &SlotPage {
+    number := pageNumber(fd)
+    page := pageBucket(fd).head
+    for unsafe.address(page) != 0 and page.number != number { page = page.next }
+    return page
+}
+inline fun item(page &SlotPage, fd i32) &Slot {
+    return &page.items[unsafe.bitAnd(int(fd), len(page.items) - 1)]
+}
+fun activeSlot(fd i32) &Slot {
+    if fd >= 0 {
+        page := pageFor(fd)
+        if unsafe.address(page) != 0 {
+            entry := item(page, fd)
+            if entry.active { return entry }
+        }
+    }
+    return unsafe.pointer(Slot, 0)
+}
+
+pub fun runXevInit(ready CReady) i32 {
+    callback = ready
+    return kernelInit()
+}
+
+pub fun runXevClose() {
+    kernelClose()
+    for i in 0..len(buckets) {
+        bucket := &buckets[i]
+        page := bucket.head
+        for unsafe.address(page) != 0 {
+            next := page.next
+            free(CPtr(unsafe.address(page)))
+            page = next
+        }
+        bucket.head = unsafe.pointer(SlotPage, 0)
+    }
+    active = 0
+    callback = CReady(0)
+}
+
+/// Bookkeeping registration for an fd. No kernel pre-registration required.
+pub fun runXevOpen(fd i32) i32 {
+    if fd < 0 { return -1 }
+    page := pageFor(fd)
+    if unsafe.address(page) == 0 {
+        storage := calloc(CSize(1), CSize(unsafe.sizeOf(SlotPage)))
+        if int(storage) == 0 { return -1 }
+        page = unsafe.pointer(SlotPage, int(storage))
+        bucket := pageBucket(fd)
+        page.number = pageNumber(fd)
+        page.next = bucket.head
+        bucket.head = page
+    }
+    entry := item(page, fd)
+    if not entry.active {
+        entry.active = true
+        page.used = page.used + 1
+        active = active + 1
+    }
+    return 0
+}
+
+fun cancel(fd i32, write bool, interest &Interest) {
+    kernelCancel(fd, write, interest.token)
+    interest.token = 0
+    interest.context = CPtr(0)
+}
+
+// A single task may wait for either direction. Retire the other
+// registration before publishing the task to a different processor.
+pub fun runXevCancel(fd i32, write bool, context CPtr) {
+    entry := activeSlot(fd)
+    if unsafe.address(entry) == 0 { return }
+    interest := &entry.read
+    if write { interest = &entry.write }
+    if interest.token != 0 and int(interest.context) == int(context) { cancel(fd, write, interest) }
+}
+
+pub fun runXevCloseFd(fd i32) {
+    entry := activeSlot(fd)
+    if unsafe.address(entry) == 0 { return }
+    entry.active = false
+    active = active - 1
+    cancel(fd, false, &entry.read)
+    cancel(fd, true, &entry.write)
+    link := &pageBucket(fd).head
+    for link.*.number != pageNumber(fd) { link = &link.*.next }
+    page := link.*
+    page.used = page.used - 1
+    if page.used == 0 {
+        link.* = page.next
+        free(CPtr(unsafe.address(page)))
+    }
+}
+
+fun watch(fd i32, write bool, ptr CPtr) {
+    entry := activeSlot(fd)
+    if unsafe.address(entry) == 0 { return }
+    interest := &entry.read
+    if write { interest = &entry.write }
+    if interest.token != 0 {
+        interest.context = ptr
+        return
+    }
+    // Do not store pointers in kernel queues. A delayed cancellation or
+    // completion for a recycled fd must not see the new waiter's address.
+    generation = generation + 1
+    if generation > 2147483647 { generation = 1 }
+    token := generation * 4294967296 + 2 * int(fd)
+    if write { token = token + 1 }
+    if kernelWatch(fd, write, token) != 0 {
+        if write { callback(fd, 2, CPtr(0), ptr) }
+        else { callback(fd, 1, ptr, CPtr(0)) }
+        return
+    }
+    interest.context = ptr
+    interest.token = token
+}
+
+pub fun runXevPollRead(fd i32, context CPtr) { watch(fd, false, context) }
+pub fun runXevPollWrite(fd i32, context CPtr) { watch(fd, true, context) }
+
+pub fun runXevTickBlocking(timeout int) i32 {
+    if kernelWait(timeout) < 0 { return -1 }
+    for true {
+        token := kernelNext()
+        if token == 0 { break }
+        fd := i32((token % 4294967296) / 2)
+        entry := activeSlot(fd)
+        if unsafe.address(entry) == 0 { continue }
+        write := token % 2 == 1
+        interest := &entry.read
+        if write { interest = &entry.write }
+        if interest.token != token { continue }
+        ptr := interest.context
+        interest.token = 0
+        interest.context = CPtr(0)
+        if write { callback(fd, 2, CPtr(0), ptr) }
+        else { callback(fd, 1, ptr, CPtr(0)) }
+    }
+    return 0
+}
+
+pub fun runXevTick() i32 { return runXevTickBlocking(0) }
+pub fun runXevHasWaiters() bool { return active > 0 }
+pub fun runXevAsyncInit() i32 { return 0 }
+pub fun runXevAsyncWait() {}
+pub fun runXevAsyncNotify() i32 { return kernelNotify() }

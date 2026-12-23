@@ -1,0 +1,50 @@
+package rtnative
+
+use "unsafe"
+
+// These predicates are macros in POSIX headers. Keep their implementation
+// in the runtime, with only the target's mode bit constants supplied by ABI.
+fun kind(mode u32) int {
+    return unsafe.bitAnd(int(mode), unsafe.constant(S_IFMT))
+}
+
+pub fun _S_ISDIR(mode u32) bool {
+    return kind(mode) == unsafe.constant(S_IFDIR)
+}
+
+pub fun _S_ISLNK(mode u32) bool {
+    return kind(mode) == unsafe.constant(S_IFLNK)
+}
+
+pub fun _S_ISSOCK(mode u32) bool {
+    return kind(mode) == unsafe.constant(S_IFSOCK)
+}
+
+pub fun _S_ISFIFO(mode u32) bool {
+    return kind(mode) == unsafe.constant(S_IFIFO)
+}
+
+pub fun _S_ISCHR(mode u32) bool {
+    return kind(mode) == unsafe.constant(S_IFCHR)
+}
+
+pub fun _S_ISBLK(mode u32) bool {
+    return kind(mode) == unsafe.constant(S_IFBLK)
+}
+
+pub fun _WTERMSIG(status i32) i32 {
+    return i32(unsafe.bitAnd(int(status), 127))
+}
+
+pub fun _WEXITSTATUS(status i32) i32 {
+    return i32(unsafe.bitAnd(unsafe.shiftRight(int(status), 8), 255))
+}
+
+pub fun _WIFEXITED(status i32) bool {
+    return _WTERMSIG(status) == 0
+}
+
+pub fun _WIFSIGNALED(status i32) bool {
+    signal := _WTERMSIG(status)
+    return signal > 0 and signal < 127
+}

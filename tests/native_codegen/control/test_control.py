@@ -14,6 +14,7 @@ CASES = {
     "range_switch.run": (b"-1\n4\n60 2\n9223372036854775806\n5\n2\n20\n21\n22\n23\n1\n2\n10 11 12\n1\n2\n", b""),
     "defer.run": (b"10\n21\n22\n30\n3\n11\n2\n30\ninner kept!\nouter kept\nkept!\n202 ok\n51\n40\n41\n60\n", b""),
     "string_switch.run": (b"1 2 1 3 4\n90\n", b"subject\n" * 5),
+    "named_switch.run": (b"1 2 2 3 4 5\n", b""),
     "iteration.run": (b"0 65\nnext 0\nnext 1\n3 38634\nnext 3\n6 128512\nnext 6\n10 0\nnext 10\n"
                       b"input\n0 195\n2 0\n233\n195\n169\n0 65533\n1 65533\n2 65533\n5 65533\n", b""),
 }
@@ -25,6 +26,10 @@ REJECTIONS = [
     ("defer 3+4", "native defer requires a call"),
     ("switch 2 { 1, 2 :: {}\n 2 :: {} }", "duplicate switch pattern"),
     ("var x = 1\n switch x { x :: {} }", "expected literal switch pattern"),
+    ("switch 4 { code :: {}\n 4 :: {} }", "duplicate switch pattern"),
+    ("var code = 1\n switch code { code :: {} }", "expected literal switch pattern"),
+    ("switch 4 { dynamic :: {} }", "expected literal switch pattern"),
+    ("switch 4 { writable :: {} }", "expected literal switch pattern"),
 ]
 
 
@@ -46,9 +51,17 @@ def verify(compiler, prefix, zig, work):
                 raise AssertionError(f"{name} {backend}: {result.returncode}, {result.stdout!r}, {result.stderr!r}")
         print(f"PASS {name} (native and C)", flush=True)
 
+    patterns = invoke([compiler, "ir", HERE / "named_switch.run"], work, c_env)
+    classify = patterns.stdout.partition(b"fn run_main__classify ")[2].partition(b"fn ")[0]
+    globals_ = [line.split()[1] for line in patterns.stdout.splitlines() if line.startswith(b"global ")]
+    if (patterns.returncode or not classify or not globals_ or
+            any(b"local_get " + slot + b" " in classify for slot in globals_)):
+        raise AssertionError(f"switch must fold named literals: {patterns.stderr!r} {classify!r}")
+
     for body, reason in REJECTIONS:
         source = work / "unsupported.run"
-        source.write_text("package main\npub fun main() {\n" + body + "\n}\n")
+        source.write_text("package main\nlet code = 4\nlet dynamic = code + 1\nvar writable = 4\n"
+                          "pub fun main() {\n" + body + "\n}\n")
         obj = work / "unsupported.o"
         for existing in (False, True):
             if existing:

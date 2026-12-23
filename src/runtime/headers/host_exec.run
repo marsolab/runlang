@@ -1,0 +1,18 @@
+package execabi
+
+use "unsafe"
+
+// Desktop Darwin and POSIX hosts offer spawn. Mobile Darwin and WASI
+// retain the command API and report unsupported operations.
+abi {
+    header("run_platform.h")
+    header("errno.h")
+    if unsafe.defined(__APPLE__) { header("TargetConditionals.h") }
+    if not unsafe.defined(_WIN32) and not unsafe.defined(__wasi__) and not unsafe.macro(TARGET_OS_IPHONE) {
+        flag(RUN_POSIX_SPAWN)
+        header("spawn.h")
+    }
+    if unsafe.defined(RUN_POSIX_SPAWN) or unsafe.defined(_WIN32) {
+        flag(RUN_HAS_EXEC)
+    }
+}

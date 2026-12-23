@@ -1,0 +1,45 @@
+package library
+
+type Read interface { read() int }
+type Counter interface {
+    add(delta int) int
+    read() int
+    label() string
+}
+type Sink interface { fill(buffer []byte) int }
+
+Total struct {
+    implements(Counter)
+    value int
+}
+
+fun (t &Total) add(delta int) int {
+    t.value = t.value + delta
+    return t.value
+}
+fun (t @Total) read() int { return t.value }
+fun (t Total) label() string { return "total" }
+
+pub fun dynamic(initial int) any { return Total{value: initial} }
+pub fun roundTrip(input any) any { return input }
+pub fun asTotal(input any) int {
+    var item Total? = input
+    switch item {
+        .some(v) :: { return v.value },
+        .null :: { return -1 },
+    }
+}
+
+pub fun total(initial int) Counter { return Total{value: initial} }
+pub fun update(input Counter, delta int) int { return input.add(delta) }
+pub fun narrow(input Counter) Read { return input }
+pub fun readOptional(input Counter?) int {
+    if input == null { return -1 }
+    return input.read()
+}
+pub fun echo(input Counter) string { return input.label() + "!" }
+pub fun fill(input Sink) int {
+    bytes := []byte{0, 0, 0}
+    if input.fill(bytes) != 3 { return -1 }
+    return int(bytes[2])
+}

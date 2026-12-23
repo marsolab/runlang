@@ -1,0 +1,178 @@
+package main
+
+use "fmt"
+
+use "unsafe"
+
+// The embedder owns each input buffer until it calls dealloc. Retain the
+// latest result independently, including across deallocation and memory.grow.
+var editorInputs = alloc(map[int][]byte)
+
+var editorOutput []byte
+
+pub fun _alloc(size i32) i32 {
+    if size < 0 {
+        return 0
+    }
+    data := alloc([]byte, int(size) + 1)
+    for i in 0..int(size) + 1 {
+        data = append(data, 0)
+    }
+    ptr := unsafe.sliceData(data)
+    editorInputs[ptr] = data
+    return i32(ptr)
+}
+
+pub fun _dealloc(ptr i32, size i32) {
+    delete(editorInputs, int(u32(ptr)))
+}
+
+pub fun _getResultPtr() i32 {
+    return i32(unsafe.sliceData(editorOutput))
+}
+
+pub fun _getResultLen() i32 {
+    return i32(len(editorOutput))
+}
+
+fun editorSource(ptr i32, size i32) string {
+    data := editorInputs[int(u32(ptr))]
+    if size < 0 or int(size) >= len(data) {
+        return ""
+    }
+    return data[..int(size)]
+}
+
+type EditorLocation struct {
+    line int
+    col int
+    offset int
+}
+
+fun editorAdvance(loc &EditorLocation, source string, limit int) {
+    for loc.offset < limit and loc.offset < len(source) {
+        if source[loc.offset] == '\n' {
+            loc.line = loc.line + 1
+            loc.col = 1
+        } else {
+            loc.col = loc.col + 1
+        }
+        loc.offset = loc.offset + 1
+    }
+}
+
+pub fun _tokenize(ptr i32, size i32) {
+    source := editorSource(ptr, size)
+    tokens := tokenize(source)
+    items := alloc([]string, len(tokens))
+    loc := EditorLocation{line: 1, col: 1, offset: 0}
+    for token in tokens {
+        editorAdvance(&loc, source, token.start)
+        text := editorQuote(source[token.start..token.end])
+        items = append(items, fmt.sprintf("{\"tag\":\"%s\",\"text\":%s,\"line\":%d,\"col\":%d}", token.tag, text, loc.line, loc.col))
+    }
+    editorOutput = editorArray(items)
+}
+
+pub fun _parse(ptr i32, size i32) {
+    parser := parseDocument(editorSource(ptr, size))
+    items := alloc([]string, parser.nodeCount)
+    for i in 0..parser.nodeCount {
+        n := parser.nodes[i]
+        text := editorQuote(tokenText(&parser, n.mainToken))
+        items = append(items, fmt.sprintf("{\"index\":%d,\"tag\":\"%s\",\"token\":%s,\"lhs\":%d,\"rhs\":%d}", i, n.tag, text, n.lhs, n.rhs))
+    }
+    editorOutput = editorArray(items)
+}
+
+pub fun _format(ptr i32, size i32) {
+    formatted := formatRunSource(editorSource(ptr, size))
+    if formatted.diagnostic != "" {
+        editorOutput = "{\"ok\":false,\"result\":\"parse error\"}"
+    }
+    else {
+        editorOutput = "{\"ok\":true,\"result\":" + editorQuote(formatted.code) + "}"
+    }
+}
+
+fun editorError(loc EditorLocation, text string) string {
+    return fmt.sprintf("{\"line\":%d,\"col\":%d,\"message\":%s}", loc.line, loc.col, editorQuote(text))
+}
+
+fun editorDiagnostic(source string, message string) string {
+    loc := EditorLocation{line: 1, col: 1, offset: 0}
+    prefix := "source.run:"
+    if len(message) > len(prefix) and message[..len(prefix)] == prefix {
+        i := len(prefix)
+        line := 0
+        col := 0
+        for i < len(message) and isDigit(message[i]) {
+            line = 10 * line + digitValue(message[i])
+            i = i + 1
+        }
+        i = i + 1
+        for i < len(message) and isDigit(message[i]) {
+            col = 10 * col + digitValue(message[i])
+            i = i + 1
+        }
+        if line > 0 and col > 0 {
+            loc.line = line
+            loc.col = col
+            return editorError(loc, message)
+        }
+    }
+    marker := " at byte "
+    for i in 0..len(message) {
+        if i + len(marker) <= len(message) and message[i..i + len(marker)] == marker {
+            offset := 0
+            j := i + len(marker)
+            for j < len(message) and isDigit(message[j]) {
+                offset = 10 * offset + digitValue(message[j])
+                j = j + 1
+            }
+            editorAdvance(&loc, source, offset)
+            break
+        }
+    }
+    return editorError(loc, message)
+}
+
+pub fun _check(ptr i32, size i32) {
+    source := editorSource(ptr, size)
+    parser := parseDocument(source)
+    errors := alloc([]string, parser.errorCount)
+    for i in 0..parser.errorCount {
+        issue := parser.errors[i]
+        loc := EditorLocation{line: 1, col: 1, offset: 0}
+        editorAdvance(&loc, source, issue.offset)
+        errors = append(errors, editorError(loc, parseDiagnostic(source, issue.offset, issue)))
+    }
+    if len(errors) == 0 {
+        message := playgroundDiagnostic(source)
+        if message != "" {
+            errors = append(errors, editorDiagnostic(source, message))
+        }
+    }
+    editorOutput = fmt.sprintf("{\"ok\":%s,\"errors\":%s,\"nodeCount\":%d}", if len(errors) == 0 :: "true" else "false", editorArray(errors), parser.nodeCount)
+}
+
+fun editorRunError(output string, message string) string {
+    return "{\"ok\":false,\"output\":" + editorQuote(output) + ",\"error\":" + editorQuote(message) + "}"
+}
+
+pub fun _run(ptr i32, size i32) {
+    source := editorSource(ptr, size)
+    parser := parseDocument(source)
+    if parser.errorCount != 0 {
+        loc := EditorLocation{line: 1, col: 1, offset: 0}
+        editorAdvance(&loc, source, parser.errors[0].offset)
+        editorOutput = editorRunError("", fmt.sprintf("parse error at line %d, col %d", loc.line, loc.col))
+        return
+    }
+    message := playgroundDiagnostic(source)
+    if message != "" {
+        editorOutput = editorRunError("", message)
+        return
+    }
+    editorOutput = playgroundExecute(&parser)
+}

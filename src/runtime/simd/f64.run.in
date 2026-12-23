@@ -1,0 +1,11 @@
+inline pub fun ${api}Round(value $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = round(value[i]) }
+    return result
+}
+
+inline pub fun ${api}Fma(a $vec, b $vec, c $vec) $vec {
+    var result $vec
+    for i in 0..$n { result[i] = a[i] * b[i] + c[i] }
+    return result
+}

@@ -1,0 +1,67 @@
+// expect: saved! new saved! other
+// expect: 3 97 0 98
+// expect: first left2 second right
+// expect: chosen
+// expect: 6144
+package main
+
+use "fmt"
+
+type Label = string
+type Pair struct {
+    name Label
+    text string
+}
+
+fun replace(slot &string) { slot.* = "n" + "ew" }
+
+fun take(slot &string) string {
+    defer replace(slot)
+    return slot.* + "!"
+}
+
+fun pick(text string, left bool) string {
+    return if left :: text + "2" else text[1..]
+}
+
+fun fromMap(text string) string {
+    words := alloc(map[string]string)
+    words["name"] = text[1..4]
+    return words["name"]
+}
+
+fun fromPair(text string) Pair? {
+    if len(text) == 0 { return null }
+    return Pair{name: Label("ch" + "osen"), text: text + "!"}
+}
+
+fun change(pair &Pair) {
+    pair.name = Label("sec" + "ond")
+    pair.text = pick("-right", false)
+}
+
+pub fun main() {
+    source := "sa" + "ved"
+    word := take(&source)
+    old := word
+    list := alloc([]string, 1)
+    list = append(list, word)
+    word = "ot" + "her"
+    fmt.println(old, source, list[0], word)
+    cut := fromMap("-a" + "\0b-")
+    fmt.println(len(cut), cut[0], cut[1], cut[2])
+    pair := Pair{name: Label("fi" + "rst"), text: pick("left", true)}
+    copy := pair
+    change(&pair)
+    fmt.println(string(copy.name), copy.text, string(pair.name), pair.text)
+    switch fromPair(old) {
+        .some(p) :: fmt.println(string(p.name)),
+        .null :: fmt.println("missing"),
+    }
+    var total = 0
+    for i in 0..2048 {
+        w := pick("abc", i % 2 == 0)
+        total = total + len(w)
+    }
+    fmt.println(total)
+}

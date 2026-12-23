@@ -1,0 +1,285 @@
+package main
+
+use "fmt"
+
+use "os"
+
+// A seed can be launched from an otherwise empty directory. Only the
+// repository passed to install supplies the compiler and runtime inputs.
+fun installDirectory(path string) bool {
+    if path == "." or path == "" or path == "/" or (len(path) == 2 and path[1] == ':') {
+        return true
+    }
+    parent := driverDir(path)
+    if parent != path and not installDirectory(parent) {
+        return false
+    }
+    return cliMakeDir(path, true)
+}
+
+fun installFile(source string, output string, suffix string) bool {
+    var content string
+    switch os.readFile(source) {
+        .ok(data) :: {
+            content = data
+        },
+        .err(e) :: {
+            fmt.eprintln(source + ": " + e)
+            return false
+        },
+    }
+    problem := driverCheckPair(source, output)
+    if problem != "" {
+        fmt.eprintln(problem)
+        return false
+    }
+    var bytes []byte = content + suffix
+    switch os.writeObject(output, bytes) {
+        .ok :: {
+            return true
+        },
+        .err(e) :: {
+            fmt.eprintln(output + ": " + e)
+            return false
+        },
+    }
+}
+
+// Take a snapshot of input names before creating a directory under the
+// prefix. Ignore generated translations, test programs, objects and caches.
+fun installFiles(root string, relative string, depth int, files []string) []string {
+    dir := driverJoin(root, relative)
+    if depth > 64 {
+        fmt.eprintln("directory nesting too deep: " + dir)
+        return alloc([]string, 0)
+    }
+    var paths = files
+    switch os.readDirFileNames(dir) {
+        .ok(names) :: {
+            for name in names {
+                if driverPackageFile(name) or cliEndsWith(name, ".abi") or name == "packages.txt" {
+                    paths = append(paths, relative + name)
+                }
+            }
+        },
+        .err(e) :: {
+            fmt.eprintln(dir + ": " + e)
+            return alloc([]string, 0)
+        },
+    }
+    switch os.readDirDirectoryNames(dir) {
+        .ok(names) :: {
+            for name in names {
+                if name[0] == '.' or name == "tests" {
+                    continue
+                }
+                paths = installFiles(root, relative + name + "/", depth + 1, paths)
+                if len(paths) == 0 {
+                    return paths
+                }
+            }
+        },
+        .err(e) :: {
+            fmt.eprintln(dir + ": " + e)
+            return alloc([]string, 0)
+        },
+    }
+    return paths
+}
+
+fun installTree(source string, dest string) bool {
+    files := installFiles(source, "", 0, alloc([]string, 256))
+    if len(files) == 0 {
+        return false
+    }
+    previous := ""
+    for file in files {
+        output := driverJoin(dest, file)
+        dir := driverDir(output)
+        if dir != previous {
+            if not installDirectory(dir) {
+                return false
+            }
+            previous = dir
+        }
+        if not installFile(driverJoin(source, file), output, "") {
+            return false
+        }
+    }
+    return true
+}
+
+fun installLibraries(root string, prefix string, target string, opts &CliBuild) int {
+    headers := driverJoin(prefix, "include/run")
+    if not installDirectory(headers) or not installDirectory(driverJoin(prefix, "lib")) {
+        return 1
+    }
+    input := driverJoin(root, "src/runtime")
+    switch os.readDirFileNames(input) {
+        .ok(names) :: {
+            for name in names {
+                if cliEndsWith(name, ".h") and not installFile(driverJoin(input, name), driverJoin(headers, name), "") {
+                    return 1
+                }
+            }
+        },
+        .err(e) :: {
+            fmt.eprintln(input + ": " + e)
+            return 1
+        },
+    }
+    windows := cliEndsWith(target, "-windows-gnu")
+    if windows and not installDirectory(driverJoin(prefix, "bin")) {
+        return 1
+    }
+    opts.objectOnly = true
+    opts.output = driverJoin(prefix, if windows :: "lib/runrt.lib" else "lib/librunrt.a")
+    if runtimeLibrary(opts, prefix, target, true, false, "") != 0 {
+        return 1
+    }
+    opts.output = driverJoin(prefix, if windows :: "lib/runxev.lib" else "lib/librunxev.a")
+    if runtimeLibrary(opts, prefix, target, true, true, "") != 0 {
+        return 1
+    }
+    if target == "wasm32-wasi" {
+        return 0
+    }
+    if windows {
+        opts.output = driverJoin(prefix, "lib/runrt-link.lib")
+        if runtimeLibrary(opts, prefix, target, false, false, "runrt-link.dll") != 0 {
+            return 1
+        }
+    }
+    apple := cliIOS(target) or cliEndsWith(target, "-macos")
+    opts.objectOnly = false
+    opts.shared = true
+    opts.output = driverJoin(prefix, if windows :: "bin/runrt-link.dll" else if apple :: "lib/librunrt-link.dylib" else "lib/librunrt-link.so")
+    return machineBuild(opts, "", prefix, target)
+}
+
+fun cliInstall(args []string) int {
+    root := ""
+    prefix := ""
+    target := ""
+    sdk := false
+    runtimeOnly := false
+    sourcesOnly := false
+    var opts CliBuild
+    i := 2
+    for i < len(args) {
+        arg := args[i]
+        i = i + 1
+        if arg == "--sdk" {
+            sdk = true
+        }
+        else if arg == "--sources-only" {
+            sourcesOnly = true
+        }
+        else if arg == "--runtime-only" {
+            runtimeOnly = true
+            sdk = true
+        }
+        else if arg == "--prefix" or arg == "--target" or arg == "--ios-min" or arg == "--android-api" {
+            if i == len(args) or len(args[i]) == 0 or args[i][0] == '-' {
+                fmt.eprintln("missing value for " + arg)
+                return 1
+            }
+            value := args[i]
+            i = i + 1
+            if arg == "--prefix" and prefix == "" {
+                prefix = value
+            }
+            else if arg == "--target" and target == "" {
+                target = value
+            }
+            else if arg == "--ios-min" and opts.iosMin == 0 {
+                opts.iosMin = cliPlatformVersion(value, true)
+                if opts.iosMin == 0 {
+                    fmt.eprintln("invalid iOS deployment target: " + value)
+                    return 1
+                }
+            } else if arg == "--android-api" and opts.androidApi == 0 {
+                opts.androidApi = cliPlatformVersion(value, false)
+                if opts.androidApi < 29 {
+                    fmt.eprintln("Android runtime requires API 29 or later")
+                    return 1
+                }
+            } else {
+                fmt.eprintln("duplicate option " + arg)
+                return 1
+            }
+        } else if root != "" or len(arg) == 0 or arg[0] == '-' {
+            fmt.eprintln("unexpected install argument: " + arg)
+            return 1
+        }
+        else {
+            root = arg
+        }
+    }
+    if prefix == "" {
+        fmt.eprintln("usage: run install --prefix DIR [--sdk | --runtime-only | --sources-only] [--target TRIPLE] [ROOT]")
+        return 1
+    }
+    if target == "" {
+        target = os.hostTarget()
+    }
+    if not cliRuntimeTarget(target) {
+        fmt.eprintln("source runtime unavailable for " + target)
+        return 1
+    }
+    if opts.iosMin != 0 and not cliIOS(target) {
+        fmt.eprintln("--ios-min requires an iOS target")
+        return 1
+    }
+    if opts.androidApi != 0 and not cliAndroid(target) {
+        fmt.eprintln("--android-api requires an Android target")
+        return 1
+    }
+    if sourcesOnly and sdk {
+        fmt.eprintln("--sources-only cannot be combined with SDK library output")
+        return 1
+    }
+    if not runtimeOnly and not sourcesOnly and (cliAndroid(target) or cliIOS(target)) {
+        fmt.eprintln("mobile SDKs require --runtime-only")
+        return 1
+    }
+    if root == "" {
+        root = "."
+    }
+    share := driverJoin(prefix, "share/run")
+    opts.runtimeSource = driverJoin(share, "runtime")
+    if not installTree(driverJoin(root, "src/runtime"), opts.runtimeSource) {
+        return 1
+    }
+    if not installTree(driverJoin(root, "stdlib"), driverJoin(share, "stdlib")) {
+        return 1
+    }
+    extra := if target == "aarch64-linux-gnu" :: "arm-atomic-dispatch-v1\n" else ""
+    if not installFile(driverJoin(root, "bootstrap/native-abi"), driverJoin(share, "native-abi"), extra) {
+        return 1
+    }
+    switch os.writeObject(driverJoin(share, "source-runtime"), []byte{49, 10}) {
+        .ok :: {},
+        .err(e) :: {
+            fmt.eprintln(share + ": " + e)
+            return 1
+        },
+    }
+    if sourcesOnly {
+        return 0
+    }
+    if not runtimeOnly {
+        if not installDirectory(driverJoin(prefix, "bin")) {
+            return 1
+        }
+        exe := if cliEndsWith(target, "-windows-gnu") :: "run.exe" else if target == "wasm32-wasi" :: "run.wasm" else "run"
+        cmd := []string{"--runtime-prefix", prefix, "--target", target, "-o", driverJoin(prefix, "bin/" + exe), driverJoin(root, "stage1")}
+        if cliBuild(cmd, 0, false) != 0 {
+            return 1
+        }
+    }
+    if sdk {
+        return installLibraries(root, prefix, target, &opts)
+    }
+    return 0
+}

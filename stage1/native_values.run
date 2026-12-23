@@ -24,7 +24,7 @@ fun nativeSupported(b &Backend,ty string) bool {
 fun nativeAdopt(b &Backend,m &NativeLower,kind int,slot int) int {
     if b.diagnostic != "" or slot < 0 { return slot }
     frame := nativeSliceFrame(b,m)
-    index := nativeConst(b,m,slot)
+    index := nativeRoot(b,m,slot,false)
     typeId := nativeConst(b,m,kind)
     depth := nativeConst(b,m,m.sliceDepth)
     nativeInvoke(b,m,"run_native_value_adopt",true,[]int{frame,index,typeId,slot,depth})
@@ -51,7 +51,7 @@ fun nativeSnapshot(b &Backend,m &NativeLower,ty string,slot int,readOnly bool) i
 
 fun nativeManagedStore(b &Backend,m &NativeLower,kind int,dst int,src int,depth int) {
     frame := nativeSliceFrame(b,m)
-    index := nativeConst(b,m,dst)
+    index := nativeRoot(b,m,dst,false)
     tag := nativeConst(b,m,kind)
     scope := nativeConst(b,m,depth)
     stored := nativeInvoke(b,m,"run_native_value_store",true,[]int{frame,index,tag,src,scope})

@@ -15,7 +15,7 @@ fun nativeValueCopy(b &Backend,m &NativeLower,ty string,dst int,src int) {
 
 fun nativeStringTrack(b &Backend,m &NativeLower,dst int,src int,adopt bool) {
     if m.stringFrame < 0 { m.stringFrame = nativeSlot(m) }
-    index := nativeConst(b,m,dst)
+    index := nativeRoot(b,m,dst,true)
     symbol := if adopt :: "run_native_str_adopt" else "run_native_str_store"
     nativeInvoke(b,m,symbol,false,[]int{m.stringFrame,index,src})
 }
@@ -23,6 +23,17 @@ fun nativeStringTrack(b &Backend,m &NativeLower,dst int,src int,adopt bool) {
 fun nativeStringAdopt(b &Backend,m &NativeLower,slot int) int {
     nativeStringTrack(b,m,slot,slot,true)
     return slot
+}
+
+// Slots start at zero in each function. Tag each proof with the function's
+// first instruction so a slot recycled in another function is never trusted.
+fun nativeLiteralSlot(m &NativeLower,slot int,kind int) int {
+    m.literalSlots[slot] = m.first*4 + kind
+    return slot
+}
+
+fun nativeLiteralClass(m &NativeLower,slot int) int {
+    return m.literalSlots[slot] - m.first*4
 }
 
 fun nativeStringLiteral(b &Backend,m &NativeLower,id int) int {
@@ -35,8 +46,38 @@ fun nativeStringBytes(b &Backend,m &NativeLower,text string) int {
     return nativeStringData(b,m,0,text)
 }
 
+// The module is line oriented. Encode raw bytes, including embedded NULs,
+// independently of whitespace and source-level escaping.
+fun nativeLiteralHex(b &Backend,id int,text string) string {
+    digits := "0123456789abcdef"
+    hex := alloc([]byte,2*len(text))
+    var i = 0
+    for i < len(text) {
+        var c int = text[i]
+        i = i+1
+        if id != 0 and c == '\\' {
+            if i == len(text) { backendError(b,id,"unterminated string escape")
+                return "" }
+            c = escapedByte(b,id,text[i])
+            i = i+1
+        }
+        hex = append(hex,digits[c/16])
+        hex = append(hex,digits[c%16])
+    }
+    var encoded string = hex
+    return encoded
+}
+
+fun nativeStaticString(b &Backend,m &NativeLower,id int,text string) int {
+    encoded := nativeLiteralHex(b,id,text)
+    slot := nativeSlot(m)
+    backendLine(b,fmt.sprintf("literal %d ",slot)+encoded)
+    return nativeLiteralSlot(m,slot,3)
+}
+
 fun nativeStringData(b &Backend,m &NativeLower,id int,text string) int {
-    if len(text) == 0 { return nativeConst(b,m,0) }
+    if len(text) == 0 { return nativeLiteralSlot(m,nativeConst(b,m,0),2) }
+    if b.sdk.staticStrings { return nativeStaticString(b,m,id,text) }
     // Patch the byte length into the allocation instruction when decoding
     // finishes. Each chunk holds seven unsigned bytes in a positive i64.
     lengthLine := b.lineCount
@@ -53,17 +94,8 @@ fun nativeStringData(b &Backend,m &NativeLower,id int,text string) int {
         if id != 0 and c == '\\' {
             if i >= len(text) { backendError(b,id,"unterminated string escape")
                 return -1 }
-            c = text[i]
+            c = escapedByte(b,id,text[i])
             i = i+1
-            switch c {
-                'n' :: { c = 10 }
-                'r' :: { c = 13 }
-                't' :: { c = 9 }
-                '0' :: { c = 0 }
-                '"','\\' :: {}
-                _ :: { backendError(b,id,"unsupported string escape")
-                    return -1 }
-            }
         }
         word = word + c*scale
         count = count+1
@@ -103,7 +135,51 @@ fun nativeStringBinary(b &Backend,m &NativeLower,id int) int {
 fun nativeStringLen(b &Backend,m &NativeLower,id int) int {
     n := b.nodes[id]
     arg := nativeExpr(b,m,b.extra[n.rhs])
-    return nativeInvoke(b,m,"run_native_str_len",true,[]int{arg})
+    if not b.sdk.staticStrings { return nativeInvoke(b,m,"run_native_str_len",true,[]int{arg}) }
+    return nativeStringLength(b,m,arg)
+}
+
+// static-strings-v1 uses the same two-word header for owned strings and
+// literals. A zero handle represents the empty string and has no header.
+fun nativeStringLength(b &Backend,m &NativeLower,arg int) int {
+    // Consecutive length and index operations on a fixed, nonempty
+    // literal can share the load, even when the literal came from a call.
+    if m.lengthOf == arg and arg >= 0 { return m.knownLength }
+    length := nativeSlot(m)
+    var empty = -1
+    if nativeLiteralClass(m,arg) != 3 {
+        backendLine(b,fmt.sprintf("imm %d 0",length))
+        empty = nativeJump(b,arg)
+    }
+    wide := nativeWideTarget(m.target)
+    ptr := nativeBinary(b,m,"add",arg,nativeConst(b,m,if wide :: 8 else 4))
+    backendLine(b,fmt.sprintf(if wide :: "load_word %d %d" else "load32 %d %d",length,ptr))
+    if empty >= 0 { nativeTarget(b,empty,nativeHere(b,m)) }
+    else { m.lengthOf = arg
+        m.knownLength = length }
+    return length
+}
+
+// The header and the index have already been evaluated. Preserve their
+// values on the failing edge, but never spill a successful load across a
+// diagnostic call. The runtime traps for both negative and large indices.
+type NativeStringCheck struct {
+    jump int
+    base int
+    index int
+    unused int
+}
+
+fun nativeStringFailures(b &Backend,m &NativeLower) {
+    if b.diagnostic != "" { return }
+    for i in 0..m.boundsCount {
+        check := m.bounds[i]
+        nativeTarget(b,check.jump,nativeHere(b,m))
+        backendLine(b,fmt.sprintf("call run_native_str_index 1 %d %d %d",check.unused,check.base,check.index))
+        // The verifier requires a typed terminator even after a trap.
+        if b.returnType == "void" { backendLine(b,"ret 0") }
+        else { backendLine(b,fmt.sprintf("ret 1 %d",check.unused)) }
+    }
 }
 
 fun nativeStringIndex(b &Backend,m &NativeLower,id int) int {
@@ -117,10 +193,34 @@ fun nativeStringIndex(b &Backend,m &NativeLower,id int) int {
         else { lo = nativeConst(b,m,0) }
         if key.rhs != 0 { hi = nativeExpr(b,m,key.rhs) }
         else { hi = nativeInvoke(b,m,"run_native_str_len",true,[]int{base}) }
+        if b.sdk.rangeSlots {
+            // One owner per range expression. The runtime can recycle the
+            // previous iteration's buffer once every escaped copy is gone.
+            if m.stringFrame < 0 { m.stringFrame = nativeSlot(m) }
+            slot := nativeSlot(m)
+            index := nativeRoot(b,m,slot,true)
+            backendLine(b,fmt.sprintf("call run_native_str_frame_range 1 %d %d %d %d %d %d",slot,m.stringFrame,index,base,lo,hi))
+            return slot
+        }
         value := nativeInvoke(b,m,"run_native_str_range",true,[]int{base,lo,hi})
         return nativeStringAdopt(b,m,value)
     }
     index := nativeExpr(b,m,n.rhs)
+    if b.sdk.staticStrings and b.sdk.unsignedConditions {
+        // The unsigned comparison also rejects negative indices. Reuse
+        // the runtime diagnostic path without moving either expression.
+        length := nativeStringLength(b,m,base)
+        bad := nativeJump(b,nativeBinary(b,m,"ult",index,length))
+        ptr := nativeBinary(b,m,"add",nativeBinary(b,m,"add",base,index),nativeConst(b,m,if nativeWideTarget(m.target) :: 16 else 8))
+        result := nativeSlot(m)
+        backendLine(b,fmt.sprintf("load_byte %d %d",result,ptr))
+        unused := nativeSlot(m)
+        check := NativeStringCheck{jump: bad, base: base, index: index, unused: unused}
+        if m.boundsCount == len(m.bounds) { m.bounds = append(m.bounds,check) }
+        else { m.bounds[m.boundsCount] = check }
+        m.boundsCount = m.boundsCount + 1
+        return result
+    }
     return nativeInvoke(b,m,"run_native_str_index",true,[]int{base,index})
 }
 
@@ -139,7 +239,18 @@ fun nativeFormatKind(ty string) int {
         "f32" :: { return 10 }
         "any" :: { return 11 }
         "null" :: { return 12 }
+        "u16" :: { return 13 }
     }
+    return -1
+}
+
+// Printing a concrete receiver needs its declared name only. Evaluate
+// the argument for side effects, without copying it into a dynamic box.
+fun nativePrintKind(b &Backend,ty string) int {
+    kind := nativeFormatKind(ty)
+    if kind >= 0 { return kind }
+    if b.interfaces[ty] != 0 { return 11 }
+    if dynamicConcrete(b,pointee(ty)) { return 14 }
     return -1
 }
 
@@ -154,16 +265,17 @@ fun nativeStringPrint(b &Backend,m &NativeLower,id int,name string) int {
     for i in 0..count {
         arg := b.extra[n.rhs+i]
         ty := nativeValueType(b,arg)
-        kind := nativeFormatKind(ty)
+        kind := nativePrintKind(b,ty)
         if ty == "[]any" and count == first+1 and i == first {
             forward = true
             simple = false
-        } else if kind < 0 and b.interfaces[ty] == 0 {
+        } else if kind < 0 {
             backendError(b,arg,"native formatting is not supported for " + ty)
             return -1
         }
         if kind < 0 or kind > 8 { simple = false }
         value := nativeExpr(b,m,arg)
+        if kind == 14 { value = nativeStringBytes(b,m,packageTypeName(b,pointee(ty))) }
         values = append(values,value)
     }
     if simple and (name == "print" or name == "println" or name == "eprintln") {
@@ -206,7 +318,7 @@ fun nativeStringPrint(b &Backend,m &NativeLower,id int,name string) int {
         pack = nativeInvoke(b,m,"run_native_str_fmt_open",true,[]int{size})
         for i in first..count {
             ty := nativeValueType(b,b.extra[n.rhs+i])
-            tag := if b.interfaces[ty] != 0 :: 11 else nativeFormatKind(ty)
+            tag := nativePrintKind(b,ty)
             kind := nativeConst(b,m,tag)
             nativeInvoke(b,m,"run_native_str_fmt_arg",false,[]int{pack,kind,values[i]})
         }

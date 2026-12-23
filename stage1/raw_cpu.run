@@ -1,0 +1,65 @@
+package main
+
+// Processor intrinsics are private to raw Run runtime units. Emit only the
+// instructions that query or hint the CPU. Feature selection stays in Run.
+fun rawProcessor(b &Backend, rt &RawTarget, id int, name string) string {
+    out := &rt.image.text
+    args := b.nodes[id].rhs
+    if name == "cpuid" or name == "xgetbv" {
+        if not rt.intel {
+            backendError(b, id, "x86 processor query on another architecture")
+            return "invalid"
+        }
+        if name == "cpuid" {
+            leaf := rawConstant(b, rt, b.extra[args])
+            reg := rawConstant(b, rt, b.extra[args + 1])
+            // Save the nonvolatile BX register on both x86 ABIs. ECX selects subleaf 0.
+            machineHex(out, "53b8")
+            machineWord(out, leaf)
+            machineHex(out, "31c90fa2")
+            switch reg {
+                0 :: {}
+                1 :: {
+                    machineHex(out, "89d8")
+                }
+                2 :: {
+                    machineHex(out, "89c8")
+                }
+                3 :: {
+                    machineHex(out, "89d0")
+                }
+                _ :: {
+                    backendError(b, id, "invalid CPUID result register")
+                }
+            }
+            machineByte(out, 0x5b)
+            if rt.narrow {
+                machineHex(out, "31d2")
+            }
+        } else {
+            // XCR0, returned in EDX:EAX.
+            machineHex(out, "31c90f01d0")
+            if not rt.narrow {
+                machineHex(out, "48c1e2204809d0")
+            }
+        }
+        return "int"
+    }
+    rawExpr(b, rt, b.extra[args])
+    if rt.intel {
+        machineHex(out, if name == "prefetch" :: "0f1808" else "0fae38")
+    } else if not rt.wasm {
+        if rt.narrow {
+            if name == "prefetch" {
+                machineWord(out, 0xf5d0f000)
+            }
+        } else if name == "prefetch" {
+            machineWord(out, 0xf9800000)
+        }
+        else {
+            machineWord(out, 0xd50b7e20) // dc civac, x0
+            machineWord(out, 0xd5033b9f) // dsb ish
+        }
+    }
+    return "void"
+}

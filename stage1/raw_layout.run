@@ -1,0 +1,389 @@
+package main
+
+use "fmt"
+
+// Three states are required. A platform test can eliminate declarations
+// before type lookup, whereas an ordinary condition must execute at runtime.
+fun rawGuard(b &Backend, rt &RawTarget, id int) int {
+    n := b.nodes[id]
+    kind := abiInitializer(b, id)
+    if kind == "defined" or kind == "hasBuiltin" {
+        return if rt.defined[rawName(b, b.extra[n.rhs])] :: 1 else 0
+    }
+    if kind == "macro" {
+        return if rt.constants[rawName(b, b.extra[n.rhs])] != 0 :: 1 else 0
+    }
+    if n.tag != "binary_op" and n.tag != "unary_op" {
+        return -1
+    }
+    op := rawName(b, id)
+    if op == "not" {
+        arg := rawGuard(b, rt, n.lhs)
+        if arg >= 0 {
+            return 1 - arg
+        }
+    }
+    if op == "and" or op == "or" {
+        left := rawGuard(b, rt, n.lhs)
+        if left < 0 {
+            return -1
+        }
+        if op == "and" and left == 0 {
+            return 0
+        }
+        if op == "or" and left == 1 {
+            return 1
+        }
+        return rawGuard(b, rt, n.rhs)
+    }
+    if abiInitializer(b, n.lhs) == "macro" and b.nodes[n.rhs].tag == "int_literal" {
+        a := rt.constants[rawName(b, b.extra[b.nodes[n.lhs].rhs])]
+        c := integerLiteralValue(b, n.rhs, rawName(b, n.rhs), false)
+        switch op {
+            "==" :: {
+                return if a == c :: 1 else 0
+            }
+            "!=" :: {
+                return if a != c :: 1 else 0
+            }
+            "<" :: {
+                return if a < c :: 1 else 0
+            }
+            ">" :: {
+                return if a > c :: 1 else 0
+            }
+            "<=" :: {
+                return if a <= c :: 1 else 0
+            }
+            ">=" :: {
+                return if a >= c :: 1 else 0
+            }
+        }
+    }
+    return -1
+}
+
+fun rawConstant(b &Backend, rt &RawTarget, id int) int {
+    n := b.nodes[id]
+    name := rawName(b, id)
+    if n.tag == "int_literal" {
+        return integerBits(b, id, name, false, true)
+    }
+    if n.tag == "bool_literal" {
+        return if name == "true" :: 1 else 0
+    }
+    if n.tag == "unary_op" and name == "-" {
+        return -rawConstant(b, rt, n.lhs)
+    }
+    if abiInitializer(b, id) == "constant" {
+        return rawConstant(b, rt, b.extra[n.rhs])
+    }
+    if n.tag == "ident" {
+        if rt.defined[name] {
+            return rt.constants[name]
+        }
+        if b.globals.byName[name] != 0 {
+            g := b.nodes[b.globals.byName[name]]
+            if g.tag == "let_decl" and g.rhs != 0 {
+                return rawConstant(b, rt, g.rhs)
+            }
+        }
+    }
+    backendError(b, id, "missing native ABI constant " + name)
+    return 0
+}
+
+fun rawHostKey(b &Backend, rt &RawTarget, id int) string {
+    n := b.nodes[id]
+    if n.tag == "ident" {
+        name := rawName(b, id)
+        if name == "int" {
+            return "c_int"
+        }
+        return name
+    }
+    if n.tag == "call" {
+        name := rawName(b, n.lhs)
+        arg := b.extra[n.rhs]
+        if name == "record" {
+            return "struct_" + rawName(b, arg)
+        }
+        if name == "element" and b.nodes[arg].tag == "call" and rawName(b, b.extra[b.nodes[arg].rhs + 1]) == "dlpi_phdr" {
+            return "Elf64_Phdr"
+        }
+        if name == "ptr" or name == "constPtr" {
+            return "pointer"
+        }
+        if name == "volatile" {
+            return rawHostKey(b, rt, arg)
+        }
+        if name == "atomic" {
+            target := rawHostKey(b, rt, arg)
+            // i386 gives ordinary 64-bit integers four-byte alignment.
+            // The C11 atomic representations still require eight.
+            if rt.narrow and rt.intel and rt.shapes[target].size == 8 {
+                key := "atomic_" + target
+                rt.shapes[key] = rawShape(8, 8, rt.shapes[target].kind)
+                return key
+            }
+            return target
+        }
+        if name == "aligned" {
+            inner := rawLayout(b, rt, rawHostKey(b, rt, arg))
+            alignment := rawConstant(b, rt, b.extra[n.rhs + 1])
+            if alignment < inner.alignment or alignment > 16 or inner.size % alignment != 0 {
+                backendError(b, id, "unsupported target alignment")
+                return "invalid"
+            }
+            key := fmt.sprintf("aligned_%d_%d", inner.size, alignment)
+            rt.shapes[key] = rawShape(inner.size, alignment, inner.kind)
+            return key
+        }
+        if name == "array" {
+            extent := rawConstant(b, rt, b.extra[n.rhs + 1])
+            return fmt.sprintf("[%d]%s", extent, rawHostKey(b, rt, arg))
+        }
+    }
+    backendError(b, id, "unsupported native ABI type " + rawName(b, id))
+    return "invalid"
+}
+
+fun rawDirective(b &Backend, rt &RawTarget, id int, pass int) {
+    if id == 0 or b.diagnostic != "" {
+        return
+    }
+    n := b.nodes[id]
+    if n.tag == "block" {
+        for i in 0..n.rhs {
+            rawDirective(b, rt, b.extra[n.lhs + i], pass)
+        }
+        return
+    }
+    if n.tag == "if_stmt" {
+        guard := rawGuard(b, rt, n.lhs)
+        if guard < 0 {
+            backendError(b, id, "invalid native ABI guard")
+            return
+        }
+        rawDirective(b, rt, b.extra[n.rhs + 1 - guard], pass)
+        return
+    }
+    if n.tag != "expr_stmt" or b.nodes[n.lhs].tag != "call" {
+        backendError(b, id, "invalid ABI directive")
+        return
+    }
+    call := b.nodes[n.lhs]
+    op := rawName(b, call.lhs)
+    args := call.rhs
+    count := listCount(b, args)
+    first := rawName(b, b.extra[args])
+    if pass == 0 {
+        if op == "flag" {
+            rawDefine(rt, first, 1)
+        }
+        if op == "define" {
+            rawDefine(rt, first, rawConstant(b, rt, b.extra[args + 1]))
+        }
+        if op == "macro" {
+            value := rawName(b, b.extra[args + 1])
+            if rt.defined[value] {
+                rawDefine(rt, first, rt.constants[value])
+            }
+        }
+        if op == "enumeration" {
+            if first != "_" {
+                rawScalar(rt, first, 4, false)
+            }
+            for i in 1..count {
+                item := b.nodes[b.extra[args + i]]
+                rawDefine(rt, rawName(b, b.extra[item.rhs]), rawConstant(b, rt, b.extra[item.rhs + 1]))
+            }
+        }
+        if op == "typedef" {
+            rt.shapes[first] = rt.shapes[rawHostKey(b, rt, b.extra[args + 1])]
+        }
+        return
+    }
+    if op == "weak" {
+        if count != 1 or b.functions[first] == 0 {
+            backendError(b, id, "weak requires a function declaration")
+            return
+        }
+        index := machineSymbol(&rt.image, abiName(first))
+        rt.image.symbols[index].weak = true
+    } else if op == "bind" {
+        rt.bindings[first] = rawHostKey(b, rt, b.extra[args + 1])
+        // The poller may be built independently. Its platform units inherit
+        // CSize and CPtr from events, including the 32-bit WASI/Android ABI.
+        if rt.unit == "platform" or rt.unit == "system" or rt.unit == "current" or rt.unit == "events" {
+            rt.shared[first] = rt.bindings[first]
+        }
+    } else if op == "layout" or op == "declare" or op == "tag" {
+        key := rawName(b, b.extra[args + 1])
+        if op == "tag" and count == 3 {
+            key = rawName(b, b.extra[args + 2])
+        }
+        rt.bindings[first] = key
+        rt.shared[first] = key
+        rt.decls[key] = rt.decls[first]
+        if op == "tag" {
+            return
+        }
+        for i in 2..count {
+            option := b.nodes[b.extra[args + i]]
+            name := rawName(b, option.lhs)
+            if name == "asUnion" {
+                rt.unions[first] = true
+            }
+            if name == "offset" {
+                field := first + "." + rawName(b, b.extra[option.rhs])
+                rt.requiredOffsets[field] = rawConstant(b, rt, b.extra[option.rhs + 1]) + 1
+            }
+            if name == "field" {
+                field := first + "." + rawName(b, b.extra[option.rhs])
+                if listCount(b, option.rhs) == 3 and rawGuard(b, rt, b.extra[option.rhs + 2]) == 0 {
+                    rt.overrides[field] = "omit"
+                } else {
+                    rt.overrides[field] = rawHostKey(b, rt, b.extra[option.rhs + 1])
+                }
+            }
+        }
+    }
+}
+
+fun rawKey(rt &RawTarget, ty string) string {
+    key := rt.bindings[ty]
+    if key != "" {
+        return key
+    }
+    if abiImported(ty) and rt.shared[ty] != "" {
+        return rt.shared[ty]
+    }
+    if rt.decls[ty] != 0 and not (len(ty) > 4 and ty[..4] == "run_") {
+        return rt.unit + "/" + ty
+    }
+    return ty
+}
+
+fun rawJoinClass(previous int, next int) int {
+    if previous == 1 or next == 1 {
+        return 1
+    }
+    if previous == 2 or next == 2 {
+        return 2
+    }
+    return 0
+}
+
+fun rawMember(record &RawShape, member RawShape, offset int) {
+    if record.lane == -1 {
+        record.lane = member.lane
+    }
+    else if record.lane != member.lane {
+        record.lane = 0
+    }
+    if offset < 8 {
+        record.first = rawJoinClass(record.first, member.first)
+    }
+    if offset < 16 and offset + member.size > 8 {
+        if offset != 0 {
+            record.second = rawJoinClass(record.second, member.first)
+        }
+        if offset < 8 {
+            record.second = rawJoinClass(record.second, member.second)
+        }
+    }
+}
+
+fun rawLayout(b &Backend, rt &RawTarget, ty string) RawShape {
+    if isRef(ty) {
+        return rt.shapes["pointer"]
+    }
+    key := rawKey(rt, ty)
+    known := rt.shapes[key]
+    if known.alignment != 0 {
+        return known
+    }
+    if b.diagnostic != "" {
+        return rawShape(8, 8, "invalid")
+    }
+    if isFixedArray(key) {
+        inner := rawLayout(b, rt, arrayElementType(key))
+        length := arrayLength(arrayLengthText(key))
+        result := rawShape(length * inner.size, inner.alignment, "record")
+        result.first = 0
+        result.second = 0
+        result.lane = inner.lane
+        for i in 0..length {
+            if i * inner.size >= 16 {
+                break
+            }
+            rawMember(&result, inner, i * inner.size)
+        }
+        rt.shapes[key] = result
+        return result
+    }
+    id := rt.decls[key]
+    if id == 0 {
+        id = rt.decls[ty]
+    }
+    if id == 0 {
+        backendError(b, 0, "missing native ABI type " + ty + " (" + key + ")")
+        return rawShape(8, 8, "invalid")
+    }
+    decl := rawDeclName(b, id)
+    node := b.nodes[id].lhs
+    kind := b.nodes[node].tag
+    if kind != "type_anon_struct" {
+        result := rt.shapes["pointer"]
+        if kind != "type_fn" {
+            result = rawLayout(b, rt, backendType(b, node))
+        }
+        rt.shapes[key] = result
+        return result
+    }
+    fields := recordFields(b, decl)
+    if fields.rhs == 0 {
+        backendError(b, id, "no target storage for " + decl + " (" + key + ")")
+        return rawShape(8, 8, "invalid")
+    }
+    size := 0
+    alignment := 1
+    result := rawShape(0, 1, "record")
+    result.first = 0
+    result.lane = -1
+    for i in 0..fields.rhs {
+        field := fieldNameAt(b, fields, i)
+        target := rt.overrides[decl + "." + field]
+        if target == "omit" {
+            continue
+        }
+        if target == "" {
+            target = fieldTypeAt(b, fields, i)
+        }
+        storage := rawLayout(b, rt, target)
+        if storage.alignment > alignment {
+            alignment = storage.alignment
+        }
+        offset := if rt.unions[decl] :: 0 else machineAlign(size, storage.alignment)
+        rawMember(&result, storage, offset)
+        required := rt.requiredOffsets[decl + "." + field]
+        if required > 0 and offset != required - 1 {
+            backendError(b, id, fmt.sprintf("invalid ABI offset for %s.%s: expected %d, got %d", decl, field, required - 1, offset))
+            return rawShape(8, 8, "invalid")
+        }
+        entry := key + "." + abiName(field)
+        rt.offsets[entry] = offset + 1
+        rt.widths[entry] = storage.size
+        if offset + storage.size > size {
+            size = offset + storage.size
+        }
+    }
+    result.size = machineAlign(size, alignment)
+    result.alignment = alignment
+    if result.lane < 0 or result.size > 4 * result.lane {
+        result.lane = 0
+    }
+    rt.shapes[key] = result
+    return result
+}

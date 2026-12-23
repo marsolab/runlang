@@ -218,11 +218,13 @@ fun weekdayName(wd int) string {
     return "Unknown"
 }
 
-// now returns the current time.
-// Note: returns epoch zero until runtime provides a clock syscall binding.
+// now returns wall time since the Unix epoch.
 pub fun now() Time {
-    return Time{ seconds: 0, nanoseconds: 0 }
+    return unix(0, __builtin_runtime_wall_nanos())
 }
+
+// monotonicNanos measures elapsed time relative to an unspecified origin.
+pub fun monotonicNanos() int { return __builtin_runtime_monotonic_nanos() }
 
 // since returns the time elapsed since t.
 pub fun since(t Time) Duration {
@@ -236,14 +238,12 @@ pub fun until(t Time) Duration {
     return t.sub(n)
 }
 
-// sleep pauses the current green thread for the given duration.
-// Note: no-op until runtime provides a sleep syscall binding.
-pub fun sleep(d int) {
-}
+// sleep suspends only the current green thread. Durations are in nanoseconds.
+pub fun sleep(d int) { __builtin_runtime_sleep(d) }
 
 // after returns a channel that receives the current time after duration d.
 pub fun after(d int) chan Time {
-    return alloc(chan Time)
+    return __builtin_runtime_new_timer(d)
 }
 
 // unix returns the Time corresponding to the given Unix time,
@@ -615,45 +615,37 @@ pub fun (t Time) round(d int) Time {
 
 // Timer fires once after a specified duration.
 pub Timer struct {
-    c       chan Time
-    done    bool
+    pub c chan Time
 }
 
 // newTimer creates a new Timer that will fire after duration d.
-// Note: actual scheduling requires runtime support; creates the struct only.
 pub fun newTimer(d int) Timer {
-    return Timer{ c: alloc(chan Time), done: false }
+    return Timer{ c: after(d) }
 }
 
 // stop prevents the Timer from firing. Returns true if the call stops
 // the timer, false if the timer has already expired or been stopped.
 pub fun (t &Timer) stop() bool {
-    if t.done {
-        return false
-    }
-    t.done = true
-    return true
+    return __builtin_runtime_timer_stop(t.c)
 }
 
-// reset changes the timer to expire after duration d.
+// reset discards any unread timestamp and schedules a new expiration.
 pub fun (t &Timer) reset(d int) {
-    t.done = false
+    __builtin_runtime_timer_reset(t.c, d)
 }
 
 // Ticker holds a channel that delivers ticks at regular intervals.
 pub Ticker struct {
-    c        chan Time
-    interval Duration
+    pub c chan Time
 }
 
 // newTicker returns a new Ticker containing a channel that will send
 // the current time on the channel after each tick.
-// Note: actual tick scheduling requires runtime support.
 pub fun newTicker(d int) Ticker {
-    return Ticker{ c: alloc(chan Time), interval: Duration(d) }
+    return Ticker{ c: __builtin_runtime_new_ticker(d) }
 }
 
 // stop turns off a ticker. After stop, no more ticks will be sent.
 pub fun (t &Ticker) stop() {
-    t.interval = Duration(0)
+    __builtin_runtime_timer_stop(t.c)
 }

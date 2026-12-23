@@ -1,0 +1,339 @@
+package main
+
+// The direct runtime imports the system UCRT and the Win32 API only.
+// Resolve these at build time, without an import library or SDK DLL.
+fun peLibrary(name string) int {
+    switch name {
+        "AcquireSRWLockExclusive", "AddVectoredExceptionHandler", "CloseHandle", "CompareStringOrdinal",
+        "ConnectNamedPipe", "CreateEventW", "CreateFileA", "CreateNamedPipeA", "CreateProcessW",
+        "CreateTimerQueueTimer", "DeleteProcThreadAttributeList", "DeleteTimerQueueTimer", "DuplicateHandle",
+        "ExitProcess", "FindClose", "FindFirstFileA", "FindNextFileA", "FreeLibrary", "GetCurrentProcess",
+        "GetCurrentProcessId", "GetCurrentThread", "GetCurrentThreadId", "GetExitCodeProcess", "GetFileAttributesW",
+        "GetFileInformationByHandle", "GetFileType", "GetLastError", "GetModuleFileNameW", "GetModuleHandleExW",
+        "GetStdHandle", "GetSystemInfo", "GetSystemTimeAsFileTime", "GetTempFileNameA", "GetTempPathA",
+        "GetTickCount64", "InitializeConditionVariable", "InitializeProcThreadAttributeList", "InitializeSRWLock",
+        "MoveFileA", "MoveFileExA", "MultiByteToWideChar", "PeekNamedPipe", "QueryPerformanceCounter",
+        "QueryPerformanceFrequency", "ReleaseSRWLockExclusive", "RtlCaptureStackBackTrace", "SearchPathW",
+        "SetEvent", "SleepConditionVariableSRW", "TlsAlloc", "TlsGetValue", "TlsSetValue",
+        "UpdateProcThreadAttribute", "VirtualAlloc", "VirtualFree", "VirtualProtect", "WaitForSingleObject",
+        "WakeAllConditionVariable", "WakeConditionVariable", "WideCharToMultiByte", "WriteFile",
+        "ReadFile", "SetLastError", "GetCommandLineA", "GetCommandLineW", "GetProcessHeap", "HeapAlloc",
+        "HeapFree", "GetTickCount", "Sleep" :: {
+            return 1
+        }
+        "_Exit", "_assert", "_wassert", "__acrt_iob_func", "__p___argc", "__p___argv", "__p___wargv", "__stdio_common_vfprintf",
+        "__stdio_common_vsprintf", "_beginthreadex", "_close", "_configure_narrow_argv", "_configure_wide_argv",
+        "_errno", "_fullpath", "_get_osfhandle", "_getcwd", "_lock_file", "_mkdir", "_open_osfhandle", "_pipe",
+        "_putenv_s", "_read", "_rmdir", "_setmode", "_stricmp", "_unlock_file", "_write", "abort", "calloc", "ceil", "ceilf",
+        "exit", "fclose", "feof", "ferror", "fflush", "floor", "floorf", "fmaf", "fopen", "fputc", "fread", "free",
+        "fwrite", "getenv", "localeconv", "malloc", "nearbyintf", "rand_s", "realloc", "remove", "round", "roundf",
+        "sqrt", "sqrtf", "strlen", "strstr", "wcslen", "puts", "putchar", "getchar", "memcpy", "memmove",
+        "memset", "memcmp", "strcmp", "strcpy", "strncpy", "strcat", "strchr", "strncmp", "qsort", "atof",
+        "atoi", "strtol", "strtoul" :: {
+            return 2
+        }
+    }
+    return 0
+}
+
+fun peNeedsStdio(image &MachineImage, name string) bool {
+    return image.names[name] != 0 and not objectDefined(image, name) and not image.objects.weak[name] and image.objects.dll[name] == ""
+}
+
+fun peDirectory(out &MachineBytes, index int, rva int, size int) {
+    at := 264 + index * 8
+    machinePut32(out, at, rva)
+    machinePut32(out, at + 4, size)
+}
+
+// Keeping RVA equal to file offset for the initialized sections makes
+// PC-relative and page-relative addressing independent of the image base.
+fun peSection(out &MachineBytes, index int, name string, start int, size int, flags int) {
+    at := 392 + index * 40
+    coffSection(out, at, name, start, machineAlign(out.used - start, 512), flags)
+    machinePut32(out, at + 8, size)
+    machinePut32(out, at + 12, start)
+    machinePad(out, 512)
+}
+
+fun peHeader(out &MachineBytes, intel bool, count int, end int, code int, entry int) {
+    machineTextAt(out, 0, "MZ")
+    machinePut32(out, 60, 128)
+    machineTextAt(out, 128, "PE")
+    machinePut32(out, 132, coffMachine(intel) + count * 65536)
+    machinePut32(out, 148, 240 + (if entry == 0 :: 0x2022 else 0x22) * 65536)
+    opt := 152
+    machinePut32(out, opt, 0x20b)
+    machinePut32(out, opt + 4, code)
+    machinePut32(out, opt + 8, out.used - code - 4096)
+    machinePut32(out, opt + 16, entry)
+    machinePut32(out, opt + 20, 4096)
+    machinePut64(out, opt + 24, if entry == 0 :: 0x180000000 else 0x140000000)
+    machinePut32(out, opt + 32, 4096)
+    machinePut32(out, opt + 36, 512)
+    machinePut16(out, opt + 40, 6)
+    machinePut16(out, opt + 48, 6)
+    machinePut32(out, opt + 56, machineAlign(end, 4096))
+    machinePut32(out, opt + 60, 4096)
+    machinePut32(out, opt + 68, 3 + 0x160 * 65536)
+    machinePut64(out, opt + 72, 0x100000)
+    machinePut64(out, opt + 80, 4096)
+    machinePut64(out, opt + 88, 0x100000)
+    machinePut64(out, opt + 96, 4096)
+    machinePut32(out, opt + 108, 16)
+}
+
+fun peStart(out &MachineBytes, intel bool, main int, boot int, exit int) int {
+    machinePad(out, 16)
+    at := out.used
+    // runStartProgram obtains UTF-8 arguments from the system wide argv.
+    if intel {
+        x64Enter(out, 32)
+        machineHex(out, "31c931d24c8d05")
+        machineWord(out, main - out.used - 4)
+        machineByte(out, 0xe8)
+        machineWord(out, boot - out.used - 4)
+        machineHex(out, "89c1e8")
+        machineWord(out, exit - out.used - 4)
+        machineHex(out, "0f0b")
+    } else {
+        armEnter(out, 0)
+        armImmediate(out, 0, 0)
+        armImmediate(out, 1, 0)
+        machinePatchArm(out, machineReserve(out, 8), main, 2, false)
+        machineWord(out, armBranch(out.used, boot, true))
+        machineWord(out, armBranch(out.used, exit, true))
+        machineWord(out, 0xd4200000)
+    }
+    return at
+}
+
+fun peImportModule(image &MachineImage, name string) string {
+    dll := image.objects.dll[name]
+    if dll != "" {
+        return dll
+    }
+    switch peLibrary(name) {
+        1 :: {
+            return "kernel32.dll"
+        }
+        2 :: {
+            return "ucrtbase.dll"
+        }
+    }
+    return ""
+}
+
+fun peImports(image &MachineImage, out &MachineBytes, intel bool, addresses []int, got []int, imports int) {
+    // Preserve a stable order, grouping by DLL in first-reference order
+    // after the two standard providers. Never import unused archive names.
+    modules := alloc([]string, 4)
+    indices := alloc(map[string]int)
+    for dll in []string{"kernel32.dll", "ucrtbase.dll"} {
+        modules = append(modules, dll)
+        indices[dll] = len(modules)
+    }
+    providers := alloc([]int, len(image.symbols))
+    for sym in image.symbols {
+        index := 0
+        if sym.section == 0 {
+            dll := peImportModule(image, sym.name)
+            key := peImportName(dll)
+            index = indices[key]
+            if index == 0 {
+                modules = append(modules, dll)
+                index = len(modules)
+                indices[key] = index
+            }
+        }
+        providers = append(providers, index)
+    }
+    machinePad(out, 8)
+    bytes := 20 * (len(modules) + 1)
+    directory := machineReserve(out, bytes)
+    peDirectory(out, 1, directory, bytes)
+    machinePad(out, 8)
+    size := (imports + len(modules)) * 8
+    lookups := machineReserve(out, size)
+    iat := machineReserve(out, size)
+    peDirectory(out, 12, iat, size)
+    index := 0
+    for lib in 1..len(modules) + 1 {
+        descriptor := directory + 20 * (lib - 1)
+        machinePut32(out, descriptor, lookups + index * 8)
+        machinePut32(out, descriptor + 12, out.used)
+        machinePut32(out, descriptor + 16, iat + index * 8)
+        machineText(out, modules[lib - 1])
+        machineByte(out, 0)
+        for i in 0..len(image.symbols) {
+            sym := image.symbols[i]
+            if providers[i] != lib {
+                continue
+            }
+            machinePad(out, 2)
+            hint := machineReserve(out, 2)
+            machineText(out, sym.name)
+            machineByte(out, 0)
+            slot := iat + index * 8
+            machinePut64(out, lookups + index * 8, hint)
+            machinePut64(out, slot, hint)
+            got[i] = slot
+            machineImportStub(out, addresses[i], slot, intel)
+            index = index + 1
+        }
+        index = index + 1
+    }
+}
+
+fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string) string {
+    base := if shared :: 0x180000000 else 0x140000000
+    intel := image.target[..6] == "x86_64"
+    main := image.names["run_main__main"] - 1
+    boot := image.names["run_native_boot"] - 1
+    direct := not shared and objectDefined(image, "main")
+    configure := 0
+    argc := 0
+    argv := 0
+    if direct {
+        main = image.names["main"] - 1
+        configure = machineSymbol(image, "_configure_narrow_argv")
+        argc = machineSymbol(image, "__p___argc")
+        argv = machineSymbol(image, "__p___argv")
+    }
+    exit := -1
+    if not shared {
+        if main < 0 or image.symbols[main].section != 1 {
+            return "MissingMain"
+        }
+        if not direct and (boot < 0 or image.symbols[boot].section != 1) {
+            return "missing runtime startup"
+        }
+        exit = machineSymbol(image, "exit")
+    }
+    machineReserve(out, 4096)
+    text := machineAppend(out, &image.text)
+    total := len(image.symbols)
+    addresses := alloc([]int, total)
+    got := alloc([]int, total)
+    imports := 0
+    for sym in image.symbols {
+        addr := 0
+        if sym.section == 1 {
+            addr = text + sym.offset
+        }
+        if sym.section == 0 {
+            if peImportModule(image, sym.name) == "" {
+                return "undefined Win32 import " + sym.name
+            }
+            addr = machineReserve(out, if intel :: 6 else 12)
+            imports = imports + 1
+        }
+        addresses = append(addresses, addr)
+        got = append(got, 0)
+    }
+    entry := 0
+    if direct {
+        entry = objectPeStart(out, intel, addresses[main], addresses[configure], addresses[argc], addresses[argv], addresses[exit])
+    }
+    else if not shared {
+        entry = peStart(out, intel, addresses[main], addresses[boot], addresses[exit])
+    }
+    peSection(out, 0, ".text", text, out.used - text, 0x60000020)
+    code := out.used - text
+    machinePad(out, 4096)
+    constants := machineAppend(out, &image.constants)
+    machinePad(out, 4)
+    var frames MachineBytes
+    var xdata MachineBytes
+    var relocs MachineBytes
+    coffFrames(image, intel, text, out.used, &frames, &xdata, &relocs)
+    if image.diagnostic != "" {
+        return image.diagnostic
+    }
+    machineAppend(out, &xdata)
+    peImports(image, out, intel, addresses, got, imports)
+    exports := alloc([]int, 0)
+    table := 0
+    if shared {
+        exports = machineExports(image)
+        table = peExports(image, out, exports, filename)
+        if image.diagnostic != "" {
+            return image.diagnostic
+        }
+    }
+    // A position-independent image only needs an ABSOLUTE padding
+    // record. Input objects with initialized pointers get DIR64 records.
+    if len(image.objects.pointers) == 0 {
+        machinePad(out, 4)
+        peDirectory(out, 5, out.used, 12)
+        machineWord(out, text)
+        machineWord(out, 12)
+        machineWord(out, 0)
+    }
+    peSection(out, 1, ".rdata", constants, out.used - constants, 0x40000040)
+    machinePad(out, 4096)
+    unwind := machineAppend(out, &image.objects.pdata)
+    image.objects.unwind = unwind
+    machineAppend(out, &frames)
+    if out.used > unwind {
+        peDirectory(out, 3, unwind, out.used - unwind)
+    }
+    else {
+        machineByte(out, 0)
+    }
+    peSection(out, 2, ".pdata", unwind, out.used - unwind, 0x40000040)
+    machinePad(out, 4096)
+    data := out.used
+    // A program made of C objects may have no writable globals. The
+    // section still gets one initialized byte and must lie in SizeOfImage.
+    size := if image.data.used == 0 :: 1 else image.data.used
+    for len(image.objects.pointers) == 0 and image.data.used > 0 and image.data.bytes[image.data.used - 1] == 0 {
+        image.data.used = image.data.used - 1
+    }
+    machineAppend(out, &image.data)
+    if out.used == data {
+        machineByte(out, 0)
+    }
+    peSection(out, 3, ".data", data, size, 0xc0000040)
+    for i in 0..total {
+        sym := image.symbols[i]
+        if sym.section == 2 {
+            addresses[i] = constants + sym.offset
+        }
+        if sym.section == 3 {
+            addresses[i] = data + sym.offset
+        }
+    }
+    for i in 0..len(exports) {
+        machinePut32(out, table + i * 4, addresses[exports[i]])
+    }
+    sections := 4
+    end := data + size
+    if len(image.objects.pointers) != 0 {
+        machinePad(out, 4096)
+        start := out.used
+        for ref in image.objects.pointers {
+            at := data + ref.offset
+            dest := if ref.got :: got[ref.symbol] else addresses[ref.symbol]
+            machinePut64(out, at, base + dest + ref.addend)
+            machineWord(out, at - at % 4096)
+            machineWord(out, 12)
+            machineWord(out, 0xa000 + at % 4096)
+        }
+        peDirectory(out, 5, start, out.used - start)
+        peSection(out, 4, ".reloc", start, out.used - start, 0x42000040)
+        sections = sections + 1
+        end = out.used
+    }
+    if len(image.debug.rows) != 0 {
+        dwarfPe(image, out, sections, end, base + text)
+        sections = sections + 3
+        end = out.used
+    }
+    peHeader(out, intel, sections, end, code, entry)
+    problem := machineFixups(image, out, text, addresses, got, intel)
+    if problem != "" {
+        return problem
+    }
+    return objectApply(image, out, text, constants, data, addresses, got)
+}

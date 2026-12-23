@@ -2,9 +2,15 @@ package main
 
 use "fmt"
 
+fun nativeStringRangeExpr(b &Backend,id int) bool {
+    n := b.nodes[id]
+    return n.tag == "index_access" and b.nodes[n.rhs].tag == "range" and b.irTypes[n.lhs] == "string"
+}
+
 fun nativeStmt(b &Backend,m &NativeLower,id int) {
     if id == 0 or b.diagnostic != "" { return }
     n := b.nodes[id]
+    if b.debug.enabled and n.tag != "block" { nativeLocation(b,id) }
     switch n.tag {
         "block" :: {
             nativeScopeEnter(b,m)
@@ -12,7 +18,20 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
             old := b.localCount
             scope := b.scopeStart
             b.scopeStart = old
-            for i in 0..n.rhs { nativeStmt(b,m,b.extra[n.lhs+i]) }
+            for i in 0..n.rhs {
+                statement := b.extra[n.lhs+i]
+                node := b.nodes[statement]
+                if node.tag == "if_stmt" {
+                    guard := nativeTargetGuard(b,m,node.lhs)
+                    if guard >= 0 {
+                        selected := b.extra[node.rhs+1-guard]
+                        nativeStmt(b,m,selected)
+                        if selected != 0 and nativeBlockReturns(b,selected) { break }
+                        continue
+                    }
+                }
+                nativeStmt(b,m,statement)
+            }
             nativeEmitDefers(b,m,deferMark)
             nativeScopeExit(b,m)
             b.calls.deferCount = deferMark
@@ -50,6 +69,15 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
             slot := nativeSlot(m)
             nativeBindSlot(b,m,id,name,ty,slot)
             if nativeCellRequired(b,m,name,ty) { nativeLocalCell(b,m,index,ty,src,m.sliceDepth) }
+            else if ty == "string" and b.sdk.rangeSlots and nativeStringRangeExpr(b,n.rhs) and fixedStringLocal(b,id,name) {
+                // The range slot owns its result until this declaration
+                // runs again or exits. Escaping consumers still retain.
+                nativeCopy(b,slot,src)
+            }
+            else if ty == "string" and nativeLiteralClass(m,src) >= 2 and fixedStringLocal(b,id,name) {
+                nativeCopy(b,slot,src)
+                nativeLiteralSlot(m,slot,nativeLiteralClass(m,src))
+            }
             else { nativeValueCopy(b,m,ty,slot,src) }
         }
         "assign" :: { nativeAssign(b,m,id) }
@@ -64,10 +92,10 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
         }
         "for_stmt" :: {
             start := nativeHere(b,m)
-            mark := len(m.breaks)
-            nativePoll(b,m)
+            mark := m.breaks.count
+            nativeLoopPoll(b,m)
             if n.lhs != 0 { cond := nativeLoopCondition(b,m,n.lhs)
-                m.breaks = append(m.breaks,nativeJump(b,cond)) }
+                pendingBranch(&m.breaks,nativeJump(b,cond)) }
             nativeLoopBody(b,m,n.rhs,start,mark)
         }
         "for_in_stmt" :: { nativeForIn(b,m,id) }
@@ -81,7 +109,7 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
             nativeScopeLeave(b,m,m.sliceLoopDepth)
             line := nativeJump(b,-1)
             if n.tag == "continue_stmt" { nativeTarget(b,line,m.loopHead) }
-            else { m.breaks = append(m.breaks,line) }
+            else { pendingBranch(&m.breaks,line) }
         }
         _ :: { backendError(b,id,"native statement is not supported: " + n.tag) }
     }
@@ -90,7 +118,7 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
 fun nativeReturn(b &Backend,m &NativeLower,value int) {
     var result = value
     if b.calls.deferCount > 0 {
-        if value >= 0 {
+        if value >= 0 and (b.returnType != "string" or nativeLiteralClass(m,value) < 2) {
             result = nativeSlot(m)
             nativeValueCopy(b,m,b.returnType,result,value)
         }

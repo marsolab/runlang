@@ -1,0 +1,57 @@
+package rtconvert
+
+use "unsafe"
+
+// ARMv7 VFP has no 64-bit integer conversions. The i386 x87 signed
+// conversion cannot cover all u64 values either. Round directly to the
+// destination precision so f32 does not suffer a second rounding via f64.
+pub fun runWordToFloat(value int, precision int, unsignedInput int) int {
+    if value == 0 {
+        return 0
+    }
+    negative := value < 0 and unsignedInput == 0
+    magnitude := if negative :: 0 - value else value
+    exponent := 63 - unsafe.leadingZeros(magnitude)
+    shift := exponent - precision
+    bits := 0
+    if shift > 0 {
+        bits = unsafe.shiftRight(magnitude, shift)
+        half := unsafe.shiftLeft(1, shift - 1)
+        remainder := unsafe.bitAnd(magnitude, half * 2 - 1)
+        if remainder > half or (remainder == half and unsafe.bitAnd(bits, 1) != 0) {
+            bits = bits + 1
+        }
+    } else {
+        bits = unsafe.shiftLeft(magnitude, -shift)
+    }
+    // bits already includes the implicit leading one. Addition also
+    // propagates a rounding carry into the next exponent.
+    bias := if precision == 23 :: 127 else 1023
+    result := bits + unsafe.shiftLeft(bias + exponent - 1, precision)
+    if negative {
+        result = unsafe.bitOr(result, unsafe.shiftLeft(1, if precision == 23 :: 31 else 63))
+    }
+    return result
+}
+
+// The public conversion checks the signed or unsigned interval before
+// lowering the cast. Truncate the finite in-range magnitude toward zero.
+pub fun runFloatToWord(bits int, precision int) int {
+    bias := if precision == 23 :: 127 else 1023
+    exponent := unsafe.bitAnd(unsafe.shiftRight(bits, precision), bias * 2 + 1) - bias
+    if exponent < 0 {
+        return 0
+    }
+    leading := unsafe.shiftLeft(1, precision)
+    magnitude := leading + unsafe.bitAnd(bits, leading - 1)
+    if exponent > precision {
+        magnitude = unsafe.shiftLeft(magnitude, exponent - precision)
+    }
+    else {
+        magnitude = unsafe.shiftRight(magnitude, precision - exponent)
+    }
+    if unsafe.shiftRight(bits, if precision == 23 :: 31 else 63) != 0 {
+        return 0 - magnitude
+    }
+    return magnitude
+}

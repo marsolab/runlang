@@ -52,6 +52,8 @@ int main(void) {
         run_setenv("RUN_MAXPROCS", "1", 1);
     }
 
+    bench_memory();
+
     /* Initialize the scheduler */
     run_scheduler_init();
 

@@ -1,0 +1,12 @@
+package main
+
+use "unsafe"
+
+type Buffer struct { data []byte }
+fun (b @Buffer) view() []byte { return b.data[..] }
+
+pub fun main() {
+    var data []byte = "abc"
+    buf := Buffer{data: data}
+    unsafe.sliceData(buf.view())
+}

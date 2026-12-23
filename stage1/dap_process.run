@@ -1,0 +1,264 @@
+package main
+
+use "fmt"
+
+use "os"
+
+use "os/exec"
+
+type DapSession struct {
+    sequence int
+    backend string
+    command exec.Cmd
+    input EditorInput
+    writer int
+    binary string
+    active bool
+    started bool
+    number int
+    thread int
+    stop string
+    breakpoints map[string]string
+}
+
+type DapResult struct {
+    body string
+    problem string
+}
+
+fun dapSuccess(body string) DapResult {
+    return DapResult{body: body, problem: ""}
+}
+
+fun dapFailure(reason string) DapResult {
+    return DapResult{body: "", problem: reason}
+}
+
+fun dapCloseFd(fd int) {
+    if fd >= 0 {
+        switch os.closeFd(fd) {
+            .ok :: {}
+            .err :: {}
+        }
+    }
+}
+
+fun dapClose(s &DapSession) {
+    if s.active {
+        if not s.input.closed {
+            if s.backend == "lldb-dap" {
+                lldbRequest(s, "disconnect", "{\"terminateDebuggee\":true}")
+            } else {
+                editorWrite(s.writer, "-gdb-exit\n")
+            }
+        }
+        dapCloseFd(s.writer)
+        dapCloseFd(s.input.fd)
+        switch exec.waitCmd(s.command) {
+            .ok :: {}
+            .err :: {}
+        }
+        exec.freeCmd(s.command)
+        s.active = false
+    }
+    if s.binary != "" {
+        cliRemoveTemp(s.binary)
+    }
+    s.binary = ""
+    s.started = false
+    s.stop = ""
+    s.thread = 1
+    s.number = 0
+    s.breakpoints = alloc(map[string]string)
+}
+
+fun dapCompile(source string, binary string) string {
+    var issue DriverInputError
+    compiler := driverCompilerPath(&issue)
+    if issue.diagnostic != "" {
+        return issue.diagnostic
+    }
+    // Keep compiler diagnostics and normal build output off the DAP stream.
+    build := exec.command(compiler)
+    defer exec.freeCmd(build)
+    prefix := driverRuntimePrefix("", &issue)
+    if issue.diagnostic != "" {
+        return issue.diagnostic
+    }
+    exec.addArgsCmd(build, "build", "-g", "--runtime-source", driverJoin(prefix, "share/run/runtime"), "-o", binary, source)
+    switch exec.combinedOutputCmd(build) {
+        .ok(bytes) :: {
+            if not exec.processStateCmd(build).success {
+                return string(bytes)
+            }
+            return ""
+        }
+        .err(e) :: {
+            return e
+        }
+    }
+}
+
+fun dapStart(s &DapSession, path string) bool {
+    cmd := exec.command(path)
+    if s.backend == "gdb" {
+        exec.addArgsCmd(cmd, "--interpreter=mi3", "--quiet", s.binary)
+    }
+    if s.backend == "lldb-mi" {
+        exec.addArgsCmd(cmd, "--interpreter=mi2", s.binary)
+    }
+    writer := -1
+    reader := -1
+    switch exec.stdinPipeCmd(cmd) {
+        .ok(fd) :: {
+            writer = fd
+        }
+        .err :: {}
+    }
+    if writer >= 0 {
+        switch exec.stdoutPipeCmd(cmd) {
+            .ok(fd) :: {
+                reader = fd
+            }
+            .err :: {}
+        }
+    }
+    if reader >= 0 {
+        switch exec.startCmd(cmd) {
+            .ok :: {
+                s.input = EditorInput{fd: reader, pending: "", pos: 0, closed: false}
+                s.writer = writer
+                s.command = cmd
+                s.active = true
+                return true
+            }
+            .err :: {}
+        }
+    }
+    dapCloseFd(writer)
+    dapCloseFd(reader)
+    exec.freeCmd(cmd)
+    return false
+}
+
+fun dapLaunch(s &DapSession, source string) DapResult {
+    if source == "" {
+        return dapFailure("Missing 'program' argument")
+    }
+    dapClose(s)
+    switch os.writeTempFile("") {
+        .ok(tmp) :: {
+            s.binary = tmp
+        }
+        .err(e) :: {
+            return dapFailure(e)
+        }
+    }
+    problem := dapCompile(source, s.binary)
+    if problem != "" {
+        dapClose(s)
+        return dapFailure("Compilation failed\n" + problem)
+    }
+    // Debuggers are optional. The compiler and the build above never load
+    // a debugger, editor helper, or external compilation tool.
+    for name in []string{"gdb", "lldb-mi", "lldb-dap"} {
+        path := ""
+        switch exec.lookPath(name) {
+            .ok(found) :: {
+                path = found
+            }
+            .err :: {}
+        }
+        if path == "" and name == "lldb-dap" and cliEndsWith(os.hostTarget(), "-macos") {
+            location := "/Library/Developer/CommandLineTools/usr/bin/lldb-dap"
+            if os.isFile(location) {
+                path = location
+            }
+        }
+        if path == "" {
+            continue
+        }
+        s.backend = name
+        if not dapStart(s, path) {
+            continue
+        }
+        if name == "lldb-dap" {
+            setup := lldbRequest(s, "initialize", "{\"adapterID\":\"lldb\",\"linesStartAt1\":true,\"columnsStartAt1\":true,\"pathFormat\":\"path\"}")
+            if setup.problem == "" {
+                args := "{\"program\":" + editorQuote(s.binary) + ",\"stopOnEntry\":true}"
+                setup = lldbRequest(s, "launch", args)
+            }
+            if setup.problem != "" {
+                dapClose(s)
+                return setup
+            }
+        } else {
+            miRequest(s, "-gdb-set mi-async on")
+            miRequest(s, "-gdb-set confirm off")
+            if s.input.closed {
+                dapClose(s)
+                return dapFailure("Debugger initialization failed")
+            }
+        }
+        return dapSuccess("")
+    }
+    dapClose(s)
+    return dapFailure("No GDB, LLDB-MI or LLDB-DAP debugger found")
+}
+
+fun dapStopped(reason string, thread int) string {
+    return fmt.sprintf("{\"reason\":%s,\"threadId\":%d,\"allThreadsStopped\":true}", editorQuote(reason), thread)
+}
+
+fun lldbRead(s &DapSession, response int) DapResult {
+    for true {
+        payload := editorReceive(&s.input)
+        if payload == "" {
+            return dapFailure("Debugger closed its output")
+        }
+        m := editorNewMessage(payload, false)
+        if not editorParse(&m) {
+            return dapFailure("Invalid LLDB response")
+        }
+        body := editorField(&m, 1, "body")
+        event := editorString(&m, 1, "event")
+        if event == "stopped" or event == "exited" or event == "terminated" {
+            if event == "stopped" {
+                s.thread = editorInt(&m, body, "threadId", 1)
+                s.stop = editorRaw(&m, body)
+            } else {
+                s.stop = dapStopped("exited", s.thread)
+            }
+            if response == 0 {
+                return dapSuccess(s.stop)
+            }
+        }
+        if response > 0 and editorInt(&m, 1, "request_seq", -1) == response {
+            if editorString(&m, 1, "success") != "true" {
+                message := editorString(&m, 1, "message")
+                return dapFailure(if message == "" :: "Debugger request failed" else message)
+            }
+            return dapSuccess(editorRaw(&m, body))
+        }
+    }
+    return dapFailure("No LLDB response")
+}
+
+fun lldbRequest(s &DapSession, command string, arguments string) DapResult {
+    s.number = s.number + 1
+    args := if arguments == "" :: "{}" else arguments
+    text := fmt.sprintf("{\"seq\":%d,\"type\":\"request\",\"command\":%s,\"arguments\":%s}", s.number, editorQuote(command), args)
+    if not editorWrite(s.writer, fmt.sprintf("Content-Length: %d\r\n\r\n", len(text)) + text) {
+        return dapFailure("Cannot write to debugger")
+    }
+    response := lldbRead(s, s.number)
+    // Some LLDB versions send the initial stop before configurationDone
+    // completes. Others send it just after acknowledging the request.
+    if command == "configurationDone" and response.problem == "" {
+        if s.stop == "" {
+            lldbRead(s, 0)
+        }
+        s.stop = ""
+    }
+    return response
+}

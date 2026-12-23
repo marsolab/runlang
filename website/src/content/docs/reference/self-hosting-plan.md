@@ -8,46 +8,38 @@ sidebar:
 This page describes the self-hosted compiler in development. The build commands require a checkout with `stage1/` and `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
-The Run compiler builds from a C snapshot and can reproduce that snapshot from its own source. This page records the bootstrap procedure and the migration history for [the self-hosting milestone](https://github.com/marsolab/runlang/issues/188).
-
-## Compiler goal
-
-1. Implement dynamic dispatch for Run interfaces. Check explicit implementations and method signatures, preserve ownership and read-only references, and call the selected method through a typed table. Verify conversions, including failed dynamic assertions, with local, imported and SDK contracts.
-2. Verify bootstrap reproducibility, the standard library, runtime, editor tools and compiler regression suites before continuing native code generation.
-3. Generate machine code and objects directly from Run. Integrate with `run build` and the Run linker for macOS, Linux and Windows on x86_64 and arm64, Android on all four supported ABIs, iOS devices and simulators, and wasm32. Compare execution with the C backend and exercise the native path with no C compiler available. Report cross-build checks separately from target execution.
+The compiler and runtime are written in Run. This page records how to reproduce the self-hosting check for [issue #188](https://github.com/marsolab/runlang/issues/188) and preserves the earlier migration plan.
 
 ## Building the self-hosted compiler
 
+In a clean checkout on macOS or Linux, use a C compiler for the initial generation. The snapshot includes its own runtime.
+
 ```sh
-zig build
-zig-out/bin/run run examples/hello/main.run
-zig build bootstrap verify-seed
-zig build test-stage1-parity
+mkdir -p run-out/bin
+cc -O1 -fno-inline-functions -fno-stack-protector -pthread \
+  bootstrap/run.c -ldl -lm -o run-out/bin/run-seed
+PATH="" ./run-out/bin/run-seed install --prefix run-out
+PATH="" ./run-out/bin/run build -o run-out/bin/gen3 stage1
+cmp run-out/bin/run run-out/bin/gen3
+PATH="" ./run-out/bin/gen3 run examples/hello
 ```
 
-The build compiles a versioned C snapshot for the host. That executable loads the Run compiler package and emits C for the target. `bootstrap` builds two successive native compilers and compares the emitted C. `verify-seed` also checks the snapshot and its SHA-256. Use `update-seed` after changing the compiler source. See `bootstrap/README.md` for the clean-room procedure.
+The seed compiles `stage1/`, the runtime and its platform bindings to produce generation 2. The resulting compiler rebuilds them for generation 3. The native writer and linker run inside the compiler. A relocated installation needs `bin/run` and `share/run`. Use `run install --prefix next .` in a source checkout to update an existing installation into a new directory.
 
 ## Direct bootstrap
 
-After installing Run and its host SDK, a compiler generation can write its own machine code and link the new executable using the installed `run-tools`. The direct build requires the prebuilt runtime. Building the initial SDK from source still uses Zig 0.16.0.
-
 ```sh
-zig build -Doptimize=ReleaseFast
-zig build -Doptimize=ReleaseFast bootstrap-native test-native-corpus
-python3 tests/native_codegen/bootstrap.py --prefix zig-out --corpus
+zig build -Doptimize=ReleaseFast bootstrap-native
+zig build test-source-runtime test-source-corpus test-source-wasm test-source-windows
 ```
 
-The bootstrap test clears `PATH` during the two direct builds and compares the executable bytes on the same host. The second compiler builds and runs four interface programs with and without dead-code elimination. The optional `--corpus` run uses that compiler to build the full fixture corpus.
+The first command compiles the seed and runs `tests/native_codegen/source_bootstrap.py`. Each compiler generation gets a separate directory with only the previous compiler, Run source files, target layout data and package metadata. The check clears `PATH`, compares executable bytes, inspects library imports, runs applications and exercises the editor protocols. It changes a runtime source file to verify that program behavior changes. A broken source must produce a diagnostic while preserving any previous executable.
 
 ## Current verification
 
-The compiler builds the source files in `stage1/` on macOS arm64 and Linux arm64. Two successive generations emit the same C source. `bootstrap/SHA256SUMS` records the digest of the checked-in snapshot.
+The [compiler status](/reference/compiler-status/) lists the available targets. The production suite tests object creation, cross-linking and execution separately. The standard library check validates every shipped source and attempts standalone object compilation with dead-code elimination disabled. Some packages contain declarations for APIs still under development.
 
-The compiler corpus covers 194 programs. The suite compares output and termination for 135 native programs and checks the diagnostics of 59 invalid inputs. Separate tests cover package visibility, memory ownership, the editor protocols and the browser playground.
-
-Run `python3 tests/e2e/test_stdlib_checks.py` to check all 91 standard library sources and attempt a standalone object build of each package with `-c --no-dce`. The test requires 39 packages to build and accepts additional successes. Unsupported constructs must produce a diagnostic before writing C or an object file. A separate JWK program checks lookup and error handling at runtime.
-
-The former Zig compiler lives in `archive/stage0/`. The build, release and regression suites use the C snapshot, the Run sources and checked-in expectations. Zig 0.16.0 supplies the native toolchain and builds the editor adapters. A relocated installation includes the two executables, runtime archives, headers and standard library sources.
+`zig build update-seed` first regenerates the runtime compatibility snapshots. Two native generations export C, which must match before the compiler, runtime and required assembly are combined into `bootstrap/run.c`. `zig build verify-seed` checks the result and its SHA-256 digest. `zig build bootstrap test-stage1-parity` exercises the separate comparison toolchain under `tests/reference/`. The former Zig frontend lives under `archive/stage0/`.
 
 ## Migration history
 

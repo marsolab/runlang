@@ -1,0 +1,76 @@
+// expect: true false
+// expect: 4 true false 8 2
+// expect: false true false
+// expect: 1 480 480 480 0
+// expect: 2
+package main
+
+use "fmt"
+use "runtime"
+use "sync"
+
+var mutex sync.Mutex
+var guard sync.RwMutex
+var group sync.WaitGroup
+var completed sync.WaitGroup
+var once sync.Once
+var total sync.Atomic
+var failures sync.Atomic
+var flag sync.AtomicBool
+var initCount int
+var protected int
+var shared int
+var observers sync.Atomic
+
+fun initialize() {
+    runtime.yield()
+    initCount = initCount + 1
+}
+
+fun worker() {
+    once.do(initialize)
+    if initCount != 1 { failures.add(1) }
+    for i in 0..40 {
+        mutex.lock()
+        n := protected
+        if i % 7 == 0 { runtime.yield() }
+        protected = n + 1
+        mutex.unlock()
+        guard.writeLock()
+        shared = shared + 1
+        guard.writeUnlock()
+        guard.readLock()
+        before := shared
+        if i % 9 == 0 { runtime.yield() }
+        if before != shared { failures.add(1) }
+        guard.readUnlock()
+        total.add(1)
+    }
+    group.done()
+}
+
+fun observe() {
+    group.wait()
+    if total.load() == 480 { observers.add(1) }
+    completed.done()
+}
+
+pub fun main() {
+    fmt.println(mutex.tryLock(), mutex.tryLock())
+    mutex.unlock()
+    total.store(3)
+    fmt.println(total.add(1), total.compareAndSwap(4, 8), total.compareAndSwap(4, 7), total.swap(2), total.load())
+    total.store(0)
+    flag.store(false)
+    fmt.println(flag.swap(true), flag.swap(false), flag.load())
+
+    group.add(12)
+    completed.add(2)
+    for i in 0..12 { run worker() }
+    run observe()
+    run observe()
+    group.wait()
+    completed.wait()
+    fmt.println(initCount, protected, shared, total.load(), failures.load())
+    fmt.println(observers.load())
+}

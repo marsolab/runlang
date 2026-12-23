@@ -1,0 +1,143 @@
+package rtsystem
+
+use "unsafe"
+
+fun localQueueCount() int {
+    total := 0
+    for i in 0..processorsCount {
+        p := unsafe.offset(processors, i)
+        total = total + int(runLocalQueueLen(&p.localQueue))
+    }
+    return total
+}
+
+pub fun runRuntimeMetrics() CMetrics {
+    var result CMetrics
+    unsafe.atomicStore(&result.spawnCount, unsafe.atomicLoad(&spawned, relaxed), relaxed)
+    unsafe.atomicStore(&result.completeCount, unsafe.atomicLoad(&completed, relaxed), relaxed)
+    unsafe.atomicStore(&result.stealCount, unsafe.atomicLoad(&stolen, relaxed), relaxed)
+    unsafe.atomicStore(&result.contextSwitches, unsafe.atomicLoad(&switches, relaxed), relaxed)
+    unsafe.atomicStore(&result.parkCount, unsafe.atomicLoad(&parks, relaxed), relaxed)
+    unsafe.atomicStore(&result.unparkCount, unsafe.atomicLoad(&unparks, relaxed), relaxed)
+    unsafe.atomicStore(&result.pollCount, unsafe.atomicLoad(&polls, relaxed), relaxed)
+    if not abiWasi() {
+        unsafe.atomicStore(&result.globalQueueLen, int(runGlobalQueueLen()), relaxed)
+        unsafe.atomicStore(&result.localQueueLen, localQueueCount(), relaxed)
+        unsafe.atomicStore(&result.liveGCount, unsafe.atomicLoad(&liveCount, relaxed), relaxed)
+        unsafe.atomicStore(&result.pollWaiterCount, flag(initialized and runPollerHasWaiters()), relaxed)
+    }
+    return result
+}
+
+fun traceField(buf &FormatBuffer, name CString, n int) {
+    appendView(buf, name)
+    appendInteger(buf, u64(n), true, 'd', 0, 0)
+}
+
+fun traceEnd(buf &FormatBuffer) {
+    appendView(buf, CString("}\n"))
+    flushText(buf, 1)
+}
+
+fun traceStart(n int) {
+    var buf FormatBuffer
+    traceField(&buf, CString("{\"event\":\"scheduler_init\",\"num_ps\":"), n)
+    traceEnd(&buf)
+}
+
+fun traceSteal(from u32, to u32) {
+    var buf FormatBuffer
+    traceField(&buf, CString("{\"event\":\"steal\",\"from_p\":"), int(from))
+    traceField(&buf, CString(",\"to_p\":"), int(to))
+    traceEnd(&buf)
+}
+
+fun traceComplete(id int, live int) {
+    var buf FormatBuffer
+    traceField(&buf, CString("{\"event\":\"complete\",\"g_id\":"), id)
+    traceField(&buf, CString(",\"live_g\":"), live)
+    traceEnd(&buf)
+}
+
+fun traceQueues(event int, id int, extra int) {
+    var buf FormatBuffer
+    switch event {
+        0 :: { traceField(&buf, CString("{\"event\":\"park\",\"m_id\":"), id) },
+        1 :: { traceField(&buf, CString("{\"event\":\"unpark\",\"m_id\":"), id) },
+        2 :: { traceField(&buf, CString("{\"event\":\"poll\",\"p_id\":"), id) },
+        3 :: {
+            traceField(&buf, CString("{\"event\":\"context_switch\",\"g_id\":"), id)
+            traceField(&buf, CString(",\"p_id\":"), extra)
+        },
+        4 :: { traceField(&buf, CString("{\"event\":\"spawn\",\"g_id\":"), id) },
+        5 :: {
+            traceField(&buf, CString("{\"event\":\"spawn_on_node\",\"g_id\":"), id)
+            traceField(&buf, CString(",\"node_id\":"), extra)
+        },
+    }
+    if event == 0 or event >= 4 { traceField(&buf, CString(",\"live_g\":"), unsafe.atomicLoad(&liveCount, relaxed)) }
+    traceField(&buf, CString(",\"global_queue\":"), int(runGlobalQueueLen()))
+    traceField(&buf, CString(",\"local_queue\":"), localQueueCount())
+    if event <= 2 { traceField(&buf, CString(",\"poll_waiters\":"), flag(runPollerHasWaiters())) }
+    traceEnd(&buf)
+}
+
+fun taskStatus(status i32) CString {
+    switch status {
+        0 :: { return CString("idle") },
+        1, 6, 7 :: { return CString("runnable") },
+        2 :: { return CString("running") },
+        3, 5 :: { return CString("waiting") },
+        4 :: { return CString("dead") },
+    }
+    return CString("unknown")
+}
+
+// The debugger calls this with other workers stopped. Never acquire a
+// scheduler lock or grow the caller's fixed output buffer.
+fun dumpTask(buf &FormatBuffer, task &CGoroutine) {
+    if unsafe.address(task) == 0 or buf.cap - buf.len < 130 { return }
+    if buf.len > 1 { appendChar(buf, ',') }
+    traceField(buf, CString("{\"id\":"), int(task.id))
+    appendView(buf, CString(",\"status\":\""))
+    appendView(buf, taskStatus(loadStatus(task)))
+    appendView(buf, CString("\",\"stack_base\":\"0x"))
+    appendInteger(buf, u64(int(task.stackBase)), false, 'x', 0, 0)
+    appendView(buf, CString("\",\"in_syscall\":"))
+    appendView(buf, truth(task.inSyscall))
+    appendChar(buf, '}')
+}
+
+pub fun runDebugDumpGoroutines(data CBuffer, size CSize) {
+    if int(data) == 0 or int(size) < 3 { return }
+    buf := FormatBuffer{data: int(data), len: 0, cap: int(size)}
+    if abiWasi() {
+        var text FormatBuffer
+        traceField(&text, CString("wasi scheduler: "), unsafe.atomicLoad(&liveCount, relaxed))
+        appendView(&text, CString(" live goroutine(s)\n"))
+        appendText(&buf, text.data, if text.len < buf.cap :: text.len else buf.cap - 1)
+        free(CPtr(text.data))
+    } else {
+        appendChar(&buf, '[')
+        for i in 0..processorsCount {
+            p := unsafe.offset(processors, i)
+            queue := &p.localQueue
+            index := unsafe.atomicLoad(&queue.head, relaxed)
+            count := runLocalQueueLen(queue)
+            for j in 0..int(count) {
+                dumpTask(&buf, queueItem(queue, u32(index + j) % queueSize))
+            }
+            if unsafe.address(p.boundM) != 0 { dumpTask(&buf, p.boundM.currentG) }
+        }
+        task := globalQueue.head
+        for unsafe.address(task) != 0 {
+            dumpTask(&buf, task)
+            task = task.schedNext
+        }
+        appendChar(&buf, ']')
+    }
+    appendChar(&buf, 0)
+}
+
+// Preserve the symbol exported by older desktop SDKs.
+pub fun runDebugRunDumpGoroutines(data CBuffer, size CSize) { runDebugDumpGoroutines(data, size) }

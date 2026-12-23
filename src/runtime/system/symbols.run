@@ -1,0 +1,143 @@
+package rtsystem
+
+use "unsafe"
+
+type CSymbol struct {
+    module CChars
+    symbol CChars
+    base CPtr
+    address u64
+}
+
+fun abiFileLimit() int { return unsafe.fieldSize(CTraceEntry, file) }
+fun abiFunctionLimit() int { return unsafe.fieldSize(CTraceEntry, function) }
+
+fun traceCopy(dst int, capacity int, src int, size int) {
+    n := size
+    if n >= capacity { n = capacity - 1 }
+    if n > 0 { copyBytes(dst, src, n) }
+    unsafe.storeByte(dst + n, 0)
+}
+
+// The last colon separates the line number from paths that may themselves
+// contain colons. atos wraps the location in (...), addr2line adds a name.
+pub fun runTraceFileLine(entry &CTraceEntry, text CChars) {
+    start := int(text)
+    end := start
+    colon := 0
+    for true {
+        c := unsafe.loadByte(end)
+        if c == 0 or c == 10 or c == 13 { break }
+        if c == ':' { colon = end }
+        end = end + 1
+    }
+    if colon == 0 { return }
+    pos := colon + 1
+    line := readDecimal(&pos)
+    if line <= 0 or pos > end { return }
+    first := start
+    for i in start..colon {
+        if unsafe.loadByte(i) == '(' { first = i + 1 }
+    }
+    for first < colon and (unsafe.loadByte(first) == 32 or unsafe.loadByte(first) == 9) {
+        first = first + 1
+    }
+    if first < colon { traceCopy(int(abiFile(entry)), abiFileLimit(), first, colon - first) }
+    entry.line = line
+}
+
+fun traceAddress(scratch &Bytes64, value u64) CBuffer {
+    end := unsafe.address(scratch) + unsafe.sizeOf(Bytes64) - 1
+    unsafe.storeByte(end, 0)
+    start := digits(end, value, 16)
+    unsafe.storeByte(start - 2, '0')
+    unsafe.storeByte(start - 1, 'x')
+    return CBuffer(start - 2)
+}
+
+fun traceCapture(argv CArgv, out int, capacity int) int {
+    if unsafe.defined(RUN_POSIX_SPAWN) {
+        // Reuse the process adapter. Keep the arguments separate even when the
+        // executable name contains whitespace or shell metacharacters.
+        var launch CLaunch
+        launch.argv = argv
+        launch.input = -1
+        launch.errorFd = -1
+        launch.quiet = true
+        if runHostPipe(&launch.reader, &launch.output) != 0 { return 0 }
+        status := runHostPrepare(&launch)
+        if status == 0 {
+            status = searchPath(abiArg(argv, 0), &launch, unsafe.pointer(CChars, 0))
+            runHostFinish(&launch)
+        }
+        runHostClose(launch.output)
+        size := 0
+        if status == 0 {
+            var drain Bytes64
+            for true {
+                space := capacity - size - 1
+                dest := out + size
+                if space == 0 {
+                    dest = unsafe.address(&drain)
+                    space = unsafe.sizeOf(Bytes64)
+                }
+                n := runHostRead(launch.reader, CPtr(dest), CSize(space))
+                if n < 0 and abiError() == abiInterrupted() { continue }
+                if n <= 0 { break }
+                if dest == out + size { size = size + n }
+            }
+            unsafe.storeByte(out + size, 0)
+        }
+        runHostClose(launch.reader)
+        if status != 0 { return 0 }
+        status = runHostWait(&launch)
+        for status == abiInterrupted() { status = runHostWait(&launch) }
+        return size
+    } else {
+        return 0
+    }
+}
+
+pub fun runTraceSymbol(entry &CTraceEntry, symbol @CSymbol) {
+    if abiWindows() {
+        var scratch Bytes64
+        name := traceAddress(&scratch, symbol.address)
+        traceCopy(int(abiFunction(entry)), abiFunctionLimit(), int(name), strlen(CChars(int(name))))
+    }
+    if unsafe.loadByte(int(abiFunction(entry))) == 0 and int(symbol.symbol) != 0 {
+        traceCopy(int(abiFunction(entry)), abiFunctionLimit(), int(symbol.symbol), strlen(symbol.symbol))
+    }
+    if int(symbol.module) == 0 { return }
+    traceCopy(int(abiFile(entry)), abiFileLimit(), int(symbol.module), strlen(symbol.module))
+    // Mobile embedders only use in-process symbolication.
+    if int(symbol.base) == 0 or not abiPosixSpawn() { return }
+    var args [7]CBuffer
+    var load Bytes64
+    var address Bytes64
+    argv := CArgv(unsafe.address(&args))
+    if abiLinux() {
+        argumentSlot(argv, 0).* = CBuffer(int(CString("addr2line").ptr))
+        argumentSlot(argv, 1).* = CBuffer(int(CString("-f").ptr))
+        argumentSlot(argv, 2).* = CBuffer(int(CString("-C").ptr))
+        argumentSlot(argv, 3).* = CBuffer(int(CString("-e").ptr))
+        argumentSlot(argv, 4).* = CBuffer(int(symbol.module))
+    } else {
+        argumentSlot(argv, 0).* = CBuffer(int(CString("atos").ptr))
+        argumentSlot(argv, 1).* = CBuffer(int(CString("-o").ptr))
+        argumentSlot(argv, 2).* = CBuffer(int(symbol.module))
+        argumentSlot(argv, 3).* = CBuffer(int(CString("-l").ptr))
+        argumentSlot(argv, 4).* = traceAddress(&load, u64(int(symbol.base)))
+    }
+    argumentSlot(argv, 5).* = traceAddress(&address, symbol.address)
+    argumentSlot(argv, 6).* = CBuffer(0)
+    var output ScratchPage
+    text := unsafe.address(&output)
+    size := traceCapture(argv, text, unsafe.sizeOf(ScratchPage))
+    if size == 0 { return }
+    if abiLinux() {
+        nl := findByte(text, 10, size)
+        if nl < 0 { return }
+        text = text + nl + 1
+    }
+    runTraceFileLine(entry, CChars(text))
+}

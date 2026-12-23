@@ -1,5 +1,10 @@
 #include "../run_any.h"
+#include "../run_chan.h"
 #include "../run_map.h"
+#include "../run_native_maps.h"
+#include "../run_native_slice.h"
+#include "../run_native_string.h"
+#include "../run_native_value.h"
 #include "test_framework.h"
 
 #include <string.h>
@@ -206,9 +211,222 @@ static void test_map_iteration(void) {
     run_map_free(m);
 }
 
+// Force clusters across the end of the table and exercise non-word-sized,
+// over-512-byte values. The reference model is indexed directly by key.
+static uint64_t clustered_hash(const void *key, size_t size) {
+    (void)size;
+    return UINT64_MAX - (*(const uint32_t *)key % 5);
+}
+
+static void test_clustered_map_churn(void) {
+    enum { N = 171 };
+    typedef struct {
+        uint8_t bytes[769];
+    } payload;
+    run_map_t *m = run_map_new(sizeof(uint32_t), sizeof(payload), clustered_hash, NULL);
+    bool present[N] = {false};
+    uint8_t expected[N] = {0};
+    uint32_t seed = 27;
+    size_t live = 0;
+    for (size_t i = 0; i < 25000; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        uint32_t k = seed % N;
+        if ((seed >> 24) < 80) {
+            RUN_ASSERT(run_map_delete(m, &k) == present[k]);
+            live -= present[k];
+            present[k] = false;
+        } else {
+            payload v;
+            expected[k] = (uint8_t)(seed >> 8);
+            memset(&v, expected[k], sizeof v);
+            run_map_set(m, &k, &v);
+            live += !present[k];
+            present[k] = true;
+        }
+        RUN_ASSERT_EQ(run_map_len(m), live);
+        if (i % 127 == 0) {
+            for (uint32_t j = 0; j < N; j++) {
+                payload actual, model;
+                RUN_ASSERT(run_map_get(m, &j, &actual) == present[j]);
+                if (!present[j])
+                    continue;
+                memset(&model, expected[j], sizeof model);
+                RUN_ASSERT_EQ(memcmp(&actual, &model, sizeof model), 0);
+            }
+        }
+    }
+    run_map_free(m);
+}
+
+static void test_resize_aliased_input(void) {
+    run_map_t *m = run_map_new(8, 8, NULL, NULL);
+    for (int64_t i = 0; i < 6; i++)
+        run_map_set(m, &i, &i);
+    int64_t src = 4, dst = 100, actual = 0;
+    void *old = run_map_value_slot(m, &src);
+    run_map_set(m, &dst, old);
+    RUN_ASSERT(run_map_get(m, &dst, &actual));
+    RUN_ASSERT_EQ(actual, src);
+    run_map_free(m);
+}
+
+/* Exercise the native ABI directly, including keys whose storage is released
+ * by the caller and values retained by iterator results across mutations. */
+static void test_native_map_growth(void) {
+    enum { N = 1025 };
+    int64_t map = run_native_map_new(RUN_NATIVE_STRING, RUN_NATIVE_WORD, 0);
+    for (int64_t i = 0; i < N; ++i) {
+        int64_t key = run_native_str_from_bytes((const char *)&i, sizeof i);
+        run_native_map_set(0, map, key, i);
+        run_native_str_drop(key);
+    }
+    RUN_ASSERT_EQ(run_native_map_len(map), N);
+    for (int64_t i = 0; i < N; ++i) {
+        int64_t key = run_native_str_from_bytes((const char *)&i, sizeof i);
+        RUN_ASSERT(run_native_map_has(map, key));
+        RUN_ASSERT_EQ(run_native_map_get(map, key), i);
+        if (i % 3 == 2) {
+            RUN_ASSERT(run_native_map_delete(map, key));
+            RUN_ASSERT(!run_native_map_has(map, key));
+            RUN_ASSERT(!run_native_map_delete(map, key));
+        }
+        run_native_map_set(0, map, key, -i);
+        run_native_str_drop(key);
+    }
+    bool seen[N] = {false};
+    int64_t count = 0, saved = 0, saved_word = 0;
+    for (int64_t cursor = 0; (cursor = run_native_map_next(map, cursor)) != 0;) {
+        int64_t key = run_native_map_entry(map, cursor, 0);
+        int64_t word = -run_native_map_entry(map, cursor, 1);
+        RUN_ASSERT(word >= 0 && word < N && !seen[word]);
+        RUN_ASSERT_EQ(run_native_str_len(key), sizeof word);
+        RUN_ASSERT_EQ(memcmp(run_native_str_bytes(key), &word, sizeof word), 0);
+        seen[word] = true;
+        if (count++ == 0) {
+            saved = key;
+            saved_word = word;
+        } else {
+            run_native_str_drop(key);
+        }
+    }
+    RUN_ASSERT_EQ(count, N);
+    run_native_object_drop(map);
+    RUN_ASSERT_EQ(memcmp(run_native_str_bytes(saved), &saved_word, sizeof saved_word), 0);
+    run_native_str_drop(saved);
+}
+
+static void test_native_map_owned_value(void) {
+    int64_t map = run_native_map_new(RUN_NATIVE_WORD, RUN_NATIVE_STRING, 0);
+    int64_t text = run_native_str_from_bytes("a\0b", 3);
+    run_native_map_set(0, map, 1, text);
+    run_native_str_drop(text);
+    text = run_native_map_get(map, 1);
+    run_native_map_set(0, map, 1, text);
+    run_native_str_drop(text);
+    text = run_native_map_entry(map, run_native_map_next(map, 0), 1);
+    run_native_map_set(0, map, 1, 0);
+    RUN_ASSERT(run_native_map_has(map, 1));
+    RUN_ASSERT_EQ(run_native_map_get(map, 1), 0);
+    run_native_object_drop(map);
+    RUN_ASSERT_EQ(run_native_str_len(text), 3);
+    RUN_ASSERT_EQ(memcmp(run_native_str_bytes(text), "a\0b", 3), 0);
+    run_native_str_drop(text);
+}
+
+static int64_t boxed_string(void) {
+    int64_t key = run_native_object_new(2);
+    run_native_object_init(key, 0, RUN_NATIVE_WORD, 3);
+    run_native_object_init(key, 1, RUN_NATIVE_STRING, run_native_str_from_bytes("key", 3));
+    return key;
+}
+
+static void test_native_map_dynamic_key(void) {
+    int64_t map = run_native_map_new(RUN_NATIVE_OBJECT, RUN_NATIVE_OBJECT, 1);
+    int64_t key = boxed_string();
+    int64_t value = run_native_object_new(1);
+    run_native_object_init(value, 0, RUN_NATIVE_WORD, 91);
+    run_native_map_set(0, map, key, value);
+    run_native_object_drop(value);
+    run_native_object_drop(key);
+    key = boxed_string();
+    int64_t view = run_native_value_copy(RUN_NATIVE_OBJECT, map, 1);
+    int64_t result = run_native_map_get(view, key);
+    RUN_ASSERT(run_native_object_read_only(result));
+    RUN_ASSERT_EQ(run_native_object_get(result, 0), 91);
+    RUN_ASSERT(run_native_map_delete(map, key));
+    run_native_object_drop(key);
+    run_native_object_drop(view);
+    run_native_object_drop(map);
+    RUN_ASSERT_EQ(run_native_object_get(result, 0), 91);
+    run_native_object_drop(result);
+}
+
+static void test_native_map_unique_children(void) {
+    int64_t map = run_native_map_new(RUN_NATIVE_WORD, RUN_NATIVE_SLICE, 1);
+    int64_t frame = run_native_slice_frame_open(1);
+    int64_t slice = run_native_slice_new(RUN_NATIVE_SLICE_WORD, 2);
+    run_native_slice_append_owned(slice, 37);
+    run_native_slice_adopt(frame, 0, slice, 1);
+    run_native_map_set(frame, map, 1, slice);
+    run_native_slice_frame_close(frame);
+    slice = run_native_map_get(map, 1);
+    run_native_map_set(0, map, 1, slice);
+    run_native_slice_drop(slice);
+    slice = run_native_map_get(map, 1);
+    RUN_ASSERT_EQ(run_native_slice_get(slice, 0), 37);
+    run_native_slice_drop(slice);
+    RUN_ASSERT(run_native_map_delete(map, 1));
+    run_native_object_drop(map);
+
+    map = run_native_map_new(RUN_NATIVE_WORD, RUN_NATIVE_REF, 1);
+    frame = run_native_slice_frame_open(1);
+    int64_t ref = run_native_ref_alloc(frame, RUN_NATIVE_WORD, 50);
+    run_native_value_adopt(frame, 0, RUN_NATIVE_REF, ref, 1);
+    run_native_map_set(frame, map, 1, ref);
+    run_native_slice_frame_close(frame);
+    ref = run_native_map_get(map, 1);
+    run_native_map_set(0, map, 1, ref);
+    run_native_value_drop(RUN_NATIVE_REF, ref);
+    ref = run_native_map_get(map, 1);
+    RUN_ASSERT_EQ(run_native_ref_load(ref), 50);
+    run_native_value_drop(RUN_NATIVE_REF, ref);
+    run_native_object_drop(map);
+}
+
+static int64_t channel_drops;
+static void track_channel_drop(void *elem) {
+    channel_drops += *(int64_t *)elem;
+}
+
+static void test_native_map_channels(void) {
+    int64_t map = run_native_map_new(RUN_NATIVE_WORD, RUN_NATIVE_CHANNEL, 0);
+    channel_drops = 0;
+    for (int64_t i = 1; i <= 3; ++i) {
+        run_chan_t *ch = run_chan_new_managed(sizeof i, 1, track_channel_drop);
+        run_chan_send(ch, &i);
+        run_native_map_set(0, map, i % 2, (int64_t)(intptr_t)ch);
+        run_chan_release(ch);
+    }
+    RUN_ASSERT_EQ(channel_drops, 1);
+    RUN_ASSERT(run_native_map_delete(map, 0));
+    RUN_ASSERT_EQ(channel_drops, 3);
+    int64_t last = run_native_map_get(map, 1);
+    run_native_object_drop(map);
+    RUN_ASSERT_EQ(channel_drops, 3);
+    run_native_value_drop(RUN_NATIVE_CHANNEL, last);
+    RUN_ASSERT_EQ(channel_drops, 6);
+}
+
 void run_test_map(void) {
     TEST_SUITE("run_map");
     RUN_TEST(test_map_create_free);
+    RUN_TEST(test_native_map_growth);
+    RUN_TEST(test_native_map_owned_value);
+    RUN_TEST(test_native_map_dynamic_key);
+    RUN_TEST(test_native_map_unique_children);
+    RUN_TEST(test_native_map_channels);
+    RUN_TEST(test_clustered_map_churn);
+    RUN_TEST(test_resize_aliased_input);
     RUN_TEST(test_map_set_get);
     RUN_TEST(test_map_update);
     RUN_TEST(test_map_delete);

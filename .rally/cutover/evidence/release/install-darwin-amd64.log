@@ -1,0 +1,5 @@
+Verified 120 installed files in a relocated prefix.
+prefix/x86_64-macos/bin/run:
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)
+smoke-intel: Mach-O 64-bit executable x86_64
+Execution unavailable: [Errno 86] Bad CPU type in executable: './prefix/x86_64-macos/bin/run'

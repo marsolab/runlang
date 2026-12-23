@@ -14,6 +14,9 @@ OUTPUTS = {
     "values": VALUES,
     "empty": b"0 0 0 0\n42 first\n0 0 0\n",
     "string_byte_conversion": b"65\n0\n66\n90\n0\n",
+    "memory_buffers": (b"0 0\n.UUUUUUUUUUUUUUUU.\n.0123456789abcdef.\n.XXX0123456789abc.\n"
+                       b"0\n.0123456789abcabc.\n0 0 1 254 255 199 0\n0 15 -1 -1\n"
+                       b"2 165 165 2\n"),
 }
 MEMORY = b"balanced after 3 x 8192 iterations\n"
 FAILURES = {
@@ -22,6 +25,8 @@ FAILURES = {
     "write": b"run: slice index out of bounds (1 >= 1)\n",
     "range": b"run: slice range out of bounds\n",
     "generation": None,
+    "address_generation": None,
+    "address_readonly": b"run: cannot mutate a read-only slice range\n",
 }
 EPOCHS = rb"run: generation check failed \(expected ([0-9]+), got ([0-9]+)\)\n"
 
@@ -102,7 +107,7 @@ def verify(opts, work, wasi):
     def observe(exe, args, expected, failure=None):
         p = invoke([*runner, exe, *args], work, check=False)
         stderr = p.stderr
-        if failure == "generation":
+        if failure in ("generation", "address_generation"):
             # Epochs are allocation IDs. Require a newer live occupant of the
             # old backing storage and match every other byte of the diagnostic.
             pattern = EPOCHS.replace(b"\n", b"\r\n") if windows else EPOCHS
@@ -110,7 +115,7 @@ def verify(opts, work, wasi):
             if not m or not (0 < int(m[1]) < int(m[2])):
                 raise AssertionError(f"{exe.name}: expected recycled generation, got {stderr!r}")
             stderr = b"<validated recycled generation>"
-        err = (expected_lines(FAILURES[failure]) if failure and failure != "generation"
+        err = (expected_lines(FAILURES[failure]) if failure and FAILURES[failure] is not None
                else (stderr if failure else b""))
         status_ok = p.returncode == 0
         if failure:
@@ -125,8 +130,8 @@ def verify(opts, work, wasi):
         results = []
         for case in ["argv", *OUTPUTS, *FAILURES]:
             source = HERE / ("failures" if case in FAILURES else "") / (case + ".run")
-            if case == "string_byte_conversion":
-                source = HERE.parents[1] / "e2e/cases/string_byte_conversion.run"
+            if case in ("string_byte_conversion", "memory_buffers"):
+                source = HERE.parents[1] / "e2e/cases" / (case + ".run")
             exe = work / (case + suffix)
             build(source, exe, native)
             if case == "argv":

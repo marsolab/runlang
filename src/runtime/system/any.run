@@ -1,0 +1,293 @@
+package rtsystem
+
+use "unsafe"
+
+let nullTag i32 = 0
+let intTag i32 = 1
+let floatTag i32 = 2
+let stringTag i32 = 3
+let boolTag i32 = 4
+let uintTag i32 = 5
+let interfaceTag i32 = 6
+
+type CCopy = fun(CRef, bool) CRef
+type CClaim = fun(CRef, &COwner, i32)
+/// Every typed method table starts with the same concrete type identity.
+/// The checked handle protects both borrowed and heap-allocated receivers.
+type CDynamic struct {
+    name CChars
+    copy CCopy
+    claim CClaim
+}
+type CMethods struct {
+    typeId @CDynamic
+    mutates bool
+}
+type CInterface struct {
+    data CRef
+    methods @CMethods
+    readOnly bool
+    byValue bool
+}
+
+// CPayload imports a union. Only the field selected by tag is live.
+type CPayload struct {
+    i int
+    u u64
+    f f64
+    s CString
+    b bool
+    object CInterface
+}
+/// The tag selects the live union member. Nonnumeric values use zero bits.
+type CAny struct {
+    tag i32
+    bits byte
+    val CPayload
+}
+
+
+pub fun runInterfaceBorrow(input CInterface, readOnly bool) CInterface {
+    value := input
+    value.data = runGenRefBorrow(value.data)
+    value.readOnly = value.readOnly or readOnly
+    return value
+}
+
+pub fun runInterfaceCheck(value CInterface, mutates bool) {
+    if unsafe.address(value.methods) == 0 or int(value.data.ptr) == 0 { failRuntime(CString("method call on empty interface")) }
+    if mutates and value.readOnly { failRuntime(CString("cannot call mutating method through read-only interface")) }
+    runGenRefDeref(value.data)
+}
+
+pub fun runInterfaceRequire(value CInterface, expected CChars) CInterface {
+    if unsafe.address(value.methods) == 0 { dynamicFailure(false, runStringFromCstr(expected)) }
+    return value
+}
+
+pub fun runOwnerClaimInterface(value &CInterface, roots &COwner, depth i32) {
+    if value.data.ownership != rootAlias { return }
+    target := CTarget{value: CPtr(unsafe.address(&value.data)), isSlice: false, destination: CConstPtr(0)}
+    runOwnerFind(roots, target, depth)
+    if not value.byValue { return }
+    info := value.methods.typeId
+    if value.data.ownership != ownedRef {
+        // A live binding still owns the box. Create a separate value.
+        value.data = info.copy(value.data, value.readOnly)
+    } else if int(info.claim) != 0 {
+        info.claim(value.data, roots, depth)
+    }
+}
+
+/// A dynamically erased receiver can contain a borrowed stack reference.
+/// The sender still owns it when this check runs.
+pub fun runOwnerCheckTaskAny(value @CAny) {
+    if value.tag == interfaceTag { failRuntime(CString("cannot send a boxed receiver across tasks")) }
+}
+
+pub fun runAnyNull() CAny {
+    var empty CAny
+    return empty
+}
+
+pub fun runAnyHasValue(value CAny) bool { return value.tag != nullTag }
+
+pub fun runAnyEq(a CAny, b CAny) bool {
+    if a.tag != b.tag or a.bits != b.bits { return false }
+    switch a.tag {
+        nullTag :: { return true },
+        intTag :: { return a.val.i == b.val.i },
+        floatTag :: { return a.val.f == b.val.f },
+        stringTag :: { return runStringEq(a.val.s, b.val.s) },
+        boolTag :: { return a.val.b == b.val.b },
+        uintTag :: { return a.val.u == b.val.u },
+        interfaceTag :: {
+            x := a.val.object
+            y := b.val.object
+            if int(x.data.ptr) != int(y.data.ptr) or x.data.generation != y.data.generation { return false }
+            if unsafe.address(x.methods) == unsafe.address(y.methods) { return true }
+            return unsafe.address(x.methods) != 0 and unsafe.address(y.methods) != 0 and unsafe.address(x.methods.typeId) == unsafe.address(y.methods.typeId)
+        },
+    }
+    return false
+}
+
+pub fun runAnyInt(value int) CAny {
+    var item CAny
+    item.tag = intTag
+    item.bits = 64
+    item.val.i = value
+    return item
+}
+
+pub fun runAnyIsInt(value CAny) bool { return value.tag == intTag and value.bits == 64 }
+
+pub fun runAnyAsInt(value CAny) int {
+    if not runAnyIsInt(value) { failRuntime(CString("any value does not contain int")) }
+    return value.val.i
+}
+
+pub fun runAnyI32(value i32) CAny {
+    var item CAny
+    item.tag = intTag
+    item.bits = 32
+    item.val.i = int(value)
+    return item
+}
+
+pub fun runAnyIsI32(value CAny) bool { return value.tag == intTag and value.bits == 32 }
+
+pub fun runAnyAsI32(value CAny) i32 {
+    if not runAnyIsI32(value) { failRuntime(CString("any value does not contain i32")) }
+    return i32(value.val.i)
+}
+
+pub fun runAnyI16(value i16) CAny {
+    var item CAny
+    item.tag = intTag
+    item.bits = 16
+    item.val.i = int(value)
+    return item
+}
+
+pub fun runAnyIsI16(value CAny) bool { return value.tag == intTag and value.bits == 16 }
+
+pub fun runAnyAsI16(value CAny) i16 {
+    if not runAnyIsI16(value) { failRuntime(CString("any value does not contain i16")) }
+    return i16(value.val.i)
+}
+
+pub fun runAnyI8(value i8) CAny {
+    var item CAny
+    item.tag = intTag
+    item.bits = 8
+    item.val.i = int(value)
+    return item
+}
+
+pub fun runAnyIsI8(value CAny) bool { return value.tag == intTag and value.bits == 8 }
+
+pub fun runAnyAsI8(value CAny) i8 {
+    if not runAnyIsI8(value) { failRuntime(CString("any value does not contain i8")) }
+    return i8(value.val.i)
+}
+
+pub fun runAnyUint(value u64) CAny {
+    var item CAny
+    item.tag = uintTag
+    item.bits = 64
+    item.val.u = value
+    return item
+}
+
+pub fun runAnyIsUint(value CAny) bool { return value.tag == uintTag and value.bits == 64 }
+
+pub fun runAnyAsUint(value CAny) u64 {
+    if not runAnyIsUint(value) { failRuntime(CString("any value does not contain uint")) }
+    return value.val.u
+}
+
+pub fun runAnyU32(value u32) CAny {
+    var item CAny
+    item.tag = uintTag
+    item.bits = 32
+    item.val.u = u64(value)
+    return item
+}
+
+pub fun runAnyIsU32(value CAny) bool { return value.tag == uintTag and value.bits == 32 }
+
+pub fun runAnyAsU32(value CAny) u32 {
+    if not runAnyIsU32(value) { failRuntime(CString("any value does not contain u32")) }
+    return u32(value.val.u)
+}
+
+pub fun runAnyU16(value u16) CAny {
+    var item CAny
+    item.tag = uintTag
+    item.bits = 16
+    item.val.u = u64(value)
+    return item
+}
+
+pub fun runAnyIsU16(value CAny) bool { return value.tag == uintTag and value.bits == 16 }
+
+pub fun runAnyAsU16(value CAny) u16 {
+    if not runAnyIsU16(value) { failRuntime(CString("any value does not contain u16")) }
+    return u16(value.val.u)
+}
+
+pub fun runAnyByte(value byte) CAny {
+    var item CAny
+    item.tag = uintTag
+    item.bits = 8
+    item.val.u = u64(value)
+    return item
+}
+
+pub fun runAnyIsByte(value CAny) bool { return value.tag == uintTag and value.bits == 8 }
+
+pub fun runAnyAsByte(value CAny) byte {
+    if not runAnyIsByte(value) { failRuntime(CString("any value does not contain byte")) }
+    return byte(value.val.u)
+}
+
+pub fun runAnyFloat(value f64) CAny {
+    var item CAny
+    item.tag = floatTag
+    item.bits = 64
+    item.val.f = value
+    return item
+}
+
+pub fun runAnyIsFloat(value CAny) bool { return value.tag == floatTag and value.bits == 64 }
+
+pub fun runAnyAsFloat(value CAny) f64 {
+    if not runAnyIsFloat(value) { failRuntime(CString("any value does not contain float")) }
+    return value.val.f
+}
+
+pub fun runAnyF32(value f32) CAny {
+    var item CAny
+    item.tag = floatTag
+    item.bits = 32
+    item.val.f = f64(value)
+    return item
+}
+
+pub fun runAnyIsF32(value CAny) bool { return value.tag == floatTag and value.bits == 32 }
+
+pub fun runAnyAsF32(value CAny) f32 {
+    if not runAnyIsF32(value) { failRuntime(CString("any value does not contain f32")) }
+    return f32(value.val.f)
+}
+
+pub fun runAnyBool(value bool) CAny {
+    var item CAny
+    item.tag = boolTag
+    item.bits = 0
+    item.val.b = value
+    return item
+}
+
+pub fun runAnyIsBool(value CAny) bool { return value.tag == boolTag and value.bits == 0 }
+
+pub fun runAnyAsBool(value CAny) bool {
+    if not runAnyIsBool(value) { failRuntime(CString("any value does not contain bool")) }
+    return value.val.b
+}
+
+pub fun runAnyString(value CString) CAny {
+    var item CAny
+    item.tag = stringTag
+    item.bits = 0
+    item.val.s = value
+    return item
+}
+
+pub fun runAnyIsString(value CAny) bool { return value.tag == stringTag and value.bits == 0 }
+
+pub fun runAnyAsString(value CAny) CString {
+    if not runAnyIsString(value) { failRuntime(CString("any value does not contain string")) }
+    return value.val.s
+}

@@ -1,0 +1,54 @@
+// expect: 3 1024 7 8
+// expect: 1024 true 7 true false
+// expect: true true false
+// expect: 42 new! 1
+// expect: old new old
+package main
+
+use "fmt"
+
+type Row struct { name string }
+
+var hits = 0
+
+fun change(text &string) int {
+    hits = hits + 1
+    text.* = "new" + "!"
+    return 3
+}
+
+fun collect(table map[string]int, text string) string {
+    for i in 0..1024 {
+        key := text[1..4]
+        table[key] = table[key] + 1
+    }
+    table[text[..0]] = 7
+    table[text[4..]] = 8
+    escaped := text[1..4]
+    return escaped
+}
+
+fun replace(text &string) string {
+    saved := text.*[..3]
+    text.* = "n" + "ew"
+    return saved
+}
+
+pub fun main() {
+    table := alloc(map[string]int)
+    source := "_k\0" + "yend"
+    saved := collect(table, source)
+    source = "completely" + " different"
+    fmt.println(len(table), table["k\0y"], table[""], table["end"])
+    row := Row{name: "k" + "\0y"}
+    fmt.println(table[row.name], hasKey(table, saved), table[source[1..1]], delete(table, row.name), hasKey(table, saved))
+    fmt.println(saved == "k\0y", delete(table, source[1..1]), delete(table, ""))
+
+    var key = "o" + "ld"
+    table[key[..change(&key)]] = 42
+    fmt.println(table["old"], key, hits)
+    var word = "ol" + "der"
+    part := replace(&word)
+    alias := part
+    fmt.println(part, word, alias)
+}

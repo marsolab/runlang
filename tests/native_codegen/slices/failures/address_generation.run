@@ -1,0 +1,13 @@
+package main
+
+use "unsafe"
+
+pub fun main() {
+    data := alloc([]byte, 1)
+    data = append(data, 11)
+    old := data[..]
+    data = append(data, 22)
+    other := alloc([]byte, 1)
+    other = append(other, 33)
+    unsafe.sliceData(old)
+}

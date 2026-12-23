@@ -1,0 +1,152 @@
+package main
+
+// A short COFF import member declares two NUL-terminated strings. Keep the
+// DLL association separate from definitions, so explicit objects and static
+// library members still win and unused imports never enter the output.
+fun peImportName(name string) string {
+    text := alloc([]byte, len(name))
+    for ch in name {
+        if ch >= 'A' and ch <= 'Z' {
+            text = append(text, ch + 32)
+        }
+        else {
+            text = append(text, ch)
+        }
+    }
+    var value string = text
+    return value
+}
+
+fun peAddImport(image &MachineImage, name string, dll string, data bool) string {
+    if name == "" or dll == "" {
+        return "InvalidImportName"
+    }
+    current := image.objects.dll[name]
+    if current != "" {
+        if peImportName(current) != peImportName(dll) or image.objects.importData[name] != data {
+            return "ConflictingImport: " + name
+        }
+        return ""
+    }
+    image.objects.dll[name] = dll
+    image.objects.importData[name] = data
+    return ""
+}
+
+fun peShortImport(image &MachineImage, bytes []byte, intel bool) string {
+    flags := objectHalf(bytes, 18)
+    if objectHalf(bytes, 4) != 0 or flags < 4 or flags > 6 {
+        return "UnsupportedImportMember"
+    }
+    if objectHalf(bytes, 6) != coffMachine(intel) {
+        return "TargetMachineMismatch"
+    }
+    length := objectWord(bytes, 12)
+    if not objectRange(bytes, 20, length) {
+        return "TruncatedInput"
+    }
+    name := objectString(bytes, 20, 20 + length, false)
+    dll := objectString(bytes, 21 + len(name), 20 + length, false)
+    return peAddImport(image, name, dll, flags != 4)
+}
+
+// Resolve an RVA in an explicitly supplied DLL. The virtual extent can be
+// larger than the on-disk section, especially for zero-initialized data.
+type PeExportRange struct {
+    start int
+    end int
+}
+
+fun peFileRange(bytes []byte, table int, count int, rva int, length int) PeExportRange {
+    var missing PeExportRange
+    missing.start = -1
+    for i in 0..count {
+        header := table + 40 * i
+        delta := rva - objectWord(bytes, header + 12)
+        size := objectWord(bytes, header + 16)
+        if delta < 0 or delta >= size or length > size - delta {
+            continue
+        }
+        start := objectWord(bytes, header + 20)
+        if not objectRange(bytes, start, size) {
+            return missing
+        }
+        return PeExportRange{start: start + delta, end: start + size}
+    }
+    return missing
+}
+
+fun peReadExports(image &MachineImage, bytes []byte, dll string) string {
+    if len(bytes) < 64 {
+        return "InvalidRuntimeDll"
+    }
+    header := objectWord(bytes, 60)
+    if not objectRange(bytes, header, 24) or objectWord(bytes, header) != 0x4550 {
+        return "InvalidRuntimeDll"
+    }
+    if objectHalf(bytes, header + 4) != coffMachine(image.target[..6] == "x86_64") {
+        return "TargetMachineMismatch"
+    }
+    count := objectHalf(bytes, header + 6)
+    size := objectHalf(bytes, header + 20)
+    opt := header + 24
+    table := opt + size
+    if size < 120 or objectHalf(bytes, header + 22) / 0x2000 % 2 == 0 or not objectRange(bytes, table, count * 40) {
+        return "InvalidRuntimeDll"
+    }
+    if objectHalf(bytes, opt) != 0x20b or objectWord(bytes, opt + 108) == 0 {
+        return "InvalidRuntimeDll"
+    }
+    base := objectWord(bytes, opt + 112)
+    extent := objectWord(bytes, opt + 116)
+    entry := peFileRange(bytes, table, count, base, 40)
+    if entry.start < 0 or extent < 40 {
+        return "InvalidExportRva"
+    }
+    total := objectWord(bytes, entry.start + 20)
+    named := objectWord(bytes, entry.start + 24)
+    if named == 0 {
+        return ""
+    }
+    funcs := peFileRange(bytes, table, count, objectWord(bytes, entry.start + 28), total * 4)
+    names := peFileRange(bytes, table, count, objectWord(bytes, entry.start + 32), named * 4)
+    ordinals := peFileRange(bytes, table, count, objectWord(bytes, entry.start + 36), named * 2)
+    if funcs.start < 0 or names.start < 0 or ordinals.start < 0 {
+        return "InvalidExportRva"
+    }
+    for i in 0..named {
+        ordinal := objectHalf(bytes, ordinals.start + i * 2)
+        if ordinal >= total {
+            return "InvalidExportOrdinal"
+        }
+        text := peFileRange(bytes, table, count, objectWord(bytes, names.start + 4 * i), 1)
+        if text.start < 0 {
+            return "InvalidExportRva"
+        }
+        name := objectString(bytes, text.start, text.end, false)
+        addr := objectWord(bytes, funcs.start + ordinal * 4)
+        forwarded := addr >= base and addr - base < extent
+        data := false
+        if not forwarded {
+            // A BSS export has a virtual address but no raw file bytes.
+            found := false
+            for j in 0..count {
+                at := table + j * 40
+                off := addr - objectWord(bytes, at + 12)
+                if off >= 0 and (off < objectWord(bytes, at + 8) or off < objectWord(bytes, at + 16)) {
+                    data = objectWord(bytes, at + 36) / 0x20000000 % 2 == 0
+                    found = true
+                    break
+                }
+            }
+            if not found {
+                return "InvalidExportRva"
+            }
+        }
+        problem := peAddImport(image, name, dll, data)
+        if problem != "" {
+            return problem
+        }
+    }
+    return ""
+}

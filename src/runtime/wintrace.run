@@ -1,0 +1,85 @@
+package rtwintrace
+
+use "unsafe"
+
+abi {
+    header("windows.h")
+    bind(CBuffer, ptr(char))
+    bind(CSymbol, run_symbol_t)
+    bind(CWchar, wchar_t)
+    bind(CWide, ptr(wchar_t))
+    bind(CModule, HMODULE)
+}
+
+type CSize int
+type CPtr int
+type CChars int
+type CBuffer int
+type CWide int
+type CWchar int
+type CModule int
+type CTraceEntry struct { ip CPtr }
+type CSymbol struct {
+    module CChars
+    base CPtr
+    address u64
+}
+
+fun runNativeCapture(skip int, capacity int, frames &CPtr) int
+fun _RtlCaptureStackBackTrace(skip u32, count u32, frames &CPtr, hash CPtr) u16
+fun _GetModuleHandleExW(flags u32, address CWide, module &CModule) bool
+fun _GetModuleFileNameW(module CModule, file CWide, length u32) u32
+fun _FreeLibrary(module CModule) bool
+fun _WideCharToMultiByte(cp u32, flags u32, input CWide, size i32, out CBuffer, count i32, fallback CPtr, used CPtr) i32
+fun runTraceSymbol(entry &CTraceEntry, symbol @CSymbol)
+
+// Hold the module while reading its name. Module-relative offsets survive
+// ASLR and can be resolved offline without a process-wide DbgHelp session.
+fun identify(entry &CTraceEntry, pc CPtr) {
+    var module CModule
+    var symbol CSymbol
+    symbol.address = u64(int(pc))
+    var name [512]byte
+    if _GetModuleHandleExW(u32(unsafe.constant(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)), CWide(int(pc)), &module) {
+        symbol.base = CPtr(int(module))
+        symbol.address = u64(int(pc) - int(module))
+        var path [512]CWchar
+        wide := CWide(unsafe.address(&path))
+        size := _GetModuleFileNameW(module, wide, 512)
+        if size > 0 and size < 512 {
+            utf8 := CBuffer(unsafe.address(&name))
+            if _WideCharToMultiByte(u32(unsafe.constant(CP_UTF8)), 0, wide, -1, utf8, 512, CPtr(0), CPtr(0)) > 0 {
+                symbol.module = CChars(int(utf8))
+            }
+        }
+        _FreeLibrary(module)
+    }
+    runTraceSymbol(entry, @symbol)
+}
+
+pub fun runStacktraceCapture(out &CTraceEntry, capacity CSize, skip CSize) CSize {
+    if unsafe.address(out) == 0 or int(capacity) <= 0 or int(skip) < 0 or int(skip) >= 65535 { return CSize(0) }
+    // Use the same call site for each batch so increasing skip is stable.
+    var batch [62]CPtr
+    count := 0
+    for count < int(capacity) and int(skip) + count < 65535 {
+        n := int(capacity) - count
+        if n > 62 { n = 62 }
+        captured := int(_RtlCaptureStackBackTrace(u32(int(skip) + count + 1), u32(n), &batch[0], CPtr(0)))
+        if unsafe.defined(RUN_NATIVE_FRAMES) {
+            if captured == 0 { captured = runNativeCapture(int(skip) + count + 1, n, &batch[0]) }
+        }
+        for i in 0..captured {
+            pc := batch[i]
+            if int(pc) == 0 { return CSize(count) }
+            entry := unsafe.pointer(CTraceEntry, unsafe.address(out) + count * unsafe.sizeOf(CTraceEntry))
+            var frame CTraceEntry
+            frame.ip = pc
+            entry.* = frame
+            identify(entry, pc)
+            count = count + 1
+        }
+        if captured < n { break }
+    }
+    return CSize(count)
+}

@@ -1,0 +1,271 @@
+package main
+
+// i386 SysV uses EDX:EAX for a word result. EBX:ECX holds the
+// second operand. EDI:ESI is a temporary or a third atomic operand.
+fun i386Memory(out &MachineBytes, load bool, reg int, base int, disp int, size int, signed bool) {
+    src := narrowReg(true, base)
+    lo := narrowReg(true, reg)
+    hi := narrowHigh(true, reg)
+    if load {
+        if size == 8 {
+            machineByte(out, 0x8b)
+            x64Operand(out, hi, src, disp + 4)
+        }
+        if size == 1 or size == 2 {
+            machineByte(out, 0x0f)
+            machineByte(out, (if signed :: 0xbe else 0xb6) + size - 1)
+        } else {
+            machineByte(out, 0x8b)
+        }
+        x64Operand(out, lo, src, disp)
+        if size < 8 {
+            if signed {
+                machineByte(out, 0x89)
+                machineByte(out, 0xc0 + lo * 8 + hi)
+                machineByte(out, 0xc1)
+                machineByte(out, 0xf8 + hi)
+                machineByte(out, 31)
+            } else {
+                machineByte(out, 0x31)
+                machineByte(out, 0xc0 + 9 * hi)
+            }
+        }
+    } else {
+        if size == 2 {
+            machineByte(out, 0x66)
+        }
+        if reg == 31 {
+            machineByte(out, if size == 1 :: 0xc6 else 0xc7)
+            x64Operand(out, 0, src, disp)
+            machineReserve(out, if size == 8 :: 4 else size)
+            if size == 8 {
+                i386Memory(out, false, 31, base, disp + 4, 4, false)
+            }
+            return
+        }
+        if size == 1 and lo >= 4 {
+            machineHex(out, "89f2")
+            lo = 2
+        }
+        machineByte(out, if size == 1 :: 0x88 else 0x89)
+        x64Operand(out, lo, src, disp)
+        if size == 8 {
+            machineByte(out, 0x89)
+            x64Operand(out, hi, src, disp + 4)
+        }
+    }
+}
+
+fun i386Extend(out &MachineBytes, size int, signed bool) {
+    if size == 1 {
+        machineHex(out, if signed :: "0fbec0" else "0fb6c0")
+    }
+    if size == 2 {
+        machineHex(out, if signed :: "0fbfc0" else "0fb7c0")
+    }
+    if size <= 4 {
+        machineHex(out, if signed :: "99" else "31d2")
+    }
+}
+
+fun i386Divide(out &MachineBytes, op string) {
+    signed := op == "idiv" or op == "irem"
+    remainder := op == "irem" or op == "urem"
+    if signed {
+        // Save the result sign and negate each negative operand, including
+        // INT64_MIN, as a pair of unsigned halves.
+        machineByte(out, 0x52)
+        if not remainder {
+            machineHex(out, "311c24")
+        }
+        machineHex(out, "85d27907f7d883d200f7da85db7907f7d983d300f7db")
+    }
+    // Shift one dividend bit into EDI:ESI. A successful subtraction
+    // sets the quotient bit in EDX:EAX. Zero divisors trap with UD2.
+    machineHex(out, "89ce09de75020f0b55bd4000000031f631ff")
+    machineHex(out, "01c011d211f611ff39df7706720939ce720529ce19df404d75e65d")
+    if remainder {
+        machineHex(out, "89f089fa")
+    }
+    if signed {
+        machineHex(out, "5985c97907f7d883d200f7da")
+    }
+}
+
+// Move raw bits to SSE2 and back through a balanced stack temporary.
+// The arithmetic itself is shared with the x86-64 scalar emitter.
+fun i386Float(out &MachineBytes, op string) {
+    machineHex(out, "5250f30f7e042483c408")
+    if op == "stof" or op == "ftos" {
+        machineHex(out, if op == "stof" :: "f30f5ac0" else "f20f5ac0")
+    } else {
+        machineHex(out, "5351f30f7e0c2483c408")
+        if not x86Scalar(out, op[1..], if op[0] == 's' :: 4 else 8) {
+            machineHex(out, "31d2")
+            return
+        }
+    }
+    if op == "ftos" or (op[0] == 's' and op != "stof") {
+        machineHex(out, "660f7ec031d2")
+    }
+    else {
+        machineHex(out, "83ec08660fd60424585a")
+    }
+}
+
+fun i386Op(out &MachineBytes, op string) {
+    switch op {
+        "copy" :: {}
+        "add" :: {
+            machineHex(out, "01c811da")
+        }
+        "sub" :: {
+            machineHex(out, "29c819da")
+        }
+        "mul" :: {
+            machineHex(out, "0fafd10fafd801d3f7e101da")
+        }
+        "mul_high" :: {
+            // Add the cross terms, propagating their low-word carries.
+            machineHex(out, "89c689d7f7e15289f8f7e15901c883d20089c15289f0f7e3")
+            machineHex(out, "01c183d20089d689f8f7e35901c883d20001f083d200")
+        }
+        "bit_and" :: {
+            machineHex(out, "21c821da")
+        }
+        "bit_or" :: {
+            machineHex(out, "09c809da")
+        }
+        "bit_xor" :: {
+            machineHex(out, "31c831da")
+        }
+        "word_shl" :: {
+            machineHex(out, "0fa5c2d3e0f6c120740489c231c0")
+        }
+        "word_shr" :: {
+            machineHex(out, "0fadd0d3eaf6c120740489d031d2")
+        }
+        "clz" :: {
+            machineHex(out, "b97f0000000fbdc00f44c10fbdd28d52200f45c283f03f31d2")
+        }
+        "ctz" :: {
+            machineHex(out, "b9200000000fbcd20f44d101ca0fbcc00f44c231d2")
+        }
+        "idiv", "irem", "udiv", "urem" :: {
+            i386Divide(out, op)
+        }
+        "eq", "ne", "lt", "ge", "gt", "le", "ult", "uge" :: {
+            test := op
+            if op == "eq" or op == "ne" {
+                machineHex(out, "31c831da09d0")
+            }
+            else if op == "gt" or op == "le" {
+                machineHex(out, "39c119d3")
+                test = if op == "gt" :: "lt" else "ge"
+            } else {
+                machineHex(out, "39c819da")
+            }
+            x64Set(out, x64Condition(test))
+            machineHex(out, "31d2")
+        }
+        "load_word" :: {
+            machineHex(out, "8b50048b00")
+        }
+        "load32" :: {
+            machineHex(out, "8b0031d2")
+        }
+        "load16" :: {
+            machineHex(out, "0fb70031d2")
+        }
+        "load_byte" :: {
+            machineHex(out, "0fb60031d2")
+        }
+        "store_word" :: {
+            machineHex(out, "890889580431c031d2")
+        }
+        "store32" :: {
+            machineHex(out, "890831c031d2")
+        }
+        "store16" :: {
+            machineHex(out, "66890831c031d2")
+        }
+        "store_byte" :: {
+            machineHex(out, "880831c031d2")
+        }
+        "can_zero_block" :: {
+            machineHex(out, "31c031d2")
+        }
+        "zero_block" :: {
+            machineHex(out, "0f0b")
+        }
+        "fill_block16", "fill_block32", "fill_block", "stream_fill_block", "move_block32", "move_block",
+        "stream_block", "equal16", "equal_block", "first_different_word" :: {
+            x64Blocks(out, op)
+            machineHex(out, "31d2")
+        }
+        "fadd", "sadd", "fsub", "ssub", "fmul", "smul", "fdiv", "sdiv",
+        "feq", "seq", "fne", "sne", "flt", "slt", "fle", "sle",
+        "fgt", "sgt", "fge", "sge", "ftos", "stof" :: {
+            i386Float(out, op)
+        }
+        _ :: {
+            machineFatal("invalid i386 instruction " + op)
+        }
+    }
+}
+
+fun i386Atomic(out &MachineBytes, name string, size int) {
+    if size == 8 {
+        if name == "atomicCompareExchange" {
+            // CMPXCHG8B uses ECX:EBX as desired and EDX:EAX as expected.
+            machineHex(out, "5589c5518b51048b0189f389f9f00fc74d005e5d740589068956040f94c00fb6c031d2")
+        } else if name == "atomicLoad" {
+            machineHex(out, "f30f7e0083ec08660fd60424585a")
+        } else if name == "atomicSwap" or name == "atomicStore" {
+            machineHex(out, "5589c587cb8b55048b4500f00fc74d0075f95d")
+        } else {
+            if name == "atomicFetchSub" {
+                machineHex(out, "f7d983d300f7db")
+            }
+            machineHex(out, "5589c589ce89df8b55048b450089f389f901c311d1f00fc74d0075f15d")
+        }
+        return
+    }
+    if name == "atomicLoad" {
+        i386Memory(out, true, 0, 0, 0, size, false)
+        return
+    }
+    if name == "atomicCompareExchange" {
+        machineHex(out, "89c3")
+        if size == 4 {
+            machineHex(out, "8b01")
+        }
+        if size == 1 {
+            machineHex(out, "0fb601")
+        }
+        if size == 2 {
+            machineHex(out, "0fb701")
+        }
+        machineHex(out, "89f2")
+        if size == 2 {
+            machineByte(out, 0x66)
+        }
+        machineHex(out, if size == 1 :: "f00fb013" else "f00fb113")
+        machineHex(out, if size == 1 :: "74028801" else if size == 2 :: "7403668901" else "74028901")
+        x64Set(out, 4)
+        machineHex(out, "31d2")
+        return
+    }
+    if name == "atomicFetchSub" {
+        machineHex(out, "f7d9")
+    }
+    if size == 2 {
+        machineByte(out, 0x66)
+    }
+    if name == "atomicSwap" or name == "atomicStore" {
+        machineHex(out, if size == 1 :: "8608" else "8708")
+    } else {
+        machineHex(out, if size == 1 :: "f00fc008" else "f00fc108")
+    }
+    machineHex(out, "89c8")
+}

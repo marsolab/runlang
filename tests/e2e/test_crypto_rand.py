@@ -1,4 +1,4 @@
-"""After zig build, run with Zig on PATH: python3 tests/e2e/test_crypto_rand.py."""
+"""Inject entropy at the Run platform ABI and exercise interrupted and short reads."""
 
 import os
 from pathlib import Path
@@ -13,37 +13,31 @@ ROOT = Path(__file__).resolve().parents[2]
 PREFIX = Path(os.environ.get("RUN_RUNTIME_PREFIX", ROOT / "zig-out"))
 COMPILER = Path(os.environ.get("RUN_COMPILER", PREFIX / "bin/run"))
 
-# Replace only the system call inside run_os.c in the test executable.
-# stdin supplies exact bytes, then EOF simulates the OS refusing entropy.
+# Keep runHostEntropy and its EINTR handling intact. Only the underlying
+# OS calls read from stdin here so EOF deterministically simulates failure.
 PROVIDER = """
-#include <errno.h>
-#include <stdio.h>
-#include <unistd.h>
-#ifdef __APPLE__
-#include <sys/random.h>
-#else
-#include <sys/syscall.h>
-#endif
+fun read(fd i32, out CPtr, count CSize) int
+fun ___error() &i32
+fun ___errno_location() &i32
+var interrupted bool
 
-static ssize_t read_bytes(void *out, size_t n) {
-    static int interrupted = 0;
-    if (!interrupted) {
-        interrupted = 1;
-        errno = EINTR;
-        return -1;
+fun readBytes(out CPtr, size CSize) int {
+    var code &i32
+    if unsafe.defined(__APPLE__) { code = ___error() }
+    else { code = ___errno_location() }
+    if not interrupted {
+        interrupted = true
+        code.* = i32(unsafe.constant(EINTR))
+        return -1
     }
-    size_t count = fread(out, 1, n, stdin);
-    if (count < n)
-        errno = EIO;
-    return count ? (ssize_t)count : -1;
+    count := read(0, out, size)
+    if count < int(size) { code.* = i32(unsafe.constant(EIO)) }
+    return if count > 0 :: count else -1
 }
 
-#ifdef __APPLE__
-#define getentropy(out, n) (read_bytes(out, n) == (ssize_t)(n) ? 0 : -1)
-#else
-#define syscall(id, out, n, flags) read_bytes(out, n)
-#endif
-#include "run_os.c"
+fun testEntropy(out CPtr, size CSize) i32 {
+    return if readBytes(out, size) == int(size) :: 0 else -1
+}
 """
 
 PROGRAM = """
@@ -85,24 +79,23 @@ class CryptoRand(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         work = Path(temp.name)
-        (work / "provider.c").write_text(PROVIDER)
         (work / "main.run").write_text(PROGRAM)
-        subprocess.run([COMPILER, "build", "-c", "-o", "main.o", "main.run"],
-                       cwd=work, check=True)
+        runtime = work / "runtime"
+        shutil.copytree(ROOT / "src/runtime", runtime,
+                        ignore=shutil.ignore_patterns("*.inc", "*.h", "*.S", "tests"))
+        platform = runtime / "posix.run"
+        bindings = platform.read_text()
+        for original, substitute in [
+            ("syscall(unsafe.constant(SYS_getrandom), out, length, 0)", "readBytes(out, length)"),
+            ("getentropy(out, CSize(n))", "testEntropy(out, CSize(n))"),
+        ]:
+            if bindings.count(original) != 1:
+                raise AssertionError(f"missing entropy binding {original}")
+            bindings = bindings.replace(original, substitute)
+        platform.write_text(bindings + PROVIDER)
         cls.program = work / "sample"
-        # The fixture supplies the full run_os translation unit with its OS
-        # entropy call replaced. Link exactly one copy on both ELF and Mach-O.
-        runtime = work / "librunrt.a"
-        shutil.copyfile(PREFIX / "lib/librunrt.a", runtime)
-        subprocess.run(["zig", "ar", "d", runtime, "run_os.o"], check=True)
-        libs = [runtime]
-        bridge = PREFIX / "lib/librunxev.a"
-        if bridge.exists():
-            libs.append(bridge)
-        subprocess.run(["zig", "cc", "-D_GNU_SOURCE", "-fno-stack-protector",
-                        "-I", ROOT / "src/runtime", "-c", "provider.c", "-o", "provider.o"], cwd=work, check=True)
-        subprocess.run(["zig", "cc", "-fsanitize=undefined", "provider.o", "main.o", *libs,
-                        "-lpthread", "-o", cls.program], cwd=work, check=True)
+        subprocess.run([COMPILER, "build", "--runtime-source", runtime, "-o", cls.program, "main.run"],
+                       cwd=work, env=dict(os.environ, PATH=""), check=True)
 
     def test_exact_results_and_errors(self):
         buf = bytes([10, 20, 30, 42])

@@ -1,0 +1,312 @@
+package rtwindows
+
+use "unsafe"
+
+abi {
+    flag(_CRT_RAND_S)
+    header("run_host_os.h")
+    header("run_runtime.h")
+    header("string.h")
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    bind(CConstPtr, constPtr(void))
+    bind(CChars, constPtr(char))
+    bind(CBuffer, ptr(char))
+    bind(CFile, ptr(FILE))
+    bind(CPipe, run_pipe_t)
+    bind(CFileInfo, run_host_info_t)
+    bind(CDirectory, run_host_dir_t)
+    bind(CAtomic32, atomic(uint32_t))
+    bind(CIntPtr, intptr_t)
+    bind(CTime, FILETIME)
+    bind(CCounter, LARGE_INTEGER)
+    bind(CStat, BY_HANDLE_FILE_INFORMATION)
+    bind(CFindData, WIN32_FIND_DATAA)
+}
+
+type CSize int
+type CPtr int
+type CConstPtr int
+type CChars int
+type CBuffer int
+type CFile int
+type CFileInfo struct {
+    volume u64
+    number u64
+    size int
+    modified int
+    kind i32
+}
+type CTime struct {
+    _dwHighDateTime u32
+    _dwLowDateTime u32
+}
+type CCounter struct {
+    _QuadPart int
+}
+type CStat struct {
+    _dwVolumeSerialNumber u32
+    _nFileIndexHigh u32
+    _nFileIndexLow u32
+    _nFileSizeHigh u32
+    _nFileSizeLow u32
+    _ftLastWriteTime CTime
+    _dwFileAttributes u32
+}
+type CFindData struct {
+    _cFileName CChars
+    _dwFileAttributes u32
+}
+type CDirectory struct {
+    handle CPtr
+    current CFindData
+    first bool
+}
+
+fun _GetLastError() u32
+fun _GetTickCount64() u64
+fun _GetSystemTimeAsFileTime(value &CTime)
+fun _QueryPerformanceCounter(value &CCounter) bool
+fun _QueryPerformanceFrequency(value &CCounter) bool
+fun _GetFileInformationByHandle(handle CPtr, out &CStat) bool
+fun _GetFileType(handle CPtr) u32
+fun _CloseHandle(handle CPtr) bool
+fun _FindFirstFileA(path CBuffer, out &CFindData) CPtr
+fun _FindNextFileA(handle CPtr, out &CFindData) bool
+fun _FindClose(handle CPtr) bool
+fun _GetTempPathA(count u32, out CBuffer) u32
+fun _GetTempFileNameA(dir CChars, prefix CChars, unique u32, out CBuffer) u32
+fun _MoveFileA(tmp CChars, dest CChars) bool
+fun randS(value &u32) i32
+fun _CreateFileA(path CChars, access u32, share u32, attrs CPtr, disposition u32, flags u32, template CPtr) CPtr
+fun abiOpenFile(path CChars, flags u32) CPtr {
+    sharing := unsafe.bitOr(unsafe.constant(FILE_SHARE_READ), unsafe.bitOr(unsafe.constant(FILE_SHARE_WRITE), unsafe.constant(FILE_SHARE_DELETE)))
+    return _CreateFileA(path, u32(unsafe.constant(FILE_READ_ATTRIBUTES)), u32(sharing), CPtr(0), u32(unsafe.constant(OPEN_EXISTING)), flags, CPtr(0))
+}
+fun abiInvalid(handle CPtr) bool { return int(handle) == int(unsafe.hostValue(CPtr, INVALID_HANDLE_VALUE)) }
+fun abiFlag(attrs u32, mask int) bool { return unsafe.bitAnd(int(attrs), mask) != 0 }
+fun abiError() i32 { return unsafe.hostValue(i32, errno) }
+fun runMemcpy(dst CPtr, src CConstPtr, count CSize) CPtr
+fun strlen(text CChars) int
+fun malloc(size CSize) CPtr
+fun fopen(path CChars, mode CChars) CFile
+fun remove(path CChars) i32
+
+pub fun runHostEntropy(out CPtr, length CSize) int {
+    var word u32
+    if randS(&word) != 0 { return -1 }
+    n := int(length)
+    if n > unsafe.sizeOf(u32) { n = unsafe.sizeOf(u32) }
+    runMemcpy(out, CConstPtr(unsafe.address(@word)), CSize(n))
+    return n
+}
+
+fun hostError(code u32) i32 {
+    if code == unsafe.constant(ERROR_FILE_NOT_FOUND) or code == unsafe.constant(ERROR_PATH_NOT_FOUND) {
+        return i32(unsafe.constant(ENOENT))
+    }
+    if code == unsafe.constant(ERROR_DIRECTORY) { return i32(unsafe.constant(ENOTDIR)) }
+    if code == unsafe.constant(ERROR_ACCESS_DENIED) { return i32(unsafe.constant(EACCES)) }
+    return i32(unsafe.constant(EIO))
+}
+
+fun fileType(attrs u32) i32 {
+    if abiFlag(attrs, unsafe.constant(FILE_ATTRIBUTE_REPARSE_POINT)) { return i32(unsafe.constant(SYMBOLIC_LINK)) }
+    if abiFlag(attrs, unsafe.constant(FILE_ATTRIBUTE_DIRECTORY)) { return i32(unsafe.constant(DIRECTORY)) }
+    if abiFlag(attrs, unsafe.constant(FILE_ATTRIBUTE_DEVICE)) { return i32(unsafe.constant(DEVICE)) }
+    return i32(unsafe.constant(REGULAR))
+}
+
+fun joinWords(high u32, low u32) u64 { return u64(high) * 4294967296 + u64(low) }
+
+pub fun runHostStat(path CChars, follow bool, info &CFileInfo) i32 {
+    flags := unsafe.constant(FILE_FLAG_BACKUP_SEMANTICS)
+    if not follow { flags = flags + unsafe.constant(FILE_FLAG_OPEN_REPARSE_POINT) }
+    file := abiOpenFile(path, u32(flags))
+    if abiInvalid(file) { return hostError(_GetLastError()) }
+    var st CStat
+    var error i32
+    if not _GetFileInformationByHandle(file, &st) { error = hostError(_GetLastError()) }
+    else if _GetFileType(file) != unsafe.constant(FILE_TYPE_DISK) { error = i32(unsafe.constant(EIO)) }
+    _CloseHandle(file)
+    if error != 0 { return error }
+    info.volume = u64(st._dwVolumeSerialNumber)
+    info.number = joinWords(st._nFileIndexHigh, st._nFileIndexLow)
+    info.size = int(joinWords(st._nFileSizeHigh, st._nFileSizeLow))
+    // FILETIME is measured in 100 ns intervals since 1601, before Unix time.
+    ticks := joinWords(st._ftLastWriteTime._dwHighDateTime, st._ftLastWriteTime._dwLowDateTime)
+    info.modified = int(ticks / 10000000) - 11644473600
+    info.kind = fileType(st._dwFileAttributes)
+    return 0
+}
+
+pub fun runHostDirOpen(dir &CDirectory, path CBuffer) i32 {
+    end := int(path) + strlen(CChars(int(path)))
+    runMemcpy(CPtr(end), CConstPtr(int(CChars("/*"))), CSize(3))
+    dir.handle = _FindFirstFileA(path, &dir.current)
+    if abiInvalid(dir.handle) {
+        code := _GetLastError()
+        if code == unsafe.constant(ERROR_FILE_NOT_FOUND) { return 0 }
+        return hostError(code)
+    }
+    dir.first = true
+    return 0
+}
+
+pub fun runHostDirNext(dir &CDirectory, name &CChars, kind &i32) i32 {
+    name.* = CChars(0)
+    if abiInvalid(dir.handle) { return 0 }
+    if not dir.first and not _FindNextFileA(dir.handle, &dir.current) {
+        code := _GetLastError()
+        if code == unsafe.constant(ERROR_NO_MORE_FILES) { return 0 }
+        return hostError(code)
+    }
+    dir.first = false
+    name.* = dir.current._cFileName
+    kind.* = fileType(dir.current._dwFileAttributes)
+    return 0
+}
+
+pub fun runHostDirClose(dir &CDirectory) i32 {
+    if abiInvalid(dir.handle) or _FindClose(dir.handle) { return 0 }
+    return i32(unsafe.constant(EIO))
+}
+
+pub fun runOsMonotonicMillis() int { return int(_GetTickCount64()) }
+
+pub fun runRuntimeWallNanos() int {
+    var now CTime
+    _GetSystemTimeAsFileTime(&now)
+    ticks := joinWords(now._dwHighDateTime, now._dwLowDateTime)
+    return (int(ticks) - 116444736000000000) * 100
+}
+
+pub fun runRuntimeMonotonicNanos() int {
+    var counter CCounter
+    var frequency CCounter
+    if not _QueryPerformanceFrequency(&frequency) or frequency._QuadPart <= 0 or not _QueryPerformanceCounter(&counter) {
+        return runOsMonotonicMillis() * 1000000
+    }
+    scale := frequency._QuadPart
+    seconds := counter._QuadPart / scale
+    return seconds * 1000000000 + (counter._QuadPart % scale) * 1000000000 / scale
+}
+
+// Win32 uses the access policy of the destination directory.
+pub fun runHostTempMode(dir CChars, name &CBuffer, file &CFile, mode i32) i32 {
+    return runHostTemp(dir, name, file)
+}
+
+pub fun runHostTemp(dir CChars, name &CBuffer, file &CFile) i32 {
+    // GetTempPathA and GetTempFileNameA require MAX_PATH plus a terminator.
+    var base [261]byte
+    folder := dir
+    if int(folder) == 0 {
+        n := _GetTempPathA(u32(len(base)), CBuffer(unsafe.address(&base)))
+        if n == 0 or n >= len(base) { return i32(unsafe.constant(EIO)) }
+        folder = CChars(unsafe.address(@base))
+    }
+    var storage [261]byte
+    path := CBuffer(unsafe.address(&storage))
+    if _GetTempFileNameA(folder, CChars("run"), 0, path) == 0 { return i32(unsafe.constant(EIO)) }
+    bytes := CSize(strlen(CChars(int(path))) + 1)
+    name.* = CBuffer(int(malloc(bytes)))
+    if int(name.*) == 0 {
+        remove(CChars(int(path)))
+        return i32(unsafe.constant(ENOMEM))
+    }
+    runMemcpy(CPtr(int(name.*)), CConstPtr(int(path)), bytes)
+    file.* = fopen(CChars(int(name.*)), CChars("wb"))
+    if int(file.*) == 0 { return abiError() }
+    return 0
+}
+
+pub fun runHostPublish(tmp CChars, dest CChars) i32 {
+    if _MoveFileA(tmp, dest) { return 0 }
+    code := _GetLastError()
+    if code == unsafe.constant(ERROR_ALREADY_EXISTS) or code == unsafe.constant(ERROR_FILE_EXISTS) {
+        return i32(unsafe.constant(EEXIST))
+    }
+    return i32(unsafe.constant(EIO))
+}
+
+type CPipe struct {
+    readFd i32
+    writeFd i32
+}
+type CAtomic32 u32
+
+fun getenv(name CChars) CChars
+fun __putenv_s(name CChars, value CChars) i32
+fun _GetCurrentProcessId() u32
+fun _CreateNamedPipeA(name CBuffer, mode u32, flags u32, instances u32, outSize u32, inSize u32, timeout u32, security CPtr) CPtr
+fun _ConnectNamedPipe(handle CPtr, overlapped CPtr) bool
+type CIntPtr int
+fun __open_osfhandle(handle CIntPtr, flags int) i32
+fun __close(fd i32) i32
+
+pub fun runSetenv(name CChars, value CChars, overwrite i32) i32 {
+    if overwrite == 0 and int(getenv(name)) != 0 { return 0 }
+    return __putenv_s(name, value)
+}
+
+var pipeCounter CAtomic32
+
+fun prependId(end int, id u32) int {
+    p := end
+    value := int(id)
+    for true {
+        p = p - 1
+        unsafe.storeByte(p, '0' + value % 10)
+        value = value / 10
+        if value == 0 { break }
+    }
+    return p
+}
+
+pub fun runPipeOpen(pair &CPipe) bool {
+    pair.readFd = -1
+    pair.writeFd = -1
+    // The prefix, two decimal DWORDs, separator and terminator fit in 64 bytes.
+    var buffer [64]byte
+    prefix := CChars("\\\\.\\pipe\\runlang-runtime-")
+    end := unsafe.address(&buffer) + len(buffer) - 1
+    unsafe.storeByte(end, 0)
+    serial := u32(unsafe.atomicFetchAdd(&pipeCounter, u32(1), seqCst) + 1)
+    sep := prependId(end, serial) - 1
+    unsafe.storeByte(sep, '-')
+    pid := prependId(sep, _GetCurrentProcessId())
+    size := strlen(prefix)
+    name := CBuffer(pid - size)
+    runMemcpy(CPtr(int(name)), CConstPtr(int(prefix)), CSize(size))
+    mode := unsafe.bitOr(unsafe.constant(PIPE_ACCESS_INBOUND), unsafe.constant(FILE_FLAG_OVERLAPPED))
+    flags := unsafe.bitOr(unsafe.constant(PIPE_TYPE_BYTE), unsafe.bitOr(unsafe.constant(PIPE_READMODE_BYTE), unsafe.constant(PIPE_WAIT)))
+    reader := _CreateNamedPipeA(name, u32(mode), u32(flags), 1, 4096, 4096, 0, CPtr(0))
+    if abiInvalid(reader) { return false }
+    writer := _CreateFileA(CChars(int(name)), u32(unsafe.constant(GENERIC_WRITE)), 0, CPtr(0), u32(unsafe.constant(OPEN_EXISTING)), u32(unsafe.constant(FILE_ATTRIBUTE_NORMAL)), CPtr(0))
+    if abiInvalid(writer) {
+        _CloseHandle(reader)
+        return false
+    }
+    if not _ConnectNamedPipe(reader, CPtr(0)) and _GetLastError() != unsafe.constant(ERROR_PIPE_CONNECTED) {
+        _CloseHandle(reader)
+        _CloseHandle(writer)
+        return false
+    }
+
+    // _open_osfhandle transfers ownership to the CRT on success only.
+    pair.readFd = __open_osfhandle(CIntPtr(int(reader)), unsafe.constant(_O_RDONLY))
+    if pair.readFd < 0 {
+        _CloseHandle(reader)
+        _CloseHandle(writer)
+        return false
+    }
+    pair.writeFd = __open_osfhandle(CIntPtr(int(writer)), unsafe.constant(_O_WRONLY))
+    if pair.writeFd < 0 {
+        __close(pair.readFd)
+        _CloseHandle(writer)
+        pair.readFd = -1
+        return false
+    }
+    return true
+}

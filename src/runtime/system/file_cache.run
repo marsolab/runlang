@@ -1,0 +1,231 @@
+package rtsystem
+
+use "unsafe"
+
+// A prospective output is identified by its parent's volume and object
+// number plus the leaf. Existing files compare by identity, even through
+// symlinks. A dangling symlink must never become a prospective output.
+type Identity struct {
+    info CFileInfo
+    leaf CChars
+    length int
+}
+
+fun equalLeaf(a &Identity, b &Identity) bool {
+    if int(a.leaf) == 0 or int(b.leaf) == 0 { return int(a.leaf) == int(b.leaf) }
+    if unsafe.defined(_WIN32) { return __stricmp(a.leaf, b.leaf) == 0 }
+    else if unsafe.defined(__APPLE__) { return strcasecmp(a.leaf, b.leaf) == 0 }
+    else { return a.length == b.length and sameBytes(int(a.leaf), int(b.leaf), a.length) }
+}
+
+fun separator(c int) bool { return c == '/' or (abiWindows() and c == 92) }
+
+fun leafOffset(name CChars, n int, drive bool) int {
+    pos := n
+    for pos > 0 {
+        if separator(unsafe.loadByte(int(name) + pos - 1)) { return pos }
+        pos = pos - 1
+    }
+    if abiWindows() and drive and n > 1 and unsafe.loadByte(int(name) + 1) == ':' { return 2 }
+    return 0
+}
+
+fun statDirectory(name CChars, info &CFileInfo) i32 {
+    error := runHostStat(name, true, info)
+    if error == 0 and info.kind != 1 { return abiNotDir() }
+    return error
+}
+
+fun identifyPath(name CChars, length int, id &Identity) i32 {
+    error := runHostStat(name, true, &id.info)
+    if error == 0 {
+        if id.info.kind == 1 { return abiIsDir() }
+        if id.info.kind != 0 { return abiRootError() }
+        return 0
+    }
+    if error != abiMissing() { return error }
+    error = runHostStat(name, false, &id.info)
+    if error == 0 { return abiRootError() }
+    if error != abiMissing() { return error }
+    offset := leafOffset(name, length, true)
+    addr := int(name) + offset
+    id.leaf = CChars(addr)
+    id.length = length - offset
+    first := unsafe.loadByte(addr)
+    if first == 0 { return abiRootError() }
+    if offset == 0 { return statDirectory(CString(".").ptr, &id.info) }
+    unsafe.storeByte(addr, 0)
+    error = statDirectory(name, &id.info)
+    unsafe.storeByte(addr, first)
+    return error
+}
+
+fun sameFile(a CFileInfo, b CFileInfo) bool {
+    return a.volume == b.volume and a.number == b.number
+}
+
+/// Accept existing regular files or new names under existing directories.
+pub fun runOsRequireDistinctFiles(a CString, b CString) CResult {
+    var error i32
+    first := copyPath(a, &error)
+    if error != 0 { return errnoResult(error) }
+    second := copyPath(b, &error)
+    var left Identity
+    var right Identity
+    if error == 0 { error = identifyPath(first, a.len, &left) }
+    if error == 0 { error = identifyPath(second, b.len, &right) }
+    same := error == 0 and sameFile(left.info, right.info) and equalLeaf(&left, &right)
+    free(CPtr(int(first)))
+    free(CPtr(int(second)))
+    if same { return failVoid(CString("output collides with another build path")) }
+    return errnoResult(error)
+}
+
+fun cacheDirectory() CChars {
+    base := getenv(CString("ZIG_GLOBAL_CACHE_DIR").ptr)
+    if emptyPath(base) { base = getenv(CString("XDG_CACHE_HOME").ptr) }
+    suffix := CString("/runlang/generated")
+    if emptyPath(base) {
+        base = getenv(CString("HOME").ptr)
+        suffix = CString("/.cache/runlang/generated")
+    }
+    if emptyPath(base) {
+        base = CString(".zig-cache").ptr
+        suffix = CString("/runlang/generated")
+    }
+    n := strlen(base)
+    ptr := int(malloc(CSize(n + suffix.len + 1)))
+    if ptr == 0 { return CChars(0) }
+    copyBytes(ptr, int(base), n)
+    copyBytes(ptr + n, int(suffix.ptr), suffix.len + 1)
+    return CChars(ptr)
+}
+
+fun ensureDirectory(path CChars) i32 {
+    if int(path) == 0 { return abiOom() }
+    var info CFileInfo
+    end := strlen(path)
+    for i in 1..end + 1 {
+        ptr := int(path) + i
+        c := unsafe.loadByte(ptr)
+        if c != 0 and c != '/' { continue }
+        unsafe.storeByte(ptr, 0)
+        var error i32
+        if runHostStat(path, true, &info) != 0 and abiMkdir(path, 448) != 0 { error = abiError() }
+        unsafe.storeByte(ptr, c)
+        if error != 0 and error != abiExists() { return error }
+    }
+    return 0
+}
+
+fun matchesBytes(file CFile, content CString, data CPtr) bool {
+    pos := 0
+    for true {
+        count := fread(data, CSize(1), CSize(8192), file)
+        if count == 0 { break }
+        if count > content.len - pos or not sameBytes(int(data), int(content.ptr) + pos, count) {
+            return false
+        }
+        pos = pos + count
+    }
+    return ferror(file) == 0 and pos == content.len
+}
+
+// Stable names keep debug maps and linker build IDs reproducible. Validate
+// every hash hit byte-for-byte, including a concurrent publisher's file.
+fun cachedInput(dir CChars, content CString, assembly bool) CTextResult {
+    var info CFileInfo
+    var buf FormatBuffer
+    appendView(&buf, runStringFromCstr(dir))
+    appendChar(&buf, '/')
+    appendInteger(&buf, u64(hashBytes(int(content.ptr), content.len)), false, 'x', int(CString("016").ptr), 3)
+    appendChar(&buf, '-')
+    prefix := buf.len
+    collision := 0
+    var error i32
+    var result CTextResult
+    for true {
+        buf.len = prefix
+        appendInteger(&buf, u64(collision), false, 'd', 0, 0)
+        appendChar(&buf, '.')
+        appendChar(&buf, if assembly :: 'S' else 'c')
+        appendChar(&buf, 0)
+        name := CChars(buf.data)
+        if runHostStat(name, false, &info) == 0 and info.kind != 0 {
+            error = abiRootError()
+            break
+        }
+        file := fopen(name, CString("rb").ptr)
+        if int(file) != 0 {
+            data := malloc(CSize(8192))
+            if int(data) == 0 {
+                fclose(file)
+                error = abiOom()
+                break
+            }
+            same := matchesBytes(file, content, data)
+            free(data)
+            if ferror(file) != 0 { error = abiIo() }
+            fclose(file)
+            if same or error != 0 { break }
+            collision = collision + 1
+            continue
+        }
+        error = abiError()
+        if error != abiMissing() { break }
+        tmp := writeTemporary(dir, content)
+        if tmp.isError {
+            free(CPtr(buf.data))
+            return tmp
+        }
+        error = runHostPublish(tmp.value.ptr, name)
+        remove(tmp.value.ptr)
+        free(CPtr(int(tmp.value.ptr)))
+        if error != abiExists() { break }
+        error = 0
+    }
+    if error != 0 {
+        free(CPtr(buf.data))
+        return failText(fileError(error))
+    }
+    result.value = runStringFromParts(CChars(buf.data), CSize(buf.len - 1))
+    return result
+}
+
+pub fun runOsCacheNativeInput(content CString, assembly bool) CTextResult {
+    dir := cacheDirectory()
+    error := ensureDirectory(dir)
+    if error != 0 {
+        free(CPtr(int(dir)))
+        return failText(fileError(error))
+    }
+    result := cachedInput(dir, content, assembly)
+    free(CPtr(int(dir)))
+    return result
+}
+
+pub fun runOsRequireOutsideCache(path CString) CResult {
+    dir := cacheDirectory()
+    if int(dir) == 0 { return errnoResult(abiOom()) }
+    var cache CFileInfo
+    error := statDirectory(dir, &cache)
+    free(CPtr(int(dir)))
+    if error == abiMissing() { return errnoResult(0) }
+    if error != 0 { return errnoResult(error) }
+    name := copyPath(path, &error)
+    if error != 0 { return errnoResult(error) }
+    resolved := abiRealpath(name)
+    dest := resolved
+    if int(dest) == 0 { dest = name }
+    offset := leafOffset(dest, strlen(dest), false)
+    if offset > 0 { unsafe.storeByte(int(dest) + offset, 0) }
+    else { dest = CString(".").ptr }
+    var parent CFileInfo
+    error = statDirectory(dest, &parent)
+    free(CPtr(int(resolved)))
+    free(CPtr(int(name)))
+    if error == 0 and sameFile(parent, cache) {
+        return failVoid(CString("output path is inside the compiler cache"))
+    }
+    return errnoResult(error)
+}

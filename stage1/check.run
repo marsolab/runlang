@@ -28,6 +28,10 @@ fun checkCommand(args []string) int {
     graph := loadGraphForMode(input, prefix, true)
     if graph.diagnostic != "" { fmt.eprintln(graph.diagnostic)
         return 1 }
+    assembly := cliAssembly(graph.root,"",&issue)
+    if issue.diagnostic == "" { issue.diagnostic = nativeAssemblyFiles(&graph,assembly,"") }
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return 1 }
     graph.checkStyle = CheckStyle{rich: true, color: color}
     paths := alloc([]string, graph.fileCount)
     for i in 0..graph.fileCount { paths = append(paths, graph.files[i].path) }

@@ -1,0 +1,117 @@
+package rtsystem
+
+use "unsafe"
+
+fun runFdRead(fd i32, data CPtr, count u32) i32
+
+fun runFdWrite(fd i32, data CConstPtr, count u32) i32
+
+fun close(fd i32) i32
+
+fun __close(fd i32) i32
+
+fun __setmode(fd i32, mode i32) i32
+
+// CRT text mode rewrites line endings and treats 0x1a as EOF. The pipe
+// protocol counts bytes. Preserve the original mode for other stdio users.
+fun binaryDescriptor(fd i32) i32 {
+    if unsafe.defined(_WIN32) {
+        return __setmode(fd, i32(unsafe.constant(_O_BINARY)))
+    }
+    else {
+        return 0
+    }
+}
+
+fun restoreDescriptor(fd i32, mode i32) {
+    if unsafe.defined(_WIN32) {
+        __setmode(fd, mode)
+    }
+}
+
+// A single successful read is enough. A pipe need not be closed or full
+// for the other end to receive a request.
+pub fun runOsReadFd(fd int, limit int) CSliceResult {
+    if fd < 0 or fd > 2147483647 or limit < 0 or limit > 2147483647 {
+        return failSlice(CString("invalidArgument"))
+    }
+    var result CSliceResult
+    result.value = runSliceNew(CSize(1), CSize(limit))
+    if limit == 0 {
+        return result
+    }
+    mode := binaryDescriptor(i32(fd))
+    if mode < 0 {
+        runSliceDrop(&result.value)
+        return failSlice(CString("invalid descriptor"))
+    }
+    for true {
+        count := runFdRead(i32(fd), result.value.ptr, u32(limit))
+        if count >= 0 {
+            result.value.len = int(count)
+            break
+        }
+        code := ioError()
+        if code == unsafe.constant(EINTR) {
+            continue
+        }
+        runSliceDrop(&result.value)
+        result = failSlice(fileError(code))
+        break
+    }
+    restoreDescriptor(i32(fd), mode)
+    return result
+}
+
+pub fun runOsWriteFd(fd int, data CSlice) CResult {
+    if fd < 0 or fd > 2147483647 {
+        return failVoid(CString("invalidArgument"))
+    }
+    if data.len == 0 {
+        return errnoResult(0)
+    }
+    start := int(runSliceGet(&data, CSize(0)))
+    mode := binaryDescriptor(i32(fd))
+    if mode < 0 {
+        return failVoid(CString("invalid descriptor"))
+    }
+    pos := 0
+    var error i32
+    for pos < data.len {
+        left := data.len - pos
+        count := if left > 2147483647 :: 2147483647 else left
+        n := runFdWrite(i32(fd), CConstPtr(start + pos), u32(count))
+        if n < 0 {
+            code := ioError()
+            if code == unsafe.constant(EINTR) {
+                continue
+            }
+            error = code
+            break
+        }
+        if n == 0 {
+            error = abiIo()
+            break
+        }
+        pos = pos + int(n)
+    }
+    restoreDescriptor(i32(fd), mode)
+    return errnoResult(error)
+}
+
+pub fun runOsCloseFd(fd int) CResult {
+    if fd < 0 or fd > 2147483647 {
+        return failVoid(CString("invalidArgument"))
+    }
+    // Never retry close. A different thread may already have reused fd.
+    if unsafe.defined(_WIN32) {
+        if __close(i32(fd)) != 0 {
+            return errnoResult(ioError())
+        }
+    } else {
+        if close(i32(fd)) != 0 {
+            return errnoResult(ioError())
+        }
+    }
+    return errnoResult(0)
+}

@@ -2,7 +2,7 @@
 """Test raw function pointers, the Run linker and an independently compiled callback.
 
 For the additional target matrix, supply --matrix and one --sdk TRIPLE=PREFIX
-per Linux GNU target, built with zig build runtime -Dtarget=TRIPLE -p PREFIX.
+per Linux GNU target, built with zig build comparison-runtime -Dtarget=TRIPLE -p PREFIX.
 """
 import argparse
 import os

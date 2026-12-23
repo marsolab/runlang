@@ -36,8 +36,9 @@ class DriverTest(unittest.TestCase):
         # compiler. Replace just the entry point so the driver always sees
         # the same declarations and helpers as the installed executable.
         for path in SOURCES.glob("*.run"):
-            if path.name != "main.run" and not path.name.endswith("_test.run"):
+            if path.name not in ("main.run", "native_driver.run") and not path.name.endswith("_test.run"):
                 shutil.copy(path, package)
+        shutil.copy(ROOT / "tests/reference/native_driver.run", package)
         shutil.copy(ROOT / "tests/bootstrap/driver_main.run", package)
         cls.frontend = cls.prefix / "bin" / ("runc1" + EXE)
         subprocess.run([Path(os.environ.get("RUN_COMPILER", PREFIX / "bin" / ("run" + EXE))),

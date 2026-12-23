@@ -1,0 +1,21 @@
+Parent output preserved
+Run Compiler Benchmarks
+=======================
+
+Wall time includes compiler startup, file I/O and output formatting.
+
+CLI tokens
+  bench  lexer/small      2.3KB      0.4 MB/s  med=    5.0ms     min=    4.6ms     max=    5.4ms   
+  bench  lexer/medium     22.2KB      0.5 MB/s  med=   44.7ms     min=   43.8ms     max=   45.2ms   
+  bench  lexer/large    222.6KB      0.0 MB/s  med=   4.51s      min=   4.31s      max=   4.61s    
+
+CLI ast
+  bench  parser/small      2.3KB      0.4 MB/s  med=    5.1ms     min=    4.8ms     max=    5.3ms   
+  bench  parser/medium     22.2KB      0.4 MB/s  med=   49.5ms     min=   48.6ms     max=   50.6ms   
+  bench  parser/large    222.6KB      0.0 MB/s  med=   4.72s      min=   4.44s      max=   4.85s    
+
+CLI check
+  bench  pipeline/small      2.3KB      0.0 MB/s  med=   81.7ms     min=   78.5ms     max=   82.5ms   
+  bench  pipeline/medium     22.2KB      0.1 MB/s  med=  165.3ms     min=  160.5ms     max=  168.0ms   
+  bench  pipeline/large    222.6KB      0.0 MB/s  med=   9.40s      min=   8.78s      max=   9.74s    
+

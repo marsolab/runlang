@@ -1,0 +1,425 @@
+package main
+
+use "fmt"
+
+use "unsafe"
+
+type WasmInputRef struct {
+    at int
+    id int
+    kind int
+    addend int
+    data bool
+}
+
+type WasmInputs struct {
+    alignment int
+    aliases map[int]int
+    names map[string]string
+    nulls map[int]bool
+    refs []WasmInputRef
+    ctors []int
+    start int
+    command bool
+}
+
+fun woInit(inputs &WasmInputs) {
+    inputs.alignment = 16
+    inputs.aliases = alloc(map[int]int)
+    inputs.names = alloc(map[string]string)
+    inputs.nulls = alloc(map[int]bool)
+    inputs.refs = alloc([]WasmInputRef, 128)
+    inputs.ctors = alloc([]int, 8)
+}
+
+fun woDeclare(image &MachineImage, name string, section int, offset int, weak bool) int {
+    id := machineSymbol(image, name)
+    if section == 0 {
+        if image.symbols[id].section == 0 and not weak {
+            image.objects.weak[name] = false
+        }
+        return id
+    }
+    if image.symbols[id].section != 0 {
+        if weak {
+            return -1
+        }
+        if not image.objects.weak[name] {
+            image.diagnostic = "DuplicateSymbol: " + name
+            return -1
+        }
+    }
+    image.objects.weak[name] = weak
+    image.symbols[id].section = section
+    image.symbols[id].offset = offset
+    return id
+}
+
+fun woSymbols(image &MachineImage, obj &LinkObject, r &WasmObject) string {
+    if not woSeek(r, 13) {
+        return "MissingWasmSymbols"
+    }
+    if not obj.scan {
+        for i in len(r.imports)..len(r.functions) {
+            key := fmt.sprintf(".wasm.%d.%d", obj.index, i)
+            frame := objectLocal(image, key, 1, 0)
+            image.wasm.signatures[key] = r.functions[i] + 1
+            image.frames = append(image.frames, frame)
+            r.frames[i] = frame + 1
+        }
+    }
+    for i in 0..woCount(r) {
+        kind := woByte(r)
+        flags := woIndex(r)
+        weak := flags % 2 == 1
+        local := flags / 2 % 2 == 1
+        missing := flags / 16 % 2 == 1
+        if unsafe.bitAnd(flags, 0xffffff08) != 0 or (missing and local) {
+            return "UnsupportedWasmSymbolFlags"
+        }
+        index := 0
+        offset := 0
+        name := ""
+        id := -1
+        switch kind {
+            0, 2, 5 :: {
+                index = woIndex(r)
+                if not missing or flags / 64 % 2 != 0 {
+                    name = woBlob(r)
+                }
+                if kind == 0 {
+                    if index >= len(r.functions) or missing != (index < len(r.imports)) {
+                        return "InvalidFunctionSymbol"
+                    }
+                    if missing and (name == "" or (len(r.imports[index]) >= 5 and r.imports[index][..5] == "wasi_")) {
+                        name = r.imports[index]
+                    }
+                } else if kind == 2 {
+                    if not missing or index >= len(r.globals) {
+                        return "UnsupportedWasmGlobal"
+                    }
+                    // Clang can import __tls_base solely for debug sections.
+                    // Retain the import identity for code and data relocations.
+                    id = index
+                } else if not missing or index != 0 or not r.table {
+                    return "UnsupportedWasmTable"
+                }
+            }
+            1 :: {
+                name = woBlob(r)
+                if not missing {
+                    index = woIndex(r) + 1
+                    offset = woIndex(r)
+                    size := woIndex(r)
+                    if index >= len(obj.sections) or offset + size > obj.sections[index].size {
+                        return "InvalidDataSymbol"
+                    }
+                    offset = offset + obj.sections[index].offset
+                }
+            }
+            3 :: {
+                woIndex(r)
+            }
+            _ :: {
+                return "UnsupportedWasmSymbol"
+            }
+        }
+        if r.error != "" {
+            return r.error
+        }
+        if kind == 0 or kind == 1 {
+            if name == "" {
+                return "MissingWasmSymbolName"
+            }
+            if obj.scan {
+                if not local and not missing and image.objects.providers[name] == 0 {
+                    image.objects.providers[name] = obj.index + 1
+                }
+            } else {
+                if local {
+                    name = fmt.sprintf(".local.%d.%d", obj.index, i)
+                }
+                if missing and image.names[name] == 0 {
+                    image.objects.weak[name] = weak
+                }
+                id = woDeclare(image, name, if missing :: 0 else if kind == 0 :: 1 else 3, offset, weak)
+                if image.diagnostic != "" {
+                    return image.diagnostic
+                }
+                if kind == 0 {
+                    sig := image.wasm.types[r.functions[index]]
+                    wasmRequire(image, name, sig)
+                    if image.diagnostic != "" {
+                        return image.diagnostic
+                    }
+                    if id >= 0 and not missing {
+                        frame := r.frames[index] - 1
+                        image.objects.wasm.aliases[id] = frame + 1
+                        visible := r.exports[index]
+                        if visible == "" and (name == "main" or name == "_start" or flags / 32 % 2 == 1) {
+                            visible = name
+                        }
+                        if visible != "" {
+                            image.symbols[frame].exported = true
+                            image.objects.wasm.names[image.symbols[frame].name] = visible
+                            if visible == "_start" {
+                                image.objects.wasm.command = true
+                            }
+                        }
+                    }
+                } else {
+                    image.wasm.dataRefs[name] = true
+                }
+                if id < 0 {
+                    id = image.names[name] - 1
+                }
+            }
+        }
+        obj.symbols = append(obj.symbols, id)
+        r.kinds = append(r.kinds, kind)
+    }
+    return woDone(r)
+}
+
+fun woRelocations(image &MachineImage, obj &LinkObject, r &WasmObject, data bool) string {
+    if not woSeek(r, if data :: 17 else 16) {
+        return ""
+    }
+    woIndex(r)
+    for i in 0..woCount(r) {
+        kind := woByte(r)
+        offset := woIndex(r)
+        index := woIndex(r)
+        addend := 0
+        if kind >= 3 and kind <= 5 {
+            addend = woNumber(r, true)
+        }
+        if kind > 7 and kind != 20 {
+            return "UnsupportedWasmRelocation"
+        }
+        id := 0
+        if kind == 6 {
+            if index >= len(r.types) {
+                return "InvalidTypeRelocation"
+            }
+            id = r.types[index]
+        } else {
+            if index >= len(r.kinds) {
+                return "InvalidSymbolIndex"
+            }
+            expected := if kind < 3 :: 0 else if kind <= 5 :: 1 else if kind == 7 :: 2 else 5
+            if r.kinds[index] != expected {
+                return "RelocationKindMismatch"
+            }
+            id = obj.symbols[index]
+            if kind == 7 and r.globals[id] != "__stack_pointer" {
+                return "UnsupportedExecutableTls"
+            }
+        }
+        width := if kind == 2 or kind == 5 :: 4 else 5
+        at := -1
+        if data {
+            // The file spans are ordered. A debug SDK can have thousands
+            // of segments and relocations in a single archive member.
+            address := r.data + offset
+            lo := 0
+            hi := len(obj.sections)
+            for lo + 1 < hi {
+                mid := (lo + hi) / 2
+                if obj.sections[mid].start <= address {
+                    lo = mid
+                }
+                else {
+                    hi = mid
+                }
+            }
+            if lo > 0 {
+                pos := address - obj.sections[lo].start
+                if pos <= obj.sections[lo].size - width {
+                    at = obj.sections[lo].offset + pos
+                }
+            }
+        } else {
+            at = r.code + offset
+            if offset == 0 or offset + width > r.limit[10] - r.begin[10] {
+                return "InvalidCodeRelocation"
+            }
+        }
+        if at < 0 {
+            return "InvalidWasmRelocation"
+        }
+        ref := WasmInputRef{at: at, id: id, kind: kind, addend: addend, data: data}
+        image.objects.wasm.refs = append(image.objects.wasm.refs, ref)
+    }
+    return woDone(r)
+}
+
+fun objectWasm(image &MachineImage, obj &LinkObject, bytes []byte) string {
+    var r WasmObject
+    r.bytes = bytes
+    problem := woSections(&r)
+    if problem == "" {
+        problem = woDeclarations(image, obj, &r)
+    }
+    if problem == "" {
+        problem = woSegments(image, obj, &r)
+    }
+    if problem == "" {
+        problem = woSymbols(image, obj, &r)
+    }
+    if obj.scan or problem != "" {
+        return problem
+    }
+    if woSeek(&r, 15) {
+        for i in 0..woCount(&r) {
+            priority := woIndex(&r)
+            index := woIndex(&r)
+            if index >= len(r.kinds) or r.kinds[index] != 0 {
+                return "BadWasmConstructor"
+            }
+            ctors := append(image.objects.wasm.ctors, priority)
+            image.objects.wasm.ctors = append(ctors, obj.symbols[index])
+        }
+        if woDone(&r) != "" {
+            return woDone(&r)
+        }
+    }
+    problem = woRelocations(image, obj, &r, false)
+    if problem == "" {
+        problem = woRelocations(image, obj, &r, true)
+    }
+    return problem
+}
+
+fun woSelectEntry(image &MachineImage) string {
+    entries := []string{"_start", "main", "__main_argc_argv", "__main_void"}
+    provided := image.objects.wasm.command
+    for name in entries {
+        if objectDefined(image, name) {
+            provided = true
+        }
+    }
+    if not provided {
+        for name in entries {
+            problem := objectSelect(image, name)
+            if problem != "" {
+                return problem
+            }
+            if objectDefined(image, name) {
+                break
+            }
+        }
+    }
+    // WASI libc calls __main_argc_argv weakly. A Run entry plus a CRT
+    // requires the adapter even when it lives in a separate archive member.
+    if objectDefined(image, "_start") and objectDefined(image, "run_main__main") and not objectDefined(image, "__main_argc_argv") {
+        return objectSelect(image, "__main_argc_argv")
+    }
+    return ""
+}
+
+fun woFinalize(image &MachineImage) string {
+    inputs := &image.objects.wasm
+    if len(inputs.ctors) > 0 or image.names["__wasm_call_ctors"] != 0 {
+        start := image.names["__wasm_call_ctors"] == 0
+        wasmRequire(image, "__wasm_call_ctors", "v")
+        id := machineDefine(image, "__wasm_call_ctors", 1, image.text.used, false)
+        if start {
+            inputs.start = id + 1
+        }
+        var part WasmBody
+        wasmStart(&part, 0, 0, false)
+        for i in 0..len(inputs.ctors) / 2 {
+            best := i
+            for j in i + 1..len(inputs.ctors) / 2 {
+                if inputs.ctors[2 * j] < inputs.ctors[2 * best] {
+                    best = j
+                }
+            }
+            constructor := inputs.ctors[2 * best + 1]
+            wasmCall(image, &part, image.symbols[constructor].name, "v")
+            inputs.ctors[2 * best] = inputs.ctors[2 * i]
+            inputs.ctors[2 * best + 1] = inputs.ctors[2 * i + 1]
+        }
+        wasmFinish(image, &part)
+    }
+    if not objectDefined(image, "main") and not inputs.command {
+        for name in []string{"__main_argc_argv", "__main_void"} {
+            if not objectDefined(image, name) {
+                continue
+            }
+            frame := inputs.aliases[image.names[name] - 1] - 1
+            if frame < 0 {
+                return "InvalidWasmEntryPoint"
+            }
+            inputs.names[image.symbols[frame].name] = "main"
+            image.symbols[frame].exported = true
+            break
+        }
+    }
+    visible := false
+    for i in 0..len(image.symbols) {
+        sym := image.symbols[i]
+        if sym.section == 1 and sym.exported {
+            visible = true
+        }
+        if sym.section != 0 {
+            continue
+        }
+        if image.wasm.dataRefs[sym.name] {
+            if not image.objects.weak[sym.name] and sym.name != "__data_end" and sym.name != "__heap_base" and sym.name != "__heap_end" and sym.name != "__stack_low" and sym.name != "__stack_high" {
+                return "UndefinedSymbol: " + sym.name
+            }
+            image.symbols[i].section = 5
+        } else if image.objects.weak[sym.name] {
+            inputs.nulls[i] = true
+            machineDefine(image, sym.name, 1, image.text.used, false)
+            machineHex(&image.text, "0300000b")
+        }
+    }
+    if not visible {
+        return "MissingEntryPoint"
+    }
+    return image.diagnostic
+}
+
+fun woApply(image &MachineImage, link &WasmLink) string {
+    w := &image.wasm
+    inputs := &image.objects.wasm
+    for i in 0..len(image.symbols) {
+        alias := inputs.aliases[i]
+        if alias != 0 {
+            link.index[i] = link.index[alias - 1]
+        }
+    }
+    for ref in inputs.refs {
+        value := 0
+        if ref.kind == 6 {
+            value = ref.id
+        }
+        else if ref.kind == 1 or ref.kind == 2 {
+            if not inputs.nulls[ref.id] {
+                name := image.symbols[ref.id].name
+                if w.table[name] == 0 {
+                    w.elements = append(w.elements, ref.id)
+                    w.table[name] = len(w.elements)
+                }
+                value = w.table[name]
+            }
+        } else if ref.kind != 7 and ref.kind != 20 {
+            value = link.index[ref.id]
+        }
+        value = value + ref.addend
+        if value < 0 or value > 4294967295 {
+            return "WasmAddressOverflow"
+        }
+        bytes := if ref.data :: &image.data else &image.text
+        if ref.kind == 2 or ref.kind == 5 {
+            machinePut32(bytes, ref.at, value)
+        }
+        else {
+            wasmPadded(bytes, ref.at, value, ref.kind == 1 or ref.kind == 4)
+        }
+    }
+    return ""
+}

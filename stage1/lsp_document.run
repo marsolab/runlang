@@ -1,0 +1,324 @@
+package main
+
+use "fmt"
+
+// Parser offsets are bytes. LSP defaults to UTF-16 code units, including
+// when the client escapes non-BMP characters as JSON surrogate pairs.
+type LspDocument struct {
+    parser Parser
+    starts []int
+}
+
+fun lspParse(text string) LspDocument {
+    starts := alloc([]int, 64)
+    starts = append(starts, 0)
+    for i in 0..len(text) {
+        if text[i] == '\n' {
+            starts = append(starts, i + 1)
+        }
+    }
+    return LspDocument{parser: parseDocument(text), starts: starts}
+}
+
+fun lspUnits(c byte) int {
+    if c < 128 {
+        return 1
+    }
+    if c < 192 {
+        return 0
+    }
+    if c < 240 {
+        return 1
+    }
+    return 2
+}
+
+fun lspOffset(doc &LspDocument, line int, col int) int {
+    if line < 0 or line >= len(doc.starts) or col < 0 {
+        return -1
+    }
+    text := doc.parser.source
+    offset := doc.starts[line]
+    units := 0
+    for offset < len(text) and text[offset] != '\n' {
+        n := lspUnits(text[offset])
+        if n > 0 and units == col {
+            return offset
+        }
+        units = units + n
+        if units > col {
+            return -1
+        }
+        offset = offset + 1
+    }
+    return -1
+}
+
+fun lspPosition(doc &LspDocument, offset int) string {
+    low := 0
+    high := len(doc.starts)
+    for low + 1 < high {
+        mid := low + (high - low) / 2
+        if doc.starts[mid] <= offset {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    count := 0
+    for i in doc.starts[low]..offset {
+        count = count + lspUnits(doc.parser.source[i])
+    }
+    return fmt.sprintf("{\"line\":%d,\"character\":%d}", low, count)
+}
+
+fun lspRange(doc &LspDocument, start int, end int) string {
+    return "{\"start\":" + lspPosition(doc, start) + ",\"end\":" + lspPosition(doc, end) + "}"
+}
+
+fun lspToken(p &Parser, offset int) int {
+    low := 0
+    high := len(p.tokens)
+    for low < high {
+        mid := low + (high - low) / 2
+        if p.tokens[mid].end <= offset {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    if low >= len(p.tokens) or p.tokens[low].start > offset {
+        return -1
+    }
+    return low
+}
+
+fun lspDiagnostics(doc &LspDocument) string {
+    items := alloc([]string, doc.parser.errorCount)
+    for i in 0..doc.parser.errorCount {
+        issue := doc.parser.errors[i]
+        end := issue.offset
+        tok := lspToken(&doc.parser, issue.offset)
+        if tok >= 0 {
+            end = doc.parser.tokens[tok].end
+        }
+        span := lspRange(doc, issue.offset, end)
+        items = append(items, "{\"range\":" + span + ",\"severity\":1,\"source\":\"run\",\"message\":" + editorQuote(issue.tag) + "}")
+    }
+    return editorArray(items)
+}
+
+fun lspName(p &Parser, node AstNode) int {
+    index := -1
+    if node.tag == "short_var_decl" {
+        index = p.nodes[node.lhs].mainToken
+    }
+    else if node.tag == "param" {
+        index = node.mainToken
+    }
+    else if node.mainToken + 1 < len(p.tokens) {
+        index = declarationNameToken(p.tokens, node)
+    }
+    if index < 0 or index >= len(p.tokens) or p.tokens[index].tag != "identifier" {
+        return -1
+    }
+    return index
+}
+
+fun lspDeclaration(tag string) string {
+    switch tag {
+        "fn_decl" :: {
+            return "function"
+        }
+        "var_decl" :: {
+            return "var (mutable variable)"
+        }
+        "let_decl" :: {
+            return "let (immutable variable)"
+        }
+        "short_var_decl" :: {
+            return "variable (short declaration)"
+        }
+        "struct_decl" :: {
+            return "struct"
+        }
+        "interface_decl" :: {
+            return "interface"
+        }
+        "type_alias", "type_decl" :: {
+            return "type"
+        }
+        "param" :: {
+            return "parameter"
+        }
+    }
+    return ""
+}
+
+fun lspLookup(doc &LspDocument, uri string, offset int, hover bool) string {
+    index := lspToken(&doc.parser, offset)
+    if index < 0 {
+        return "null"
+    }
+    tok := doc.parser.tokens[index]
+    info := ""
+    if tok.tag == "identifier" {
+        name := doc.parser.source[tok.start..tok.end]
+        for i in 0..doc.parser.nodeCount {
+            node := doc.parser.nodes[i]
+            at := lspName(&doc.parser, node)
+            if at < 0 {
+                continue
+            }
+            decl := doc.parser.tokens[at]
+            if name != doc.parser.source[decl.start..decl.end] {
+                continue
+            }
+            if not hover {
+                return "{\"uri\":" + editorQuote(uri) + ",\"range\":" + lspRange(doc, decl.start, decl.end) + "}"
+            }
+            info = lspDeclaration(node.tag)
+            break
+        }
+    } else if hover and len(tok.tag) >= 3 and tok.tag[..3] == "kw_" {
+        info = lspKeyword(tok.tag)
+    }
+    if info == "" {
+        return "null"
+    }
+    return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + editorQuote(info) + "},\"range\":" + lspRange(doc, tok.start, tok.end) + "}"
+}
+
+fun lspCompletion(p &Parser) string {
+    items := alloc([]string, 64)
+    for keyword in []string{"fun", "fn", "pub", "inline", "var", "let", "return", "if", "else", "for", "in", "switch", "break", "continue", "defer", "run", "try", "package", "use", "struct", "interface", "implements", "type", "chan", "map", "alloc", "true", "false", "null", "and", "or", "not", "asm", "clobber", "syscall"} {
+        items = append(items, "{\"label\":" + editorQuote(keyword) + ",\"kind\":14}")
+    }
+    seen := alloc(map[string]bool)
+    for i in 0..p.nodeCount {
+        node := p.nodes[i]
+        at := lspName(p, node)
+        if at < 0 {
+            continue
+        }
+        tok := p.tokens[at]
+        name := p.source[tok.start..tok.end]
+        if seen[name] {
+            continue
+        }
+        seen[name] = true
+        kind := 6
+        switch node.tag {
+            "fn_decl" :: {
+                kind = 3
+            }
+            "struct_decl", "type_alias", "type_decl" :: {
+                kind = 22
+            }
+            "interface_decl" :: {
+                kind = 8
+            }
+        }
+        items = append(items, fmt.sprintf("{\"label\":%s,\"kind\":%d}", editorQuote(name), kind))
+    }
+    return editorArray(items)
+}
+
+fun lspKeyword(tag string) string {
+    switch tag {
+        "kw_fun" :: {
+            return "fun — function declaration"
+        }
+        "kw_pub" :: {
+            return "pub — public visibility modifier"
+        }
+        "kw_inline" :: {
+            return "inline — always inline function modifier"
+        }
+        "kw_var" :: {
+            return "var — mutable variable declaration"
+        }
+        "kw_let" :: {
+            return "let — immutable variable declaration"
+        }
+        "kw_return" :: {
+            return "return — return from function"
+        }
+        "kw_if" :: {
+            return "if — conditional expression/statement"
+        }
+        "kw_else" :: {
+            return "else — alternative branch"
+        }
+        "kw_for" :: {
+            return "for — loop statement"
+        }
+        "kw_in" :: {
+            return "in — iterator binding"
+        }
+        "kw_switch" :: {
+            return "switch — pattern matching"
+        }
+        "kw_break" :: {
+            return "break — exit loop"
+        }
+        "kw_continue" :: {
+            return "continue — skip to next iteration"
+        }
+        "kw_defer" :: {
+            return "defer — deferred execution"
+        }
+        "kw_run" :: {
+            return "run — spawn green thread"
+        }
+        "kw_try" :: {
+            return "try — error propagation"
+        }
+        "kw_package" :: {
+            return "package — package declaration"
+        }
+        "kw_import" :: {
+            return "use — import module"
+        }
+        "kw_struct" :: {
+            return "struct — struct type declaration"
+        }
+        "kw_interface" :: {
+            return "interface — interface declaration"
+        }
+        "kw_implements" :: {
+            return "implements — interface implementation"
+        }
+        "kw_type" :: {
+            return "type — type alias/declaration"
+        }
+        "kw_chan" :: {
+            return "chan — channel type"
+        }
+        "kw_map" :: {
+            return "map — map type"
+        }
+        "kw_alloc" :: {
+            return "alloc — heap allocation"
+        }
+        "kw_true" :: {
+            return "true — boolean literal"
+        }
+        "kw_false" :: {
+            return "false — boolean literal"
+        }
+        "kw_null" :: {
+            return "null — null literal"
+        }
+        "kw_and" :: {
+            return "and — logical AND"
+        }
+        "kw_or" :: {
+            return "or — logical OR"
+        }
+        "kw_not" :: {
+            return "not — logical NOT"
+        }
+    }
+    return "keyword"
+}

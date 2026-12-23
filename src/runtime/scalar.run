@@ -1,0 +1,73 @@
+package rtpolicy
+
+use "unsafe"
+
+// The C caller supplies the class table dimensions and target limits.
+// These functions must also compile without a stack probe or an allocator.
+/// Native word ABI of src/runtime/scalar.run.
+pub fun sizeClass(size int, first int, count int) int {
+    if size < 0 { return -1 }
+    block := first
+    for index in 0..count {
+        if size <= block { return index }
+        block = block * 2
+    }
+    return -1
+}
+
+// Capacities start at eight and are always powers of two.
+pub fun mapNeedsGrowth(count int, capacity int) int {
+    if count >= capacity - capacity / 4 { return 1 }
+    return 0
+}
+
+pub fun formatCapacity(capacity int, needed int, limit int) int {
+    if capacity < 0 or needed < 0 or needed > limit { return -1 }
+    next := if capacity == 0 :: 64 else capacity
+    for next < needed {
+        if next > limit - next { return -1 }
+        next = next * 2
+    }
+    return next
+}
+
+fun skipDigits(address int, length int, start int) int {
+    pos := start
+    for pos < length {
+        digit := unsafe.loadByte(address + pos)
+        if digit < '0' or digit > '9' { break }
+        pos = pos + 1
+    }
+    return pos
+}
+
+// Return the byte offset of the verb after '%', or length if absent.
+// Scan the entire prefix even when the C output buffer will truncate it.
+/// Borrow a readable range of length bytes, or a writable 64-byte digit buffer.
+pub fun formatVerbOffset(address int, length int) int {
+    pos := 0
+    for pos < length {
+        c := unsafe.loadByte(address + pos)
+        if c != '-' and c != '+' and c != '0' and c != ' ' and c != '#' { break }
+        pos = pos + 1
+    }
+    pos = skipDigits(address, length, pos)
+    if pos < length and unsafe.loadByte(address + pos) == '.' {
+        pos = pos + 1
+        pos = skipDigits(address, length, pos)
+    }
+    return pos
+}
+
+// The caller lends a 64-byte buffer. Return the first occupied index.
+pub fun binaryDigits(address int, value u64) int {
+    pos := 64
+    remaining := value
+    for pos > 0 {
+        pos = pos - 1
+        unsafe.storeByte(address + pos, 48 + int(remaining % 2))
+        remaining = u64(remaining / 2)
+        if remaining == 0 { break }
+    }
+    return pos
+}

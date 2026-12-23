@@ -1,0 +1,42 @@
+Build Summary: 29/29 steps succeeded
+install success
++- runtime success
+|  +- install runrt success
+|  |  +- compile lib runrt ReleaseSafe x86_64-linux-gnu success 4s MaxRSS:157M
+|  |     +- WriteFile cached
+|  |     +- compile obj run_xev_bridge ReleaseSafe x86_64-linux-gnu success 18s MaxRSS:595M
+|  |     +- compile obj run_xev_bridge ReleaseSafe x86_64-linux-gnu (reused)
+|  +- install generated to lib/librunxev.a success
+|  |  +- run /zig/zig (librunxev.a) success 120ms
+|  |     +- compile obj run_xev_bridge ReleaseSafe x86_64-linux-gnu (reused)
+|  +- install src/runtime/ success
+|  +- install generated/ success
+|     +- WriteFile share/run/stdlib cached
++- install run success
+|  +- compile exe run ReleaseSafe x86_64-linux-gnu success 16s MaxRSS:504M
+|     +- WriteFile cached
+|     +- compile lib runrt ReleaseSafe x86_64-linux-gnu (+3 more reused dependencies)
+|     +- run exe run-seed (compiler.c) cached
+|     |  +- compile exe run-seed ReleaseSafe native cached 323ms MaxRSS:46M
+|     |  |  +- WriteFile cached
+|     |  |  +- compile lib runrt ReleaseSafe native cached 171ms MaxRSS:46M
+|     |  |  |  +- WriteFile cached
+|     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native cached 304ms MaxRSS:47M
+|     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native (reused)
+|     |  |  +- compile lib runrt ReleaseSafe native (+3 more reused dependencies)
+|     |  +- WriteFile share/run/stdlib (reused)
+|     |  +- WriteFile stage1 cached
+|     +- compile lib runrt ReleaseSafe x86_64-linux-gnu (+3 more reused dependencies)
++- install run-tools success
+|  +- compile exe run-tools ReleaseSafe x86_64-linux-gnu success 41s MaxRSS:629M
++- install runtime-tests success
+|  +- compile exe runtime-tests ReleaseSafe x86_64-linux-gnu success 5s MaxRSS:158M
+|     +- WriteFile (reused)
+|     +- compile obj run_xev_bridge ReleaseSafe x86_64-linux-gnu (reused)
+|     +- compile obj run_xev_bridge ReleaseSafe x86_64-linux-gnu (reused)
++- install runtime-bench success
+   +- compile exe runtime-bench ReleaseFast x86_64-linux-gnu success 12s MaxRSS:166M
+      +- WriteFile cached
+      +- compile lib runxev-bench ReleaseFast x86_64-linux-gnu success 15s MaxRSS:509M
+      +- compile lib runxev-bench ReleaseFast x86_64-linux-gnu (reused)
+

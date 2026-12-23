@@ -1,0 +1,322 @@
+package main
+
+fun rawHostValue(b &Backend, rt &RawTarget, id int, pointer bool) string {
+    start := b.nodes[id].rhs
+    ty := rawName(b, b.extra[start])
+    key := rawName(b, b.extra[start + 1])
+    if rt.wasm {
+        switch key {
+            "errno" :: {
+                rawAddress(rt, machineSymbol(&rt.image, "run_wasm_errno"))
+                if pointer {
+                    return "&" + ty
+                }
+                rawRead(rt, rt.shapes["i32"])
+            }
+            "stdout" :: {
+                rawImm(rt, 2)
+            }
+            "stderr" :: {
+                rawImm(rt, 3)
+            }
+            "__stack_low", "__stack_high" :: {
+                rt.image.wasm.dataRefs[key] = true
+                rawAddress(rt, machineSymbol(&rt.image, key))
+            }
+            _ :: {
+                rawImm(rt, rawConstant(b, rt, b.extra[start + 1]))
+            }
+        }
+        return ty
+    }
+    switch key {
+        "errno" :: {
+            if rt.windows {
+                rawCall(rt, "_errno")
+            }
+            else if rt.defined["__ANDROID__"] {
+                rawCall(rt, "__errno")
+            }
+            else {
+                rawCall(rt, if rt.defined["__APPLE__"] :: "__error" else "__errno_location")
+            }
+            if pointer {
+                return "&" + ty
+            }
+            rawRead(rt, rawLayout(b, rt, ty))
+        }
+        "stderr", "stdout" :: {
+            if rt.windows {
+                rawImm(rt, if key == "stdout" :: 1 else 2)
+                rawCallWords(rt, "__acrt_iob_func", 1)
+            } else {
+                rawImported(rt, if rt.defined["__APPLE__"] :: "__" + key + "p" else key)
+                rawRead(rt, rt.shapes["pointer"])
+            }
+        }
+        "environ" :: {
+            if rt.defined["__APPLE__"] {
+                rawCall(rt, "_NSGetEnviron")
+            }
+            else {
+                rawImported(rt, "environ")
+            }
+            rawRead(rt, rt.shapes["pointer"])
+        }
+        "__argc", "__wargv" :: {
+            rawCall(rt, "__p_" + key)
+            rawMemory(rt, true, 0, 0, 0, if key == "__argc" :: 4 else 8, true)
+        }
+        "INVALID_HANDLE_VALUE" :: {
+            rawImm(rt, -1)
+        }
+        "SIG_IGN" :: {
+            rawImm(rt, 1)
+        }
+        "SIG_DFL" :: {
+            rawImm(rt, 0)
+        }
+        "MAP_FAILED" :: {
+            rawImm(rt, -1)
+            rawExtend(rt, rt.shapes["pointer"])
+        }
+        "OS_UNFAIR_LOCK_INIT" :: {
+            slot := rawTemp(rt, 8)
+            rawSave(rt, 31, slot)
+            rawSlotAddress(rt, 0, slot)
+        }
+        _ :: {
+            rawImm(rt, rawConstant(b, rt, b.extra[start + 1]))
+        }
+    }
+    return ty
+}
+
+// Use the acquire/release variants even for relaxed accesses. This also
+// implements the sequentially consistent C11 orders on AArch64. A failed
+// compare-exchange writes the observed value back through expected.
+fun rawExclusive(rt &RawTarget, name string, shape RawShape) {
+    out := &rt.image.text
+    if rt.wasm {
+        wasmRawAtomic(rt, name, shape)
+        return
+    }
+    if rt.narrow {
+        if rt.intel {
+            i386Atomic(out, name, shape.size)
+        }
+        else {
+            arm32Atomic(out, name, shape.size)
+        }
+        return
+    }
+    if rt.intel {
+        rawX64Atomic(out, name, shape.size)
+        return
+    }
+    bits := 0
+    if shape.size == 8 {
+        bits = 0xc0000000
+    }
+    if shape.size == 4 {
+        bits = 0x80000000
+    }
+    if shape.size == 2 {
+        bits = 0x40000000
+    }
+    if name == "atomicLoad" {
+        machineWord(out, bits + 0x08dffc00)
+        return
+    }
+    if name == "atomicStore" {
+        machineWord(out, bits + 0x089ffc01)
+        return
+    }
+    if name == "atomicCompareExchange" {
+        rawMemory(rt, true, 5, 1, 0, shape.size, false)
+        machineWord(out, bits + 0x085ffc03)
+        machineWord(out, 0xeb05007f)
+        machineWord(out, 0x54000081)
+        machineWord(out, bits + 0x0804fc02)
+        machineWord(out, 0x35ffff84)
+        machineWord(out, 0x14000003)
+        machineWord(out, 0xd5033f5f)
+        rawMemory(rt, false, 3, 1, 0, shape.size, false)
+        armCset(out, 0)
+        return
+    }
+    machineWord(out, bits + 0x085ffc03)
+    if name == "atomicSwap" {
+        machineWord(out, bits + 0x0804fc01)
+        machineWord(out, 0x35ffffc4)
+    } else {
+        machineWord(out, if name == "atomicFetchAdd" :: 0x8b010065 else 0xcb010065)
+        machineWord(out, bits + 0x0804fc05)
+        machineWord(out, 0x35ffffa4)
+    }
+    rawMove(rt, 0, 3)
+}
+
+fun rawAtomic(b &Backend, rt &RawTarget, id int, name string) string {
+    args := b.nodes[id].rhs
+    if name == "atomicFence" {
+        if rt.wasm {
+            return "void"
+        }
+        if rt.intel {
+            machineHex(&rt.image.text, "0faef0")
+        }
+        else {
+            machineWord(&rt.image.text, if rt.narrow :: 0xf57ff05b else 0xd5033bbf)
+        }
+        return "void"
+    }
+    ptr := rawExpr(b, rt, b.extra[args])
+    if not isRef(ptr) {
+        backendError(b, id, "expected pointer for unsafe." + name)
+        return "invalid"
+    }
+    ty := pointee(ptr)
+    shape := rawLayout(b, rt, ty)
+    if b.calls.aliases[ty] != 0 {
+        ty = backendType(b, b.nodes[b.calls.aliases[ty]].lhs)
+    }
+    if name != "atomicLoad" {
+        addr := rawSpill(rt)
+        rawExpr(b, rt, b.extra[args + 1])
+        if name == "atomicCompareExchange" {
+            expected := rawSpill(rt)
+            rawExpr(b, rt, b.extra[args + 2])
+            rawMove(rt, 2, 0)
+            rawLoad(rt, 1, expected)
+        } else {
+            rawMove(rt, 1, 0)
+        }
+        rawLoad(rt, 0, addr)
+    }
+    rawExclusive(rt, name, shape)
+    if name == "atomicCompareExchange" {
+        return "bool"
+    }
+    if name == "atomicStore" {
+        return "void"
+    }
+    rawExtend(rt, shape)
+    return ty
+}
+
+fun rawUnsafe(b &Backend, rt &RawTarget, id int, name string) string {
+    args := b.nodes[id].rhs
+    first := b.extra[args]
+    switch name {
+        "cpuid", "xgetbv", "prefetch", "flushLine" :: {
+            return rawProcessor(b, rt, id, name)
+        }
+        "framePointer" :: {
+            rawMove(rt, 0, 29)
+            return "int"
+        }
+        "defined", "hasBuiltin" :: {
+            rawImm(rt, rawGuard(b, rt, id))
+            return "bool"
+        }
+        "macro" :: {
+            rawImm(rt, rt.constants[rawName(b, first)])
+            return "int"
+        }
+        "constant" :: {
+            if rawName(b, first) == "FLT_ROUNDS" {
+                if rt.wasm {
+                    rawImm(rt, 1)
+                    return "int"
+                }
+                if rt.intel {
+                    // MXCSR 13..14 maps nearest/down/up/zero to 1,3,2,0.
+                    machineHex(&rt.image.text, "0fae1c248b0c24c1e90c83e106b82d000000d3e883e003")
+                    if rt.narrow {
+                        machineHex(&rt.image.text, "31d2")
+                    }
+                    return "int"
+                }
+                // FPCR.RMode encodes nearest/up/down/zero as 0/1/2/3.
+                if rt.narrow {
+                    machineWord(&rt.image.text, 0xeef10a10)
+                    arm32Imm(&rt.image.text, 1, 0)
+                } else {
+                    machineWord(&rt.image.text, 0xd53b4400)
+                }
+                rawImmediate(rt, 1, 22)
+                rawOp(rt, "word_shr")
+                rawPlus(rt, 0, 0, 1)
+                rawImmediate(rt, 1, 3)
+                rawOp(rt, "bit_and")
+            } else {
+                rawImm(rt, rawConstant(b, rt, first))
+            }
+            return "int"
+        }
+        "sizeOf", "alignOf" :: {
+            shape := rawLayout(b, rt, rawName(b, first))
+            rawImm(rt, if name == "sizeOf" :: shape.size else shape.alignment)
+            return "int"
+        }
+        "fieldSize", "fieldOffset" :: {
+            key := rawFieldKey(b, rt, id, rawName(b, first), rawName(b, b.extra[args + 1]))
+            rawImm(rt, if name == "fieldSize" :: rt.widths[key] else rt.offsets[key] - 1)
+            return "int"
+        }
+        "hostValue", "hostPointer" :: {
+            return rawHostValue(b, rt, id, name == "hostPointer")
+        }
+        "address" :: {
+            rawExpr(b, rt, first)
+            return "int"
+        }
+        "pointer" :: {
+            rawExpr(b, rt, b.extra[args + 1])
+            return "&" + rawName(b, first)
+        }
+        "offset" :: {
+            ptr := rawExpr(b, rt, first)
+            if not isRef(ptr) {
+                backendError(b, id, "expected reference for unsafe.offset")
+                return "invalid"
+            }
+            base := rawSpill(rt)
+            rawExpr(b, rt, b.extra[args + 1])
+            rawImmediate(rt, 1, rawLayout(b, rt, pointee(ptr)).size)
+            rawOp(rt, "mul")
+            rawLoad(rt, 1, base)
+            rawOp(rt, "add")
+            return ptr
+        }
+        "vaCopy" :: {
+            rawExpr(b, rt, first)
+            list := rawTemp(rt, rawLayout(b, rt, "CVaList").size)
+            rawMove(rt, 1, 0)
+            rawSlotAddress(rt, 0, list)
+            rawTransfer(rt, rawLayout(b, rt, "CVaList").size, false)
+            return "&CVaList"
+        }
+    }
+    if rawAtomicArity(name) > 0 {
+        return rawAtomic(b, rt, id, name)
+    }
+    op := memoryOpcode(name)
+    if op != "" {
+        rawExpr(b, rt, first)
+        if not memoryUnary(name) and rawSimpleOperand(b, rt, b.extra[args + 1], 1) == "" {
+            saved := rawSpill(rt)
+            rawExpr(b, rt, b.extra[args + 1])
+            rawMove(rt, 1, 0)
+            rawLoad(rt, 0, saved)
+        }
+        rawOp(rt, op)
+        if name == "equal16" or name == "equalBlock" or name == "canZeroBlock" {
+            return "bool"
+        }
+        return "int"
+    }
+    backendError(b, id, "unsupported native unsafe primitive " + name)
+    return "invalid"
+}

@@ -2,6 +2,7 @@ package main
 
 // The first four fields hold the concrete type, payload, access mode and
 // current interface. Each method follows as a code address and receiver mode.
+// A boxed concrete type carries its display name after the method pairs.
 // All IDs are local to this compilation, including qualified nominal types.
 fun nativeTypeId(b &Backend,ty string) int {
     if ty == "null" { return 0 }
@@ -19,6 +20,7 @@ fun nativeReceiverMode(ty string) int {
 }
 
 fun nativeFillMethods(b &Backend,m &NativeLower,obj int,concrete string,view string) {
+    if m.publicAbi { dispatchReceiver(b,concrete) }
     contract := b.nodes[b.interfaces[view]]
     for i in 0..contract.rhs {
         sig := b.nodes[b.extra[contract.lhs+i]]
@@ -90,12 +92,18 @@ fun nativeBoxValue(b &Backend,m &NativeLower,id int,ty string,value int,want str
     contract := b.interfaces[want]
     var slots = 0
     if contract != 0 { slots = b.nodes[contract].rhs }
-    obj := nativeObjectNew(b,m,4+2*slots)
+    size := 4+2*slots
+    obj := nativeObjectNew(b,m,if tag >= 256 :: size+1 else size)
     nativeObjectStore(b,m,obj,0,"int",nativeConst(b,m,tag))
     nativeObjectStore(b,m,obj,1,ty,value)
     nativeObjectStore(b,m,obj,2,"int",nativeConst(b,m,nativeReceiverMode(ty)))
     nativeObjectStore(b,m,obj,3,"int",nativeConst(b,m,contract))
     if contract != 0 { nativeFillMethods(b,m,obj,pointee(ty),want) }
+    if tag >= 256 {
+        if m.publicAbi { dispatchReceiver(b,pointee(ty)) }
+        label := nativeStringBytes(b,m,packageTypeName(b,pointee(ty)))
+        nativeObjectStore(b,m,obj,size,"string",label)
+    }
     return obj
 }
 
@@ -197,7 +205,9 @@ fun nativeInterfaceCall(b &Backend,m &NativeLower,id int,base int,ty string,name
         if local >= 0 and m.cells[local] > 0 { obj = nativeObjectGet(b,m,m.cells[local]-1,0) }
     }
     if obj < 0 { obj = nativeExpr(b,m,base) }
-    if isRef(nativeValueType(b,base)) { obj = nativeReferenceLoad(b,m,obj,ty) }
+    baseType := nativeValueType(b,base)
+    if isRef(baseType) { obj = nativeReferenceLoad(b,m,obj,pointee(baseType)) }
+    if isNullable(pointee(baseType)) { obj = nativeSomeValue(b,m,obj) }
     index := nativeConst(b,m,nativeInterfaceIndex(b,ty,name))
     prepared := nativeAdopt(b,m,3,nativeInvoke(b,m,"run_native_dispatch_prepare",true,[]int{obj,index}))
     pointer := nativeObjectGet(b,m,prepared,0)
@@ -205,7 +215,7 @@ fun nativeInterfaceCall(b &Backend,m &NativeLower,id int,base int,ty string,name
     receiver := nativeSlot(m)
     args := nativeArguments(b,m,id,sig,receiver)
     frame := nativeSliceFrame(b,m)
-    slot := nativeConst(b,m,receiver)
+    slot := nativeRoot(b,m,receiver,false)
     depth := nativeConst(b,m,m.sliceDepth)
     resolved := nativeInvoke(b,m,"run_native_dispatch_receiver",true,[]int{frame,slot,prepared,depth})
     nativeCopy(b,receiver,resolved)

@@ -1,0 +1,64 @@
+package rtsystem
+
+use "unsafe"
+
+// The compiler saves a continuation at calls between the scheduler and
+// runWasmSuspend. Mode 1 unwinds through those calls and mode 2 resumes
+// them. The task keeps its own linear stack, so a channel can still write
+// into its parked receiver's slot without relocating pointers.
+pub var runWasmMode i32
+
+pub var runWasmBottom u32
+
+fun runWasmStack() CPtr
+
+fun runWasmSwitch(next CPtr)
+
+fun dispatchWasm(worker &CMachine, task &CGoroutine) {
+    resuming := int(task.stackBase) != 0
+    if not resuming {
+        task.stackSize = if task.id == 1 :: defaultStackMax else 262144
+        task.stackBase = malloc(CSize(task.stackSize))
+        if int(task.stackBase) == 0 {
+            failRuntime(CString("out of memory for WASI task stack"))
+        }
+    }
+    storeStatus(task, running)
+    worker.currentG = task
+    unsafe.atomicFetchAdd(&switches, 1, relaxed)
+    parent := runWasmStack()
+    bottom := runWasmBottom
+    top := stackTop(task)
+    runWasmBottom = u32(int(task.stackBase))
+    if resuming {
+        runWasmMode = 2
+    }
+    runWasmSwitch(CPtr(top))
+    task.entryFn(task.entryArg)
+    runWasmSwitch(parent)
+    runWasmBottom = bottom
+    worker.currentG = noTask()
+    if runWasmMode == 1 {
+        runWasmMode = 0
+    }
+    else {
+        storeStatus(task, dead)
+        free(task.stackBase)
+        finishTask(task)
+    }
+}
+
+pub fun _run_wasm_scheduler(worker &CMachine) {
+    for runSchedulerGoroutineCount() > 0 {
+        task := runGQueuePop(&globalQueue)
+        if unsafe.address(task) != 0 {
+            dispatchWasm(worker, task)
+        }
+        else if not runPollerHasWaiters() {
+            failRuntime(CString("all green threads are deadlocked"))
+        }
+        else if runPollerPollBlocking(-1) < 0 {
+            failRuntime(CString("WASI poll failed or no active I/O request"))
+        }
+    }
+}

@@ -1,0 +1,138 @@
+const AT_SYMLINK_NOFOLLOW 32
+const CLOCK_MONOTONIC 6
+const CLOCK_REALTIME 0
+const DT_DIR 4
+const DT_LNK 10
+const DT_REG 8
+const EACCES 13
+const EEXIST 17
+const EFBIG 27
+const EILSEQ 92
+const EINTR 4
+const EINVAL 22
+const EIO 5
+const EISDIR 21
+const ENOENT 2
+const ENOEXEC 8
+const ENOMEM 12
+const ENOSPC 28
+const ENOTDIR 20
+const ENOTSUP 45
+const EPERM 1
+const ETIMEDOUT 60
+const EVFILT_READ -1
+const EVFILT_USER -10
+const EVFILT_WRITE -2
+const EV_ADD 1
+const EV_CLEAR 32
+const EV_DELETE 2
+const EV_ONESHOT 16
+const FD_CLOEXEC 1
+const F_DUPFD_CLOEXEC 67
+const F_SETFD 2
+const F_SETFL 4
+const MADV_DONTNEED 4
+const MADV_FREE 5
+const MAP_ANONYMOUS 4096
+const MAP_PRIVATE 2
+const NOTE_TRIGGER 16777216
+const O_CLOEXEC 16777216
+const O_CREAT 512
+const O_EXCL 2048
+const O_NONBLOCK 4
+const O_RDWR 2
+const O_WRONLY 1
+const PROT_NONE 0
+const PROT_READ 1
+const PROT_WRITE 2
+const PTRDIFF_MAX 9223372036854775807
+const RADIXCHAR 50
+const SA_ONSTACK 1
+const SA_RESTART 2
+const SA_SIGINFO 64
+const SIGALRM 14
+const SIGBUS 10
+const SIGCHLD 20
+const SIGCONT 19
+const SIGHUP 1
+const SIGINT 2
+const SIGPIPE 13
+const SIGQUIT 3
+const SIGSEGV 11
+const SIGSTKSZ 131072
+const SIGTERM 15
+const SIGTRAP 5
+const SIGTSTP 18
+const SIGURG 16
+const SIGUSR1 30
+const SIGUSR2 31
+const SIG_BLOCK 1
+const SIG_UNBLOCK 2
+const SS_DISABLE 4
+const STDERR_FILENO 2
+const S_IFBLK 24576
+const S_IFCHR 8192
+const S_IFDIR 16384
+const S_IFIFO 4096
+const S_IFLNK 40960
+const S_IFMT 61440
+const S_IFREG 32768
+const S_IFSOCK 49152
+const UINT64_MAX -1
+const X_OK 1
+const _SC_NPROCESSORS_ONLN 58
+const _SC_PAGESIZE 29
+const _URC_END_OF_STACK 5
+const _URC_NO_REASON 0
+const PTHREAD_MUTEX_INITIALIZER 850045863
+record Dl_info 32 8
+field Dl_info.dli_fname 0 8
+field Dl_info.dli_sname 16 8
+field Dl_info.dli_fbase 8 8
+scalar _Unwind_Reason_Code 4 4
+scalar _Unwind_Trace_Fn 8 8
+scalar clockid_t 4 4
+record max_align_t 16 16
+record os_unfair_lock 4 4
+scalar pid_t 4 4
+scalar posix_spawn_file_actions_t 8 8
+record pthread_cond_t 48 8
+record pthread_condattr_t 16 8
+scalar pthread_key_t 8 8
+record pthread_mutex_t 64 8
+scalar pthread_t 8 8
+record siginfo_t 104 8
+field siginfo_t.si_addr 24 8
+scalar sigset_t 4 4
+scalar size_t 8 8
+record stack_t 24 8
+field stack_t.ss_sp 0 8
+field stack_t.ss_size 8 8
+field stack_t.ss_flags 16 4
+record struct_dirent 1048 8
+field struct_dirent.d_type 20 1
+field struct_dirent.d_name 21 1024
+record struct_kevent 32 4
+field struct_kevent.ident 0 8
+field struct_kevent.filter 8 2
+field struct_kevent.flags 10 2
+field struct_kevent.fflags 12 4
+field struct_kevent.udata 24 8
+record struct_lconv 96 8
+field struct_lconv.decimal_point 0 8
+record struct_sigaction 16 8
+field struct_sigaction.sa_handler 0 8
+field struct_sigaction.sa_sigaction 0 8
+field struct_sigaction.sa_flags 12 4
+field struct_sigaction.sa_mask 8 4
+record struct_stat 144 8
+field struct_stat.st_dev 0 4
+field struct_stat.st_ino 8 8
+field struct_stat.st_mode 4 2
+field struct_stat.st_size 96 8
+field struct_stat.st_mtime 48 8
+record struct_timespec 16 8
+field struct_timespec.tv_sec 0 8
+field struct_timespec.tv_nsec 8 8
+scalar uintptr_t 8 8
+record va_list 24 8

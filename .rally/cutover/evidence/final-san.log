@@ -1,0 +1,278 @@
+Build Summary: 33/33 steps succeeded
+install success
++- runtime success
+|  +- install runrt success
+|  |  +- compile lib runrt Debug native success 742ms MaxRSS:94M
+|  |     +- WriteFile cached
+|  |     +- compile obj run_xev_bridge Debug native success 1s MaxRSS:394M
+|  |     +- compile obj run_xev_bridge Debug native (reused)
+|  +- install runrt success
+|  |  +- compile lib runrt Debug native success 656ms MaxRSS:96M
+|  |     +- WriteFile cached
+|  |     +- compile obj run_xev_bridge Debug native cached 2s MaxRSS:39M
+|  |     +- compile obj run_xev_bridge Debug native (reused)
+|  +- install generated to lib/librunxev.a success
+|  |  +- run /zig/zig (librunxev.a) success 27ms
+|  |     +- compile obj run_xev_bridge Debug native (reused)
+|  +- install src/runtime/ success
+|  +- install generated/ success
+|     +- WriteFile share/run/stdlib success
++- install run success
+|  +- compile exe run Debug native success 10s MaxRSS:852M
+|     +- WriteFile cached
+|     +- compile lib runrt Debug native (+3 more reused dependencies)
+|     +- run exe run-seed (compiler.c) success 2s
+|     |  +- compile exe run-seed ReleaseSafe native success 9s MaxRSS:799M
+|     |  |  +- WriteFile cached
+|     |  |  +- compile lib runrt ReleaseSafe native success 341ms MaxRSS:100M
+|     |  |  |  +- WriteFile cached
+|     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native success 9s MaxRSS:594M
+|     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native (reused)
+|     |  |  +- compile lib runrt ReleaseSafe native (+3 more reused dependencies)
+|     |  +- WriteFile share/run/stdlib (reused)
+|     |  +- WriteFile stage1 success
+|     +- compile lib runrt Debug native (+3 more reused dependencies)
++- install run-tools success
+|  +- compile exe run-tools Debug native success 4s MaxRSS:505M
++- install runtime-tests success
+|  +- compile exe runtime-tests Debug native success 855ms MaxRSS:107M
+|     +- WriteFile (reused)
+|     +- compile obj run_xev_bridge Debug native (reused)
+|     +- compile obj run_xev_bridge Debug native (reused)
++- install runtime-bench success
+   +- compile exe runtime-bench ReleaseFast native success 1s MaxRSS:253M
+      +- WriteFile success
+      +- compile lib runxev-bench ReleaseFast native success 7s MaxRSS:524M
+      +- compile lib runxev-bench ReleaseFast native (reused)
+
+Run Runtime Test Suite
+======================
+
+=== alloc ===
+  test_alloc_zeroed_and_valid                        [PASS]
+  test_generations_unique                            [PASS]
+  test_freed_generation_readable                     [PASS]
+  test_recycled_address_gets_new_generation          [PASS]
+  test_recycled_block_zeroed                         [PASS]
+  test_drop_only_elements_skip_owner_search          [PASS]
+  test_large_alloc_roundtrip                         [PASS]
+  test_aligned_alloc                                 [PASS]
+  test_ref_create_and_deref                          [PASS]
+  test_root_ref_transfer                             [PASS]
+  test_slice_cleanup_after_alias_growth              [PASS]
+  test_range_borrows_backing_allocation              [PASS]
+  test_stale_slice_references_abort                  [PASS]
+  test_use_after_free_aborts                         [PASS]
+  test_stale_ref_after_recycle_aborts                [PASS]
+  test_double_free_aborts                            [PASS]
+  test_null_check_aborts                             [PASS]
+
+=== run_vmem ===
+  test_vmem_alloc_free                               [PASS]
+  test_vmem_reserve_protect                          [PASS]
+  test_vmem_page_size                                [PASS]
+  test_vmem_large_alloc                              [PASS]
+
+=== run_map ===
+  test_map_create_free                               [PASS]
+  test_map_set_get                                   [PASS]
+  test_map_update                                    [PASS]
+  test_map_delete                                    [PASS]
+  test_map_many_entries                              [PASS]
+  test_map_iteration                                 [PASS]
+  test_any_keys                                      [PASS]
+  test_any_value_iteration_alignment                 [PASS]
+
+=== fmt ===
+  test_sprintf_basic_types                           [PASS]
+  test_snprintf_width_precision                      [PASS]
+  test_snprintf_truncation_reports_full_size         [PASS]
+  test_printf_and_printfln_counts                    
+[PASS]
+
+=== run_simd ===
+  test_aligned_alloc_16                              [PASS]
+  test_aligned_alloc_32                              [PASS]
+  test_wide_vector_slice_alignment                   [PASS]
+  test_simd_width_matches_compiled_fast_path         [PASS]
+  test_v4f32_add_and_hadd                            [PASS]
+  test_v4f32_sqrt                                    [PASS]
+  test_v4f32_abs                                     [PASS]
+  test_v4f32_floor_ceil_round                        [PASS]
+  test_v4f32_fma                                     [PASS]
+  test_v4f32_clamp                                   [PASS]
+  test_v4f32_broadcast                               [PASS]
+  test_v4i32_to_v4f32                                [PASS]
+  test_v4f32_to_v4i32                                [PASS]
+  test_v8f32_sqrt                                    [PASS]
+
+=== run_numa ===
+  test_numa_node_count                               [PASS]
+  test_numa_current_node                             [PASS]
+  test_numa_cpus_on_node                             [PASS]
+  test_numa_cpus_on_node_invalid                     [PASS]
+  test_numa_distance_self                            [PASS]
+  test_numa_distance_invalid                         [PASS]
+  test_numa_distance_symmetric                       [PASS]
+  test_numa_alloc_on_node                            [PASS]
+  test_numa_allocator_vtable                         [PASS]
+  test_numa_available                                [PASS]
+  test_numa_preferred_node_default                   [PASS]
+  test_numa_local_alloc                              [PASS]
+  test_numa_node_alloc                               [PASS]
+  test_numa_interleave_alloc                         [PASS]
+  test_numa_bind_thread_valid                        [PASS]
+  test_numa_bind_thread_invalid                      [PASS]
+  test_numa_cpu_count_valid                          [PASS]
+  test_numa_cpu_count_invalid                        [PASS]
+  test_numa_set_memory_policy_local                  [PASS]
+  test_numa_spawn_on_node                            [PASS]
+  test_numa_spawn_no_preference                      [PASS]
+
+=== runtime_api ===
+  test_runtime_num_cpu                               [PASS]
+  test_runtime_num_goroutine                         [PASS]
+  test_runtime_gomaxprocs_get                        [PASS]
+  test_runtime_gomaxprocs_set                        [PASS]
+  test_runtime_mem_stats                             [PASS]
+  test_runtime_version                               [PASS]
+  test_runtime_gc_disable_enable                     [PASS]
+  test_runtime_yield                                 [PASS]
+  test_runtime_caller                                [PASS]
+  test_runtime_stack                                 [PASS]
+
+=== debug_api ===
+  test_debug_assert_true                             [PASS]
+  test_debug_stack_trace                             [PASS]
+  test_debug_print_stack                             goroutine stack trace:
+  1  0x11ee5dc  <unknown>  (/work/src/runtime/tests/test_debug_api.c:52)
+  2  0x11ec5d8  run_test_debug_api  (/work/src/runtime/tests/test_debug_api.c:84)
+  3  0x11a5894  main  (/work/src/runtime/tests/test_main.c:45)
+  4  0xffffb9817744  <unknown>  (/lib/aarch64-linux-gnu/libc.so.6:0)
+  5  0xffffb9817818  __libc_start_main  (/lib/aarch64-linux-gnu/libc.so.6:0)
+  6  0x1072fb0  _start  (./.zig-cache/o/343bb984a9795529091884fe658360d8/runtime-tests:0)
+[PASS]
+  test_debug_format_stack                            [PASS]
+  test_debug_unreachable_msg                         [PASS]
+  test_debug_todo_msg                                [PASS]
+
+=== run_scheduler ===
+  test_scheduler_init                                [PASS]
+  test_scheduler_maxprocs_config                     [PASS]
+  test_g_queue_basic                                 [PASS]
+  test_g_queue_push_pop                              [PASS]
+  test_g_queue_remove                                [PASS]
+  test_spawn_single                                  [PASS]
+  test_spawn_multiple                                [PASS]
+  test_spawn_with_arg                                [PASS]
+  test_yield                                         [PASS]
+  test_spawn_many                                    [PASS]
+  test_multi_p_progress                              [PASS]
+  test_stack_growth                                  [PASS]
+  test_stack_shrink                                  [PASS]
+  test_runtime_metrics                               [PASS]
+  test_signal_preemption_tight_loop                  [PASS]
+  test_lone_task_keeps_its_timeslice                 [PASS]
+
+=== run_chan ===
+  test_chan_buffered_basic                           [PASS]
+  test_chan_buffered_fifo                            [PASS]
+  test_chan_release_buffered_values                  [PASS]
+  test_chan_unbuffered                               [PASS]
+  test_chan_producer_consumer                        [PASS]
+  test_chan_close_recv_zero                          [PASS]
+  test_chan_close_wakes_receivers                    [PASS]
+
+=== run_poller ===
+  test_poller_has_waiters                            [PASS]
+  test_poller_open_close                             [PASS]
+  test_poller_pipe_read                              [PASS]
+  test_poller_pipe_read_delayed                      [PASS]
+  test_poller_multiple_fds                           [PASS]
+  test_poller_close_while_waiting                    [PASS]
+  test_poller_write_park                             [PASS]
+  test_poller_duplex_socket                          [PASS]
+
+=== stress ===
+  test_stress_spawn_10000                            [PASS]
+  test_stress_producer_consumer                      [PASS]
+  test_stress_work_stealing_asymmetric               [PASS]
+  test_stress_tight_loop_preemption                  [PASS]
+  test_stress_yield_chain                            [PASS]
+  test_stress_concurrent_spawn                       [PASS]
+  test_stress_channel_pingpong                       [PASS]
+  test_stress_mixed_io_cpu                           [PASS]
+
+--- Results ---
+Total:  123
+Passed: 123
+Failed: 0
+lsp passed
+debug passed
+Formatter matched 9 goldens
+compiled: /tmp/tmp9jmjxerh/inspect
+lexer: 40/40
+parser: 86/86
+semantics: 180/180
+formatter: 9/9
+diagnostics: 3/3
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.938s
+
+OK
+Build Summary: 37/37 steps succeeded; 35/35 tests passed
+test success
++- test-tools success
+|  +- run test 35 pass (35 total) 24ms MaxRSS:8M
+|  |  +- compile test Debug native success 2s MaxRSS:413M
+|  |  +- stage1 success
+|  |     +- install run cached
+|  |     |  +- compile exe run Debug native cached 148ms MaxRSS:38M
+|  |     |     +- WriteFile cached
+|  |     |     +- compile lib runrt Debug native cached 21ms MaxRSS:38M
+|  |     |     |  +- WriteFile cached
+|  |     |     |  +- compile obj run_xev_bridge Debug native cached 184ms MaxRSS:39M
+|  |     |     |  +- compile obj run_xev_bridge Debug native (reused)
+|  |     |     +- run exe run-seed (compiler.c) cached
+|  |     |     |  +- compile exe run-seed ReleaseSafe native cached 141ms MaxRSS:38M
+|  |     |     |  |  +- WriteFile cached
+|  |     |     |  |  +- compile lib runrt ReleaseSafe native cached 20ms MaxRSS:38M
+|  |     |     |  |  |  +- WriteFile cached
+|  |     |     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native cached 92ms MaxRSS:39M
+|  |     |     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native (reused)
+|  |     |     |  |  +- compile lib runrt ReleaseSafe native (+3 more reused dependencies)
+|  |     |     |  +- WriteFile share/run/stdlib cached
+|  |     |     |  +- WriteFile stage1 cached
+|  |     |     +- compile lib runrt Debug native (+3 more reused dependencies)
+|  |     +- install generated to runc1 success
+|  |     |  +- compile exe run Debug native (+4 more reused dependencies)
+|  |     +- runtime cached
+|  |     |  +- install runrt cached
+|  |     |  |  +- compile lib runrt Debug native (+3 more reused dependencies)
+|  |     |  +- install runrt cached
+|  |     |  |  +- compile lib runrt Debug native cached 21ms MaxRSS:38M
+|  |     |  |     +- WriteFile cached
+|  |     |  |     +- compile obj run_xev_bridge Debug native cached 91ms MaxRSS:39M
+|  |     |  |     +- compile obj run_xev_bridge Debug native (reused)
+|  |     |  +- install generated to lib/librunxev.a cached
+|  |     |  |  +- run /zig/zig (librunxev.a) cached
+|  |     |  |     +- compile obj run_xev_bridge Debug native (reused)
+|  |     |  +- install src/runtime/ cached
+|  |     |  +- install generated/ cached
+|  |     |     +- WriteFile share/run/stdlib (reused)
+|  |     +- install run-tools cached
+|  |        +- compile exe run-tools Debug native cached 119ms MaxRSS:39M
+|  +- run python3 success 217ms
+|     +- stage1 (+4 more reused dependencies)
+|     +- install run-tools (+1 more reused dependencies)
++- run python3 success 6s
+|  +- stage1 (+4 more reused dependencies)
++- test-runtime success
+   +- run exe runtime-tests success 1s
+      +- compile exe runtime-tests Debug native cached 155ms MaxRSS:38M
+      |  +- WriteFile (reused)
+      |  +- compile obj run_xev_bridge Debug native (reused)
+      |  +- compile obj run_xev_bridge Debug native (reused)
+      +- compile exe runtime-tests Debug native (+3 more reused dependencies)
+

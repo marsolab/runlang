@@ -1,0 +1,178 @@
+package rtsystem
+
+use "unsafe"
+
+fun checkSlice(slice @CSlice) {
+    if int(slice.ptr) != 0 { runGenCheck(runSliceOwner(slice), slice.generation) }
+}
+
+/// Try to move a backing allocation to a view of the same generation.
+pub fun runSliceCanTake(from @CSlice, value @CSlice) bool {
+    return from.ownsStorage and from.generation == value.generation and int(runSliceOwner(from)) == int(runSliceOwner(value))
+}
+
+pub fun runSliceTake(from &CSlice, value CSlice) CSlice {
+    result := value
+    if runSliceCanTake(from, @result) {
+        from.ownsStorage = false
+        result.ownsStorage = true
+        result.borrowed = false
+    }
+    return result
+}
+
+fun sliceStorage(width int, alignment int, capacity int, source CConstPtr, used int) CPtr {
+    bytes := _run_rtcore__sliceBytes(capacity, width, abiLimit())
+    if bytes < 0 or used < 0 or used > capacity { failRuntime(CString("slice capacity overflow")) }
+    if capacity == 0 { return CPtr(0) }
+    return allocateBlock(CSize(bytes), CSize(alignment), source, used * width)
+}
+
+pub fun runSliceNew(width CSize, capacity CSize) CSlice {
+    return runSliceNewAligned(width, CSize(abiAlignment()), capacity)
+}
+
+pub fun runSliceNewAligned(width CSize, alignment CSize, capacity CSize) CSlice {
+    return newSlice(width, alignment, capacity, CConstPtr(0), 0)
+}
+
+fun newSlice(width CSize, alignment CSize, capacity CSize, source CConstPtr, length int) CSlice {
+    var slice CSlice
+    slice.elemSize = int(width)
+    slice.elemAlignment = int(alignment)
+    slice.cap = int(capacity)
+    slice.len = length
+    slice.ptr = sliceStorage(slice.elemSize, slice.elemAlignment, slice.cap, source, length)
+    if int(slice.ptr) != 0 { slice.generation = runGenGet(slice.ptr) }
+    slice.ownsStorage = true
+    return slice
+}
+
+/// Half-open element range over the same backing storage.
+pub fun runSliceRange(source CSlice, start u64, end u64) CSlice {
+    slice := source
+    checkSlice(@slice)
+    if start > end or end > u64(slice.len) { failRuntime(CString("slice range out of bounds")) }
+    slice.backing = runSliceOwner(@slice)
+    slice.borrowed = true
+    slice.ownsStorage = false
+    slice.ptr = CPtr(int(slice.ptr) + int(start) * slice.elemSize)
+    slice.len = int(end - start)
+    slice.cap = slice.len
+    return slice
+}
+
+pub fun runSliceReadonly(source CSlice) CSlice {
+    slice := source
+    slice.readOnly = true
+    return slice
+}
+
+fun requireWritable(slice @CSlice) {
+    if slice.readOnly { failRuntime(CString("cannot mutate a read-only slice range")) }
+}
+
+// Load the entire element before storing, including for unaligned aliases.
+fun copyElement(dst int, src int, size int) {
+    if size == 8 { unsafe.storeWord(dst, unsafe.loadWord(src)) }
+    else if size == 4 { unsafe.store32(dst, unsafe.load32(src)) }
+    else if size == 2 { unsafe.store16(dst, unsafe.load16(src)) }
+    else if size == 1 { unsafe.storeByte(dst, unsafe.loadByte(src)) }
+    else { moveBytes(dst, src, size) }
+}
+
+// The element can point into the current backing allocation. Finish the
+// copy before freeing that generation, including for a moved subrange.
+fun appendSlot(slice &CSlice, width int, alignment int, visit CVisit, element int) int {
+    checkSlice(slice)
+    requireWritable(slice)
+    if slice.borrowed { failRuntime(CString("cannot append to a borrowed slice range")) }
+    if slice.elemSize == 0 {
+        slice.elemSize = width
+        slice.elemAlignment = alignment
+    }
+    size := slice.elemSize
+    if slice.len >= slice.cap {
+        if slice.len != slice.cap { failRuntime(CString("slice capacity overflow")) }
+        limit := if size > 0 :: abiLimit() / size else abiLimit()
+        capacity := _run_rtcore__sliceCapacity(slice.cap, limit)
+        dst := sliceStorage(size, slice.elemAlignment, capacity, CConstPtr(int(slice.ptr)), slice.len)
+        moved := slice.len * size
+        if element != 0 { copyElement(int(dst) + moved, element, size) }
+        // The old visitor still owns elements outside a moved range.
+        if int(visit) != 0 and moved > 0 { zeroBytes(slice.ptr, moved) }
+        if int(slice.ptr) != 0 { runGenFree(runSliceOwner(slice)) }
+        slice.ownsStorage = true
+        slice.backing = CPtr(0)
+        slice.ptr = dst
+        slice.generation = runGenGet(dst)
+        slice.cap = capacity
+    } else if element != 0 {
+        copyElement(int(slice.ptr) + slice.len * size, element, size)
+    }
+    if int(visit) != 0 { runGenSetElementVisitor(runSliceOwner(slice), CSize(size), visit) }
+    slot := int(slice.ptr) + slice.len * size
+    slice.len = slice.len + 1
+    return slot
+}
+
+pub fun runSliceAppendSlot(slice &CSlice, width CSize, alignment CSize, visit CVisit) CPtr {
+    return CPtr(appendSlot(slice, int(width), int(alignment), visit, 0))
+}
+
+pub fun runSliceAppend(slice &CSlice, elem CConstPtr) {
+    appendSlot(slice, slice.elemSize, slice.elemAlignment, CVisit(0), int(elem))
+}
+
+pub fun runSliceGet(slice &CSlice, index CSize) CPtr {
+    checkSlice(slice)
+    if u64(int(index)) >= u64(slice.len) { indexFailure(CString("slice"), u64(int(index)), slice.len) }
+    return CPtr(int(slice.ptr) + int(index) * slice.elemSize)
+}
+
+pub fun runSliceRef(slice &CSlice, index CSize) CRef {
+    var ref CRef
+    ref.ptr = runSliceGet(slice, index)
+    ref.owner = runSliceOwner(slice)
+    ref.generation = slice.generation
+    return ref
+}
+
+pub fun runSliceGetMut(slice &CSlice, index CSize) CPtr {
+    requireWritable(slice)
+    return runSliceGet(slice, index)
+}
+
+pub fun runSliceRefMut(slice &CSlice, index CSize) CRef {
+    requireWritable(slice)
+    return runSliceRef(slice, index)
+}
+
+pub fun runSliceData(slice @CSlice) CPtr {
+    checkSlice(slice)
+    return slice.ptr
+}
+
+/// Borrow writable []byte storage until the slice grows or its owner drops.
+pub fun runSliceByteAddress(slice CSlice) int {
+    checkSlice(@slice)
+    if slice.len == 0 { return 0 }
+    requireWritable(@slice)
+    return int(slice.ptr)
+}
+
+pub fun runSliceLen(slice @CSlice) int { return slice.len }
+
+pub fun runSliceFree(slice &CSlice) {
+    if int(slice.ptr) != 0 and not slice.borrowed {
+        checkSlice(slice)
+        runGenFree(runSliceOwner(slice))
+    }
+    slice.borrowed = false
+    slice.backing = CPtr(0)
+    slice.ptr = CPtr(0)
+    slice.generation = 0
+    slice.len = 0
+    slice.cap = 0
+    slice.ownsStorage = false
+}

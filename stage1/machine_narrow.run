@@ -1,0 +1,352 @@
+package main
+
+use "unsafe"
+
+// Run words remain 64 bits on ILP32. Each expression register is a pair,
+// low half first. Parameter offsets are byte offsets in the platform's
+// argument area, independent of the size of a local Run slot.
+fun narrowTarget(target string) bool {
+    return target == "arm-linux-androideabi" or target == "x86-linux-android"
+}
+
+fun narrowFrame(out &MachineBytes, x86 bool, frame int) {
+    if x86 {
+        // Save EBP, EBX, ESI and EDI and keep ESP aligned before calls.
+        machineHex(out, "5589e5535657")
+        bytes := machineAlign(frame + 4, 16) - 4
+        if bytes >= 4096 {
+            machineByte(out, 0xb9)
+            machineWord(out, bytes / 4096)
+            machineHex(out, "81ec00100000890c244975f4")
+        }
+        if bytes % 4096 > 0 {
+            machineHex(out, "81ec")
+            machineWord(out, bytes % 4096)
+            machineHex(out, "890c24")
+        }
+    } else {
+        // Home r0..r3 above the frame record. All AAPCS parameters,
+        // including split records, are then contiguous at fp+8.
+        machineWord(out, 0xe92d000f)
+        machineWord(out, 0xe92d4df0)
+        machineWord(out, 0xe28db018)
+        if frame >= 4096 {
+            arm32Imm(out, 12, frame / 4096)
+            machineWord(out, 0xe24dda01)
+            machineWord(out, 0xe58dc000)
+            machineWord(out, 0xe25cc001)
+            machineWord(out, 0x1afffffb)
+        }
+        if frame % 4096 != 0 {
+            arm32Imm(out, 12, frame % 4096)
+            machineWord(out, 0xe04dd00c)
+            machineWord(out, 0xe58dc000)
+        }
+    }
+}
+
+fun narrowLeave(out &MachineBytes, x86 bool, sret bool) {
+    if x86 {
+        machineHex(out, "8d65f45f5e5b5d")
+        machineHex(out, if sret :: "c20400" else "c3")
+    } else {
+        machineWord(out, 0xe24bd018)
+        machineWord(out, 0xe8bd4df0)
+        machineWord(out, 0xe28dd010)
+        machineWord(out, 0xe12fff1e)
+    }
+}
+
+fun narrowReg(x86 bool, reg int) int {
+    if x86 {
+        switch reg {
+            0 :: {
+                return 0
+            }
+            1 :: {
+                return 1
+            }
+            2, 9 :: {
+                return 6
+            }
+            29 :: {
+                return 5
+            }
+            31 :: {
+                return 4
+            }
+        }
+    } else {
+        switch reg {
+            0, 1, 2 :: {
+                return reg * 2
+            }
+            9 :: {
+                return 6
+            }
+            29 :: {
+                return 11
+            }
+            31 :: {
+                return 13
+            }
+        }
+    }
+    machineFatal("invalid ILP32 register")
+    return 0
+}
+
+fun narrowHigh(x86 bool, reg int) int {
+    n := narrowReg(x86, reg)
+    return n + (if x86 and n < 2 :: 2 else 1)
+}
+
+fun narrowImm(out &MachineBytes, x86 bool, reg int, value int) {
+    lo := narrowReg(x86, reg)
+    hi := narrowHigh(x86, reg)
+    high := unsafe.shiftRight(value, 32)
+    if x86 {
+        machineByte(out, 0xb8 + lo)
+        machineWord(out, value)
+        machineByte(out, 0xb8 + hi)
+        machineWord(out, high)
+    } else {
+        arm32Imm(out, lo, value)
+        arm32Imm(out, hi, high)
+    }
+}
+
+fun narrowMove(out &MachineBytes, x86 bool, dst int, src int) {
+    if dst == src {
+        return
+    }
+    low := narrowReg(x86, dst)
+    high := narrowHigh(x86, dst)
+    source := narrowReg(x86, src)
+    if x86 {
+        machineByte(out, 0x89)
+        machineByte(out, 0xc0 + source * 8 + low)
+        if src == 29 {
+            machineByte(out, 0xb8 + high)
+            machineWord(out, 0)
+        }
+        else {
+            machineByte(out, 0x89)
+            machineByte(out, 0xc0 + narrowHigh(x86, src) * 8 + high)
+        }
+    } else {
+        machineWord(out, 0xe1a00000 + low * 4096 + source)
+        if src == 29 {
+            arm32Imm(out, high, 0)
+        }
+        else {
+            machineWord(out, 0xe1a00000 + high * 4096 + source + 1)
+        }
+    }
+}
+
+fun narrowPlus(out &MachineBytes, x86 bool, reg int, base int, offset int) {
+    dest := narrowReg(x86, reg)
+    src := narrowReg(x86, base)
+    high := narrowHigh(x86, reg)
+    if x86 {
+        machineByte(out, 0x8d)
+        x64Operand(out, dest, src, offset)
+        if base == reg {
+            // This path also increments full-width range counters.
+            if offset == 1 {
+                machineByte(out, 0x83)
+                machineByte(out, 0xf8 + dest)
+                machineByte(out, 1)
+                machineByte(out, 0x83)
+                machineByte(out, 0xd0 + high)
+                machineByte(out, 0)
+            }
+        } else {
+            machineByte(out, 0xb8 + high)
+            machineWord(out, 0)
+        }
+    } else {
+        arm32Imm(out, 12, offset)
+        if base == reg {
+            machineWord(out, 0xe090000c + src * 65536 + dest * 4096)
+            machineWord(out, 0xe2a00000 + high * 65536 + high * 4096)
+        } else {
+            machineWord(out, 0xe080000c + src * 65536 + dest * 4096)
+            arm32Imm(out, high, 0)
+        }
+    }
+}
+
+fun narrowMemory(out &MachineBytes, x86 bool, load bool, reg int, base int, offset int, size int, signed bool) {
+    if x86 {
+        i386Memory(out, load, reg, base, offset, size, signed)
+    }
+    else {
+        arm32Memory(out, load, reg, base, offset, size, signed)
+    }
+}
+
+fun narrowJump(out &MachineBytes, x86 bool, mode int) int {
+    if x86 {
+        if mode == 0 {
+            machineByte(out, 0xe9)
+        }
+        else {
+            machineHex(out, "09d00f")
+            machineByte(out, if mode == 1 :: 0x84 else 0x85)
+        }
+        return machineReserve(out, 4)
+    }
+    if mode != 0 {
+        machineWord(out, 0xe190c001)
+    }
+    at := out.used
+    machineWord(out, if mode == 0 :: 0xea000000 else if mode == 1 :: 0x0a000000 else 0x1a000000)
+    return at
+}
+
+fun narrowPatch(out &MachineBytes, x86 bool, at int, dest int) {
+    if x86 {
+        machinePut32(out, at, dest - at - 4)
+    }
+    else {
+        kind := int(out.bytes[at + 3]) * 16777216
+        machinePut32(out, at, kind + arm32Displacement(at, dest))
+    }
+}
+
+// Kind 1 calls a function. Kind 2 materializes a local address and
+// kind 4 loads the address of imported data through a GOT entry.
+fun narrowRelocate(image &MachineImage, x86 bool, id int, kind int) {
+    out := &image.text
+    if x86 {
+        if kind == 1 {
+            // The i386 PLT expects EBX to contain the GOT base. Arguments
+            // already occupy their final stack positions.
+            machineHex(out, "e8000000005b81c3")
+            machineRelocate(image, id, 5)
+            machineWord(out, 3)
+            machineByte(out, 0xe8)
+            machineRelocate(image, id, 1)
+            machineWord(out, -4)
+        } else {
+            machineHex(out, "e8000000005805")
+            if kind == 4 {
+                machineRelocate(image, id, 5)
+                machineWord(out, 2)
+                machineHex(out, "8b80")
+                machineRelocate(image, id, 4)
+                machineWord(out, 0)
+            } else {
+                machineRelocate(image, id, 2)
+                machineWord(out, 2)
+            }
+            machineHex(out, "31d2")
+        }
+    } else if kind == 1 {
+        machineRelocate(image, id, 1)
+        machineWord(out, 0xebfffffe)
+    } else {
+        machineWord(out, 0xe59f0004)
+        machineWord(out, if kind == 4 :: 0xe79f0000 else 0xe08f0000)
+        machineWord(out, 0xea000000)
+        machineRelocate(image, id, kind)
+        machineWord(out, 0)
+        machineWord(out, 0xe3a01000)
+    }
+}
+
+fun narrowOp(out &MachineBytes, x86 bool, op string) {
+    if x86 {
+        i386Op(out, op)
+    }
+    else {
+        arm32Op(out, op)
+    }
+}
+
+fun narrowProcedure(image &MachineImage, f &MachineFunction) {
+    out := &image.text
+    x86 := image.target == "x86-linux-android"
+    pairs := if x86 :: 0 else 2
+    base := if f.outgoing > pairs :: f.outgoing - pairs else 0
+    narrowFrame(out, x86, (base + f.slots) * 8)
+    for i in 0..f.params {
+        narrowMemory(out, x86, true, 0, 29, 8 + 8 * i, 8, false)
+        narrowMemory(out, x86, false, 0, 31, (base + i) * 8, 8, false)
+    }
+    labels := alloc([]int, len(f.body))
+    branches := alloc([]int, 16)
+    targets := alloc([]int, 16)
+    for ins in f.body {
+        labels = append(labels, out.used)
+        op := ins.op
+        switch op {
+            "loc" :: {
+                machineDebugLine(image, out.used, ins.lhs, ins.value)
+            }
+            "jump", "jump_zero" :: {
+                if op == "jump_zero" {
+                    narrowMemory(out, x86, true, 0, 31, (base + ins.lhs) * 8, 8, false)
+                }
+                branches = append(branches, narrowJump(out, x86, if op == "jump" :: 0 else 1))
+                targets = append(targets, ins.value)
+            }
+            "ret" :: {
+                if ins.count != 0 {
+                    narrowMemory(out, x86, true, 0, 31, (base + ins.lhs) * 8, 8, false)
+                }
+                narrowLeave(out, x86, false)
+            }
+            "imm" :: {
+                narrowImm(out, x86, 0, ins.value)
+            }
+            "literal", "literal_table", "addr" :: {
+                narrowRelocate(image, x86, ins.value, 2)
+            }
+            "call", "indirect" :: {
+                for j in 0..ins.count {
+                    arg := if j < pairs :: j else 9
+                    narrowMemory(out, x86, true, arg, 31, (base + f.args[ins.first + j]) * 8, 8, false)
+                    if j >= pairs {
+                        narrowMemory(out, x86, false, arg, 31, (j - pairs) * 8, 8, false)
+                    }
+                }
+                if op == "call" {
+                    narrowRelocate(image, x86, machineSymbol(image, ins.name), 1)
+                }
+                else {
+                    narrowMemory(out, x86, true, 9, 31, (base + ins.lhs) * 8, 4, false)
+                    if x86 {
+                        machineHex(out, "ffd6")
+                    }
+                    else {
+                        machineWord(out, 0xe12fff36)
+                    }
+                }
+            }
+            "atomic" :: {
+                image.diagnostic = "invalid wide atomic operation on ILP32"
+                return
+            }
+            _ :: {
+                narrowMemory(out, x86, true, 0, 31, (base + ins.lhs) * 8, 8, false)
+                if ins.count == 2 {
+                    narrowMemory(out, x86, true, 1, 31, (base + ins.rhs) * 8, 8, false)
+                }
+                narrowOp(out, x86, op)
+            }
+        }
+        if ins.dst >= 0 {
+            narrowMemory(out, x86, false, 0, 31, (base + ins.dst) * 8, 8, false)
+        }
+    }
+    for i in 0..len(branches) {
+        if targets[i] < 0 or targets[i] >= len(labels) {
+            image.diagnostic = "InvalidBranch"
+            return
+        }
+        narrowPatch(out, x86, branches[i], labels[targets[i]])
+    }
+}

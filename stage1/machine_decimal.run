@@ -1,0 +1,178 @@
+package main
+
+use "unsafe"
+
+// Convert a checked decimal literal directly to the requested IEEE format.
+// Store a positive ratio in base 10^9. The exponent bounds below leave
+// space for every binary64 midpoint and one additional rounding bit.
+type LiteralInteger struct {
+    limbs []int
+    count int
+}
+
+fun literalInteger(initial int) LiteralInteger {
+    limbs := alloc([]int, 160)
+    for i in 0..160 {
+        limbs = append(limbs, 0)
+    }
+    limbs[0] = initial
+    return LiteralInteger{limbs: limbs, count: 1}
+}
+
+fun literalScale(x &LiteralInteger, factor int, add int) {
+    carry := add
+    for i in 0..x.count {
+        n := x.limbs[i] * factor + carry
+        x.limbs[i] = n % 1000000000
+        carry = n / 1000000000
+    }
+    if carry > 0 {
+        x.limbs[x.count] = carry
+        x.count = x.count + 1
+    }
+}
+
+fun literalCompare(a &LiteralInteger, b &LiteralInteger) int {
+    if a.count != b.count {
+        return a.count - b.count
+    }
+    i := a.count
+    for i > 0 {
+        i = i - 1
+        if a.limbs[i] != b.limbs[i] {
+            return a.limbs[i] - b.limbs[i]
+        }
+    }
+    return 0
+}
+
+fun literalSubtract(a &LiteralInteger, b &LiteralInteger) {
+    borrow := 0
+    for i in 0..a.count {
+        n := a.limbs[i] - borrow
+        if i < b.count {
+            n = n - b.limbs[i]
+        }
+        borrow = if n < 0 :: 1 else 0
+        a.limbs[i] = n + 1000000000 * borrow
+    }
+    for a.count > 1 and a.limbs[a.count - 1] == 0 {
+        a.count = a.count - 1
+    }
+}
+
+fun machineFloatBits(text string, single bool) int {
+    precision := if single :: 24 else 53
+    bias := if single :: 127 else 1023
+    hidden := unsafe.shiftLeft(1, precision - 1)
+    infinity := (2 * bias + 1) * hidden
+    i := 0
+    sign := 0
+    if text[0] == '-' {
+        i = 1
+        sign = unsafe.shiftLeft(1, if single :: 31 else 63)
+    }
+    num := literalInteger(0)
+    den := literalInteger(1)
+    digits := 0
+    power := 0
+    fraction := false
+    sticky := false
+    for i < len(text) {
+        c := text[i]
+        i = i + 1
+        if c == 'e' or c == 'E' {
+            break
+        }
+        if c == '.' {
+            fraction = true
+            continue
+        }
+        if fraction {
+            power = power - 1
+        }
+        n := int(c) - 48
+        if digits == 0 and n == 0 {
+            continue
+        }
+        // The longest binary64 halfway value has fewer than 800
+        // significant decimal digits. A nonzero tail still breaks ties.
+        if digits < 800 {
+            literalScale(&num, 10, n)
+            digits = digits + 1
+        } else {
+            power = power + 1
+            if n != 0 {
+                sticky = true
+            }
+        }
+    }
+    if digits == 0 {
+        return sign
+    }
+    if i < len(text) {
+        minus := text[i] == '-'
+        if minus or text[i] == '+' {
+            i = i + 1
+        }
+        exp := 0
+        for i < len(text) and exp <= len(text) + 400 {
+            exp = exp * 10 + (int(text[i]) - 48)
+            i = i + 1
+        }
+        power = power + (if minus :: -exp else exp)
+    }
+    if power + digits > 309 {
+        return unsafe.bitOr(sign, infinity)
+    }
+    if power + digits < -323 {
+        return sign
+    }
+    for power > 0 {
+        literalScale(&num, 10, 0)
+        power = power - 1
+    }
+    for power < 0 {
+        literalScale(&den, 10, 0)
+        power = power + 1
+    }
+
+    // Normalize to [1/2, 1) with the exponent denoting the leading bit.
+    exponent := -1
+    for literalCompare(&num, &den) >= 0 {
+        literalScale(&den, 2, 0)
+        exponent = exponent + 1
+    }
+    literalScale(&num, 2, 0)
+    for literalCompare(&num, &den) < 0 {
+        literalScale(&num, 2, 0)
+        exponent = exponent - 1
+    }
+    if exponent > bias {
+        return unsafe.bitOr(sign, infinity)
+    }
+    width := precision
+    if exponent < 1 - bias {
+        width = width - (1 - bias - exponent)
+    }
+    if width < 0 {
+        return sign
+    }
+    mantissa := 0
+    for j in 0..width {
+        mantissa = mantissa * 2
+        if literalCompare(&num, &den) >= 0 {
+            literalSubtract(&num, &den)
+            mantissa = mantissa + 1
+        }
+        literalScale(&num, 2, 0)
+    }
+    cmp := literalCompare(&num, &den)
+    if cmp > 0 or (cmp == 0 and (sticky or mantissa % 2 == 1)) {
+        mantissa = mantissa + 1
+    }
+    if width == precision {
+        mantissa = mantissa + (exponent + bias - 1) * hidden
+    }
+    return unsafe.bitOr(sign, mantissa)
+}

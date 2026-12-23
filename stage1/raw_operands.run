@@ -1,0 +1,68 @@
+package main
+
+// Addressable locals still have a canonical slot. Load their current value
+// directly into the operand register, without taking a temporary address
+// or caching a register across a potentially aliasing store.
+fun rawSimpleOperand(b &Backend, rt &RawTarget, id int, reg int) string {
+    n := b.nodes[id]
+    if n.tag == "int_literal" {
+        rawImmediate(rt, reg, integerBits(b, id, rawName(b, id), false, true))
+        return "int"
+    }
+    if n.tag == "char_literal" {
+        rawImmediate(rt, reg, n.lhs)
+        return "int"
+    }
+    if n.tag == "bool_literal" {
+        rawImmediate(rt, reg, if rawName(b, id) == "true" :: 1 else 0)
+        return "bool"
+    }
+    if n.tag == "ident" or (n.tag == "field_access" and b.nodes[n.lhs].tag == "ident") {
+        name := rawName(b, if n.tag == "ident" :: id else n.lhs)
+        index := rawFind(rt, name)
+        if index < 0 {
+            return ""
+        }
+        local := rt.locals[index]
+        ty := local.ty
+        slot := local.slot
+        base := 31
+        offset := slot * 8
+        width := 0
+        through := false
+        if n.tag == "field_access" {
+            through = isRef(ty) or slot < 0
+            if isRef(ty) {
+                ty = pointee(ty)
+            }
+            field := rawDeclName(b, id)
+            key := rawFieldKey(b, rt, id, ty, field)
+            if b.diagnostic != "" {
+                return "invalid"
+            }
+            ty = rawFieldType(b, rt, id, ty, field)
+            if through {
+                offset = 0
+            }
+            offset = offset + rt.offsets[key] - 1
+            width = rt.widths[key]
+        }
+        shape := rawLayout(b, rt, ty)
+        if shape.kind == "record" or (reg != 0 and shape.kind == "float") {
+            return ""
+        }
+        if width == 0 {
+            width = shape.size
+        }
+        if width > 8 or width <= 0 or offset < 0 or offset % width != 0 or offset / width >= 4096 {
+            return ""
+        }
+        if through {
+            rawLoad(rt, reg, if slot < 0 :: -slot else slot)
+            base = reg
+        }
+        rawMemory(rt, true, reg, base, offset, width, shape.kind == "signed")
+        return ty
+    }
+    return ""
+}

@@ -1,3 +1,4 @@
+#include "../run_alloc.h"
 #include "../run_chan.h"
 #include "../run_poller.h"
 #include "../run_scheduler.h"
@@ -126,6 +127,60 @@ static void test_stress_producer_consumer(void) {
     RUN_ASSERT_EQ(atomic_load(&pc_consumed), 400);
 
     run_chan_free(ch);
+}
+
+/* Publish live blocks through a channel so a different worker can recycle
+ * them. Keep generation checks separate from the freed block's next use. */
+typedef struct {
+    unsigned char *ptr;
+    uint64_t gen;
+    size_t len;
+    unsigned char marker;
+} block_message_t;
+
+static _Atomic int block_errors;
+static _Atomic int block_releases;
+
+static void stress_allocate_fn(void *arg) {
+    for (int i = 0; i < 1024; ++i) {
+        size_t len = (16u << (i % 8)) - (i & 3);
+        size_t alignment = (i % 13 == 0) ? 128 : 8;
+        unsigned char *p = run_gen_alloc_aligned(len, alignment);
+        if ((uintptr_t)p % alignment || p[0] || p[len / 2] || p[len - 1]) {
+            atomic_fetch_add(&block_errors, 1);
+        }
+        block_message_t msg = {p, run_gen_get(p), len, (unsigned char)(1 + i % 255)};
+        memset(p, msg.marker, len);
+        run_chan_send(arg, &msg);
+    }
+}
+
+static void stress_release_fn(void *arg) {
+    for (int i = 0; i < 1024; ++i) {
+        block_message_t msg;
+        run_chan_recv(arg, &msg);
+        run_gen_check(msg.ptr, msg.gen);
+        if (msg.ptr[0] != msg.marker || msg.ptr[msg.len / 2] != msg.marker ||
+            msg.ptr[msg.len - 1] != msg.marker) {
+            atomic_fetch_add(&block_errors, 1);
+        }
+        run_gen_free(msg.ptr);
+        atomic_fetch_add(&block_releases, 1);
+    }
+}
+
+static void test_stress_transfer_allocations(void) {
+    atomic_store(&block_errors, 0);
+    atomic_store(&block_releases, 0);
+    run_chan_t *ch = run_chan_new(sizeof(block_message_t), 31);
+    for (int i = 0; i < 8; ++i) {
+        run_spawn(stress_allocate_fn, ch);
+        run_spawn(stress_release_fn, ch);
+    }
+    run_scheduler_run();
+    run_chan_free(ch);
+    RUN_ASSERT_EQ(atomic_load(&block_releases), 8192);
+    RUN_ASSERT_EQ(atomic_load(&block_errors), 0);
 }
 
 /* --- Stress Test: Tight-loop preemption/progress --- */
@@ -356,6 +411,7 @@ void run_test_stress(void) {
     TEST_SUITE("stress");
     RUN_TEST(test_stress_spawn_10000);
     RUN_TEST(test_stress_producer_consumer);
+    RUN_TEST(test_stress_transfer_allocations);
     RUN_TEST(test_stress_work_stealing_asymmetric);
     RUN_TEST(test_stress_tight_loop_preemption);
     RUN_TEST(test_stress_yield_chain);

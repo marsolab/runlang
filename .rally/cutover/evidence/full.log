@@ -1,0 +1,275 @@
+Found 2 example(s)
+
+PASS hello
+PASS simple_fun
+
+2 passed, 0 failed, 2 total (640ms)
+ty_expr.run
+PASS anon_struct_decl.run
+PASS any_wrong_type.run
+PASS arithmetic_add.run
+PASS arithmetic_compound.run
+PASS arithmetic_div.run
+PASS arithmetic_mod.run
+PASS arithmetic_mul.run
+PASS arithmetic_sub.run
+PASS break_loop.run
+PASS callback_variadic_forward.run
+PASS chan_send_callback_error.run
+PASS chan_send_ref_error.run
+PASS chan_send_type_error.run
+PASS chan_spawn.run
+PASS chan_typed_spawn.run
+PASS chan_unbuffered.run
+PASS char_literal.run
+PASS closure_call.run
+PASS closure_void.run
+PASS comparison_ops.run
+PASS continue_loop.run
+PASS crypto_rand.run
+PASS defer_order.run
+PASS defer_scope_exits.run
+PASS empty_main.run
+PASS err_alloc_capacity_type.run
+PASS err_arch_query_arity.run
+PASS err_break_outside_loop.run
+PASS err_callback_signature.run
+PASS err_capturing_closure.run
+PASS err_char_literal_escape.run
+PASS err_char_literal_multiple.run
+PASS err_char_literal_unterminated.run
+PASS err_const_keyword.run
+PASS err_continue_outside_loop.run
+PASS err_double_semicolon.run
+PASS err_duplicate_def.run
+PASS err_empty_file.run
+PASS err_for_collection_field.run
+PASS err_index_write.run
+PASS err_let_reassign.run
+PASS err_local_write.run
+PASS err_method_invalid_receiver.run
+PASS err_method_readonly_member.run
+PASS err_method_readonly_nested.run
+PASS err_missing_brace.run
+PASS err_missing_import.run
+PASS err_naming.run
+PASS err_newtype_conversion.run
+PASS err_no_main.run
+PASS err_no_package.run
+PASS err_os_write_type.run
+PASS err_return_outside_fn.run
+PASS err_semicolon.run
+PASS err_slice_readonly_addr.run
+PASS err_slice_readonly_append.run
+PASS err_slice_readonly_conversion.run
+PASS err_slice_readonly_field.run
+PASS err_slice_readonly_method.run
+PASS err_slice_readonly_write.run
+PASS err_spawn_closure_capture.run
+PASS err_spawn_closure_missing_args.run
+PASS err_string_index_type.run
+PASS err_string_order.run
+PASS err_struct_nested_const_ref_addr.run
+PASS err_struct_nested_const_ref_assign.run
+PASS err_struct_nested_const_ref_method.run
+PASS err_switch_payload_field.run
+PASS err_syntax.run
+PASS err_undefined_ref.run
+PASS err_unterminated_string.run
+PASS err_variadic_element.run
+PASS err_variadic_position.run
+PASS err_wrong_arg_count.run
+PASS err_wrong_arg_type.run
+PASS err_wrong_keyword.run
+PASS error_union_bare.run
+PASS error_union_err.run
+PASS error_union_ok.run
+PASS exec_driver.run
+PASS exec_errors.run
+PASS fizzbuzz.run
+PASS fn_params.run
+PASS for_collection_bindings.run
+PASS for_count.run
+PASS for_in_range.run
+PASS for_in_range_nested.run
+PASS for_loop.run
+PASS for_string_bytes.run
+PASS for_string_codepoints.run
+PASS global_callback_order.run
+PASS hello.run
+PASS if_false.run
+PASS if_nested.run
+PASS if_true.run
+PASS import_stdlib_conversions.run
+PASS import_stdlib_sort.run
+PASS int64_literal.run
+PASS int_literal.run
+PASS logical_short_circuit.run
+PASS loop_accumulate.run
+PASS map_basic.run
+PASS map_get.run
+PASS map_iterate.run
+PASS map_missing_key.run
+PASS maps_and_slices.run
+PASS module_globals.run
+PASS multi_return.run
+PASS multiple_prints.run
+PASS named_callback.run
+PASS negative_number.run
+PASS newtype_conversion.run
+PASS nullable_compare.run
+PASS nullable_compound.run
+PASS nullable_null.run
+PASS nullable_return.run
+PASS nullable_some.run
+PASS os_copy.run
+PASS os_invalid_path.run
+PASS os_read_switch.run
+PASS ownership_return_alloc.run
+PASS ownership_return_caller_cleanup.run
+PASS ownership_return_tokens.run
+PASS shadowing.run
+PASS slice_basic.run
+PASS slice_elem_address.run
+PASS slice_elem_stale_receiver.run
+PASS slice_for_in.run
+PASS slice_index.run
+PASS slice_index_assign.run
+PASS slice_index_value.run
+PASS slice_nullable_elem.run
+PASS slice_padded_layout.run
+PASS slice_range.run
+PASS slice_range_borrowed_append.run
+PASS slice_range_bounds.run
+PASS slice_range_readonly_address.run
+PASS slice_range_readonly_method.run
+PASS slice_range_readonly_read.run
+PASS slice_range_readonly_write.run
+PASS slice_range_return.run
+PASS slice_range_reversed.run
+PASS slice_range_stale.run
+PASS spawn_borrow_error.run
+PASS spawn_closure.run
+PASS stdlib_path.run
+PASS string_byte_bounds.run
+PASS string_byte_conversion.run
+PASS string_byte_index.run
+PASS string_concat.run
+PASS string_eq.run
+PASS string_literal.run
+PASS string_range.run
+PASS string_range_bounds.run
+PASS string_range_negative.run
+PASS struct_as_arg.run
+PASS struct_field_assign.run
+PASS struct_literal.run
+PASS struct_method_mut.run
+PASS struct_method_readonly.run
+PASS struct_method_value.run
+PASS struct_nested_field_addr.run
+PASS struct_nested_field_assign.run
+PASS struct_nested_field_ref_assign.run
+PASS struct_nested_method_mut.run
+PASS sum_type_return.run
+PASS sum_type_switch.run
+PASS switch_default.run
+PASS switch_int.run
+PASS switch_payload_bindings.run
+PASS switch_string.run
+PASS try_context.run
+PASS variable_let.run
+PASS variable_var.run
+PASS variadic_calls.run
+PASS variant_nested_records.run
+PASS void_fn_call.run
+
+180 passed, 0 failed, 180 total (93978ms)
+/tests/.zig-cache/qa108/source/tests/bootstrap/tools.py /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/prefix/bin/run
+lsp passed
+debug passed
+Formatter matched 9 goldens
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_aggregate_ownership.py
+compiled: /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/test-tmp/tmp875r5tma/fixture
+106 allocations, 106 frees, 1757 bytes allocated, 1757 freed
+106 allocations, 106 frees, 1757 bytes allocated, 1757 freed
+106 allocations, 106 frees, 1757 bytes allocated, 1757 freed
+4
+6
+4
+5
+4
+3
+11
+4
+failed
+4
+6
+4
+5
+4
+3
+11
+4
+failed
+4
+6
+4
+5
+4
+3
+11
+4
+failed
+.
+----------------------------------------------------------------------
+Ran 1 test in 2.345s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_build_reproducibility.py
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 27.525s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_crypto_rand.py
+compiled: main.o
+.
+----------------------------------------------------------------------
+Ran 1 test in 1.555s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_exec.py
+compiled: /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/test-tmp/tmpo4q14018/process driver
+compiled: /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/test-tmp/tmpo4q14018/capture
+......
+----------------------------------------------------------------------
+Ran 6 tests in 2.743s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_green_stack.py
+.
+----------------------------------------------------------------------
+Ran 1 test in 17.504s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_local_packages.py
+......................
+----------------------------------------------------------------------
+Ran 22 tests in 13.048s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_os.py
+compiled: /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/test-tmp/tmpyo9of5_e/copy
+...
+----------------------------------------------------------------------
+Ran 3 tests in 1.839s
+
+OK
++ /Library/Developer/CommandLineTools/usr/bin/python3 /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/test_stdlib_checks.py
+..
+----------------------------------------------------------------------
+Ran 2 tests in 14.817s
+
+OK
++ zig run /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/e2e/runner.zig
++ zig run /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/tests/.zig-cache/qa108/source/tests/examples/runner.zig

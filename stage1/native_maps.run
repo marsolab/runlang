@@ -33,10 +33,21 @@ fun nativeMapView(b &Backend, m &NativeLower, id int, ty string) int {
     return nativeSnapshot(b,m,ty,src,false)
 }
 
+// A literal or a plain binding cannot replace the receiver during key
+// evaluation. Borrow its live handle until the operation returns. Keep a
+// snapshot for iteration and for keys that can call into user code.
+fun nativeMapOperand(b &Backend,m &NativeLower,id int,ty string,key int) int {
+    tag := b.nodes[key].tag
+    if not isRef(ty) and (tag == "ident" or tag == "int_literal" or tag == "string_literal") {
+        return nativeExpr(b,m,id)
+    }
+    return nativeMapView(b,m,id,ty)
+}
+
 fun nativeMapIndex(b &Backend, m &NativeLower, id int, source string) int {
     n := b.nodes[id]
     ty := pointee(source)
-    view := nativeMapView(b,m,n.lhs,source)
+    view := nativeMapOperand(b,m,n.lhs,source,n.rhs)
     key := nativeExpectedValue(b,m,n.rhs,ty[4..mapSplit(ty)])
     elem := checkElement(ty)
     result := nativeInvoke(b,m,"run_native_map_get",true,[]int{view,key})
@@ -61,7 +72,7 @@ fun nativeMapAssign(b &Backend, m &NativeLower, id int, source string) {
     // the destination. A managed snapshot survives subsequent key calls.
     elem := checkElement(ty)
     value := nativeExpectedValue(b,m,n.rhs,elem)
-    view := nativeMapView(b,m,lhs.lhs,source)
+    view := nativeMapOperand(b,m,lhs.lhs,source,lhs.rhs)
     key := nativeExpectedValue(b,m,lhs.rhs,ty[4..mapSplit(ty)])
     nativeInvoke(b,m,"run_native_map_set",false,[]int{nativeSliceFrame(b,m),view,key,value})
 }
@@ -71,7 +82,7 @@ fun nativeMapBuiltin(b &Backend, m &NativeLower, id int, name string, ty string)
     if name == "len" {
         return nativeInvoke(b,m,"run_native_map_len",true,[]int{nativeExpr(b,m,b.extra[args])})
     }
-    view := nativeMapView(b,m,b.extra[args],ty)
+    view := nativeMapOperand(b,m,b.extra[args],ty,b.extra[args+1])
     key := nativeExpectedValue(b,m,b.extra[args+1],ty[4..mapSplit(ty)])
     symbol := if name == "delete" :: "run_native_map_delete" else "run_native_map_has"
     return nativeInvoke(b,m,symbol,true,[]int{view,key})
@@ -93,7 +104,7 @@ fun nativeMapLoop(b &Backend, m &NativeLower, id int, iterable int, ty string) {
     n := b.nodes[id]
     view := nativeMapView(b,m,iterable,ty)
     cursor := nativeConst(b,m,0)
-    mark := len(m.breaks)
+    mark := m.breaks.count
     locals := b.localCount
     scope := b.scopeStart
     b.scopeStart = locals
@@ -101,11 +112,13 @@ fun nativeMapLoop(b &Backend, m &NativeLower, id int, iterable int, ty string) {
     // The loop owns copies of the bindings, never bucket addresses. Close
     // them on a back-edge (including continue) or on exit (including break).
     start := nativeHere(b,m)
-    nativeScopeLeave(b,m,m.sliceDepth)
+    // This edge also drops the previous iteration's bindings, whose
+    // stores have not yet been emitted.
+    nativeFrameLeave(b,m,m.sliceDepth)
     next := nativeInvoke(b,m,"run_native_map_next",true,[]int{view,cursor})
     nativeCopy(b,cursor,next)
-    m.breaks = append(m.breaks,nativeJump(b,cursor))
-    nativePoll(b,m)
+    pendingBranch(&m.breaks,nativeJump(b,cursor))
+    nativeLoopPoll(b,m)
     nativeMapBinding(b,m,b.extra[n.lhs],ty[4..mapSplit(ty)],view,cursor,0)
     nativeMapBinding(b,m,b.extra[n.lhs+1],checkElement(ty),view,cursor,1)
     nativeLoopBody(b,m,n.rhs,start,mark)

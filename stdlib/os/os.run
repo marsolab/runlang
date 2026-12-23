@@ -304,6 +304,29 @@ pub fun chdir(path string) !void {
     try syscall.chdir(path)
 }
 
+// readFd returns at most limit bytes from a descriptor, including pipe
+// endpoints returned by os/exec. With a positive limit, an empty result
+// means end of file. The caller retains ownership of the descriptor.
+pub fun readFd(fd int, limit int) ![]byte {
+    var data = alloc([]byte, limit)
+    n := try syscall.read(fd, data, limit)
+    return data[0..n]
+}
+
+// writeFd writes all the bytes, retrying short writes.
+pub fun writeFd(fd int, data []byte) !void {
+    written := 0
+    for written < len(data) {
+        n := try syscall.write(fd, data[written..], len(data) - written)
+        written = written + n
+    }
+}
+
+// closeFd closes an owned descriptor exactly once.
+pub fun closeFd(fd int) !void {
+    try syscall.close(fd)
+}
+
 // readFile reads the entire contents of a file.
 pub fun readFile(path string) ![]byte {
     let f = try open(path)

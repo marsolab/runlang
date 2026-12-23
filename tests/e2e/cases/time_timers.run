@@ -1,0 +1,66 @@
+// expect: true true true
+// expect: true false
+// expect: true true false
+// expect: true true
+// expect: 96
+package main
+
+use "fmt"
+use "time"
+
+fun delivered(start time.Time, stamp time.Time) bool {
+    end := time.now()
+    if end.before(start) { return not stamp.before(end) and not stamp.afterTime(start) }
+    return not stamp.before(start) and not stamp.afterTime(end)
+}
+
+fun nap(results chan int, index int) {
+    pause := (1 + index % 9) * 100 * time.microsecond
+    start := time.monotonicNanos()
+    if index % 2 == 0 {
+        time.sleep(pause)
+    } else {
+        wall := time.now()
+        wake := time.after(pause)
+        stamp := <-wake
+        if not delivered(wall, stamp) {
+            results <- 0
+            return
+        }
+    }
+    results <- if time.monotonicNanos() - start >= pause :: 1 else 0
+}
+
+pub fun main() {
+    wall := time.now()
+    start := time.monotonicNanos()
+    time.sleep(-1)
+    time.sleep(0)
+    time.sleep(time.millisecond)
+    wake := time.after(-1)
+    stamp := <-wake
+    fmt.println(wall.equal(time.unix(0, wall.unixNano())), time.monotonicNanos() - start >= time.millisecond, delivered(wall, stamp))
+
+    var timer = time.newTimer(time.hour)
+    fmt.println(timer.stop(), timer.stop())
+    timer.reset(0)
+    time.sleep(2 * time.millisecond)
+    // The unread timestamp must not survive reset.
+    prior := time.now()
+    before := time.monotonicNanos()
+    timer.reset(time.millisecond)
+    current := <-timer.c
+    fmt.println(delivered(prior, current), time.monotonicNanos() - before >= time.millisecond, timer.stop())
+
+    var ticker = time.newTicker(time.millisecond)
+    first := <-ticker.c
+    second := <-ticker.c
+    ticker.stop()
+    fmt.println(delivered(current, first), delivered(first, second))
+
+    results := alloc(chan[int], 96)
+    for i in 0..96 { run nap(results, i) }
+    var count = 0
+    for i in 0..96 { count = count + <-results }
+    fmt.println(count)
+}

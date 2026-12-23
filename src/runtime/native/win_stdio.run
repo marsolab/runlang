@@ -1,0 +1,21 @@
+package rtstdio
+
+// MinGW can leave the legacy variadic names unresolved. Pass the original
+// va_list to the common formatter using the same UCRT that owns the FILE.
+abi {
+    bind(CVaList, va_list)
+}
+
+type CVaList int
+
+fun ___acrt_iob_func(stream u32) int
+
+fun ___stdio_common_vfprintf(options u64, file int, format int, locale int, list int) i32
+
+pub fun _printf(format int, args ...CVaList) i32 {
+    return ___stdio_common_vfprintf(u64(0), ___acrt_iob_func(u32(1)), format, 0, int(args.*))
+}
+
+pub fun _fprintf(file int, format int, args ...CVaList) i32 {
+    return ___stdio_common_vfprintf(u64(0), file, format, 0, int(args.*))
+}

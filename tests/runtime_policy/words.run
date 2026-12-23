@@ -1,0 +1,86 @@
+package words
+
+use "unsafe"
+
+let marker = 2 * 3 + 1
+let enabled = true
+
+pub fun machine() int {
+    if enabled and __builtin_is_aarch64() { return marker + 1 }
+    if __builtin_is_x86_64() { return marker + 2 }
+    if __builtin_is_wasm32() { return marker + 3 }
+    return marker
+}
+
+pub fun quotient(a int, b int) int { return a / b }
+pub fun remainder(a int, b int) int { return a % b }
+pub fun unsignedQuotient(a u64, b u64) u64 { return a / b }
+pub fun unsignedRemainder(a u64, b u64) u64 { return a % b }
+
+// Inlined parameters are independent, even when both arguments refer
+// to the same slot. Every return must rejoin this particular call site.
+inline fun adjust(left int, right int) int {
+    next := left
+    next = next + 5
+    if right < 0 { return next - right }
+    if right == 0 { return next * 2 }
+    return next + right
+}
+
+pub fun repeated(start int, count int) int {
+    total := 0
+    for i in 0..count {
+        n := start + i
+        total = total + adjust(n, n) + adjust(n, -n) + n
+    }
+    return total
+}
+
+pub fun exchange(address int, value int) int {
+    old := unsafe.loadByte(address)
+    unsafe.storeByte(address, value)
+    return old
+}
+
+pub fun exchangeWord(address int, value int) int {
+    old := unsafe.loadWord(address)
+    unsafe.storeWord(address, value)
+    return old
+}
+
+pub fun trailingZeros(value int) int { return unsafe.trailingZeros(value) }
+pub fun leadingZeros(value int) int { return unsafe.leadingZeros(value) }
+pub fun left(value int, count int) int { return unsafe.shiftLeft(value, count) }
+pub fun right(value int, count int) int { return unsafe.shiftRight(value, count) }
+pub fun high(a int, b int) int { return unsafe.mulHigh(a, b) }
+pub fun firstDifferentWord(a int, b int) int { return unsafe.firstDifferentWord(a, b) }
+pub fun snapshot(dst int, src int) int {
+    unsafe.moveBlock32(dst, src)
+    return dst
+}
+
+pub fun fill16(dst int, value int) int {
+    unsafe.fillBlock16(dst, value)
+    return dst
+}
+
+pub fun streamFill(dst int, value int) int {
+    unsafe.streamFillBlock(dst, value)
+    return dst
+}
+
+pub fun combine(a int, b int) int {
+    return unsafe.bitOr(unsafe.bitXor(a, b), unsafe.bitAnd(a, b))
+}
+
+pub fun exchange16(address int, value int) int {
+    old := unsafe.load16(address)
+    unsafe.store16(address, value)
+    return old
+}
+
+pub fun exchange32(address int, value int) int {
+    old := unsafe.load32(address)
+    unsafe.store32(address, value)
+    return old
+}

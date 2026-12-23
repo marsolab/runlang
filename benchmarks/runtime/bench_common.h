@@ -22,6 +22,7 @@ static inline void bench_print_json(const char *name, int iterations, double ns_
 }
 
 /* Benchmark function declarations */
+extern void bench_memory(void);
 extern void bench_spawn(void);
 extern void bench_context_switch(void);
 extern void bench_channel(void);

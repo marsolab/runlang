@@ -1,4 +1,4 @@
-"""Cross-link Run library exports for iOS and consume them with the Apple SDK linker."""
+"""Compare the Zig Mach-O linker with the Apple SDK (zig build comparison-sdk)."""
 import os
 import platform
 import re
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RUN = Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run")).resolve()
+RUN = Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/comparison/bin/run")).resolve()
 TARGETS = {
     "device": ("arm64-apple-ios17.0", "iphoneos", "aarch64", "IOS", 2),
     "arm-sim": ("arm64-apple-ios17.0-simulator", "iphonesimulator", "aarch64", "IOSSIMULATOR", 7),
@@ -26,8 +26,15 @@ pub fn main(init: std.process.Init) !void {
         arch, platform, std.mem.eql(u8, args[3], "shared"));
 }
 """
-# Small runtime ABI fixture. Real Run library code calls stack_check, and the
-# additional relocation fixture exercises ordinals, the store and the pointer.
+# Probe the runtime binding explicitly. On 64-bit targets the compiler can
+# rely on page probes and omit run_stack_check from short functions.
+PROBE = """
+__attribute__((visibility("hidden"))) void probe_stack(void) {
+    char local;
+    run_stack_check(&local);
+}
+"""
+
 RUNTIME = """
 void run_stack_check(void *sp) {}
 void run_gen_free(void *p) {}
@@ -85,11 +92,13 @@ class AppleMobileLink(unittest.TestCase):
             raise unittest.SkipTest("iOS SDK unavailable: " + exc.stderr) from exc
         (cls.work / "driver.zig").write_text(DRIVER)
         cls.invoke("zig", "build-exe", "--dep", "macho", "-Mroot=driver.zig",
-                   f"-Mmacho={ROOT / 'src/macho_link.zig'}", "-lc", "-femit-bin=link")
+                   f"-Mmacho={ROOT / 'tests/reference/macho_link.zig'}", "-lc", "-femit-bin=link")
         (cls.work / "math.run").write_text("package math\n"
                 "pub fun twice(x int) int { return x * 2 }\n"
                 "pub fun twicePlusOne(x int) int { return twice(x) + 1 }\n")
         cls.invoke(RUN, "build", "-c", "--emit-c", "math.c", "-o", "host.o", "math.run")
+        with (cls.work / "math.c").open("a") as math:
+            math.write(PROBE)
         (cls.work / "runtime.c").write_text(RUNTIME)
         (cls.work / "relocs.c").write_text(RELOCS)
         (cls.work / "consumer.c").write_text(CONSUMER)

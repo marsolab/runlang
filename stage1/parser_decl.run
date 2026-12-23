@@ -51,6 +51,13 @@ fun parsePackageDecl(parser &Parser) int {
 }
 
 fun parseTopLevel(parser &Parser) int {
+    // Contextual only at file scope. The name abi remains usable in programs.
+    if peekTag(parser) == "identifier" and peekTagAt(parser, 1) == "l_brace" and tokenText(parser, parser.pos) == "abi" {
+        tok := parser.pos
+        advance(parser)
+        block := parseBlock(parser)
+        return addNode(parser, "abi_decl", tok, block, 0)
+    }
     switch peekTag(parser) {
         "kw_pub" :: { return parsePubDecl(parser) }
         "kw_inline" :: { return parseInlineDecl(parser) }

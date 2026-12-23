@@ -1,0 +1,384 @@
+package main
+
+fun wasmIntegerOp(op string) int {
+    switch op {
+        "eq" :: {
+            return 0x51
+        }
+        "ne" :: {
+            return 0x52
+        }
+        "lt" :: {
+            return 0x53
+        }
+        "ult" :: {
+            return 0x54
+        }
+        "gt" :: {
+            return 0x55
+        }
+        "le" :: {
+            return 0x57
+        }
+        "ge" :: {
+            return 0x59
+        }
+        "uge" :: {
+            return 0x5a
+        }
+        "add" :: {
+            return 0x7c
+        }
+        "sub" :: {
+            return 0x7d
+        }
+        "mul" :: {
+            return 0x7e
+        }
+        "udiv" :: {
+            return 0x80
+        }
+        "irem" :: {
+            return 0x81
+        }
+        "urem" :: {
+            return 0x82
+        }
+        "bit_and" :: {
+            return 0x83
+        }
+        "bit_or" :: {
+            return 0x84
+        }
+        "bit_xor" :: {
+            return 0x85
+        }
+        "word_shl" :: {
+            return 0x86
+        }
+        "word_shr" :: {
+            return 0x88
+        }
+    }
+    return -1
+}
+
+fun wasmHalf(out &MachineBytes, slot int, high bool) {
+    wasmGet(out, slot)
+    if high {
+        machineHex(out, "422088")
+    }
+    else {
+        wasmConst(out, 0xffffffff)
+        machineByte(out, 0x83)
+    }
+}
+
+fun wasmProduct(out &MachineBytes, a int, b int, scratch int) {
+    // Split both inputs into unsigned 32-bit halves and carry each
+    // cross term separately. Neither intermediate sum can overflow.
+    wasmHalf(out, a, false)
+    wasmHalf(out, b, false)
+    machineHex(out, "7e422088")
+    wasmHalf(out, a, true)
+    wasmHalf(out, b, false)
+    machineHex(out, "7e7c")
+    wasmSet(out, scratch)
+    wasmHalf(out, a, true)
+    wasmHalf(out, b, true)
+    machineByte(out, 0x7e)
+    wasmHalf(out, scratch, true)
+    machineByte(out, 0x7c)
+    wasmHalf(out, a, false)
+    wasmHalf(out, b, true)
+    machineByte(out, 0x7e)
+    wasmHalf(out, scratch, false)
+    machineHex(out, "7c4220887c")
+}
+
+fun wasmFloatOperand(out &MachineBytes, slot int, single bool) {
+    wasmGet(out, slot)
+    if single {
+        machineHex(out, "a7be")
+    }
+    else {
+        machineByte(out, 0xbf)
+    }
+}
+
+fun wasmFloatBits(out &MachineBytes, single bool) {
+    if single {
+        machineHex(out, "bcad")
+    }
+    else {
+        machineByte(out, 0xbd)
+    }
+}
+
+fun wasmFloating(out &MachineBytes, op string, a int, b int) {
+    single := op[0] == 's'
+    wasmFloatOperand(out, a, single)
+    if op == "stof" or op == "ftos" {
+        machineByte(out, if single :: 0xbb else 0xb6)
+        wasmFloatBits(out, not single)
+        return
+    }
+    wasmFloatOperand(out, b, single)
+    code := 0
+    switch op[1..] {
+        "add" :: {
+            code = 0x92
+        }
+        "sub" :: {
+            code = 0x93
+        }
+        "mul" :: {
+            code = 0x94
+        }
+        "div" :: {
+            code = 0x95
+        }
+        "eq" :: {
+            code = 0x5b
+        }
+        "ne" :: {
+            code = 0x5c
+        }
+        "lt" :: {
+            code = 0x5d
+        }
+        "gt" :: {
+            code = 0x5e
+        }
+        "le" :: {
+            code = 0x5f
+        }
+        "ge" :: {
+            code = 0x60
+        }
+        _ :: {
+            machineFatal("invalid Wasm operation " + op)
+        }
+    }
+    if code < 0x90 {
+        machineByte(out, code + (if single :: 0 else 6))
+        machineByte(out, 0xad)
+    } else {
+        machineByte(out, code + (if single :: 0 else 14))
+        wasmFloatBits(out, single)
+    }
+}
+
+fun wasmMemoryOp(out &MachineBytes, load bool, width int, signed bool, offset int) {
+    code := if load :: 0x29 else 0x37
+    if width < 8 {
+        delta := if width == 4 :: 2 else if width == 2 :: 1 else 0
+        if load {
+            code = 0x30 + delta * 2 + (if signed :: 0 else 1)
+        }
+        else {
+            code = 0x3c + delta
+        }
+    }
+    machineByte(out, code)
+    machineByte(out, 0)
+    machineUleb(out, offset)
+}
+
+fun wasmPointer(out &MachineBytes, slot int) {
+    wasmGet(out, slot)
+    machineByte(out, 0xa7)
+}
+
+fun wasmBlockOp(out &MachineBytes, op string, a int, b int, scratch int) {
+    size := if cliEndsWith(op, "16") :: 16 else if cliEndsWith(op, "32") :: 32 else 64
+    if op == "first_different_word" or op == "equal_block" or op == "equal16" {
+        first := op == "first_different_word"
+        wasmConst(out, if first :: 64 else 1)
+        wasmSet(out, scratch)
+        for i in 0..size / 8 {
+            offset := size - 8 - i * 8
+            wasmPointer(out, a)
+            wasmMemoryOp(out, true, 8, false, offset)
+            wasmPointer(out, b)
+            wasmMemoryOp(out, true, 8, false, offset)
+            machineHex(out, "520440")
+            wasmConst(out, if first :: offset else 0)
+            wasmSet(out, scratch)
+            machineByte(out, 0x0b)
+        }
+        wasmGet(out, scratch)
+        return
+    }
+    wasmPointer(out, a)
+    wasmPointer(out, b)
+    wasmI32(out, size)
+    if op == "move_block" or op == "move_block32" or op == "stream_block" {
+        machineHex(out, "fc0a0000")
+    }
+    else {
+        machineHex(out, "fc0b00")
+    }
+    wasmConst(out, 0)
+}
+
+// Word operations consume local numbers and leave exactly one i64 on the
+// operand stack. Bit-casts keep NaN payloads and signed zeros intact.
+fun wasmOp(state &WasmState, out &MachineBytes, op string, a int, b int, scratch int) {
+    code := wasmIntegerOp(op)
+    if code >= 0 {
+        wasmGet(out, a)
+        wasmGet(out, b)
+        machineByte(out, code)
+        if code < 0x60 {
+            machineByte(out, 0xad)
+        }
+        return
+    }
+    switch op {
+        "copy" :: {
+            wasmGet(out, a)
+        }
+        "mul_high" :: {
+            wasmProduct(out, a, b, scratch)
+        }
+        "idiv" :: {
+            // Wasm division traps on INT64_MIN / -1. Preserve Run wrapping.
+            wasmGet(out, b)
+            machineHex(out, "427f51047e4200")
+            wasmGet(out, a)
+            machineHex(out, "7d05")
+            wasmGet(out, a)
+            wasmGet(out, b)
+            machineHex(out, "7f0b")
+        }
+        "clz", "ctz" :: {
+            wasmGet(out, a)
+            machineByte(out, if op == "clz" :: 0x79 else 0x7a)
+        }
+        "load_word", "load32", "load16", "load_byte", "store_word", "store32", "store16", "store_byte" :: {
+            state.memory = true
+            load := op[0] == 'l'
+            width := if cliEndsWith(op, "_word") :: 8 else if cliEndsWith(op, "32") :: 4 else if cliEndsWith(op, "16") :: 2 else 1
+            wasmPointer(out, a)
+            if not load {
+                wasmGet(out, b)
+            }
+            wasmMemoryOp(out, load, width, false, 0)
+            if not load {
+                wasmConst(out, 0)
+            }
+        }
+        "can_zero_block" :: {
+            wasmConst(out, 0)
+        }
+        "zero_block" :: {
+            machineByte(out, 0)
+        }
+        "fill_block16", "fill_block32", "fill_block", "stream_fill_block", "move_block32", "move_block",
+        "stream_block", "equal16", "equal_block", "first_different_word" :: {
+            state.memory = true
+            wasmBlockOp(out, op, a, b, scratch)
+        }
+        _ :: {
+            wasmFloating(out, op, a, b)
+        }
+    }
+}
+
+fun wasmProcedure(image &MachineImage, f &MachineFunction) {
+    wasmRequire(image, f.name, wasmWordSignature(f.params, f.returns))
+    var part WasmBody
+    wasmStart(&part, f.params, f.slots - f.params + 2, f.returns)
+    size := 0
+    if image.wasm.hosted {
+        for ins in f.body {
+            if wasmMaySuspend(image, ins) {
+                size = machineAlign((f.slots + 1) * 8, 16)
+                wasmWordEnter(image, &part, size)
+                break
+            }
+        }
+    }
+    out := &part.code
+    labels := alloc([]int, len(f.body))
+    for ins in f.body {
+        labels = append(labels, out.used)
+        op := ins.op
+        switch op {
+            "loc" :: {
+                part.locations = append(part.locations, out.used)
+                part.locations = append(part.locations, ins.lhs)
+                part.locations = append(part.locations, ins.value)
+            }
+            "jump", "jump_zero" :: {
+                if op == "jump_zero" {
+                    wasmGet(out, ins.lhs)
+                }
+                at := wasmBranch(&part, if op == "jump" :: 0 else 1)
+                part.jumps[at + 1] = ins.value
+            }
+            "ret" :: {
+                if size > 0 {
+                    wasmStackMove(&part, size)
+                }
+                if ins.count != 0 {
+                    wasmGet(out, ins.lhs)
+                }
+                machineByte(out, 0x0f)
+            }
+            "imm" :: {
+                wasmConst(out, ins.value)
+            }
+            "addr", "literal", "literal_table" :: {
+                wasmAddress(image, &part, ins.value)
+            }
+            "call", "indirect" :: {
+                resume := out.used
+                for i in 0..ins.count {
+                    wasmGet(out, f.args[ins.first + i])
+                }
+                sig := wasmWordSignature(ins.count, ins.dst >= 0)
+                if op == "call" {
+                    wasmCall(image, &part, ins.name, sig)
+                }
+                else {
+                    wasmPointer(out, ins.lhs)
+                    wasmIndirect(image, &part, sig)
+                }
+                if size > 0 and wasmMaySuspend(image, ins) {
+                    if ins.dst >= 0 {
+                        wasmSet(out, f.slots)
+                    }
+                    wasmAfterCall(image, &part, resume, f.slots + 1)
+                    if ins.dst >= 0 {
+                        wasmGet(out, f.slots)
+                    }
+                }
+            }
+            "atomic" :: {
+                image.diagnostic = "invalid wide atomic operation on Wasm"
+                return
+            }
+            _ :: {
+                wasmOp(&image.wasm, out, op, ins.lhs, ins.rhs, f.slots)
+            }
+        }
+        if ins.dst >= 0 {
+            wasmSet(out, ins.dst)
+        }
+    }
+    for i in 0..len(part.jumps) / 3 {
+        dest := part.jumps[i * 3 + 1]
+        if dest < 0 {
+            continue
+        }
+        if dest >= len(labels) {
+            image.diagnostic = "invalid Wasm branch"
+            return
+        }
+        part.jumps[i * 3 + 1] = labels[dest]
+    }
+    wasmContinuation(&part, f.slots, f.slots + 1, size, if f.returns :: 'l' else 'v')
+    wasmFinish(image, &part)
+}

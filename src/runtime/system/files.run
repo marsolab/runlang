@@ -1,0 +1,340 @@
+package rtsystem
+
+use "unsafe"
+
+type CResult struct {
+    isError bool
+    errorMsg CString
+}
+
+type CTextResult struct {
+    isError bool
+    errorMsg CString
+    value CString
+}
+
+type CFileInfo struct {
+    volume u64
+    number u64
+    size int
+    modified int
+    kind i32
+}
+
+type CFindData struct {}
+/// Paths have two spare bytes for the Win32 wildcard. Names live until the next call.
+type CDirectory struct {
+    stream CPtr
+    handle CPtr
+    current CFindData
+    first bool
+}
+type CFile int
+type CArgv int
+type CBuffer int
+
+fun getcwd(buf CBuffer, size CSize) CChars
+fun __getcwd(buf CBuffer, size i32) CChars
+fun mkdir(path CChars, mode int) i32
+fun __mkdir(path CChars) i32
+fun rmdir(path CChars) i32
+fun __rmdir(path CChars) i32
+fun realpath(path CChars, buf CBuffer) CChars
+fun __fullpath(buf CBuffer, path CChars, size CSize) CChars
+fun strcasecmp(a CChars, b CChars) i32
+fun __stricmp(a CChars, b CChars) i32
+fun __Exit(code i32)
+
+fun abiArg(argv CArgv, index int) CChars {
+    return CChars(int(unsafe.offset(unsafe.pointer(CBuffer, int(argv)), index).*))
+}
+fun abiWindows() bool { return unsafe.defined(_WIN32) }
+fun abiGetcwd() CChars {
+    if unsafe.defined(_WIN32) { return __getcwd(CBuffer(0), 0) }
+    else { return getcwd(CBuffer(0), CSize(0)) }
+}
+fun abiMkdir(path CChars, mode int) i32 {
+    if unsafe.defined(_WIN32) { return __mkdir(path) }
+    else { return mkdir(path, mode) }
+}
+fun abiRmdir(path CChars) i32 {
+    if unsafe.defined(_WIN32) { return __rmdir(path) }
+    else { return rmdir(path) }
+}
+fun abiRealpath(path CChars) CChars {
+    if unsafe.defined(_WIN32) { return __fullpath(CBuffer(0), path, CSize(0)) }
+    else { return realpath(path, CBuffer(0)) }
+}
+fun abiError() i32 { return unsafe.hostValue(i32, errno) }
+fun abiRootError() i32 { return i32(unsafe.constant(EINVAL)) }
+fun abiMissing() i32 { return i32(unsafe.constant(ENOENT)) }
+fun abiPermission() i32 { return i32(unsafe.constant(EACCES)) }
+fun abiIsDir() i32 { return i32(unsafe.constant(EISDIR)) }
+fun abiNotDir() i32 { return i32(unsafe.constant(ENOTDIR)) }
+fun abiSpace() i32 { return i32(unsafe.constant(ENOSPC)) }
+fun abiOom() i32 { return i32(unsafe.constant(ENOMEM)) }
+fun abiLarge() i32 { return i32(unsafe.constant(EFBIG)) }
+fun abiIo() i32 { return i32(unsafe.constant(EIO)) }
+fun abiExists() i32 { return i32(unsafe.constant(EEXIST)) }
+
+fun runHostStat(path CChars, follow bool, info &CFileInfo) i32
+fun runHostDirOpen(dir &CDirectory, path CBuffer) i32
+fun runHostDirNext(dir &CDirectory, name &CChars, kind &i32) i32
+fun runHostDirClose(dir &CDirectory) i32
+fun runHostEntropy(data CPtr, size CSize) int
+fun runHostTempMode(dir CChars, name &CBuffer, file &CFile, mode i32) i32
+fun runHostPublish(tmp CChars, dest CChars) i32
+fun fopen(path CChars, mode CChars) CFile
+fun fclose(file CFile) i32
+fun ferror(file CFile) i32
+fun feof(file CFile) i32
+fun fflush(file CFile) i32
+fun fread(ptr CPtr, size CSize, count CSize, file CFile) int
+fun fwrite(ptr CChars, size CSize, count CSize, file CFile) int
+fun getenv(name CChars) CChars
+fun remove(name CChars) i32
+
+var argCount int
+var arguments CArgv
+
+pub fun runOsInitArgs(count i32, argv CArgv) {
+    argCount = int(count)
+    arguments = argv
+}
+
+pub fun runOsArgs() CSlice {
+    args := runSliceNew(CSize(unsafe.sizeOf(CString)), CSize(argCount))
+    for i in 0..argCount {
+        slot := unsafe.pointer(CString, int(args.ptr) + i * unsafe.sizeOf(CString))
+        slot.* = runStringFromCstr(abiArg(arguments, i))
+    }
+    args.len = argCount
+    return args
+}
+
+pub fun runOsExit(status int) {
+    fflush(CFile(0))
+    __Exit(i32(byte(status)))
+}
+
+fun failVoid(message CString) CResult { return CResult{isError: true, errorMsg: message} }
+
+fun failSlice(message CString) CSliceResult {
+    var result CSliceResult
+    result.isError = true
+    result.errorMsg = message
+    return result
+}
+
+fun failText(message CString) CTextResult {
+    var result CTextResult
+    result.isError = true
+    result.errorMsg = message
+    return result
+}
+
+fun fileError(code i32) CString {
+    if code == abiRootError() { return CString("invalid file path") }
+    if code == abiMissing() { return CString("file not found") }
+    if code == abiPermission() { return CString("permission denied") }
+    if code == abiIsDir() { return CString("is a directory") }
+    if code == abiNotDir() { return CString("not a directory") }
+    if code == abiSpace() { return CString("no space left on device") }
+    if code == abiOom() { return CString("out of memory") }
+    if code == abiLarge() { return CString("file too large") }
+    return CString("file I/O failed")
+}
+
+fun ioError() i32 {
+    error := abiError()
+    if error == 0 { return abiIo() }
+    return error
+}
+
+fun errnoResult(code i32) CResult {
+    var ok CResult
+    if code == 0 { return ok }
+    return failVoid(fileError(code))
+}
+
+pub fun runOsFillRandom(input CSlice) CResult {
+    if input.len == 0 { return errnoResult(0) }
+    if input.readOnly { return failVoid(CString("invalidArgument")) }
+    bytes := input
+    start := int(runSliceGetMut(&bytes, CSize(0)))
+    pos := 0
+    for pos < bytes.len {
+        count := runHostEntropy(CPtr(start + pos), CSize(bytes.len - pos))
+        if count < 0 { return failVoid(CString("readFailed")) }
+        pos = pos + count
+    }
+    return errnoResult(0)
+}
+
+// Strings are bounded byte ranges. Reject embedded zeroes before exposing
+// a C path. Reserve two extra bytes for a Windows directory search.
+fun copyPath(path CString, error &i32) CChars {
+    if path.len <= 0 or path.len > abiLimit() - 3 or findByte(int(path.ptr), 0, path.len) >= 0 {
+        error.* = abiRootError()
+        return CChars(0)
+    }
+    address := int(malloc(CSize(path.len + 3)))
+    if address == 0 {
+        error.* = abiOom()
+        return CChars(0)
+    }
+    copyBytes(address, int(path.ptr), path.len)
+    unsafe.storeByte(address + path.len, 0)
+    return CChars(address)
+}
+
+fun openFile(path CString, mode CString, error &i32) CFile {
+    name := copyPath(path, error)
+    if int(name) == 0 { return CFile(0) }
+    file := fopen(name, mode.ptr)
+    if int(file) == 0 { error.* = ioError() }
+    free(CPtr(int(name)))
+    return file
+}
+
+pub fun runOsReadFile(path CString) CSliceResult {
+    var error i32
+    file := openFile(path, CString("rb"), &error)
+    if error != 0 { return failSlice(fileError(error)) }
+    // Some regular files report size zero. Read streams and files to EOF.
+    var data CPtr
+    size := 0
+    capacity := 0
+    for true {
+        if size == capacity {
+            if capacity > abiLimit() / 2 {
+                error = abiLarge()
+                break
+            }
+            capacity = if capacity == 0 :: 8192 else capacity * 2
+            grown := realloc(data, CSize(capacity))
+            if int(grown) == 0 {
+                error = abiOom()
+                break
+            }
+            data = grown
+        }
+        n := fread(CPtr(int(data) + size), CSize(1), CSize(capacity - size), file)
+        size = size + n
+        if ferror(file) != 0 {
+            error = ioError()
+            break
+        }
+        if feof(file) != 0 { break }
+        if n == 0 {
+            error = abiIo()
+            break
+        }
+    }
+    if fclose(file) != 0 and error == 0 { error = ioError() }
+    if error != 0 {
+        free(data)
+        return failSlice(fileError(error))
+    }
+    var result CSliceResult
+    result.value = runSliceNew(CSize(1), CSize(size))
+    copyBytes(int(result.value.ptr), int(data), size)
+    result.value.len = size
+    free(data)
+    return result
+}
+
+fun writeAndClose(file CFile, data CString) CResult {
+    var error i32
+    if data.len > 0 and fwrite(data.ptr, CSize(1), CSize(data.len), file) != data.len { error = ioError() }
+    if fclose(file) != 0 and error == 0 { error = ioError() }
+    return errnoResult(error)
+}
+
+pub fun runOsWriteString(path CString, data CString) CResult {
+    var error i32
+    file := openFile(path, CString("wb"), &error)
+    if error != 0 { return failVoid(fileError(error)) }
+    return writeAndClose(file, data)
+}
+
+pub fun runOsWriteFile(path CString, input CSlice) CResult {
+    bytes := input
+    if bytes.len > 0 { runSliceGet(&bytes, CSize(0)) }
+    return runOsWriteString(path, runStringFromParts(CChars(int(bytes.ptr)), CSize(bytes.len)))
+}
+
+pub fun runOsIsFile(path CString) bool {
+    var error i32
+    var info CFileInfo
+    name := copyPath(path, &error)
+    regular := error == 0 and runHostStat(name, true, &info) == 0 and info.kind == 0
+    free(CPtr(int(name)))
+    return regular
+}
+
+pub fun runOsCwd() CTextResult {
+    path := abiGetcwd()
+    if int(path) == 0 { return failText(fileError(abiError())) }
+    var result CTextResult
+    result.value = runStringFromCstr(path)
+    return result
+}
+
+pub fun runOsMkdir(path CString) CResult {
+    var error i32
+    name := copyPath(path, &error)
+    if error == 0 and abiMkdir(name, 493) != 0 { error = abiError() }
+    free(CPtr(int(name)))
+    if error == abiExists() { return failVoid(CString("already exists")) }
+    return errnoResult(error)
+}
+
+pub fun runOsRemove(path CString) CResult {
+    var error i32
+    name := copyPath(path, &error)
+    if error == 0 and remove(name) != 0 {
+        error = abiError()
+        if abiWindows() and abiRmdir(name) == 0 { error = 0 }
+    }
+    free(CPtr(int(name)))
+    return errnoResult(error)
+}
+
+fun writeTemporary(dir CChars, data CString) CTextResult {
+    return writeTemporaryMode(dir, data, 0o600)
+}
+
+fun writeTemporaryMode(dir CChars, data CString, mode i32) CTextResult {
+    var name CBuffer
+    var file CFile
+    error := runHostTempMode(dir, &name, &file, mode)
+    result := errnoResult(error)
+    if error == 0 { result = writeAndClose(file, data) }
+    path := CChars(int(name))
+    if result.isError {
+        if int(path) != 0 {
+            remove(path)
+            free(CPtr(int(path)))
+        }
+        return failText(result.errorMsg)
+    }
+    var output CTextResult
+    output.value = runStringFromCstr(path)
+    return output
+}
+
+fun emptyPath(name CChars) bool {
+    return int(name) == 0 or unsafe.loadByte(int(name)) == 0
+}
+
+/// Write all bytes to a unique temporary file and return its path.
+pub fun runOsWriteTempFile(data CString) CTextResult {
+    if abiWindows() { return writeTemporary(CChars(0), data) }
+    dir := getenv(CString("TMPDIR").ptr)
+    if emptyPath(dir) {
+        if abiWasi() { return failText(CString("set TMPDIR to a preopened directory")) }
+        dir = CString("/tmp").ptr
+    }
+    return writeTemporary(dir, data)
+}

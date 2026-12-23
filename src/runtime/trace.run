@@ -1,0 +1,139 @@
+package rttrace
+
+// The system archive can be embedded without a stack unwinder. Only callers
+// of the capture API pull this translation unit and its platform dependency.
+use "unsafe"
+
+abi {
+    header("run_host_trace.h")
+    header("run_native_string.h")
+    header("run_owner.h")
+    if unsafe.defined(__APPLE__) { header("TargetConditionals.h") }
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    bind(CChars, constPtr(char))
+    bind(CString, run_string_t)
+    bind(CRef, run_gen_ref_t)
+    bind(CSlice, run_slice_t)
+    bind(CCaller, run_caller_info_t)
+    bind(CTraceEntry, run_stack_entry_t)
+
+    if unsafe.defined(__ANDROID__) or unsafe.macro(TARGET_OS_IPHONE) {
+        header("run_mobile_trace_snapshot.inc")
+    } else if unsafe.defined(__APPLE__) or unsafe.defined(__linux__) {
+        header("run_unwind_snapshot.inc")
+    } else if unsafe.defined(_WIN32) {
+        header("run_wintrace_snapshot.inc")
+    }
+}
+
+type CSize int
+type CPtr int
+type CChars int
+type CString struct {
+    ptr CChars
+    len CSize
+}
+type CRef struct {}
+type CSlice struct {}
+type CTraceEntry struct {
+    ip CPtr
+    line int
+}
+type CCaller struct {
+    file CString
+    line int
+    ok bool
+}
+
+fun runStacktraceCapture(output &CTraceEntry, count CSize, skip CSize) CSize
+fun traceFile(entry &CTraceEntry) CChars { return CChars(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, file)) }
+fun malloc(size CSize) CPtr
+fun free(ptr CPtr)
+fun abiLimit() int { return unsafe.constant(PTRDIFF_MAX) }
+fun runTraceFrames(entries CPtr, count int) CSlice
+fun runTraceFormat(entries CPtr, count int) CString
+fun runTracePrint(entries CPtr, count int)
+fun runTraceCopyName(text CChars) CString
+fun runOwnerStringDrop(text &CString)
+fun runNativeStrFromBytes(bytes CChars, size CSize) int
+fun runAtomicStore(ref CRef, value int)
+fun runNativeAtomicStore(ref int, value int)
+
+fun traceEntry(base CPtr, index int) &CTraceEntry {
+    return unsafe.pointer(CTraceEntry, int(base) + index * unsafe.sizeOf(CTraceEntry))
+}
+
+let traceLimit = 128
+
+/// The caller owns info.file and may release it with run_owner_string_drop.
+pub fun runRuntimeCaller(skip int) CCaller {
+    var info CCaller
+    info.file = CString("")
+    if skip < 0 or skip >= abiLimit() { return info }
+    var entry CTraceEntry
+    if int(runStacktraceCapture(&entry, CSize(1), CSize(skip + 1))) == 1 {
+        info.file = runTraceCopyName(traceFile(&entry))
+        info.line = entry.line
+        info.ok = true
+    }
+    return info
+}
+
+// Keep capture in the optional unwinder object. Return a negative line only
+// when no frame was found. An unsymbolized frame can have line zero.
+fun callerInfo(skip int) CCaller {
+    if skip < 0 or skip >= abiLimit() - 2 { return runRuntimeCaller(-1) }
+    return runRuntimeCaller(skip + 2)
+}
+
+pub fun runRuntimeCallerFile(skip int, line CRef) CString {
+    info := callerInfo(skip)
+    runAtomicStore(line, if info.ok :: info.line else -1)
+    return info.file
+}
+
+fun nativeTraceText(value CString) int {
+    text := value
+    owned := runNativeStrFromBytes(text.ptr, text.len)
+    runOwnerStringDrop(&text)
+    return owned
+}
+
+pub fun runNativeRuntimeCallerFile(skip int, line int) int {
+    info := callerInfo(skip)
+    runNativeAtomicStore(line, if info.ok :: info.line else -1)
+    return nativeTraceText(info.file)
+}
+
+pub fun runNativeRuntimeStack() int { return nativeTraceText(runRuntimeStack()) }
+
+pub fun runDebugStackTrace(skip int) CSlice {
+    if skip < 0 or skip >= abiLimit() { return runTraceFrames(CPtr(0), 0) }
+    // The scratch space is larger than a fresh goroutine's committed stack.
+    entries := malloc(CSize(traceLimit * unsafe.sizeOf(CTraceEntry)))
+    if int(entries) == 0 { return runTraceFrames(CPtr(0), 0) }
+    count := int(runStacktraceCapture(traceEntry(entries, 0), CSize(traceLimit), CSize(skip + 1)))
+    frames := runTraceFrames(entries, count)
+    free(entries)
+    return frames
+}
+
+pub fun runRuntimeStack() CString {
+    entries := malloc(CSize(traceLimit * unsafe.sizeOf(CTraceEntry)))
+    if int(entries) == 0 { return CString("<out of memory>") }
+    count := int(runStacktraceCapture(traceEntry(entries, 0), CSize(traceLimit), CSize(1)))
+    text := runTraceFormat(entries, count)
+    free(entries)
+    return text
+}
+
+pub fun runDebugPrintStack() {
+    entries := malloc(CSize(traceLimit * unsafe.sizeOf(CTraceEntry)))
+    count := 0
+    if int(entries) != 0 {
+        count = int(runStacktraceCapture(traceEntry(entries, 0), CSize(traceLimit), CSize(1)))
+    }
+    runTracePrint(entries, count)
+    free(entries)
+}

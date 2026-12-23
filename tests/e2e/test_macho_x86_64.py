@@ -72,7 +72,7 @@ class IntelMachO(unittest.TestCase):
         cls.env = dict(os.environ, TMPDIR=str(cls.work))
         (cls.work / "driver.zig").write_text(DRIVER)
         cls.run_tool("zig", "build-exe", "--dep", "macho", "-Mroot=driver.zig",
-                     f"-Mmacho={ROOT / 'src/macho_link.zig'}", "-lc", "-femit-bin=link")
+                     f"-Mmacho={ROOT / 'tests/reference/macho_link.zig'}", "-lc", "-femit-bin=link")
         (cls.work / "runtime.c").write_text(RUNTIME)
         for arch in ("x86_64", "arm64"):
             cls.run_tool("clang", "-arch", arch, "-dynamiclib", "runtime.c", "-o", arch + ".dylib")

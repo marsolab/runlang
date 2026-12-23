@@ -1,6 +1,5 @@
-/* Linked to a real native object and an instrumented run_native_string.c.
- * Only allocations made by the native string runtime enter this ledger.
- * Formatting can also return storage owned by the ordinary fmt runtime. */
+/* Link a native object against the instrumented translation of the Run runtime.
+ * Track allocation lifetimes across string and formatting ABI calls. */
 #include <assert.h>
 #include <inttypes.h>
 #include <stdint.h>

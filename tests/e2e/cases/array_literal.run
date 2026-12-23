@@ -1,0 +1,24 @@
+// expect: 3 1 2
+// expect: first second 0 3
+// expect: called once
+// expect: 2
+package main
+
+use "fmt"
+
+fun rotate(input [3]int) [3]int {
+    return [3]int{input[2], input[0], input[1]}
+}
+
+fun values() [2]int {
+    fmt.println("called once")
+    return [2]int{5, 6}
+}
+
+pub fun main() {
+    data := rotate([3]int{1, 2, 3})
+    fmt.println(data[0], data[1], data[2])
+    words := [3]string{"fi" + "rst", "second"}
+    fmt.println(words[0], words[1], len(words[2]), len(words))
+    fmt.println(len(values()))
+}

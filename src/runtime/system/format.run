@@ -1,0 +1,446 @@
+package rtsystem
+
+use "unsafe"
+
+type Bytes64 struct { bytes [64]byte }
+type FormatBuffer struct {
+    data int
+    len int
+    cap int
+}
+
+fun _run_rtpolicy__formatCapacity(capacity int, needed int, limit int) int
+fun _run_rtpolicy__formatVerbOffset(address int, length int) int
+fun _run_rtpolicy__binaryDigits(address int, bits u64) int
+fun fputc(value i32, file CFile) i32
+fun abiChar(err int, value int) { fputc(i32(byte(value)), outputFile(err)) }
+fun realloc(ptr CPtr, size CSize) CPtr
+
+fun reserveText(buf &FormatBuffer, extra int) {
+    if extra <= buf.cap - buf.len { return }
+    if extra > abiLimit() - buf.len { failRuntime(CString("out of memory")) }
+    next := _run_rtpolicy__formatCapacity(buf.cap, buf.len + extra, abiLimit())
+    if next < 0 { failRuntime(CString("out of memory")) }
+    ptr := realloc(CPtr(buf.data), CSize(next))
+    if int(ptr) == 0 { failRuntime(CString("out of memory")) }
+    buf.data = int(ptr)
+    buf.cap = next
+}
+
+fun appendText(buf &FormatBuffer, address int, length int) {
+    if length == 0 { return }
+    reserveText(buf, length)
+    copyBytes(buf.data + buf.len, address, length)
+    buf.len = buf.len + length
+}
+
+fun appendView(buf &FormatBuffer, text CString) { appendText(buf, int(text.ptr), text.len) }
+
+fun appendChar(buf &FormatBuffer, c int) {
+    reserveText(buf, 1)
+    unsafe.storeByte(buf.data + buf.len, c)
+    buf.len = buf.len + 1
+}
+
+fun repeatChar(buf &FormatBuffer, c int, count int) {
+    if count <= 0 { return }
+    reserveText(buf, count)
+    runMemset(CPtr(buf.data + buf.len), i32(c), CSize(count))
+    buf.len = buf.len + count
+}
+
+fun finishText(buf &FormatBuffer) CString {
+    if buf.len == 0 {
+        free(CPtr(buf.data))
+        return runStringFromParts(CChars(0), CSize(0))
+    }
+    // Preserve the original result on an optional shrink failure.
+    if buf.cap > 64 and buf.cap - buf.len > 32 {
+        data := realloc(CPtr(buf.data), CSize(buf.len))
+        if int(data) != 0 { buf.data = int(data) }
+    }
+    return runStringFromParts(CChars(buf.data), CSize(buf.len))
+}
+
+fun flushText(buf &FormatBuffer, err int) {
+    if buf.len > 0 { abiWrite(err, CChars(buf.data), buf.len) }
+    free(CPtr(buf.data))
+}
+
+fun truth(value bool) CString {
+    if value { return CString("true") }
+    return CString("false")
+}
+
+type FormatSpec struct {
+    left bool
+    plus bool
+    blank bool
+    alternate bool
+    zero bool
+    width int
+    precision int
+}
+
+fun decimalWidth(start int, length int) int {
+    value := 0
+    for i in 0..length {
+        c := unsafe.loadByte(start + i)
+        if c < '0' or c > '9' { break }
+        value = value * 10 + c - '0'
+        if value > 2147483647 { return -1 }
+    }
+    return value
+}
+
+fun numberSpec(start int, length int) FormatSpec {
+    var spec FormatSpec
+    spec.precision = -1
+    pos := 0
+    for pos < length {
+        c := unsafe.loadByte(start + pos)
+        if c == '-' { spec.left = true }
+        else if c == '+' { spec.plus = true }
+        else if c == ' ' { spec.blank = true }
+        else if c == '#' { spec.alternate = true }
+        else if c == '0' { spec.zero = true }
+        else { break }
+        pos = pos + 1
+    }
+    spec.width = decimalWidth(start + pos, length - pos)
+    for pos < length {
+        if unsafe.loadByte(start + pos) == '.' {
+            spec.precision = decimalWidth(start + pos + 1, length - pos - 1)
+            if spec.precision < 0 { spec.width = -1 }
+            break
+        }
+        pos = pos + 1
+    }
+    return spec
+}
+
+// Emit the magnitude backwards. Unsigned division also covers INT64_MIN.
+fun digits(end int, magnitude u64, base int) int {
+    value := magnitude
+    at := end
+    for true {
+        digit := value % u64(base)
+        at = at - 1
+        unsafe.storeByte(at, if digit < 10 :: '0' + digit else 'a' + digit - 10)
+        value = u64(value / u64(base))
+        if value == 0 { return at }
+    }
+    return at
+}
+
+// Match the target's printf semantics for the ambiguous combinations of
+// unsigned space flags and precision. Zig's Windows builds use MinGW stdio.
+fun abiMingwStdio() bool {
+    if unsafe.defined(__USE_MINGW_ANSI_STDIO) { return unsafe.constant(__USE_MINGW_ANSI_STDIO) != 0 }
+    return false
+}
+
+fun appendInteger(buf &FormatBuffer, bits u64, signed bool, verb int, prefix int, length int) {
+    var tmp Bytes64
+    end := unsafe.address(&tmp) + 64
+    neg := signed and int(bits) < 0
+    magnitude := if neg :: u64(0 - int(bits)) else bits
+    at := end
+    if verb == 'b' {
+        at = end - 64 + _run_rtpolicy__binaryDigits(end - 64, bits)
+    } else if verb == 'x' {
+        at = digits(end, magnitude, 16)
+    } else if verb == 'o' {
+        at = digits(end, magnitude, 8)
+    } else {
+        at = digits(end, magnitude, 10)
+    }
+    if length == 0 or verb == 'b' {
+        if neg { appendChar(buf, '-') }
+        appendText(buf, at, end - at)
+        return
+    }
+    spec := numberSpec(prefix, length)
+    if spec.width < 0 { return }
+    if spec.precision == 0 and magnitude == 0 { at = end }
+    sign := 0
+    if neg { sign = '-' }
+    else if signed and spec.plus { sign = '+' }
+    else if spec.blank and (signed or (abiMingwStdio() and verb == 'd')) { sign = ' ' }
+    hex := spec.alternate and verb == 'x' and magnitude != 0
+    zeroes := spec.precision - (end - at)
+    if zeroes < 0 { zeroes = 0 }
+    if spec.alternate and verb == 'o' and zeroes == 0 and (magnitude != 0 or (at == end and not abiWindows())) {
+        zeroes = 1
+    }
+    pad := spec.width - (end - at) - zeroes - flag(sign != 0) - 2 * flag(hex)
+    if not spec.left and spec.zero and pad > 0 and (spec.precision < 0 or (abiWindows() and not abiMingwStdio())) {
+        zeroes = zeroes + pad
+        pad = 0
+    }
+    if not spec.left { repeatChar(buf, ' ', pad) }
+    if sign != 0 { appendChar(buf, sign) }
+    if hex { appendView(buf, CString("0x")) }
+    repeatChar(buf, '0', zeroes)
+    appendText(buf, at, end - at)
+    if spec.left { repeatChar(buf, ' ', pad) }
+}
+
+// A native format pack borrows a concrete type's name. It renders the
+// same way as a C interface, including ignoring string width for %s.
+let typeNameTag i32 = 7
+
+fun defaultText(buf &FormatBuffer, value @CAny) {
+    switch value.tag {
+        nullTag :: { appendView(buf, CString("null")) },
+        intTag :: { appendInteger(buf, u64(value.val.i), true, 'd', 0, 0) },
+        floatTag :: { appendFloat(buf, value.val.f, 'g', 0, 0) },
+        stringTag, typeNameTag :: { appendView(buf, value.val.s) },
+        boolTag :: { appendView(buf, truth(value.val.b)) },
+        uintTag :: { appendInteger(buf, value.val.u, false, 'd', 0, 0) },
+        interfaceTag :: {
+            methods := value.val.object.methods
+            if unsafe.address(methods) == 0 { appendView(buf, CString("null")) }
+            else { appendView(buf, runStringFromCstr(methods.typeId.name)) }
+        },
+    }
+}
+
+fun formatArgument(buf &FormatBuffer, value @CAny, verb int, start int, length int) {
+    switch verb {
+        'v' :: { defaultText(buf, value) },
+        's' :: {
+            if value.tag != stringTag {
+                defaultText(buf, value)
+                return
+            }
+            text := value.val.s
+            left := length > 0 and unsafe.loadByte(start) == '-'
+            width := decimalWidth(start + flag(left), length - flag(left))
+            if not left { repeatChar(buf, ' ', width - text.len) }
+            appendView(buf, text)
+            if left { repeatChar(buf, ' ', width - text.len) }
+        },
+        'd', 'x', 'o', 'b' :: {
+            var bits u64
+            if value.tag == intTag { bits = u64(value.val.i) }
+            else if value.tag == uintTag { bits = value.val.u }
+            else if value.tag == floatTag { bits = u64(int(value.val.f)) }
+            else if value.tag == boolTag and verb == 'd' { bits = u64(flag(value.val.b)) }
+            appendInteger(buf, bits, verb == 'd' and value.tag != uintTag, verb, start, length)
+        },
+        'f', 'g', 'e' :: {
+            var number f64
+            if value.tag == floatTag { number = value.val.f }
+            else if value.tag == uintTag { number = f64(value.val.u) }
+            else if value.tag == intTag { number = f64(value.val.i) }
+            appendFloat(buf, number, verb, start, length)
+        },
+        't' :: {
+            enabled := (value.tag == boolTag and value.val.b) or (value.tag == uintTag and value.val.u != 0) or (value.tag == intTag and value.val.i != 0)
+            appendView(buf, truth(enabled))
+        },
+        'c' :: {
+            var c u64
+            if value.tag == uintTag { c = value.val.u }
+            if value.tag == intTag { c = u64(value.val.i) }
+            if c <= 127 { appendChar(buf, int(c)) }
+        },
+        _ :: {
+            appendView(buf, CString("%!"))
+            appendChar(buf, verb)
+            appendView(buf, CString("(BAD)"))
+        },
+    }
+}
+
+fun argumentAt(args @CAny, index int) @CAny {
+    return unsafe.pointer(CAny, unsafe.address(args) + index * unsafe.sizeOf(CAny))
+}
+
+fun formatText(buf &FormatBuffer, format CString, args @CAny, count int) {
+    arg := 0
+    i := 0
+    base := int(format.ptr)
+    for i < format.len {
+        literal := i
+        for i < format.len and unsafe.loadByte(base + i) != '%' { i = i + 1 }
+        appendText(buf, base + literal, i - literal)
+        if i == format.len { break }
+        i = i + 1
+        start := base + i
+        prefix := _run_rtpolicy__formatVerbOffset(start, format.len - i)
+        i = i + prefix
+        if i >= format.len {
+            appendView(buf, CString("%!(NOVERB)"))
+            break
+        }
+        verb := unsafe.loadByte(base + i)
+        i = i + 1
+        if verb == '%' { appendChar(buf, '%') }
+        else if arg >= count { appendView(buf, CString("%!(MISSING)")) }
+        else {
+            // The original ABI reserves five bytes of its 32-byte spec
+            // for the '%' and the longest platform conversion suffix.
+            if prefix > 27 { prefix = 27 }
+            formatArgument(buf, argumentAt(args, arg), verb, start, prefix)
+            arg = arg + 1
+        }
+    }
+    for arg < count {
+        appendView(buf, CString("%!(EXTRA "))
+        defaultText(buf, argumentAt(args, arg))
+        appendChar(buf, ')')
+        arg = arg + 1
+    }
+}
+
+fun joinText(buf &FormatBuffer, args @CAny, count CSize, line bool) {
+    for i in 0..int(count) {
+        if line and i != 0 { appendChar(buf, ' ') }
+        defaultText(buf, argumentAt(args, i))
+    }
+    if line { appendChar(buf, 10) }
+}
+
+/// Returns heap-allocated formatted string using Go-style verbs.
+pub fun runFmtSprintfArgs(format CString, args @CAny, count CSize) CString {
+    var buf FormatBuffer
+    formatText(&buf, format, args, int(count))
+    return finishText(&buf)
+}
+
+/// Concatenate the default string representations of the arguments.
+pub fun runFmtSprintArgs(args @CAny, count CSize) CString {
+    var buf FormatBuffer
+    joinText(&buf, args, count, false)
+    return finishText(&buf)
+}
+
+/// Separate the arguments with spaces and append a newline.
+pub fun runFmtSprintlnArgs(args @CAny, count CSize) CString {
+    var buf FormatBuffer
+    joinText(&buf, args, count, true)
+    return finishText(&buf)
+}
+
+/// The formatted print routine accepts %d, %s, %f, %v, %t, %x, %o, %b, %e, %g verbs.
+/// Mismatched arg count produces %!(MISSING) or %!(EXTRA ...) markers.
+pub fun runFmtPrintfArgs(format CString, args @CAny, count CSize) {
+    var buf FormatBuffer
+    formatText(&buf, format, args, int(count))
+    flushText(&buf, 0)
+}
+
+fun printArgs(args @CAny, count CSize, err int, line bool) {
+    var buf FormatBuffer
+    joinText(&buf, args, count, line)
+    flushText(&buf, err)
+}
+
+/// Print args with space separator and trailing newline (Go's fmt.Println).
+pub fun runFmtPrintlnArgs(args @CAny, count CSize) { printArgs(args, count, 0, true) }
+pub fun runFmtEprintlnArgs(args @CAny, count CSize) { printArgs(args, count, 1, true) }
+/// Print args with no separator or trailing newline (Go's fmt.Print).
+pub fun runFmtPrintArgs(args @CAny, count CSize) { printArgs(args, count, 0, false) }
+
+pub fun runFmtPrint(text CString) { runStringPrint(text) }
+pub fun runFmtPrintln(text CString) {
+    runStringPrint(text)
+    runFmtNewline()
+}
+pub fun runFmtNewline() { abiChar(0, 10) }
+pub fun runFmtPrintBool(value bool) { runStringPrint(truth(value)) }
+pub fun runFmtPrintInt(value int) { runNativeWriteInt(0, value) }
+pub fun runFmtPrintFloat(value f64) {
+    var tmp Bytes64
+    ptr := unsafe.address(&tmp)
+    buf := FormatBuffer{data: ptr, len: 0, cap: 64}
+    appendFloat(&buf, value, 'g', 0, 0)
+    abiWrite(0, CChars(ptr), buf.len)
+}
+
+pub fun runNativeWriteByte(err int, value int) { abiChar(err, value) }
+
+pub fun runNativeWriteBool(err int, value int) {
+    text := truth(value != 0)
+    abiWrite(err, text.ptr, text.len)
+}
+
+fun printNumber(err int, value int, signed bool) {
+    var tmp Bytes64
+    end := unsafe.address(&tmp) + 64
+    negative := signed and value < 0
+    start := digits(end, u64(if negative :: 0 - value else value), 10)
+    if negative {
+        start = start - 1
+        unsafe.storeByte(start, '-')
+    }
+    abiWrite(err, CChars(start), end - start)
+}
+
+pub fun runNativeWriteInt(err int, value int) { printNumber(err, value, true) }
+pub fun runNativeWriteUint(err int, value int) { printNumber(err, value, false) }
+
+// The legacy C entry points accept arbitrary libc format strings. A
+// second sizing/printing pass must see exactly the same argument sequence.
+type CVaList struct {}
+fun vprintf(fmt CChars, args CVaList) i32
+fun vsnprintf(buf CPtr, count CSize, fmt CChars, args CVaList) i32
+
+/// Go-fmt-style convenience entry points used by stdlib/fmt wiring.
+pub fun runFmtPrintf(spec CChars, args ...CVaList) i32 {
+    return runFmtVprint(spec, CPtr(unsafe.address(args)), false)
+}
+pub fun runFmtPrintfln(spec CChars, args ...CVaList) i32 {
+    return runFmtVprint(spec, CPtr(unsafe.address(args)), true)
+}
+/// Writes formatted output to caller-provided buffer.
+/// Returns number of bytes that would be written (excluding trailing NUL),
+/// or -1 on formatting error.
+pub fun runFmtSnprintf(buf CBuffer, count CSize, spec CChars, args ...CVaList) i32 {
+    return runFmtVformat(CPtr(int(buf)), count, spec, CPtr(unsafe.address(args)))
+}
+/// Bootstrap formatting helpers for stdlib/fmt implementation.
+/// Supports C-style format specifiers via snprintf semantics.
+/// Returned strings are heap-allocated and owned by caller.
+pub fun runFmtSprintf(spec CChars, args ...CVaList) CString {
+    return runFmtVstring(spec, CPtr(unsafe.address(args)))
+}
+
+fun checkFormat(n i32) i32 {
+    if n < 0 {
+        message := CString("run: invalid format string\n")
+        abiWrite(1, message.ptr, message.len)
+    }
+    return n
+}
+
+pub fun runFmtVprint(spec CChars, list CPtr, line bool) i32 {
+    n := checkFormat(vprintf(spec, unsafe.pointer(CVaList, int(list)).*))
+    if n < 0 or not line { return n }
+    runFmtNewline()
+    return i32(n + 1)
+}
+
+pub fun runFmtVformat(buf CPtr, size CSize, spec CChars, list CPtr) i32 {
+    copy := unsafe.vaCopy(unsafe.pointer(CVaList, int(list)))
+    n := checkFormat(vsnprintf(buf, size, spec, copy.*))
+    if n < 0 { return -1 }
+    return n
+}
+
+pub fun runFmtVstring(spec CChars, list CPtr) CString {
+    var empty CString
+    needed := int(runFmtVformat(CPtr(0), CSize(0), spec, list))
+    if needed < 0 { return empty }
+    size := CSize(needed + 1)
+    ptr := malloc(size)
+    if int(ptr) == 0 { failRuntime(CString("out of memory in run_fmt_sprintf")) }
+    written := int(runFmtVformat(ptr, size, spec, list))
+    if written < 0 or written > needed {
+        free(ptr)
+        return empty
+    }
+    return runStringFromParts(CChars(int(ptr)), CSize(written))
+}

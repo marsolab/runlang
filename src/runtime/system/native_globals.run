@@ -1,0 +1,100 @@
+package rtsystem
+
+use "unsafe"
+
+// Link separately compiled modules by their initializer address. The
+// mutex protects lifetime and publication, not user variable accesses.
+type ModuleGlobals struct {
+    next &ModuleGlobals
+    key int
+    storage int
+    entries int
+    ready bool
+    initialized CCond
+}
+
+var modules &ModuleGlobals
+var modulesLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+fun moduleLink(key int) & &ModuleGlobals {
+    link := &modules
+    for unsafe.address(link.*) != 0 {
+        item := link.*
+        if item.key == key { break }
+        link = &item.next
+    }
+    return link
+}
+
+fun requireModule(key int) &ModuleGlobals {
+    item := moduleLink(key).*
+    if unsafe.address(item) == 0 { failRuntime(CString("missing native module storage")) }
+    return item
+}
+
+/// The module key is the address of its private initialization function.
+/// The first caller initializes the module. Other callers wait for publication.
+/// Internal calls can borrow storage before publication. Each ABI entry must
+/// leave exactly once. Only executable main requests a reset.
+pub fun runNativeGlobalsBegin(key int, count int) int {
+    lock := &modulesLock
+    runMutexLock(lock)
+    item := moduleLink(key).*
+    if unsafe.address(item) == 0 {
+        ptr := calloc(CSize(1), CSize(unsafe.sizeOf(ModuleGlobals)))
+        if int(ptr) == 0 { failRuntime(CString("out of memory initializing native globals")) }
+        item = unsafe.pointer(ModuleGlobals, int(ptr))
+        item.key = key
+        item.storage = runNativeObjectNew(count)
+        item.entries = 1
+        runCondInit(&item.initialized)
+        item.next = modules
+        modules = item
+        runMutexUnlock(lock)
+        return 1
+    }
+    // Reserve a reference before waiting. A publishing main can return
+    // before the other host threads have woken up.
+    item.entries = item.entries + 1
+    for not item.ready { runCondWait(&item.initialized, lock) }
+    runMutexUnlock(lock)
+    return 0
+}
+
+pub fun runNativeGlobalsPublish(key int) {
+    lock := &modulesLock
+    runMutexLock(lock)
+    item := requireModule(key)
+    item.ready = true
+    abiBroadcast(&item.initialized)
+    runMutexUnlock(lock)
+}
+
+pub fun runNativeGlobalsStorage(key int) int {
+    lock := &modulesLock
+    runMutexLock(lock)
+    storage := requireModule(key).storage
+    runMutexUnlock(lock)
+    return storage
+}
+
+pub fun runNativeGlobalsLeave(key int, reset int) {
+    lock := &modulesLock
+    runMutexLock(lock)
+    link := moduleLink(key)
+    item := link.*
+    if unsafe.address(item) == 0 or not item.ready or item.entries == 0 {
+        failRuntime(CString("unbalanced native module entry"))
+    }
+    item.entries = item.entries - 1
+    // Libraries and unjoined tasks can refer to storage beyond main.
+    if reset == 0 or item.entries != 0 or runSchedulerGoroutineCount() > flag(unsafe.address(runCurrentG()) != 0) {
+        runMutexUnlock(lock)
+        return
+    }
+    link.* = item.next
+    runMutexUnlock(lock)
+    runCondDestroy(&item.initialized)
+    runNativeObjectDrop(item.storage)
+    free(CPtr(unsafe.address(item)))
+}

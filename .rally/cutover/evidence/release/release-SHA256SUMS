@@ -1,0 +1,4 @@
+21471549bb17fac7fb700592f24f4abeb791505ce6d28ddfdd9373f4246aa333  dist/run-0.1.0-alpha.1-darwin-amd64.tar.gz
+cbf445bb01ca5f6cf209fc4c1822af06e5af447bcc84ea4a84f7ddaf7c707aaf  dist/run-0.1.0-alpha.1-darwin-arm64.tar.gz
+1b792056da777c6e9a72ee3289d6c6a7c0406e0bc4801e185b7050cba203f78d  linux-report/run-0.1.0-alpha.1-linux-amd64.tar.gz
+a44482f84322448e596fd564e102e453764ed13d9fe1b50862ee87622fef76a8  linux-report/run-0.1.0-alpha.1-linux-arm64.tar.gz

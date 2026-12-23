@@ -1,0 +1,152 @@
+package main
+
+// Freestanding kernels have no managed frames or runtime safepoints. Keep
+// ordinary definitions for exported symbols, address-taking and fallback.
+// Expand only complete, bounded call trees that can run without spilling.
+let leafMaxSlots = 2048
+
+let leafMaxCode = 4096
+
+type MachineLeaf struct {
+    body []MachineInstruction
+    slots int
+    sources []int
+    reads []int
+    writes []int
+    constants []bool
+    bits []int
+    targets []bool
+    regs []int
+    intel bool
+    windows bool
+    saved []int
+}
+
+fun machineKernels(image &MachineImage, functions []MachineFunction) {
+    names := alloc(map[string]int)
+    for i in 0..len(functions) {
+        names[functions[i].name] = i + 1
+    }
+    for i in 0..len(functions) {
+        f := &functions[i]
+        if not machineKernel(image, functions, names, i) {
+            machineEmitFunction(image, f)
+        }
+        if image.diagnostic != "" {
+            return
+        }
+    }
+}
+
+fun machineKernel(image &MachineImage, functions []MachineFunction, names map[string]int, index int) bool {
+    f := &functions[index]
+    intel := image.target[..6] == "x86_64"
+    win := cliEndsWith(image.target, "-windows-gnu")
+    limit := if intel :: (if win :: 4 else 6) else 8
+    if f.params > limit or f.slots == 0 or f.slots > leafMaxSlots or len(f.body) > leafMaxCode {
+        return false
+    }
+    var p MachineLeaf
+    p.body = alloc([]MachineInstruction, len(f.body))
+    p.slots = f.slots
+    p.intel = intel
+    p.windows = win
+    if not leafExpand(&p, functions, names, index, 0, 0, -1) {
+        return false
+    }
+    if not leafSimplify(&p, f.params) or not leafColor(&p, f.params) {
+        return false
+    }
+    machineDefine(image, f.name, 1, image.text.used, f.exported)
+    leafEmit(&image.text, &p, f.params)
+    return true
+}
+
+// Rebase each invocation into disjoint slots, even if two arguments alias
+// or the callee modifies a local copy. Branches refer to IR positions.
+fun leafExpand(p &MachineLeaf, functions []MachineFunction, names map[string]int, index int, base int, depth int, result int) bool {
+    f := &functions[index]
+    if depth > 5 or len(p.body) + len(f.body) > leafMaxCode {
+        return false
+    }
+    labels := alloc([]int, len(f.body))
+    for pc in 0..len(f.body) {
+        ins := f.body[pc]
+        labels = append(labels, len(p.body))
+        if ins.dst >= 0 {
+            ins.dst = ins.dst + base
+        }
+        switch ins.op {
+            "call" :: {
+                child := names[ins.name] - 1
+                if child < 0 or child == index {
+                    return false
+                }
+                target := &functions[child]
+                if not target.inlineHint and (len(target.body) > 20 or target.slots > 16 or target.params > 4) {
+                    return false
+                }
+                if ins.count != target.params or (ins.dst >= 0 and not target.returns) {
+                    return false
+                }
+                if p.slots + target.slots > leafMaxSlots {
+                    return false
+                }
+                start := p.slots
+                p.slots = p.slots + target.slots
+                for arg in 0..ins.count {
+                    src := base + f.args[ins.first + arg]
+                    p.body = append(p.body, MachineInstruction{op: "copy", dst: start + arg, lhs: src, rhs: 0, value: 0, first: 0, count: 1, name: ""})
+                }
+                if not leafExpand(p, functions, names, child, start, depth + 1, ins.dst) {
+                    return false
+                }
+                continue
+            }
+            "loc", "assembly", "indirect", "atomic", "literal", "literal_table", "addr" :: {
+                return false
+            }
+            "jump", "imm" :: {}
+            "jump_zero" :: {
+                ins.lhs = ins.lhs + base
+            }
+            "ret" :: {
+                if ins.count != 0 {
+                    ins.lhs = ins.lhs + base
+                }
+                if depth != 0 {
+                    if ins.count != 0 and result >= 0 {
+                        p.body = append(p.body, MachineInstruction{op: "copy", dst: result, lhs: ins.lhs, rhs: 0, value: 0, first: 0, count: 1, name: ""})
+                    }
+                    ins = MachineInstruction{op: "jump", dst: -1, lhs: 0, rhs: 0, value: 0, first: 0, count: 0, name: ""}
+                }
+            }
+            _ :: {
+                ins.lhs = ins.lhs + base
+                if ins.count == 2 {
+                    ins.rhs = ins.rhs + base
+                }
+            }
+        }
+        p.body = append(p.body, ins)
+        if len(p.body) > leafMaxCode {
+            return false
+        }
+    }
+    for pc in 0..len(f.body) {
+        ins := f.body[pc]
+        if ins.op == "jump" or ins.op == "jump_zero" {
+            if ins.value < 0 or ins.value >= len(labels) {
+                return false
+            }
+            p.body[labels[pc]].value = labels[ins.value]
+        } else if depth != 0 and ins.op == "ret" {
+            pos := labels[pc]
+            if ins.count != 0 and result >= 0 {
+                pos = pos + 1
+            }
+            p.body[pos].value = len(p.body)
+        }
+    }
+    return true
+}

@@ -1,0 +1,59 @@
+package rtsystem
+
+use "unsafe"
+
+// A managed table owns its keys and values once. Traverse it only if
+// destruction is requested or if a child may transfer a unique allocation.
+pub fun runOwnerMapEntries(ptr CPtr, target &CTarget) bool {
+    owner := unsafe.pointer(COwnerMap, int(ptr))
+    drop := unsafe.address(target) == 0
+    if not drop {
+        if int(target.value) == 0 and runMapContainsSlot(owner.map, target.destination) { return true }
+        if not owner.hasUniqueChildren { return false }
+    }
+    if int(owner.keyVisit) != 0 or int(owner.valueVisit) != 0 {
+        var iter CIterator
+        var key CConstPtr
+        var value CConstPtr
+        runMapIterInit(&iter, owner.map)
+        for runMapIterNext(&iter, &key, &value) {
+            if int(owner.keyVisit) != 0 and owner.keyVisit(CPtr(int(key)), target) { return true }
+            if int(owner.valueVisit) != 0 and owner.valueVisit(CPtr(int(value)), target) { return true }
+        }
+    }
+    if drop { runMapFree(owner.map) }
+    return false
+}
+
+pub fun runOwnerMapNew(keySize CSize, valueSize CSize, kind i32, key CVisit, value CVisit, unique bool) CRef {
+    size := CSize(unsafe.sizeOf(COwnerMap))
+    ptr := runGenAlloc(size)
+    owner := unsafe.pointer(COwnerMap, int(ptr))
+    owner.map = runMapNewTyped(keySize, valueSize, kind)
+    owner.keyVisit = key
+    owner.valueVisit = value
+    owner.hasUniqueChildren = unique
+    runGenSetElementVisitor(ptr, size, CVisit(unsafe.address(runOwnerMapEntries)))
+    return runGenRefOwned(ptr)
+}
+
+pub fun runOwnerMapPtr(handle CRef) &Table {
+    return unsafe.pointer(COwnerMap, int(runGenRefDeref(handle))).map
+}
+
+pub fun runOwnerMapNext(handle CRef, iter &CIterator, key &CConstPtr, value &CConstPtr) bool {
+    runGenRefDeref(handle)
+    return runMapIterNext(iter, key, value)
+}
+
+pub fun runOwnerMapMut(handle CRef) &Table {
+    table := runOwnerMapPtr(handle)
+    if handle.readOnly { failRuntime(CString("cannot mutate a read-only map")) }
+    return table
+}
+
+pub fun runOwnerMapDelete(handle CRef, key CConstPtr) bool {
+    table := runOwnerMapMut(handle)
+    owner := unsafe.pointer(COwnerMap, int(handle.ptr))
+    return runMapDeleteOwned(table, key, owner.keyVisit, owner.valueVisit)
+}

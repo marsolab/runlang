@@ -1,0 +1,47 @@
+compiled: /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/final-darwin/bootstrap/.seed-syz5h1va/run
+5068148 bytes, SHA-256 79ce89894ff5b3f42374e3c7248c8eb791e79452a7b075c66ec163db5cc4fd78
+Build Summary: 30/30 steps succeeded
+stage1 success
++- install run success
+|  +- compile exe run Debug native success 11s MaxRSS:602M
+|     +- WriteFile success
+|     +- compile lib runrt Debug native success 801ms MaxRSS:72M
+|     |  +- WriteFile cached
+|     |  +- compile obj run_xev_bridge Debug native success 2s MaxRSS:292M
+|     |  +- compile obj run_xev_bridge Debug native (reused)
+|     +- run exe run-seed (compiler.c) success 2s
+|     |  +- compile exe run-seed ReleaseSafe native success 11s MaxRSS:572M
+|     |  |  +- WriteFile cached
+|     |  |  +- compile lib runrt ReleaseSafe native success 649ms MaxRSS:81M
+|     |  |  |  +- WriteFile cached
+|     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native success 8s MaxRSS:383M
+|     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native (reused)
+|     |  |  +- compile lib runrt ReleaseSafe native (+3 more reused dependencies)
+|     |  +- WriteFile share/run/stdlib success
+|     |  +- WriteFile stage1 success
+|     +- compile lib runrt Debug native (+3 more reused dependencies)
++- install generated to runc1 success
+|  +- compile exe run Debug native (+4 more reused dependencies)
++- runtime success
+|  +- install runrt success
+|  |  +- compile lib runrt Debug native (+3 more reused dependencies)
+|  +- install generated to lib/librunxev.a success
+|  |  +- run ar (librunxev.a) success 148ms
+|  |     +- compile obj run_xev_bridge Debug native (reused)
+|  +- install src/runtime/ success
+|  +- install generated/ success
+|     +- WriteFile share/run/stdlib (reused)
++- install run-tools success
+   +- compile exe run-tools Debug native success 3s MaxRSS:335M
+verify-seed success
++- run python3 success 17s
+   +- stage1 (+4 more reused dependencies)
+wasm success
++- install generated to bin/run-playground.wasm success
+   +- run python3 (run-playground.wasm) success 29s
+      +- compile exe run-seed ReleaseSafe native (+3 more reused dependencies)
+      +- WriteFile share/run/stdlib (reused)
+      +- WriteFile stage1 (reused)
+      +- WriteFile tools/playground success
+
+Playground passed all five WebAssembly operations, both examples and repeated edits.

@@ -1,0 +1,39 @@
+package main
+
+use "os"
+use "fmt"
+
+// Count word frequencies in a fixed compiler source tree. Include the
+// squared counts to catch a wrong lookup even if the map size is unchanged.
+fun count(text string) {
+    words := alloc(map[string]int)
+    tokens := 0
+    sum := 0
+    start := 0
+    for i in 0..len(text)+1 {
+        if i < len(text) {
+            c := text[i]
+            if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' { continue }
+        }
+        if i > start {
+            key := text[start..i]
+            n := words[key]
+            words[key] = n + 1
+            sum = sum + 2 * n + 1
+            tokens = tokens + 1
+        }
+        start = i + 1
+    }
+    fmt.println(tokens, len(words), sum)
+}
+
+pub fun main() {
+    args := os.args()
+    switch os.readFile(args[1]) {
+        .ok(bytes) :: {
+            var text string = bytes
+            count(text)
+        },
+        .err(e) :: { fmt.eprintln(e) },
+    }
+}

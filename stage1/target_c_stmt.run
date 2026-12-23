@@ -1,8 +1,19 @@
 package main
 
+// A plain key cannot replace the map between the RHS and the write.
+// Preserve the checked snapshot when the key can execute user code.
+fun indexStoreOperand(b &Backend, target AstNode, storage Storage) CValue {
+    if isMap(storage.value.ty) and not b.debug.enabled and storage.readFlag == "" and simpleIndex(b, target.rhs) {
+        base := b.nodes[target.lhs]
+        if base.tag == "ident" and lookupLocal(b, backendText(b, base.mainToken)) >= 0 { return storage.value }
+    }
+    return loadStorage(b, storage)
+}
+
 fun backendAssign(b &Backend, id int) {
     n := b.nodes[id]
     target := b.nodes[n.lhs]
+    b.strings.lastOwned = ""
     if target.tag == "index_access" {
         rhs := backendExpr(b, n.rhs)
         storage := backendStorage(b, target.lhs)
@@ -31,17 +42,18 @@ fun backendAssign(b &Backend, id int) {
             ownerStore(b, p.value.ty, p.value.code, v.code)
             return
         }
-        base := loadStorage(b, storage)
+        base := indexStoreOperand(b, target, storage)
         if readOnlyPath(b, target.lhs) { backendError(b, id, "cannot assign through read-only reference")
             return }
-        key := backendExpr(b, target.rhs)
         if isMap(base.ty) {
             mid := mapSplit(base.ty)
-            k := coerceValue(b, id, key, base.ty[4..mid])
+            key := mapProbeKey(b, id, target.rhs, base.ty[4..mid])
             v := coerceValue(b, id, rhs, base.ty[mid + 1..])
-            kt := copiedValue(b, k.ty, k.code)
-            ownerMapSet(b, base, kt, v)
-        } else if isSlice(base.ty) {
+            ownerMapSet(b, base, key, v)
+            return
+        }
+        key := backendExpr(b, target.rhs)
+        if isSlice(base.ty) {
             k := integerOperand(b, target.rhs, key, "slice index must be an integer expression")
             v := coerceValue(b, id, rhs, base.ty[2..])
             ownerStore(b, v.ty, "*(" + backendCType(v.ty) + " *)run_slice_get_mut(&" + base.code + ", " + k.code + ")", v.code)
@@ -57,7 +69,17 @@ fun backendAssign(b &Backend, id int) {
     }
     var donors = "owners"
     if depth < 0 { donors = ownerDonor(b, n.rhs, place.ty) }
-    ownerStoreAt(b, place.ty, place.code, rhs.code, depth, donors)
+    if rhs.ty == "string" and place.ty == "string" and rhs.code != "" and rhs.code == b.strings.lastOwned and not b.debug.enabled and not b.unsafeAbi {
+        slot := freshName(b)
+        backendLine(b, "run_string_t *" + slot + " = &(" + place.code + ");")
+        backendLine(b, "run_owner_string_drop(" + slot + "); *" + slot + " = " + rhs.code + "; " + rhs.code + ".managed = false;")
+    } else { ownerStoreAt(b, place.ty, place.code, rhs.code, depth, donors) }
+}
+
+fun backendLoopPoll(b &Backend) {
+    if b.unsafeAbi or b.kernelPrefix != "" { return }
+    if b.sdk.loopPollV2 { backendLine(b, "run_loop_poll();") }
+    else { backendLine(b, "run_preemption_check();") }
 }
 
 fun backendForIn(b &Backend, n AstNode, id int) {
@@ -80,7 +102,7 @@ fun backendForIn(b &Backend, n AstNode, id int) {
         lo := rangeBound(b, iter.lhs)
         hi := rangeBound(b, iter.rhs)
         backendLine(b, "for (int64_t " + counter + " = " + lo.code + "; " + counter + " < " + hi.code + "; ++" + counter + ") {")
-        backendLine(b, "run_preemption_check();")
+        backendLoopPoll(b)
         ownerEnterScope(b)
         bindLocal(b, id, name, CValue{ty: "int", code: counter}, false)
     } else {
@@ -108,7 +130,7 @@ fun backendForIn(b &Backend, n AstNode, id int) {
         var step = "++" + counter
         if decode { step = "" }
         backendLine(b, "for (int64_t " + counter + " = 0; " + counter + " < (int64_t)" + base.code + ".len; " + step + ") {")
-        backendLine(b, "run_preemption_check();")
+        backendLoopPoll(b)
         ownerEnterScope(b)
         var element = CValue{ty: "", code: ""}
         var index = CValue{ty: "int", code: counter}
@@ -140,7 +162,7 @@ fun backendForIn(b &Backend, n AstNode, id int) {
 
 fun backendSwitch(b &Backend, n AstNode) bool {
     subject := backendExpr(b, n.lhs)
-    if isRef(subject.ty) { subject = loadStorage(b, checkedStorage(subject)) }
+    if isRef(subject.ty) { subject = loadStorage(b, checkedStorage(b, subject)) }
     coverage := switchCoverage(b, subject.ty)
     var returns = true
     for i in 0..listCount(b, n.rhs) {
@@ -229,10 +251,26 @@ fun backendStmtBody(b &Backend, id int) bool {
             var v = CValue{ty: ty, code: "{0}"}
             if n.rhs == 0 and isSlice(ty) { v = backendNewSlice(b, ty, "0") }
             if n.rhs == 0 and isMap(ty) { backendError(b, id, "map local requires an initializer") }
+            if n.rhs != 0 and localStringView(b, id, name, ty) {
+                view := backendExprMode(b, n.rhs, true)
+                bindLocal(b, id, name, view, n.tag != "let_decl")
+                return false
+            }
+            b.strings.lastOwned = ""
             if n.rhs != 0 {
                 v = backendExpected(b, n.rhs, ty)
             }
             if v.ty == "" or v.ty == "null" or v.ty == "void" { backendError(b, id, "unsupported local type " + v.ty) }
+            if literalValue(b, n.rhs, v) and fixedStringLocal(b, id, name) {
+                bindLocal(b, id, name, literalTemp(b, v.code), n.tag != "let_decl")
+                return false
+            }
+            // A fresh string temporary already owns its payload and has
+            // a cleanup in this block. Bind the local to the same slot.
+            if not b.debug.enabled and v.ty == "string" and v.code != "" and v.code == b.strings.lastOwned {
+                bindLocal(b, id, name, v, n.tag != "let_decl")
+                return false
+            }
             var init = v.code
             if init != "{0}" { init = ownerTransfer(b, v.ty, init, "owners", b.ownerDepth) }
             local := ownerTemp(b, v.ty, init, false)
@@ -241,7 +279,12 @@ fun backendStmtBody(b &Backend, id int) bool {
         "chan_send" :: { channelSend(b, id) }
         "run_stmt" :: { backendSpawn(b, id) }
         "assign" :: { backendAssign(b, id) }
-        "expr_stmt" :: { backendExpr(b, n.lhs) }
+        "expr_stmt" :: {
+            value := backendExpr(b, n.lhs)
+            if b.unsafeAbi and value.ty != "void" and value.code != "" and value.code != "{0}" {
+                backendLine(b, "(void)(" + value.code + ");")
+            }
+        }
         "return_stmt" :: {
             if n.lhs == 0 {
                 emitDefers(b, 0)
@@ -250,7 +293,9 @@ fun backendStmtBody(b &Backend, id int) bool {
                     backendLine(b, "return;")
                 }
             } else {
+                b.strings.lastOwned = ""
                 v := backendReturnValue(b, n.lhs)
+                owned := v.ty == "string" and v.code != "" and v.code == b.strings.lastOwned and not b.debug.enabled and not b.unsafeAbi
                 emitDefers(b, 0)
                 if isResult(b.returnType) and v.ty == "error" {
                     backendLine(b, "return (" + backendCType(b.returnType) + "){.is_error=true,.error_msg=" + ownerCopy(b, "string", v.code) + "};")
@@ -259,26 +304,41 @@ fun backendStmtBody(b &Backend, id int) bool {
                     backendLine(b, "return (" + backendCType(b.returnType) + "){.value=" + ownerEscape(b, inner.ty, inner.code) + "};")
                 } else {
                     value := coerceValue(b, id, v, b.returnType)
-                    backendLine(b, "return " + ownerEscape(b, value.ty, value.code) + ";")
+                    if literalValue(b, n.lhs, value) { backendLine(b, "return " + value.code + ";") }
+                    else if owned and b.returnType == "string" and value.code == v.code {
+                        result := freshName(b)
+                        backendLine(b, "run_string_t " + result + " = " + value.code + ";")
+                        backendLine(b, value.code + ".managed = false;")
+                        backendLine(b, "return " + result + ";")
+                    }
+                    else { backendLine(b, "return " + ownerEscape(b, value.ty, value.code) + ";") }
                 }
             }
             return true
         }
         "if_stmt" :: {
-            cond := coerceValue(b, id, backendExpr(b, n.lhs), "bool")
-            backendLine(b, "if (" + cond.code + ")")
+            guard := ""
+            if b.unsafeAbi and lookupLocal(b, "unsafe") < 0 { guard = abiGuard(b, n.lhs) }
+            conditional := guard != ""
+            if conditional {
+                backendLine(b, "#if " + guard)
+            } else {
+                cond := coerceValue(b, id, backendExpr(b, n.lhs), "bool")
+                backendLine(b, "if (" + cond.code + ")")
+            }
             yes := backendStmt(b, b.extra[n.rhs])
             other := b.extra[n.rhs + 1]
             if other != 0 {
-                backendLine(b, "else {")
+                backendLine(b, if conditional :: "#else" else "else {")
                 no := backendStmt(b, other)
-                backendLine(b, "}")
+                backendLine(b, if conditional :: "#endif" else "}")
                 return yes and no
             }
+            if conditional { backendLine(b, "#endif") }
         }
         "for_stmt" :: {
             backendLine(b, "for (;;) {")
-            backendLine(b, "run_preemption_check();")
+            backendLoopPoll(b)
             if n.lhs != 0 {
                 cond := coerceValue(b, id, backendExpr(b, n.lhs), "bool")
                 backendLine(b, "if (!(" + cond.code + ")) break;")

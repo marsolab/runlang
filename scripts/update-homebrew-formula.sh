@@ -119,10 +119,8 @@ class Run < Formula
     end
   end
 
-  depends_on "zig"
-
   def install
-    bin.install "bin/run", "bin/run-tools"
+    bin.install "bin/run"
     lib.install "lib/librunrt.a", "lib/librunxev.a"
     lib.install Dir["lib/librunrt-link.{dylib,so}"]
     include.install "include/run"

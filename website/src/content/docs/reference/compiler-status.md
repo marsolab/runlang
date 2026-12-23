@@ -8,26 +8,37 @@ sidebar:
 This page describes the self-hosted compiler in development. The build commands require a checkout with `stage1/` and `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
-Run is self-hosted. The installed compiler builds applications, libraries and its own compiler package. Its default backend emits C. Zig 0.16.0 compiles those objects. Select the Run linker with `--linker=run` during a build or use `run link` for existing objects and archives.
+Run builds applications, libraries and its own compiler package using a native backend and linker written in Run. A host C compiler builds the initial executable from `bootstrap/run.c`. Subsequent builds compile the runtime from the installed Run sources. See the [bootstrap procedure](/reference/self-hosting-plan/).
 
 ## Direct machine-code generation
 
-`run build --backend=native` generates target instructions from checked Run source. The Run frontend lowers functions to an instruction stream with numbered local slots and branch destinations. The installed `run-tools` encodes those instructions and writes a relocatable object. Executable and shared-library builds then use the Run linker. This path works with a prebuilt runtime SDK and an empty `PATH`.
+The frontend lowers checked functions to instructions with numbered local slots and branch destinations. Run selects target instructions, writes objects and resolves symbols in the compiler process. The explicit `--backend=native` and `--linker=run` options select the defaults.
 
 ```sh
-run build --backend=native -o app main.run
-run build --backend=native -c --target x86_64-windows-gnu -o math.obj math/
-run build --backend=native --target wasm32-freestanding -o math.wasm math/
-run build --backend=native --shared --target aarch64-ios --runtime-prefix sdk/ios-arm64 -o libmath.dylib math/
+run build -o app main.run
+run build -g -o app-debug main.run
+run build -c --target x86_64-windows-gnu -o math.obj math/
+run build --target wasm32-freestanding -o math.wasm math/
+run build --shared --target aarch64-ios -o libmath.dylib math/
 ```
 
 The native backend generates objects for every target below. It supports integer and floating-point arithmetic, vector operations lowered to individual lanes, functions and callbacks, globals, records, tagged values, checked references, strings, slices, maps, channels and tasks. Method calls through [interfaces](/tour/18-interfaces/) select an implementation at runtime. Both value and reference receivers work with local, imported and SDK contracts.
 
-Use `wasm32-freestanding` for scalar functions and immutable numeric globals that can run without a runtime. Use `wasm32-wasi` for a command with the Run runtime. For a C caller, export functions with 64-bit integer arguments and results. Managed values use an internal ABI. Use the default C backend for `-g` source debugging or C output. Unsupported requests fail with a diagnostic.
+Use `--freestanding -c` to generate a native object without Run runtime calls. It implies `--backend=native` and exports `run_<package>__<function>` symbols. For example, `pub fun twice(n int) int` in `package mathbox` exports `int64_t run_mathbox__twice(int64_t)`. The caller supplies the stack. These functions have no scheduler polls, so keep their stack use and execution time bounded. Calls outside the module fail with `FreestandingExternalCall`. Managed strings and collections require runtime helpers.
 
-Run `zig build test-native-codegen` for direct execution, C comparisons and ABI checks. On macOS and Linux, `zig build test-native-corpus` requires every valid fixture to run and every invalid input to fail for the expected reason. The [direct bootstrap](/reference/self-hosting-plan/) builds two generations of the compiler without invoking a C compiler.
+Freestanding integer division and remainder use native instructions on x86-64, AArch64 and WebAssembly. On 32-bit Android they use a 64-step division loop. Signed division truncates toward zero. Dividing the minimum signed integer by −1 wraps to that same integer with remainder zero. A constant zero divisor fails compilation. A dynamic zero divisor traps without a runtime diagnostic.
 
-The matrix harness checks objects, links programs and tests independent consumers. Execution checks cover macOS arm64, both Linux architectures, both Windows architectures under Wine, all four Android ABIs in Bionic userspace, and both Wasm targets under Node. The Intel macOS executable and three iOS libraries have cross-link checks. Device behavior still needs separate verification.
+With `use "unsafe"`, `unsafe.loadByte(address)` reads an unsigned byte and `unsafe.storeByte(address, value)` writes the low eight bits. `unsafe.loadWord` and `unsafe.storeWord` read and write eight bytes in the target's byte order, including at unaligned addresses. Addresses and values use the 64-bit `int` ABI. The caller must keep the storage alive and check bounds and write permissions. These intrinsics skip ownership and generation checks.
+
+Import `unsafe/memory` for `memory.memcpy`, `memory.memmove`, `memory.memset` and `memory.memcmp`. These functions work in freestanding objects and in both hosted backends. Hosted code can use `unsafe.sliceData` to borrow the address of a writable `[]byte`. See [raw memory operations](/stdlib/packages/#raw-memory-operations) for the contracts.
+
+Use `wasm32-freestanding` for independent scalar functions and immutable numeric globals. Use `wasm32-wasi` for a command with the Run runtime. A hosted library exposes wrappers for supported C ABI values, including records and callbacks. Internal calls use word-sized slots and checked handles. The tests under `tests/native_codegen/exports/` show the public declarations and cleanup rules.
+
+Use `-g` for native source locations. Use `--emit-c-only output.c` for an explicit C export or `--emit-c output.c` alongside a normal build. The side output is independent of the native executable. A language feature can be available on one backend before the other.
+
+`zig build test-source-runtime test-source-corpus test-source-wasm test-source-windows` checks the production compiler. `zig build test-native-codegen test-native-corpus` compares the older backends in the separate comparison SDK. [Direct bootstrap](/reference/self-hosting-plan/) checks that two generations produce identical executable bytes.
+
+The table lists build targets. A successful link checks the object format and symbols. Runtime behavior needs a host, device, simulator or emulator for that architecture.
 
 ## Link targets
 
@@ -41,55 +52,40 @@ The matrix harness checks objects, links programs and tests independent consumer
 | iOS device | `aarch64-ios` | Mach-O dynamic library |
 | iOS Simulator | `aarch64-ios-simulator`, `x86_64-ios-simulator` | Simulator Mach-O dynamic library |
 
+The same installation can build for any of these targets. Keep `bin/run` and `share/run` together. Use `--runtime-prefix PATH` to select an alternate installation and `--runtime-source DIR` to build a linked output from a different runtime source tree.
+
 ```sh
-run build --linker=run -o app main.run
+run build --target aarch64-linux-gnu -o app-linux main.run
 run link -o app entry.o libexample.a
-zig build runtime -Dtarget=aarch64-linux-gnu -p sdk/linux-arm64
-run build --linker=run --target aarch64-linux-gnu --runtime-prefix sdk/linux-arm64 -o app-linux main.run
-```
-
-The host compiler and its adjacent `run-tools` perform cross-linking. Supply the target's headers and runtime through `--runtime-prefix`. Linux executables use the recorded runtime directory or the platform loader's search path. On Windows, distribute `runrt-link.dll` beside the executable or place its directory on `PATH`. On macOS, the executable records the selected dylib location. Use the default Zig link path for source-level debugging with `-g`.
-
-```sh
-zig build runtime -Dtarget=wasm32-wasi -p sdk/wasi
-run build --linker=run --target wasm32-wasi --runtime-prefix sdk/wasi -o app.wasm main.run
+run build --target wasm32-wasi -o app.wasm main.run
 run link --target wasm32-freestanding -o module.wasm funcs.o
 ```
 
-The WASI runtime installation stages its startup object and libraries. A WASI Preview 1 host can run the resulting command.
+A normal desktop executable includes the Run runtime and imports the platform libraries. The WASI command imports Preview 1 functions. For C clients, `run install --runtime-only --target aarch64-linux-gnu --prefix sdk/linux-arm64 .` creates libraries and headers from a source checkout. The optional shared runtime must be distributed with applications explicitly linked to it.
 
 ### Libraries for mobile applications
 
-Compile a Run library package with public functions. Its C entry points use the `run_main__` prefix. Build one runtime SDK per ABI. The following example builds an arm64 iOS device library.
+Build a package containing public functions. The C entry points use the `run_main__` prefix. These builds include the Run runtime for the selected ABI.
 
 ```sh
-python3 tools/build_mobile_runtime.py --target ios-arm64 --output sdk/ios-arm64
-run build --linker=run --shared --target aarch64-ios --runtime-prefix sdk/ios-arm64 \
-  --sysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -o liblogic.dylib logic/
+run build --shared --target aarch64-ios --ios-min 15.0 -o liblogic.dylib logic/
+run build --shared --target aarch64-linux-android --android-api 29 -o liblogic.so logic/
 ```
 
-Use the matching simulator SDK and target for simulator builds. Embed the runtime and application library using the app's normal Xcode signing and distribution process.
+Select a simulator triple for iOS simulators. Use the normal Xcode signing and distribution process for an application. Package Android libraries for each ABI. The default minimum versions are iOS 15.0 and Android API 29. For existing mobile objects use `run link --shared --target <triple> -o <library> <objects...>`.
 
-```sh
-python3 tools/build_mobile_runtime.py --target android-arm64-v8a --ndk "$ANDROID_NDK_HOME" --output sdk/android-arm64
-run build --linker=run --shared --target aarch64-linux-android --runtime-prefix sdk/android-arm64 \
-  --sysroot "$ANDROID_SYSROOT" -o liblogic.so logic/
-```
-
-The Android runtime requires API level 29 or later. The iOS SDK builder defaults to iOS 15.0. Set `ANDROID_SYSROOT` to the NDK's `toolchains/llvm/prebuilt/<host>/sysroot`. Package the resulting application and runtime libraries for each ABI. For existing mobile objects use `run link --shared --target <triple> -o <library> <objects...>`. Pass the target runtime prefix when the objects import Run symbols.
-
-The linkers cover the relocation types emitted for these Run builds and common C objects. ELF and COFF object-level TLS require further implementation. Linux desktop output uses fixed-address ELF executables. Windows and Android libraries must match the target ABI. Mobile builds trap on undefined behavior in the generated C.
+Run handles the relocations emitted by its own backend and common C objects. Arbitrary ELF and COFF object-level TLS remain outside that coverage. On Linux, Run emits position-independent ELF64 executables for AArch64 and x86-64.
 
 ## Verified behavior
 
 | Area | Verification |
 | --- | --- |
-| Frontend | The lexer and parser match 282 token and 430 AST expectations. |
-| Semantic checker | The regression suite covers 180 semantic cases. It checks 91 standard library sources and rejects two deliberately introduced errors per file. |
-| Default C backend | The installed compiler and its successor reproduce the expected output and termination of 135 programs. All 59 invalid inputs must fail with the expected diagnostic in `check`, `build` and `ir`. |
-| Direct machine-code backend | All 135 valid programs reproduce the expected output and termination on macOS arm64. The compiler rejects 59 invalid programs with the expected diagnostics. |
-| Self-compilation | Two generations emit byte-identical C on Linux arm64 and macOS arm64. Direct self-compilation also checks the executable bytes on the same host. |
-| Tooling | The installed distribution supports formatting, language-server requests and source breakpoints. The browser playground uses the Run frontend. |
+| Frontend | The lexer and parser match 387 token and 536 AST expectations. |
+| Semantic checker | Regression cases cover declarations, types, method access and ownership. The standard library check exercises every shipped source file. |
+| Native compilation | The host and WASI corpus checks compare output, exit status and diagnostics. Runtime tests link independent clients to Run-built libraries. |
+| C export | The compatibility suite compares generated source and checks the reviewed seed and SDK snapshots. |
+| Self-compilation | Each generation uses a fresh source-only directory with an empty `PATH`. Generations 2 and 3 must have identical bytes. |
+| Tooling | The Run CLI handles formatting, language-server requests and debugger control. The browser playground shares the Run frontend. |
 
 Type checking covers more constructs than native execution. Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. Closures that capture local variables remain unsupported. Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
@@ -114,10 +110,13 @@ Type checking covers more constructs than native execution. Calls through [inter
 | `stage1/literals.run`, `stage1/switch_patterns.run` | Literal validation, pattern binding and switch coverage |
 | `stage1/ir*.run` | Typed intermediate representation for `run ir` |
 | `stage1/target_c*.run` | C generation, including ownership, calls and task spawning |
-| `stage1/native_*.run`, `src/native_*.zig` | Direct instruction lowering, target encoding and object writers |
-| `stage1/driver_native.run` | Native compiler and linker invocation |
-| `src/runtime/` | Scheduler, channels, memory management and OS bindings |
-| `bootstrap/run.c` | Initial compiler snapshot for a clean build |
+| `stage1/native_*.run` | Lowering checked programs and public calling conventions |
+| `stage1/raw_*.run` | Direct lowering of runtime source and target ABI operations |
+| `stage1/machine_*.run`, `stage1/object_*.run` | Instruction encoding, debug data, objects, archives and native linking |
+| `stage1/driver_native.run`, `stage1/native_driver.run` | Input validation and native build selection |
+| `src/runtime/` | Scheduler, channels, memory management, target layouts and OS bindings |
+| `bootstrap/run.c` | Self-contained initial compiler snapshot |
+| `tests/reference/` | Historical Zig comparison tools and C compilation driver |
 
 ## Diagnostics
 

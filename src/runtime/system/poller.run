@@ -1,0 +1,247 @@
+package rtsystem
+
+use "unsafe"
+
+let pollRead = 1
+let pollWrite = 2
+
+/// A file descriptor may have one task waiting in each direction.
+type CPoll struct {
+    fd i32
+    events CEvents
+    readG &CGoroutine
+    writeG &CGoroutine
+    closing bool
+}
+type CEvents int
+type CReady = fun(i32, u32, CPtr, CPtr)
+
+fun runXevInit(callback CReady) i32
+fun runXevAsyncInit() i32
+fun runXevAsyncNotify() i32
+fun runXevAsyncWait()
+fun runXevClose()
+fun runXevOpen(fd i32) i32
+fun runXevCloseFd(fd i32)
+fun runXevCancel(fd i32, write bool, context CPtr)
+fun runXevPollRead(fd i32, context CPtr)
+fun runXevPollWrite(fd i32, context CPtr)
+fun runXevHasWaiters() bool
+fun runXevTick() i32
+fun runXevTickBlocking(timeout int) i32
+var pollLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+var pollContenders CAtomic32
+var pollBlocking CAtomic32
+var pollRegistered CAtomic32
+var woken i32
+
+fun publishWaiters() {
+    unsafe.atomicStore(&pollRegistered, u32(flag(alarmCount != 0 or runXevHasWaiters())), seqCst)
+}
+
+// Publish contention before testing the blocking flag. A worker entering
+// a blocking tick must observe the waiter or receive its notification.
+fun lockPoller() {
+    if abiWasi() { return }
+    unsafe.atomicFetchAdd(&pollContenders, 1, seqCst)
+    if unsafe.atomicLoad(&pollBlocking, seqCst) != 0 { runXevAsyncNotify() }
+    runMutexLock(&pollLock)
+    unsafe.atomicFetchAdd(&pollContenders, u32(-1), seqCst)
+}
+
+fun unlockPoller() {
+    if not abiWasi() { runMutexUnlock(&pollLock) }
+}
+
+// The public descriptor contains the heads for both wait directions.
+// Each suspended task keeps its own links on its green stack. A task
+// cannot simultaneously wait on a channel and on a descriptor, so the
+// parked channel slot can point at these links without changing the ABI.
+type PollLink struct {
+    prev &CGoroutine
+    next &CGoroutine
+    active bool
+}
+type IoWait struct {
+    read PollLink
+    write PollLink
+}
+
+fun ioLink(task &CGoroutine, write bool) &PollLink {
+    node := unsafe.pointer(IoWait, int(task.chanDataPtr))
+    if write { return &node.write }
+    return &node.read
+}
+
+fun ioHead(pd &CPoll, write bool) &CGoroutine {
+    if write { return pd.writeG }
+    return pd.readG
+}
+
+fun setIoHead(pd &CPoll, write bool, task &CGoroutine) {
+    if write { pd.writeG = task }
+    else { pd.readG = task }
+}
+
+fun attachIo(pd &CPoll, task &CGoroutine, write bool) bool {
+    head := ioHead(pd, write)
+    link := ioLink(task, write)
+    link.active = true
+    link.next = head
+    if unsafe.address(head) != 0 { ioLink(head, write).prev = task }
+    setIoHead(pd, write, task)
+    return unsafe.address(head) == 0
+}
+
+fun detachIo(pd &CPoll, task &CGoroutine, write bool) {
+    link := ioLink(task, write)
+    if not link.active { return }
+    link.active = false
+    if unsafe.address(link.next) != 0 { ioLink(link.next, write).prev = link.prev }
+    if unsafe.address(link.prev) != 0 { ioLink(link.prev, write).next = link.next }
+    else {
+        setIoHead(pd, write, link.next)
+        if unsafe.address(link.next) == 0 and not pd.closing {
+            runXevCancel(pd.fd, write, CPtr(unsafe.address(pd)))
+        }
+    }
+}
+
+// Readiness is an observation, not a reservation of the data. Notify
+// all observers of the direction. A two-way wait can only resume once.
+fun resumeIo(pd &CPoll, write bool) {
+    task := ioHead(pd, write)
+    for unsafe.address(task) != 0 {
+        detachIo(pd, task, false)
+        detachIo(pd, task, true)
+        runGReady(task)
+        woken = woken + 1
+        task = ioHead(pd, write)
+    }
+}
+
+fun onReady(fd i32, events u32, read CPtr, write CPtr) {
+    if unsafe.bitAnd(int(events), pollRead) != 0 and int(read) != 0 {
+        resumeIo(unsafe.pointer(CPoll, int(read)), false)
+    }
+    if unsafe.bitAnd(int(events), pollWrite) != 0 and int(write) != 0 {
+        resumeIo(unsafe.pointer(CPoll, int(write)), true)
+    }
+}
+
+/// Initialize the poller. Called once from run_scheduler_init.
+/// Linux tries io_uring before epoll. Android uses epoll and Apple uses kqueue.
+/// Windows probes pipes without consuming data. WASI polls via poll_oneoff.
+pub fun runPollerInit() {
+    if runXevInit(onReady) < 0 { failRuntime(CString("poller init failed")) }
+    runXevAsyncInit()
+    runXevAsyncWait()
+    publishWaiters()
+}
+
+/// Shut down the poller. Called from scheduler cleanup.
+pub fun runPollerClose() {
+    lockPoller()
+    dropAlarms()
+    unsafe.atomicStore(&pollRegistered, 0, seqCst)
+    runXevClose()
+    unlockPoller()
+}
+
+/// Register an fd with the poller. Must be called before poll_wait.
+/// Returns 0 on success, -1 on error.
+pub fun runPollOpen(pd &CPoll) i32 {
+    lockPoller()
+    rc := runXevOpen(pd.fd)
+    if rc == 0 { pd.closing = false }
+    publishWaiters()
+    unlockPoller()
+    return rc
+}
+
+/// Unregister an fd from the poller. Called when the fd is closed.
+/// Wakes any Gs still waiting on this fd.
+pub fun runPollClose(pd &CPoll) {
+    lockPoller()
+    pd.closing = true
+    resumeIo(pd, false)
+    resumeIo(pd, true)
+    runXevCloseFd(pd.fd)
+    publishWaiters()
+    unlockPoller()
+}
+
+/// Park the current G until the fd is ready for the given events.
+/// The G transitions to G_WAITING and yields to the scheduler.
+/// When the poller detects readiness, the G is made runnable again.
+pub fun runPollWait(pd &CPoll, events CEvents) {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 or unsafe.bitAnd(int(events), unsafe.bitOr(pollRead, pollWrite)) == 0 { return }
+    lockPoller()
+    if pd.closing {
+        unlockPoller()
+        return
+    }
+    var links IoWait
+    prior := task.chanDataPtr
+    task.chanDataPtr = CPtr(unsafe.address(&links))
+    ptr := CPtr(unsafe.address(pd))
+    storeStatus(task, waiting)
+    // Attach both sides first. A failed kernel registration can call
+    // onReady synchronously and must still retire the entire wait.
+    armRead := unsafe.bitAnd(int(events), pollRead) != 0 and attachIo(pd, task, false)
+    armWrite := unsafe.bitAnd(int(events), pollWrite) != 0 and attachIo(pd, task, true)
+    if armRead { runXevPollRead(pd.fd, ptr) }
+    if armWrite and links.write.active { runXevPollWrite(pd.fd, ptr) }
+    unlockPoller()
+    runSchedule()
+    // A different processor can resume us during a callback or close.
+    // Retire any links left by an external wakeup before returning.
+    lockPoller()
+    detachIo(pd, task, false)
+    detachIo(pd, task, true)
+    task.chanDataPtr = prior
+    unlockPoller()
+}
+
+/// Returns true if the poller has registered descriptors or deadlines.
+pub fun runPollerHasWaiters() bool { return unsafe.atomicLoad(&pollRegistered, acquire) != 0 }
+/// Wake the poller from a blocking poll (thread-safe, lockless).
+pub fun runPollerWakeup() { runXevAsyncNotify() }
+
+fun pollTimeout(nanos int) int {
+    if nanos < 0 { return -1 }
+    if nanos == 0 { return 0 }
+    return 1 + (nanos - 1) / 1000000
+}
+
+/// Poll for I/O events, blocking until at least one event arrives
+/// or the timeout (in nanoseconds) expires. Used when the scheduler
+/// has no runnable Gs and would otherwise park the M.
+/// timeout_ns = 0 means non-blocking, -1 means block indefinitely.
+pub fun runPollerPollBlocking(nanos int) i32 {
+    if not runPollerHasWaiters() { return 0 }
+    lockPoller()
+    woken = 0
+    descriptors := runXevHasWaiters()
+    blocking := nanos != 0 and (alarmCount != 0 or descriptors) and runSchedulerCanBlockInPoll()
+    if blocking and not abiWasi() {
+        unsafe.atomicStore(&pollBlocking, 1, seqCst)
+        blocking = unsafe.atomicLoad(&pollContenders, seqCst) == 0
+    }
+    status := i32(0)
+    if blocking { status = runXevTickBlocking(pollTimeout(alarmTimeout(nanos))) }
+    else if descriptors { status = runXevTick() }
+    if nanos != 0 and not abiWasi() { unsafe.atomicStore(&pollBlocking, 0, seqCst) }
+    expireAlarms()
+    count := woken
+    unlockPoller()
+    if abiWasi() and status < 0 { return -1 }
+    return count
+}
+
+/// Poll for completed I/O events without blocking (timeout = 0).
+/// Returns the number of Gs made runnable. Called from find_runnable
+/// on every scheduling pass.
+pub fun runPollerPoll() i32 { return runPollerPollBlocking(0) }

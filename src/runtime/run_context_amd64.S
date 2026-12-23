@@ -96,6 +96,9 @@ run_context_init:
  * After entry returns, falls through to run_g_exit().
  */
 .Ltrampoline:
+    /* The initial stack has no return address for an unwinder to follow. */
+    .cfi_startproc
+    .cfi_undefined %rip
     movq    %r13, %rdi             /* arg -> first parameter */
     callq   *%r12                  /* call entry(arg) */
     /* entry returned — clean exit */
@@ -106,6 +109,7 @@ run_context_init:
 #endif
     /* Should never reach here; run_g_exit does not return */
     ud2
+    .cfi_endproc
 
 #if defined(__linux__)
 /* Mark stack as non-executable (GNU ld security) */

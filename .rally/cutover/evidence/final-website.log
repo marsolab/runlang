@@ -1,0 +1,91 @@
+$ astro build
+(node:5549) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+15:49:03 [content] Syncing content
+15:49:03 [content] Synced content
+15:49:03 [types] Generated 731ms
+15:49:03 [build] output: "static"
+15:49:03 [build] mode: "static"
+15:49:03 [build] directory: /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/verified-site/dist/
+15:49:03 [build] Collecting build info...
+15:49:03 [build] ✓ Completed in 852ms.
+15:49:03 [build] Building static entrypoints...
+15:49:03 [vite] ✓ built in 436ms
+15:49:04 [vite] ✓ built in 152ms
+15:49:04 [build] Rearranging server assets...
+
+ generating static routes 
+Strapi unreachable (http://localhost:1337): TypeError: fetch failed
+15:49:04   ├─ /404.htmlEntry docs → 404 was not found.
+ (+14ms) 
+15:49:04   ├─ /blog/index.htmlStrapi unreachable (http://localhost:1337): TypeError: fetch failed
+ (+5ms) 
+15:49:04   ├─ /playground/index.html (+3ms) 
+15:49:04   ├─ /index.html (+21ms) 
+15:49:04   ├─ /conventions/standard-project-layout/index.html (+4ms) 
+15:49:04   ├─ /debugging/jetbrains/index.html (+3ms) 
+15:49:04   ├─ /debugging/neovim/index.html (+3ms) 
+15:49:04   ├─ /debugging/vscode/index.html (+5ms) 
+15:49:04   ├─ /getting-started/installation/index.html (+3ms) 
+15:49:04   ├─ /reference/compiler-status/index.html (+4ms) 
+15:49:04   ├─ /reference/package-manager-implementation-plan/index.html (+3ms) 
+15:49:04   ├─ /reference/self-hosting-plan/index.html (+3ms) 
+15:49:04   ├─ /reference/specification/index.html (+3ms) 
+15:49:04   ├─ /runtime/architecture/index.html (+3ms) 
+15:49:04   ├─ /runtime/concurrency/index.html (+2ms) 
+15:49:04   ├─ /runtime/memory/index.html (+2ms) 
+15:49:04   ├─ /runtime/overview/index.html (+2ms) 
+15:49:04   ├─ /runtime/platform/index.html (+2ms) 
+15:49:04   ├─ /runtime/scheduler/index.html (+3ms) 
+15:49:04   ├─ /stdlib/design/index.html (+3ms) 
+15:49:04   ├─ /stdlib/packages/index.html (+4ms) 
+15:49:04   ├─ /stdlib/testing-rfc/index.html (+2ms) 
+15:49:04   ├─ /tour/00-introduction/index.html (+3ms) 
+15:49:04   ├─ /tour/01-hello-world/index.html (+5ms) 
+15:49:04   ├─ /tour/02-packages/index.html (+3ms) 
+15:49:04   ├─ /tour/03-types/index.html (+3ms) 
+15:49:04   ├─ /tour/04-imports/index.html (+6ms) 
+15:49:04   ├─ /tour/05-variables/index.html (+3ms) 
+15:49:04   ├─ /tour/06-constants/index.html (+2ms) 
+15:49:04   ├─ /tour/07-functions/index.html (+3ms) 
+15:49:04   ├─ /tour/08-for-loops/index.html (+2ms) 
+15:49:04   ├─ /tour/09-if-else/index.html (+2ms) 
+15:49:04   ├─ /tour/10-switch/index.html (+2ms) 
+15:49:04   ├─ /tour/11-defer/index.html (+2ms) 
+15:49:04   ├─ /tour/12-pointers/index.html (+3ms) 
+15:49:04   ├─ /tour/13-structs/index.html (+3ms) 
+15:49:04   ├─ /tour/14-slices/index.html (+2ms) 
+15:49:04   ├─ /tour/15-maps/index.html (+3ms) 
+15:49:04   ├─ /tour/16-strings/index.html (+3ms) 
+15:49:04   ├─ /tour/17-methods/index.html (+2ms) 
+15:49:04   ├─ /tour/18-interfaces/index.html (+4ms) 
+15:49:04   ├─ /tour/19-sum-types/index.html (+3ms) 
+15:49:04   ├─ /tour/20-nullable-types/index.html (+2ms) 
+15:49:04   ├─ /tour/21-new-types/index.html (+3ms) 
+15:49:04   ├─ /tour/22-error-handling/index.html (+3ms) 
+15:49:04   ├─ /tour/23-closures/index.html (+2ms) 
+15:49:04   ├─ /tour/24-concurrency/index.html (+2ms) 
+15:49:04   ├─ /tour/25-channels/index.html (+2ms) 
+15:49:04   ├─ /tour/26-memory-model/index.html (+2ms) 
+15:49:04   ├─ /tour/27-type-conversions/index.html (+2ms) 
+15:49:04   ├─ /tour/28-operators/index.html (+2ms) 
+15:49:04   ├─ /tour/29-break-continue/index.html (+2ms) 
+15:49:04   ├─ /tour/30-index-iteration/index.html (+2ms) 
+15:49:04   ├─ /tour/31-visibility-modules/index.html (+2ms) 
+15:49:04   ├─ /tour/32-error-sets/index.html (+2ms) 
+15:49:04   ├─ /tour/33-unsafe/index.html (+2ms) 
+15:49:04   ├─ /tour/34-allocators/index.html (+3ms) 
+15:49:04   ├─ /tour/35-testing/index.html (+4ms) 
+15:49:04   ├─ /tour/36-project-structure/index.html (+4ms) 
+15:49:04   ├─ /tour/37-standard-library/index.html (+2ms) 
+15:49:04   ├─ /tour/38-design-philosophy/index.html (+2ms) 
+15:49:04   ├─ /tour/39-whats-next/index.html (+2ms) 
+15:49:04 ✓ Completed in 360ms.
+
+15:49:04 [build] ✓ Completed in 980ms.
+15:49:04 [starlight:pagefind] Building search index with Pagefind...
+15:49:04 [starlight:pagefind] Found 62 HTML files.
+15:49:04 [starlight:pagefind] Finished building search index in 427ms.
+15:49:04 [@astrojs/sitemap] `sitemap-index.xml` created at `dist`
+15:49:04 [build] 62 page(s) built in 2.30s
+15:49:04 [build] Complete!

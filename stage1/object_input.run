@@ -1,0 +1,450 @@
+package main
+
+use "os"
+
+use "fmt"
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// Relocatable input is separate from the encoder. Validate all ranges against
+// the member, including for objects nested in an archive, before copying bytes.
+type ObjectMember struct {
+    file int
+    offset int
+    size int
+    selected bool
+}
+
+type ObjectSection struct {
+    segment int
+    offset int
+    address int
+    start int
+    size int
+    relocs int
+    count int
+}
+
+type LinkObject struct {
+    index int
+    scan bool
+    sections []ObjectSection
+    symbols []int
+    indirect map[int]bool
+}
+
+type ObjectInput struct {
+    files []string
+    members []ObjectMember
+    providers map[string]int
+    weak map[string]bool
+    dll map[string]string
+    importData map[string]bool
+    patches []ObjectPatch
+    pointers []ObjectPatch
+    wasm WasmInputs
+    pdata MachineBytes
+    unwind int
+}
+
+fun objectRange(bytes []byte, at int, size int) bool {
+    return at >= 0 and size >= 0 and at <= len(bytes) and size <= len(bytes) - at
+}
+
+fun objectHalf(bytes []byte, at int) int {
+    return int(bytes[at]) + 256 * int(bytes[at + 1])
+}
+
+fun objectWord(bytes []byte, at int) int {
+    return unsafe.load32(unsafe.sliceData(bytes) + at)
+}
+
+fun objectQuad(bytes []byte, at int) int {
+    return unsafe.loadWord(unsafe.sliceData(bytes) + at)
+}
+
+fun objectSigned(value int, limit int) int {
+    return if value < limit / 2 :: value else value - limit
+}
+
+fun objectString(bytes []byte, at int, end int, fixed bool) string {
+    if at < 0 or at >= end or end > len(bytes) {
+        return ""
+    }
+    pos := at
+    for pos < end and bytes[pos] != 0 {
+        pos = pos + 1
+    }
+    if not fixed and pos == end {
+        return ""
+    }
+    var name string = bytes[at..pos]
+    return name
+}
+
+fun objectCopy(out &MachineBytes, bytes []byte, section &ObjectSection, alignment int, zero bool) {
+    machinePad(out, alignment)
+    section.offset = machineReserve(out, section.size)
+    if not zero and section.size > 0 {
+        memory.memcpy(unsafe.sliceData(out.bytes) + section.offset, unsafe.sliceData(bytes) + section.start, section.size)
+    }
+}
+
+fun objectSection(image &MachineImage, obj &LinkObject, bytes []byte, section &ObjectSection, alignment int, zero bool) string {
+    if section.size < 0 or section.size > 268435456 {
+        return "InvalidSectionSize"
+    }
+    if not zero and not objectRange(bytes, section.start, section.size) {
+        return "TruncatedSection"
+    }
+    if alignment < 1 or alignment > 16384 or unsafe.bitAnd(alignment, alignment - 1) != 0 {
+        return "BadSectionAlignment"
+    }
+    if not obj.scan {
+        if section.segment == 1 {
+            objectCopy(&image.text, bytes, section, alignment, zero)
+        }
+        if section.segment == 2 {
+            objectCopy(&image.constants, bytes, section, alignment, zero)
+        }
+        if section.segment == 3 {
+            objectCopy(&image.data, bytes, section, alignment, zero)
+        }
+        if section.segment == 4 {
+            objectCopy(&image.objects.pdata, bytes, section, 4, zero)
+        }
+    }
+    obj.sections = append(obj.sections, section.*)
+    return ""
+}
+
+fun objectLocal(image &MachineImage, name string, segment int, offset int) int {
+    id := len(image.symbols)
+    image.symbols = append(image.symbols, MachineSymbol{name: name, section: segment, offset: offset, exported: false})
+    return id
+}
+
+fun objectSymbol(image &MachineImage, obj &LinkObject, name string, section int, value int, external bool, weak bool, frame bool) int {
+    if section < 0 or section >= len(obj.sections) {
+        image.diagnostic = "BadSymbolSection"
+        return -1
+    }
+    s := obj.sections[section]
+    if section != 0 and s.segment == 0 {
+        return -1
+    }
+    if external and name == "" {
+        image.diagnostic = "InvalidSymbolName"
+        return -1
+    }
+    if obj.scan {
+        if external and section != 0 and image.objects.providers[name] == 0 {
+            image.objects.providers[name] = obj.index + 1
+        }
+        return -1
+    }
+    if section == 0 {
+        if not external {
+            return -1
+        }
+        if image.names[name] == 0 or not weak {
+            image.objects.weak[name] = weak
+        }
+        return machineSymbol(image, name)
+    }
+    if value < 0 or value > s.size {
+        image.diagnostic = "BadSymbolValue: " + name
+        return -1
+    }
+    at := s.offset + value
+    id := -1
+    if external {
+        id = machineSymbol(image, name)
+        if image.symbols[id].section != 0 {
+            if weak {
+                return id
+            }
+            if not image.objects.weak[name] {
+                image.diagnostic = "DuplicateDefinition: duplicate symbol " + name
+                return -1
+            }
+        }
+        image.objects.weak[name] = weak
+        image.symbols[id].section = s.segment
+        image.symbols[id].offset = at
+        image.symbols[id].exported = true
+    } else {
+        id = objectLocal(image, name, s.segment, at)
+    }
+    if frame and s.segment == 1 and value < s.size {
+        image.frames = append(image.frames, id)
+    }
+    return id
+}
+
+fun objectNumber(bytes []byte, start int, end int) int {
+    pos := start
+    number := 0
+    for pos < end and bytes[pos] >= '0' and bytes[pos] <= '9' {
+        number = number * 10 + int(bytes[pos]) - 48
+        pos = pos + 1
+    }
+    if pos == start {
+        return -1
+    }
+    for pos < end {
+        if bytes[pos] != ' ' {
+            return -1
+        }
+        pos = pos + 1
+    }
+    return number
+}
+
+fun objectMember(image &MachineImage, index int, scan bool) string {
+    entry := image.objects.members[index]
+    contents := image.objects.files[entry.file]
+    var bytes []byte = contents[entry.offset..entry.offset + entry.size]
+    var obj LinkObject
+    obj.index = index
+    obj.scan = scan
+    obj.sections = alloc([]ObjectSection, 16)
+    var empty ObjectSection
+    obj.sections = append(obj.sections, empty)
+    obj.symbols = alloc([]int, 256)
+    obj.indirect = alloc(map[int]bool)
+    if cliEndsWith(image.target, "-macos") or cliIOS(image.target) {
+        return objectMach(image, &obj, bytes)
+    }
+    if cliEndsWith(image.target, "-windows-gnu") {
+        return objectCoff(image, &obj, bytes)
+    }
+    if wasmTarget(image.target) {
+        return objectWasm(image, &obj, bytes)
+    }
+    return objectElf(image, &obj, bytes)
+}
+
+fun archiveBigWord(bytes []byte, at int) int {
+    return int(bytes[at]) * 16777216 + int(bytes[at + 1]) * 65536 + int(bytes[at + 2]) * 256 + int(bytes[at + 3])
+}
+
+// WASI toolchains can archive objects with no symbols or target features
+// unused by the application. Read the GNU ar index before loading code.
+// Map header offsets to member IDs so aliases select a member only once.
+fun wasmArchiveIndex(image &MachineImage, bytes []byte, start int, end int, members map[int]int) string {
+    if end - start < 4 {
+        return "TruncatedArchiveIndex"
+    }
+    count := archiveBigWord(bytes, start)
+    if count > (end - start - 4) / 4 {
+        return "TruncatedArchiveIndex"
+    }
+    pos := start + 4 + count * 4
+    for i in 0..count {
+        name := objectString(bytes, pos, end, false)
+        if name == "" {
+            return "InvalidArchiveSymbol"
+        }
+        member := members[archiveBigWord(bytes, start + 4 + i * 4)]
+        if member == 0 {
+            return "InvalidArchiveOffset"
+        }
+        if image.objects.providers[name] == 0 {
+            image.objects.providers[name] = member
+        }
+        pos = pos + len(name) + 1
+    }
+    return ""
+}
+
+fun objectFile(image &MachineImage, bytes []byte) string {
+    file := len(image.objects.files)
+    var contents string = bytes
+    image.objects.files = append(image.objects.files, contents)
+    if len(bytes) < 8 or contents[..8] != "!<arch>\n" {
+        image.objects.members = append(image.objects.members, ObjectMember{file: file, offset: 0, size: len(bytes), selected: true})
+        return objectMember(image, len(image.objects.members) - 1, false)
+    }
+    indexStart := 0
+    indexEnd := 0
+    members := alloc(map[int]int)
+    at := 8
+    for at < len(bytes) {
+        header := at
+        if not objectRange(bytes, at, 60) or bytes[at + 58] != 96 or bytes[at + 59] != 10 {
+            return "BadArchiveHeader"
+        }
+        name := objectString(bytes, at, at + 16, true)
+        size := objectNumber(bytes, at + 48, at + 58)
+        first := at + 60
+        if not objectRange(bytes, first, size) {
+            return "BadArchiveSize"
+        }
+        at = machineAlign(first + size, 2)
+        if at > len(bytes) {
+            return "TruncatedArchive"
+        }
+        if len(name) >= 3 and name[..3] == "#1/" {
+            prefix := objectNumber(bytes, first - 57, first - 44)
+            if prefix < 0 or prefix > size {
+                return "BadArchiveName"
+            }
+            name = objectString(bytes, first, first + prefix, true)
+            first = first + prefix
+            size = size - prefix
+        }
+        if header == 8 and wasmTarget(image.target) and len(name) >= 2 and name[..2] == "/ " {
+            indexStart = first
+            indexEnd = first + size
+            continue
+        }
+        if len(name) > 1 and (name[..2] == "/ " or name[..2] == "//") {
+            continue
+        }
+        if len(name) >= 7 and name[..7] == "/SYM64/" {
+            continue
+        }
+        if len(name) >= 9 and name[..9] == "__.SYMDEF" {
+            continue
+        }
+        image.objects.members = append(image.objects.members, ObjectMember{file: file, offset: first, size: size, selected: false})
+        if indexEnd != 0 {
+            members[header] = len(image.objects.members)
+        } else {
+            problem := objectMember(image, len(image.objects.members) - 1, true)
+            if problem != "" {
+                return problem
+            }
+        }
+    }
+    if indexEnd != 0 {
+        return wasmArchiveIndex(image, bytes, indexStart, indexEnd, members)
+    }
+    return ""
+}
+
+fun objectSelect(image &MachineImage, name string) string {
+    index := image.objects.providers[name] - 1
+    if index < 0 or image.objects.members[index].selected {
+        return ""
+    }
+    image.objects.members[index].selected = true
+    return objectMember(image, index, false)
+}
+
+fun objectDefined(image &MachineImage, name string) bool {
+    index := image.names[name] - 1
+    return index >= 0 and image.symbols[index].section != 0
+}
+
+fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared bool) string {
+    image := &rt.image
+    if wasmTarget(image.target) {
+        woInit(&image.objects.wasm)
+    }
+    image.objects.files = alloc([]string, len(paths))
+    image.objects.members = alloc([]ObjectMember, len(paths))
+    image.objects.providers = alloc(map[string]int)
+    image.objects.weak = alloc(map[string]bool)
+    image.objects.patches = alloc([]ObjectPatch, 256)
+    image.objects.pointers = alloc([]ObjectPatch, 16)
+    for path in paths {
+        switch os.readFile(path) {
+            .ok(bytes) :: {
+                problem := ""
+                if cliEndsWith(image.target, "-windows-gnu") and len(bytes) >= 2 and objectHalf(bytes, 0) == 0x5a4d {
+                    problem = peReadExports(image, bytes, cliBase(path))
+                } else {
+                    problem = objectFile(image, bytes)
+                }
+                if problem != "" {
+                    return path + ": " + problem
+                }
+            },
+            .err(e) :: {
+                return path + ": " + e
+            },
+        }
+    }
+    // A supplied runtime archive can contain its own main shim. It must
+    // win over the built-in entry even when the application already
+    // defines run_main__main, so strong initializers are called.
+    if not shared and wasmTarget(image.target) {
+        problem := woSelectEntry(image)
+        if problem != "" {
+            return problem
+        }
+    } else if not shared and not objectDefined(image, "main") {
+        for name in []string{"main", "run_main__main", "_start"} {
+            if objectDefined(image, name) {
+                break
+            }
+            problem := objectSelect(image, name)
+            if problem != "" {
+                return problem
+            }
+            if objectDefined(image, name) {
+                break
+            }
+        }
+    }
+    // Selecting one archive member may introduce new references to earlier
+    // members of the same archive. Walk the growing symbol table to closure.
+    i := 0
+    need := false
+    for i < len(image.symbols) {
+        name := image.symbols[i].name
+        if image.symbols[i].section == 0 and not image.objects.weak[name] {
+            problem := objectSelect(image, name)
+            if problem != "" {
+                return problem
+            }
+            if image.symbols[i].section == 0 and image.objects.dll[name] == "" and len(name) > 4 and name[..4] == "run_" {
+                need = true
+            }
+        }
+        i = i + 1
+    }
+    if not shared and not objectDefined(image, "main") and objectDefined(image, "run_main__main") {
+        need = true
+    }
+    if need and image.target != "wasm32-freestanding" and not objectDefined(image, "run_native_boot") and not objectDefined(image, "_start") {
+        problem := rawRuntime(rt, root, prefix)
+        if problem != "" {
+            return problem
+        }
+    }
+    if cliEndsWith(image.target, "-windows-gnu") and (peNeedsStdio(image, "printf") or peNeedsStdio(image, "fprintf")) {
+        problem := rawProfile(rt, root)
+        if problem != "" {
+            return problem
+        }
+        rt.unit = "native/win_stdio"
+        problem = rawCompilePackage(rt, driverJoin(root, rt.unit + ".run"), prefix, false)
+        if problem != "" {
+            return problem
+        }
+    }
+    if image.diagnostic != "" {
+        return image.diagnostic
+    }
+    return objectFinalize(image)
+}
+
+fun objectLink(paths []string, output string, target string, root string, prefix string, shared bool) int {
+    var rt RawTarget
+    rt.output = output
+    machineInit(&rt.image, target)
+    problem := objectLoad(&rt, paths, root, prefix, shared)
+    if problem != "" {
+        fmt.eprintln(problem)
+        return 1
+    }
+    var opts CliBuild
+    opts.output = output
+    opts.shared = shared
+    return machineOutput(&rt.image, &opts, "", target)
+}

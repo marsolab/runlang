@@ -1,0 +1,85 @@
+package rtwinpoll
+
+use "unsafe"
+
+abi {
+    header("io.h")
+    header("windows.h")
+    bind(CDword, DWORD)
+}
+
+// The CRT exposes pipes as file descriptors. PeekNamedPipe observes them
+// without consuming data. A single auto-reset event wakes the polling
+// thread early on scheduler notifications.
+type CSize int
+type CPtr int
+type CDword u32
+type PollRecord struct {
+    fd i32
+    events i16
+    revents i16
+}
+fun __get_osfhandle(fd i32) int
+fun _PeekNamedPipe(pipe CPtr, buffer CPtr, size u32, out CPtr, avail &CDword, left CPtr) bool
+fun _CreateEventW(attr CPtr, manual bool, init bool, name CPtr) CPtr
+fun _SetEvent(handle CPtr) bool
+fun _CloseHandle(handle CPtr) bool
+fun _WaitForSingleObject(handle CPtr, timeout u32) u32
+fun _GetTickCount64() u64
+
+var signalHandle CPtr
+
+inline pub fun openSignal() i32 {
+    signalHandle = _CreateEventW(CPtr(0), false, false, CPtr(0))
+    return if int(signalHandle) == 0 :: -1 else 0
+}
+
+inline pub fun closeSignal() {
+    if int(signalHandle) != 0 { _CloseHandle(signalHandle) }
+    signalHandle = CPtr(0)
+}
+
+inline pub fun postSignal() i32 {
+    if int(signalHandle) != 0 and _SetEvent(signalHandle) { return 0 }
+    return -1
+}
+
+inline pub fun inputMask() i16 { return 1 }
+inline pub fun outputMask() i16 { return 2 }
+
+fun readable(fd i32) bool {
+    handle := __get_osfhandle(fd)
+    if handle == -1 { return true }
+    var avail CDword
+    // A closed pipe is ready for EOF. Let the actual read report errors
+    // and handle regular files, for which PeekNamedPipe is unavailable.
+    ok := _PeekNamedPipe(CPtr(handle), CPtr(0), 0, CPtr(0), &avail, CPtr(0))
+    return not ok or int(avail) != 0
+}
+
+inline pub fun waitDescriptors(set &PollRecord, count CSize, millis i32) i32 {
+    start := _GetTickCount64()
+    for true {
+        ready := 0
+        for i in 0..int(count) {
+            item := unsafe.offset(set, i)
+            item.revents = 0
+            if item.events == outputMask() or readable(item.fd) {
+                item.revents = item.events
+                ready = ready + 1
+            }
+        }
+        if ready != 0 { return i32(ready) }
+        limit := if int(count) > 0 :: 5 else 4294967295
+        if millis >= 0 {
+            left := int(millis) - int(_GetTickCount64() - start)
+            if left < 0 { left = 0 }
+            if left < limit { limit = left }
+        }
+        result := _WaitForSingleObject(signalHandle, u32(limit))
+        if result == u32(unsafe.constant(WAIT_OBJECT_0)) { return 0 }
+        if result != u32(unsafe.constant(WAIT_TIMEOUT)) { return -1 }
+        if millis >= 0 and int(_GetTickCount64() - start) >= millis { return 0 }
+    }
+    return -1
+}

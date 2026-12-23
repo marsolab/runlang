@@ -1,0 +1,7 @@
+Parent output preserved
+Found 2 example(s)
+
+PASS hello
+PASS simple_fun
+
+2 passed, 0 failed, 2 total (1411ms)

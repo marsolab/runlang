@@ -44,6 +44,16 @@ fun checkCall(b &Backend,id int) string {
             return "int"
         }
         if lookupLocal(b,pkg) < 0 and (imported != 0 or pkg == "syscall" or pkg == "errors") {
+            if pkg == "unsafe" and imported == b.targets[pkg] and atomicSignature(member) != "" {
+                return checkIntrinsicCall(b, id, atomicSignature(member))
+            }
+            if pkg == "unsafe" and imported == b.targets[pkg] and member == "sliceData" {
+                // A string-to-bytes conversion would lend temporary storage.
+                if count != 1 { return checkFail(b,id,"unsafe.sliceData expects one argument") }
+                ty := checkExpr(b,b.extra[n.rhs],"")
+                if ty != "[]byte" { return checkFail(b,id,"unsafe.sliceData requires []byte, got " + ty) }
+                return "int"
+            }
             if pkg == "errors" and member == "new" and imported == 0 { return checkIntrinsicCall(b,id,"string #error") }
             native := checkNativeCli(b,id,pkg,member,imported)
             if native != "" { return native }
@@ -139,8 +149,11 @@ fun checkBuiltin(b &Backend,id int,name string) string {
             if readOnlyPath(b,b.extra[n.rhs]) { return checkFail(b,id,"cannot append through read-only reference") }
             checkExpected(b,b.extra[n.rhs+1],t[2..])
             return t }
-        if isSlice(t) and name == "copy" { checkExpected(b,b.extra[n.rhs+1],t)
-            return "int" }
+        if isSlice(t) and name == "copy" {
+            if readOnlyPath(b,b.extra[n.rhs]) { return checkFail(b,id,"cannot copy into a read-only slice") }
+            checkExpected(b,b.extra[n.rhs+1],t)
+            return "int"
+        }
         if isMap(t) and (name == "delete" or name == "hasKey") {
             checkExpected(b,b.extra[n.rhs+1],t[4..mapSplit(t)])
             if name == "delete" and readOnlyPath(b,b.extra[n.rhs]) {
@@ -150,6 +163,8 @@ fun checkBuiltin(b &Backend,id int,name string) string {
         }
         return checkFail(b,id,"invalid collection for " + name)
     }
+    runtimeSig := runtimeSignature(b, id, name)
+    if runtimeSig != "" { return checkIntrinsicCall(b, id, runtimeSig) }
     sig := checkIntrinsic(name)
     if sig != "" { return checkIntrinsicCall(b,id,sig) }
     return ""
@@ -176,7 +191,16 @@ fun checkIntrinsicCall(b &Backend,id int,sig string) string {
 
 fun checkIntrinsic(name string) string {
     switch name {
-        "__builtin_is_x86_64", "__builtin_is_aarch64", "__builtin_is_wasm32", "__builtin_is_riscv64", "__builtin_has_neon", "__builtin_has_avx", "__builtin_has_sse2" :: { return "bool" }
+        "__builtin_is_x86", "__builtin_is_arm", "__builtin_is_x86_64", "__builtin_is_aarch64", "__builtin_is_wasm32", "__builtin_is_riscv64", "__builtin_has_neon", "__builtin_has_avx", "__builtin_has_sse2" :: { return "bool" }
+        "unsafe.loadByte" :: { return "int int" }
+        "unsafe.canZeroBlock" :: { return "int bool" }
+        "unsafe.zeroBlock" :: { return "int void" }
+        "unsafe.storeByte" :: { return "int int void" }
+        "unsafe.load16", "unsafe.load32", "unsafe.loadWord", "unsafe.trailingZeros", "unsafe.leadingZeros" :: { return "int int" }
+        "unsafe.bitAnd", "unsafe.bitOr", "unsafe.bitXor", "unsafe.shiftLeft", "unsafe.shiftRight", "unsafe.mulHigh" :: { return "int int int" }
+        "unsafe.store16", "unsafe.store32", "unsafe.storeWord", "unsafe.moveBlock32", "unsafe.moveBlock", "unsafe.streamBlock", "unsafe.fillBlock16", "unsafe.fillBlock32", "unsafe.fillBlock", "unsafe.streamFillBlock" :: { return "int int void" }
+        "unsafe.equal16", "unsafe.equalBlock" :: { return "int int bool" }
+        "unsafe.firstDifferentWord" :: { return "int int int" }
         "__builtin_cpu_has_feature" :: { return "string bool" }
         "__builtin_cache_line_flush", "__builtin_prefetch" :: { return "&byte void" }
         "__builtin_memory_fence", "__builtin_load_fence", "__builtin_store_fence" :: { return "void" }
@@ -184,9 +208,9 @@ fun checkIntrinsic(name string) string {
         "__builtin_numa_distance", "__builtin_numa_set_memory_policy" :: { return "int int int" }
         "__builtin_numa_cpu_count", "__builtin_numa_memory_on_node", "__builtin_numa_bind_thread" :: { return "int int" }
         "__builtin_numa_bind_green_thread" :: { return "int void" }
-        "__builtin_numa_node_alloc" :: { return "int int &byte" }
+        "__builtin_numa_node_alloc" :: { return "int int ?&byte" }
         "__builtin_numa_free" :: { return "&byte int void" }
-        "__builtin_numa_local_alloc", "__builtin_numa_interleave_alloc" :: { return "int &byte" }
+        "__builtin_numa_local_alloc", "__builtin_numa_interleave_alloc" :: { return "int ?&byte" }
         "__builtin_to_bytes" :: { return "string []byte" }
         "__builtin_to_string" :: { return "[]byte string" }
         "__builtin_simd_load_aligned", "__builtin_simd_load_unaligned" :: { return "@v4f32 v4f32" }

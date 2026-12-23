@@ -23,6 +23,7 @@ fun cliLinkCommand(args []string) int {
     var target = ""
     var shared = false
     var runtimePrefix = ""
+    var root = ""
     objects := alloc([]string, len(args))
     var i = 2
     var operands = false
@@ -33,13 +34,17 @@ fun cliLinkCommand(args []string) int {
             continue }
         if not operands and arg == "--shared" { shared = true
             continue }
-        if not operands and (arg == "-o" or arg == "--runtime-prefix" or arg == "--target") {
+        if not operands and (arg == "-o" or arg == "--runtime-prefix" or arg == "--runtime-source" or arg == "--target") {
             if i == len(args) or args[i] == "" { fmt.eprintln("missing path for " + arg)
                 return 1 }
             if arg == "-o" {
                 if output != "" { fmt.eprintln("duplicate option -o")
                     return 1 }
                 output = args[i]
+            } else if arg == "--runtime-source" {
+                if root != "" { fmt.eprintln("duplicate option --runtime-source")
+                    return 1 }
+                root = args[i]
             } else if arg == "--target" {
                 if target != "" { fmt.eprintln("duplicate option --target")
                     return 1 }
@@ -70,20 +75,19 @@ fun cliLinkCommand(args []string) int {
     prefix := driverRuntimePrefix(runtimePrefix, &issue)
     if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
         return 1 }
+    if root == "" { root = driverSourceRoot(prefix) }
+    if root != "" and target == "" { target = os.hostTarget() }
     if output == "" {
         output = "a.out"
         if shared and cliAndroid(target) { output = "libapp.so" }
         if shared and cliIOS(target) { output = "libapp.dylib" }
-        if cliEndsWith(target, "-windows-gnu") or (target == "" and os.isFile(driverJoin(prefix, "bin/runrt-link.dll"))) { output = "a.exe" }
+        if cliEndsWith(target, "-windows-gnu") or (target == "" and cliEndsWith(os.hostTarget(), "-windows-gnu")) { output = "a.exe" }
         if target == "wasm32-wasi" or target == "wasm32-freestanding" { output = "a.wasm" }
     }
-    var runtime = driverLinkRuntime(prefix, target)
-    if (cliAndroid(target) or cliIOS(target) or target == "wasm32-wasi") and runtimePrefix == "" { runtime = "" }
     problem := cliCheckDestination(output)
     if problem == "" { problem = driverValidateOutputs(objects, "", output) }
     if problem == "" { problem = driverValidateSDK(prefix, target, "", output) }
-    if problem == "" { problem = driverValidateLinkRuntime(runtime, target, "", output) }
     if problem != "" { fmt.eprintln(problem)
         return 1 }
-    return driverLinkObjects(prefix, target, shared, output, runtime, objects)
+    return driverObjectLink(objects,output,target,root,prefix,shared,runtimePrefix != "")
 }

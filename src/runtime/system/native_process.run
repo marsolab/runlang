@@ -1,0 +1,70 @@
+package rtsystem
+
+use "unsafe"
+
+/// Run-callable exit status. Preserve the mixed-case exitCode field.
+type CExecState struct {
+    pid int
+    _exitCode int
+    success bool
+}
+
+
+
+fun destroyCommand(ptr CPtr) { runExecFree(unsafe.pointer(Command, int(ptr))) }
+
+fun nativeCommand(cmd int) CRef {
+    handle := runNativeObjectGet(cmd, 0)
+    if handle == 0 { return runGenRefCreate(CPtr(0)) }
+    return runGenRefCreate(runNativeObjectPtr(handle))
+}
+
+pub fun runNativeExecOwnedCommand(name int) int {
+    cmd := runNativeObjectNew(1)
+    ptr := unsafe.address(runExecCommand(textView(name)))
+    if ptr != 0 {
+        handle := runNativeObjectResource(CPtr(ptr), destroyCommand)
+        runNativeObjectInit(cmd, 0, objectKind, handle)
+    }
+    return cmd
+}
+
+pub fun runNativeExecFindPath(name int) int { return pathResult(runExecFindPath(textView(name))) }
+pub fun runNativeExecCmdAddArg(cmd int, arg int) { runExecCmdAddArg(nativeCommand(cmd), textView(arg)) }
+pub fun runNativeExecCmdSetDir(cmd int, dir int) { runExecCmdSetDir(nativeCommand(cmd), textView(dir)) }
+
+pub fun runNativeExecCmdSetEnv(cmd int, env int) {
+    handle := nativeCommand(cmd)
+    values := runNativeSlicePtr(env)
+    entries := runSliceNew(CSize(unsafe.sizeOf(CString)), CSize(values.len))
+    for i in 0..values.len {
+        entry := textView(unsafe.loadWord(int(runSliceGet(values, CSize(i)))))
+        runSliceAppend(&entries, CConstPtr(unsafe.address(@entry)))
+    }
+    runExecCmdSetEnv(handle, entries)
+    runSliceDrop(&entries)
+}
+
+pub fun runNativeExecCmdRun(cmd int) int { return voidResult(runExecCmdRun(nativeCommand(cmd))) }
+pub fun runNativeExecCmdStart(cmd int) int { return voidResult(runExecCmdStart(nativeCommand(cmd))) }
+pub fun runNativeExecCmdWait(cmd int) int { return voidResult(runExecCmdWait(nativeCommand(cmd))) }
+pub fun runNativeExecCmdOutput(cmd int) int { return bytesResult(runExecCmdOutput(nativeCommand(cmd))) }
+pub fun runNativeExecCmdCombinedOutput(cmd int) int { return bytesResult(runExecCmdCombinedOutput(nativeCommand(cmd))) }
+pub fun runNativeExecCmdStdinPipe(cmd int) int { return intResult(runExecCmdStdinPipe(nativeCommand(cmd))) }
+pub fun runNativeExecCmdStdoutPipe(cmd int) int { return intResult(runExecCmdStdoutPipe(nativeCommand(cmd))) }
+pub fun runNativeExecCmdStderrPipe(cmd int) int { return intResult(runExecCmdStderrPipe(nativeCommand(cmd))) }
+pub fun runNativeExecCmdExitStatus(cmd int) int { return runExecCmdExitStatus(nativeCommand(cmd)) }
+
+pub fun runNativeExecCmdState(cmd int) int {
+    state := runExecCmdState(nativeCommand(cmd))
+    obj := runNativeObjectNew(3)
+    runNativeObjectInit(obj, 0, wordKind, state.pid)
+    runNativeObjectInit(obj, 1, wordKind, state._exitCode)
+    runNativeObjectInit(obj, 2, wordKind, flag(state.success))
+    return obj
+}
+
+pub fun runNativeExecCmdFree(cmd int) {
+    handle := runNativeObjectGet(cmd, 0)
+    if handle != 0 { runNativeObjectReleaseResource(handle) }
+}

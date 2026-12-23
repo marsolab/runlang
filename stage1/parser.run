@@ -250,3 +250,11 @@ fun dumpAst(source string) {
         fmt.printf("[%4d] %20s token=%15s lhs=%d rhs=%d\n", i, node.tag, text, node.lhs, node.rhs)
     }
 }
+
+fun parseDocument(source string) Parser {
+    parser := Parser{source:source,tokens:tokenize(source),pos:0,packageNameTok:-1,
+        nodes:alloc(map[int]AstNode),extra:alloc(map[int]int),errors:alloc(map[int]ParseError),
+        nodeCount:0,extraCount:0,errorCount:0,allowStructLiterals:true}
+    parseFile(&parser)
+    return parser
+}

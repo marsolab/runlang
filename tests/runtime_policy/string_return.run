@@ -1,0 +1,10 @@
+package lifetimes
+
+fun join(a string, b string) string { return a + b }
+
+fun relay() string { return join("a\0", "bc") }
+
+pub fun width() int {
+    value := relay()
+    return len(value) + int(value[1]) + int(value[3])
+}

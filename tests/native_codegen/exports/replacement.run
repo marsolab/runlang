@@ -1,0 +1,24 @@
+package library
+
+type Entry struct {
+    text string
+    data []int
+}
+
+type Table struct { rows []Entry }
+
+fun add(table &Table, n int) {
+    table.rows = append(table.rows, Entry{text: "ab" + "c", data: []int{n, n + 1}})
+}
+
+// Exercise replacement through a reference and through a directly bound
+// field. The last view starts at a nonzero offset in the same allocation.
+pub fun replace(capacity int) int {
+    table := Table{rows: alloc([]Entry, capacity)}
+    for i in 0..128 { add(&table, i) }
+    table.rows = table.rows[2..127]
+    alias := &table.rows[0]
+    alias.data = alias.data[1..]
+    alias.data = append(alias.data, 29)
+    return len(table.rows) + len(alias.text) + alias.data[0] + alias.data[1] + table.rows[124].data[0]
+}

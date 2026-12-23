@@ -1,0 +1,87 @@
+package rtcore
+
+use "unsafe"
+use "unsafe/memory"
+
+// A C string has no known extent. Never read past its first terminator.
+pub fun cStringLength(address int) int {
+    if address == 0 { return 0 }
+    length := 0
+    for unsafe.loadByte(address + length) != 0 { length = length + 1 }
+    return length
+}
+
+// Both strings and slices use half-open ranges. Unsigned ABI arguments
+// outside Run's nonnegative length domain arrive as negative words.
+pub fun rangeLength(length int, start int, end int) int {
+    if start < 0 or end < start or end > length { return -1 }
+    return end - start
+}
+
+pub fun stringByte(address int, length int, index int) int {
+    if index < 0 or index >= length { return -1 }
+    return unsafe.loadByte(address + index)
+}
+
+pub fun stringEqual(a int, aLen int, b int, bLen int) int {
+    if aLen != bLen { return 0 }
+    if memory.memcmp(a, b, aLen) == 0 { return 1 }
+    return 0
+}
+
+// The host provides its maximum payload, after any allocation header.
+pub fun stringSize(left int, right int, limit int) int {
+    if left < 0 or right < 0 or left > limit or right > limit - left { return -1 }
+    return left + right
+}
+
+pub fun stringConcat(dst int, a int, aLen int, b int, bLen int) {
+    memory.memcpy(dst, a, aLen)
+    memory.memcpy(dst + aLen, b, bLen)
+}
+
+pub fun stringCopyZ(dst int, src int, length int) {
+    memory.memcpy(dst, src, length)
+    unsafe.storeByte(dst + length, 0)
+}
+
+// Literal words are packed least-significant byte first by the compiler.
+pub fun stringChunk(dst int, length int, offset int, word u64, count int) int {
+    if count < 0 or count > 8 or offset < 0 or offset > length or count > length - offset { return -1 }
+    bits := word
+    for i in 0..count {
+        unsafe.storeByte(dst + offset + i, int(bits))
+        bits = u64(bits / 256)
+    }
+    return 0
+}
+
+// The native ABI packs scalar * 8 + width. A negative result signals an
+// invalid index. A malformed sequence consumes only the lead byte.
+pub fun stringDecode(address int, length int, offset int) int {
+    if offset < 0 or offset >= length { return -1 }
+    p := address + offset
+    lead := unsafe.loadByte(p)
+    if lead < 0x80 { return lead * 8 + 1 }
+    invalid := 0xfffd * 8 + 1
+    // Check each continuation before loading it, even at the end of a page.
+    remaining := length - offset
+    if lead < 0xc2 or lead > 0xf4 or remaining < 2 { return invalid }
+    b := unsafe.loadByte(p + 1)
+    if unsafe.bitAnd(b, 0xc0) != 0x80 { return invalid }
+    if lead < 0xe0 { return ((lead - 0xc0) * 64 + b - 0x80) * 8 + 2 }
+    if remaining < 3 { return invalid }
+    c := unsafe.loadByte(p + 2)
+    if unsafe.bitAnd(c, 0xc0) != 0x80 { return invalid }
+    if lead < 0xf0 {
+        scalar := ((lead - 0xe0) * 64 + b - 0x80) * 64 + c - 0x80
+        if scalar < 0x800 or (scalar >= 0xd800 and scalar <= 0xdfff) { return invalid }
+        return scalar * 8 + 3
+    }
+    if remaining < 4 { return invalid }
+    d := unsafe.loadByte(p + 3)
+    if unsafe.bitAnd(d, 0xc0) != 0x80 { return invalid }
+    scalar := (((lead - 0xf0) * 64 + b - 0x80) * 64 + c - 0x80) * 64 + d - 0x80
+    if scalar < 0x10000 or scalar > 0x10ffff { return invalid }
+    return scalar * 8 + 4
+}

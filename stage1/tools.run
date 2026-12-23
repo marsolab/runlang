@@ -2,9 +2,9 @@ package main
 
 use "fmt"
 use "os"
-use "os/exec"
 
 fun toolsCommand(args []string) int {
+    if args[1] == "lsp" { return lspCommand() }
     if args[1] == "tool-snapshot" {
         tokensOnly := len(args) == 4 and args[3] == "--tokens-only"
         if len(args) != 3 and not tokensOnly { return 2 }
@@ -18,29 +18,7 @@ fun toolsCommand(args []string) int {
                 return 1 }
         }
     }
-    var compiler = args[0]
-    if driverDir(compiler) == "." {
-        switch exec.lookPath(compiler) {
-            .ok(path) :: { compiler = path }
-            .err(e) :: { fmt.eprintln(e)
-                return 1 }
-        }
-    }
-    var helper = driverJoin(driverDir(compiler), "run-tools")
-    if not os.isFile(helper) { helper = helper + ".exe" }
-    cmd := exec.command(helper)
-    exec.addArgsCmd(cmd, compiler)
-    for i in 1..len(args) { exec.addArgsCmd(cmd, args[i]) }
-    var status = 0
-    switch exec.runCmd(cmd) {
-        .ok :: {}
-        .err(e) :: {
-            state := exec.processStateCmd(cmd)
-            status = state.exitCode
-            if status <= 0 { fmt.eprintln(helper, e)
-                status = 1 }
-        }
-    }
-    exec.freeCmd(cmd)
-    return status
+    if __builtin_is_wasm32() { fmt.eprintln("debugger unavailable on WASI")
+        return 1 }
+    else { return dapCommand() }
 }

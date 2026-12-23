@@ -68,7 +68,7 @@ class Regression:
         source = directory / "driver.zig"
         source.write_text(DRIVER)
         self.command([self.zig, "build-exe", "--dep", "elf", f"-Mroot={source}",
-                      f"-Melf={ROOT / 'src/elf_link.zig'}", f"-femit-bin={self.driver}"])
+                      f"-Melf={ROOT / 'tests/reference/elf_link.zig'}", f"-femit-bin={self.driver}"])
 
     def command(self, argv, *, cwd=None, env=None, check=True):
         result = subprocess.run(argv, cwd=cwd or self.directory, env=env or self.env,
@@ -185,7 +185,7 @@ class Regression:
             shutil.copyfile(self.args.runtime_root / (arch + "-linux-gnu") / "lib/librunrt-link.so", runtime)
             self.command([*cc, "-fsanitize=undefined", "-fsanitize-trap=function", "-fno-inline-functions",
                           "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-D_GNU_SOURCE",
-                          "-I", ROOT / "src/runtime", "-c", ROOT / "bootstrap/run.c", "-o", "compiler.o"], cwd=work)
+                          "-DRUN_SEED_EXTERNAL_RUNTIME", "-c", ROOT / "bootstrap/run.c", "-o", "compiler.o"], cwd=work)
             link("compiler.o")
             run("--version", 0, "run 0.1.0-alpha.1\n")
         print(f"{arch}: cross-link and rejection checks passed" +

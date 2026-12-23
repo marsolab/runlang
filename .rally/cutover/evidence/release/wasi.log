@@ -1,0 +1,23 @@
+hello from WASI runtime main
+Build Summary: 16/16 steps succeeded
+install success
++- runtime success
+|  +- install runrt success
+|  |  +- compile lib runrt ReleaseSafe wasm32-wasi success 377ms MaxRSS:69M
+|  |     +- WriteFile success
+|  |     +- compile obj run_xev_bridge ReleaseSafe wasm32-wasi success 1s MaxRSS:185M
+|  |     +- compile obj run_xev_bridge ReleaseSafe wasm32-wasi (reused)
+|  +- install runxev success
+|  |  +- compile lib runxev ReleaseSafe wasm32-wasi success 1s MaxRSS:189M
+|  +- install src/runtime/ success
+|  +- install generated/ success
+|     +- WriteFile share/run/stdlib success
++- install runtime-wasi-smoke success
+   +- compile exe runtime-wasi-smoke ReleaseSafe wasm32-wasi success 464ms MaxRSS:59M
+      +- WriteFile cached
+      +- compile lib runrt ReleaseSafe wasm32-wasi (+3 more reused dependencies)
+      +- compile lib runrt ReleaseSafe wasm32-wasi (+3 more reused dependencies)
+test-wasi-runtime success
++- run /private/var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/cross-release/.zig-cache/wasmtime-v48.0.11-aarch64-macos/wasmtime success 89ms
+   +- compile exe runtime-wasi-smoke ReleaseSafe wasm32-wasi (+3 more reused dependencies)
+

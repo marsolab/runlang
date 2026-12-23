@@ -51,9 +51,12 @@ run_context_init:
 
 .type .Lentry,%function
 .Lentry:
+    .fnstart
+    .cantunwind
     mov     r0, r5
     blx     r4
     bl      run_g_exit
     udf     #0
+    .fnend
 .size .Lentry, .-.Lentry
 .section .note.GNU-stack,"",%progbits

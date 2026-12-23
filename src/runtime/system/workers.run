@@ -1,0 +1,213 @@
+package rtsystem
+
+use "unsafe"
+
+var machines &CMachine
+var idleMachines &CMachine
+var machineCount int
+var machineId u64
+var idleProcessors int
+var globalQueue CQueue
+
+fun acquireProcessor() &CProcessor {
+    lock := &processorLock
+    runMutexLock(lock)
+    if idleProcessors == 0 {
+        runMutexUnlock(lock)
+        return noProcessor()
+    }
+    idleProcessors = idleProcessors - 1
+    index := unsafe.offset(idleIndices, idleProcessors).*
+    runMutexUnlock(lock)
+    processor := unsafe.offset(processors, int(index))
+    processor.status = runningProcessor
+    return processor
+}
+
+fun hasIdleProcessor() bool {
+    lock := &processorLock
+    runMutexLock(lock)
+    found := idleProcessors > 0
+    runMutexUnlock(lock)
+    return found
+}
+
+fun releaseProcessor(processor &CProcessor, status i32) {
+    processor.status = status
+    processor.boundM = noMachine()
+    lock := &processorLock
+    runMutexLock(lock)
+    unsafe.offset(idleIndices, idleProcessors).* = processor.id
+    idleProcessors = idleProcessors + 1
+    runMutexUnlock(lock)
+}
+
+fun bindProcessor(worker &CMachine, processor &CProcessor) {
+    worker.currentP = processor
+    processor.boundM = worker
+}
+
+pub fun runGlobalQueuePush(task &CGoroutine) {
+    lock := &queueLock
+    runMutexLock(lock)
+    runGQueuePush(&globalQueue, task)
+    runMutexUnlock(lock)
+}
+
+pub fun runGlobalQueuePop() &CGoroutine {
+    lock := &queueLock
+    runMutexLock(lock)
+    task := runGQueuePop(&globalQueue)
+    runMutexUnlock(lock)
+    return task
+}
+
+pub fun runGlobalQueueLen() u32 {
+    lock := &queueLock
+    runMutexLock(lock)
+    count := globalQueue.len
+    runMutexUnlock(lock)
+    return count
+}
+
+fun pushLocal(processor &CProcessor, task &CGoroutine) {
+    if not runLocalQueuePush(&processor.localQueue, task) { runGlobalQueuePush(task) }
+}
+
+fun zeroAlloc(size int) int {
+    ptr := int(calloc(CSize(1), CSize(size)))
+    if ptr == 0 { failRuntime(CString("out of memory")) }
+    return ptr
+}
+
+fun newWorker() &CMachine {
+    worker := unsafe.pointer(CMachine, zeroAlloc(unsafe.sizeOf(CMachine)))
+    runMutexInit(&worker.parkMutex)
+    runCondInit(&worker.parkCond)
+    if not abiWasi() {
+        root := unsafe.pointer(CGoroutine, zeroAlloc(unsafe.sizeOf(CGoroutine)))
+        root.stackSize = 262144
+        root.stackBase = runVmemAlloc(CSize(root.stackSize))
+        if int(root.stackBase) == 0 { failRuntime(CString("failed to allocate scheduler stack")) }
+        storeStatus(root, running)
+        worker.g0 = root
+    }
+    lock := &machineLock
+    runMutexLock(lock)
+    worker.id = machineId
+    machineId = u64(machineId + 1)
+    machineCount = machineCount + 1
+    worker.allNext = machines
+    machines = worker
+    runMutexUnlock(lock)
+    return worker
+}
+
+fun freeWorker(worker &CMachine) {
+    lock := &machineLock
+    runMutexLock(lock)
+    link := &machines
+    for unsafe.address(link.*) != unsafe.address(worker) {
+        item := link.*
+        link = &item.allNext
+    }
+    link.* = worker.allNext
+    machineCount = machineCount - 1
+    runMutexUnlock(lock)
+    root := worker.g0
+    runVmemFree(root.stackBase, CSize(root.stackSize))
+    free(CPtr(unsafe.address(root)))
+    runCondDestroy(&worker.parkCond)
+    runMutexDestroy(&worker.parkMutex)
+    free(CPtr(unsafe.address(worker)))
+}
+
+fun parkWorker(worker &CMachine) {
+    unsafe.atomicFetchAdd(&parks, 1, relaxed)
+    if traceEnabled { traceQueues(0, int(worker.id), 0) }
+    runMutexLock(&worker.parkMutex)
+    worker.parked = true
+    lock := &idleLock
+    runMutexLock(lock)
+    // Recheck under the list lock. A wake can arrive after this worker
+    // released its processor but before it joined the list.
+    if runSchedulerGoroutineCount() == 0 or (hasIdleProcessor() and (runGlobalQueueLen() != 0 or localQueueCount() != 0)) {
+        worker.parked = false
+    } else {
+        worker.idleNext = idleMachines
+        idleMachines = worker
+    }
+    runMutexUnlock(lock)
+    for worker.parked { runCondWait(&worker.parkCond, &worker.parkMutex) }
+    runMutexUnlock(&worker.parkMutex)
+}
+
+fun wakeWorker(worker &CMachine) {
+    unsafe.atomicFetchAdd(&unparks, 1, relaxed)
+    if traceEnabled { traceQueues(1, int(worker.id), 0) }
+    runMutexLock(&worker.parkMutex)
+    worker.parked = false
+    runCondSignal(&worker.parkCond)
+    runMutexUnlock(&worker.parkMutex)
+}
+
+fun wakeAllWorkers() {
+    lock := &idleLock
+    runMutexLock(lock)
+    worker := idleMachines
+    idleMachines = noMachine()
+    runMutexUnlock(lock)
+    for unsafe.address(worker) != 0 {
+        next := worker.idleNext
+        worker.idleNext = noMachine()
+        wakeWorker(worker)
+        worker = next
+    }
+}
+
+pub fun runWakeM() {
+    if abiWasi() { return }
+    processor := acquireProcessor()
+    if unsafe.address(processor) == 0 { return }
+    lock := &idleLock
+    runMutexLock(lock)
+    worker := idleMachines
+    if unsafe.address(worker) != 0 {
+        idleMachines = worker.idleNext
+        worker.idleNext = noMachine()
+    }
+    runMutexUnlock(lock)
+    if unsafe.address(worker) != 0 {
+        bindProcessor(worker, processor)
+        wakeWorker(worker)
+        return
+    }
+    all := &machineLock
+    runMutexLock(all)
+    count := machineCount
+    runMutexUnlock(all)
+    if count >= 10000 {
+        releaseProcessor(processor, idleProcessor)
+        return
+    }
+    worker = newWorker()
+    bindProcessor(worker, processor)
+    prepareSignalStack()
+    if not runHostStartWorker(worker) {
+        releaseProcessor(processor, idleProcessor)
+        freeWorker(worker)
+    }
+}
+
+pub fun runMThreadEntry(arg CPtr) CPtr {
+    worker := unsafe.pointer(CMachine, int(arg))
+    runHostBind(worker)
+    var stack CPtr
+    if unsafe.defined(RUN_POSIX_SIGNALS) { stack = runHostSignalStack() }
+    if unsafe.address(worker.currentP) != 0 { runNumaBindThread(worker.currentP.numaNode) }
+    registeredLoop(worker)
+    if unsafe.defined(RUN_POSIX_SIGNALS) { runHostReleaseStack(stack) }
+    runHostBind(noMachine())
+    freeWorker(worker)
+    return CPtr(0)
+}

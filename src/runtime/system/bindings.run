@@ -1,0 +1,178 @@
+package rtsystem
+
+use "unsafe"
+
+// Bind only the ABI visible to this package. Layout, alignment and callback
+// prototypes come from the target SDK, including the 32-bit pointer models.
+abi {
+    if unsafe.defined(__APPLE__) { header("TargetConditionals.h") }
+    header("run_owner.h")
+    header("run_core.h")
+    header("run_scalar.h")
+    header("run_native_slice.h")
+    header("run_native_maps.h")
+    header("run_native_string.h")
+    header("run_native_value.h")
+    header("run_native_channels.h")
+    header("run_native_globals.h")
+    header("run_native_simd.h")
+    header("run_native_os.h")
+    header("run_poller.h")
+    header("run_xev.h")
+    header("run_host_sched.h")
+    header("run_host_os.h")
+    header("run_host_exec.h")
+    header("run_host_trace.h")
+    header("errno.h")
+    header("float.h")
+    header("locale.h")
+    header("math.h")
+    header("stdarg.h")
+    header("stdatomic.h")
+    header("stdio.h")
+    header("time.h")
+    header("run_policy_snapshot.inc")
+    if unsafe.defined(__linux__) or unsafe.defined(__APPLE__) { flag(RUN_POSIX_SIGNALS) }
+    if unsafe.defined(__wasi__) {
+        external(__stack_low, uint8_t)
+        external(__stack_high, uint8_t)
+    }
+    noreturn(runStackOverflow)
+
+    bind(CSize, size_t)
+    bind(CMaxAlign, max_align_t)
+    bind(CPtr, ptr(void))
+    bind(CConstPtr, constPtr(void))
+    bind(CChars, constPtr(char))
+    bind(CBuffer, ptr(char))
+    bind(CArgv, ptr(ptr(char)))
+    bind(CFile, ptr(FILE))
+    bind(CVaList, va_list)
+    bind(CDeadline, record(timespec))
+
+    bind(CAtomicGeneration, atomic(uint64_t))
+    bind(CAtomicSize, atomic(size_t))
+    bind(CAtomicBool, atomic(bool))
+    bind(CAtomic32, atomic(uint32_t))
+    bind(CAtomicCounter, atomic(int64_t))
+    bind(CAtomicStatus, atomic(run_g_status_t))
+    bind(CAtomicTask, atomic(ptr(run_g_t)))
+    bind(CTaskRing, array(atomic(ptr(run_g_t)), RUN_LOCAL_QUEUE_SIZE))
+
+    layout(CRef, run_gen_ref_t, field(ownership, run_ref_ownership_t))
+    layout(CTarget, run_move_target_t)
+    layout(CVisit, run_visit_fn)
+    layout(COwner, run_owner_root_t,
+        tag(run_owner_root),
+        field(depth, int))
+    layout(CString, run_string_t, field(len, size_t))
+    layout(CSlice, run_slice_t,
+        field(len, size_t),
+        field(cap, size_t),
+        field(elemSize, size_t),
+        field(elemAlignment, size_t))
+    layout(CClone, run_slice_clone_fn)
+    layout(CDynamic, run_dynamic_type_t)
+    layout(CMethods, run_interface_table_t)
+    layout(CInterface, run_interface_t)
+    layout(CPayload, run_any_payload_t, asUnion())
+    layout(CAny, run_any_t, field(tag, run_any_tag_t))
+    layout(CCell, run_native_cell_t)
+    callback(CCopy)
+    callback(CClaim)
+    tag(Table, run_map, run_map_t)
+    layout(CHash, run_hash_fn)
+    layout(CEqual, run_eq_fn)
+    layout(CIterator, run_map_iter_t, field(index, size_t))
+    layout(COwnerMap, run_owner_map_t)
+
+    tag(Channel, run_chan, run_chan_t)
+    bind(CMutex, run_mutex_t)
+    if unsafe.defined(__APPLE__) and (unsafe.macro(__MAC_OS_X_VERSION_MIN_REQUIRED) >= 101200 or unsafe.macro(__IPHONE_OS_VERSION_MIN_REQUIRED) >= 100000) {
+        header("os/lock.h")
+        bind(CChannelLock, os_unfair_lock)
+        flag(RUN_CHANNEL_UNFAIR_LOCK)
+    } else {
+        bind(CChannelLock, run_mutex_t)
+    }
+    bind(CCond, run_cond_t)
+    callback(CDestroy)
+    callback(CConvertMessage)
+    layout(CTask, run_task_fn)
+    layout(CGoroutine, run_g_t,
+        tag(run_g),
+        field(stackSize, size_t),
+        field(stackCommitted, size_t),
+        field(stackWatermark, size_t))
+    bind(CStatus, run_g_status_t)
+    layout(CQueue, run_g_queue_t)
+    layout(CDeque, run_local_queue_t)
+    bind(CContext, run_context_t)
+    bind(CThread, run_thread_t)
+    layout(CMachine, run_m_t,
+        tag(run_m),
+        field(parked, volatile(bool)))
+    layout(CProcessor, run_p_t,
+        tag(run_p),
+        field(status, run_p_status_t))
+    layout(CMetrics, run_metrics_t)
+    bind(CCpuIds, array(uint32_t, RUN_NUMA_MAX_CPUS))
+    bind(CNumaNodes, array(run_numa_node_t, RUN_NUMA_MAX_NODES))
+    bind(CDistances, array(array(uint32_t, RUN_NUMA_MAX_NODES), RUN_NUMA_MAX_NODES))
+    layout(CNode, run_numa_node_t)
+    layout(CTopology, run_numa_topology_t)
+    layout(CAllocator, run_allocator_t)
+    callback(CAllocate)
+    callback(CDeallocate)
+    layout(CCallerInfo, run_caller_info_t)
+    layout(CMemoryStats, run_mem_stats_t)
+    layout(CFrame, run_stack_frame_t)
+    bind(CTraceFunction, array(char, 256))
+    bind(CTraceFile, array(char, 512))
+    layout(CTraceEntry, run_stack_entry_t)
+    layout(CSymbol, run_symbol_t)
+    callback(CNativeEntry)
+    callback(CEntry)
+
+    tag(Command, run_exec_cmd, run_exec_cmd_t)
+    layout(CExecState, run_exec_state_t)
+    layout(CProcessState, run_exec_process_state_t)
+    layout(CFileInfo, run_host_info_t, field(kind, int))
+    layout(CDirectory, run_host_dir_t,
+        field(stream, ptr(DIR), not unsafe.defined(_WIN32)),
+        field(handle, HANDLE, unsafe.defined(_WIN32)),
+        field(current, WIN32_FIND_DATAA, unsafe.defined(_WIN32)),
+        field(first, bool, unsafe.defined(_WIN32)))
+    layout(CLaunch, run_host_launch_t,
+        field(input, int), field(output, int), field(errorFd, int), field(reader, int), field(signal, int),
+        field(process, HANDLE, unsafe.defined(_WIN32)),
+        field(actions, posix_spawn_file_actions_t, unsafe.defined(RUN_POSIX_SPAWN)))
+    layout(CCompare, run_entry_compare_t)
+    layout(CPoll, run_poll_desc_t, field(fd, int))
+    bind(CEvents, run_poll_event_t)
+    bind(CReady, run_xev_ready_cb)
+    layout(CError, run_error_t)
+    layout(CResult, run_err_void)
+    layout(CTextResult, run_err_run_string_t)
+    layout(CIntResult, run_err_int64_t)
+    layout(CSliceResult, run_err_run_slice_t)
+
+    if unsafe.defined(_WIN32) {
+        header("corecrt_startup.h")
+        bind(CLocale, record(lconv))
+        bind(CSystemInfo, SYSTEM_INFO)
+        bind(CDword, DWORD)
+        bind(CWide, ptr(wchar_t))
+        bind(CWideArgv, ptr(ptr(wchar_t)))
+    } else if not unsafe.defined(__wasi__) {
+        header("langinfo.h")
+        header("sys/mman.h")
+        header("unistd.h")
+    }
+    if not unsafe.defined(__wasi__) { header("signal.h") }
+    if unsafe.defined(__linux__) {
+        header("sched.h")
+        header("sys/syscall.h")
+        bind(CCpuSet, cpu_set_t)
+    }
+}

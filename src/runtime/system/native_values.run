@@ -1,0 +1,214 @@
+package rtsystem
+
+use "unsafe"
+
+// Values in generated object files use a pair of words. Keep the kind
+// numbers in sync with run_native_value.h.
+let wordKind = 0
+let stringKind = 1
+let sliceKind = 2
+let objectKind = 3
+let refKind = 4
+let channelKind = 5
+
+type Object struct {
+    count int
+    readOnly bool
+    origin u64
+    resource CRef
+}
+
+type Resource struct {
+    ptr CPtr
+    destroy CDestroy
+    visit CVisit
+}
+
+fun allocationSize(prefix int, count int, width int) int {
+    if count < 0 or count > (abiLimit() - prefix) / width { failRuntime(CString("native allocation size overflow")) }
+    return prefix + count * width
+}
+
+fun objectAt(value int) &Object {
+    if value == 0 { failRuntime(CString("missing native record")) }
+    return unsafe.pointer(Object, value)
+}
+
+fun field(obj &Object, index int) &CCell {
+    if u64(index) >= u64(obj.count) { failRuntime(CString("invalid native field index")) }
+    return unsafe.pointer(CCell, unsafe.address(obj) + unsafe.sizeOf(Object) + index * unsafe.sizeOf(CCell))
+}
+
+fun visitRecord(ptr CPtr, target &CTarget) bool {
+    obj := objectAt(int(ptr))
+    if int(obj.resource.ptr) != 0 and runOwnerVisitRef(&obj.resource, target) { return true }
+    cells := unsafe.pointer(CCell, unsafe.address(obj) + unsafe.sizeOf(Object))
+    for i in 0..obj.count {
+        cell := unsafe.offset(cells, i)
+        if cell.kind == wordKind or cell.word == 0 { continue }
+        if unsafe.address(target) != 0 and (cell.kind == stringKind or cell.kind == channelKind) { continue }
+        if runNativeCellVisit(cell, target) { return true }
+    }
+    return false
+}
+
+pub fun runNativeObjectNew(count int) int {
+    size := CSize(allocationSize(unsafe.sizeOf(Object), count, unsafe.sizeOf(CCell)))
+    ptr := runGenAlloc(size)
+    obj := objectAt(int(ptr))
+    obj.count = count
+    runGenSetElementVisitor(ptr, size, CVisit(unsafe.address(visitRecord)))
+    return int(ptr)
+}
+
+pub fun runNativeObjectDrop(value int) { runGenFree(CPtr(value)) }
+
+fun visitResource(ptr CPtr, target &CTarget) bool {
+    res := unsafe.pointer(Resource, int(ptr))
+    if int(res.visit) != 0 { return res.visit(res.ptr, target) }
+    if unsafe.address(target) == 0 and int(res.destroy) != 0 and int(res.ptr) != 0 {
+        res.destroy(res.ptr)
+    }
+    return false
+}
+
+fun newResource(data Resource) int {
+    value := runNativeObjectNew(0)
+    size := CSize(unsafe.sizeOf(Resource))
+    ptr := runGenAlloc(size)
+    res := unsafe.pointer(Resource, int(ptr))
+    res.* = data
+    runGenSetElementVisitor(ptr, size, CVisit(unsafe.address(visitResource)))
+    if int(data.visit) == 0 { runGenMarkDropOnly(ptr) }
+    obj := objectAt(value)
+    obj.resource = runGenRefOwned(ptr)
+    return value
+}
+
+pub fun runNativeObjectResource(ptr CPtr, destroy CDestroy) int {
+    return newResource(Resource{ptr: ptr, destroy: destroy, visit: CVisit(0)})
+}
+
+/// The visitor owns pointer and releases it when called with a null target.
+pub fun runNativeObjectResourceVisit(ptr CPtr, visit CVisit) int {
+    return newResource(Resource{ptr: ptr, destroy: CDestroy(0), visit: visit})
+}
+
+pub fun runNativeObjectReadOnly(value int) bool { return objectAt(value).readOnly }
+
+pub fun runNativeObjectPtr(value int) CPtr {
+    obj := objectAt(value)
+    if int(obj.resource.ptr) == 0 { failRuntime(CString("invalid native resource")) }
+    return unsafe.pointer(Resource, int(runGenRefDeref(obj.resource))).ptr
+}
+
+pub fun runNativeObjectReleaseResource(value int) {
+    obj := objectAt(value)
+    runNativeObjectPtr(value)
+    runGenFree(obj.resource.ptr)
+}
+
+fun identity(obj &Object) u64 {
+    if obj.origin != 0 { return obj.origin }
+    return runGenGet(CPtr(unsafe.address(obj)))
+}
+
+/// Nominal key hash input. Reference equality additionally checks the path.
+pub fun runNativeDynamicIdentity(value int) u64 {
+    obj := objectAt(value)
+    payload := field(obj, 1)
+    if payload.kind == refKind and payload.word != 0 {
+        ref := referenceAt(payload.word)
+        return u64(unsafe.bitXor(int(ref.root.ptr), int(ref.root.generation)))
+    }
+    return identity(obj)
+}
+
+// A read preserves the identity of a boxed key. Binding a copy instead
+// assigns a fresh identity, while its checked interior references borrow.
+fun copyCell(source CCell, readOnly bool, snapshot bool) CCell {
+    cell := source
+    if cell.word == 0 or cell.kind == wordKind { return cell }
+    if cell.kind == channelKind {
+        runChanRetain(unsafe.pointer(Channel, cell.word))
+    } else if cell.kind == stringKind {
+        runNativeStrRetain(cell.word)
+    } else if cell.kind == sliceKind {
+        cell.word = runNativeSliceCopy(cell.word, readOnly)
+    } else if cell.kind == objectKind {
+        obj := objectAt(cell.word)
+        cell.word = runNativeObjectNew(obj.count)
+        dst := objectAt(cell.word)
+        dst.readOnly = obj.readOnly or readOnly
+        if snapshot { dst.origin = identity(obj) }
+        if int(obj.resource.ptr) != 0 { dst.resource = runGenRefBorrow(obj.resource) }
+        // Both allocations have exactly obj.count initialized cell slots.
+        from := unsafe.pointer(CCell, unsafe.address(obj) + unsafe.sizeOf(Object))
+        to := unsafe.pointer(CCell, unsafe.address(dst) + unsafe.sizeOf(Object))
+        for i in 0..obj.count {
+            slot := unsafe.offset(to, i)
+            sourceField := unsafe.offset(from, i)
+            if sourceField.kind == wordKind { slot.* = sourceField.* }
+            else { slot.* = copyCell(sourceField.*, readOnly, snapshot) }
+        }
+    } else if cell.kind == refKind {
+        cell.word = unsafe.address(copyRef(referenceAt(cell.word), readOnly, 0))
+    } else { failRuntime(CString("invalid native value kind")) }
+    return cell
+}
+
+pub fun runNativeCellCopy(src CCell, readOnly bool) CCell { return copyCell(src, readOnly, false) }
+
+pub fun runNativeValueCopy(kind int, value int, readOnly int) int {
+    return copyCell(CCell{kind: kind, word: value}, readOnly != 0, true).word
+}
+
+pub fun runNativeCellVisit(cell &CCell, target &CTarget) bool {
+    if cell.word == 0 { return false }
+    drop := unsafe.address(target) == 0
+    if cell.kind == channelKind {
+        if drop { runChanRelease(unsafe.pointer(Channel, cell.word)) }
+    } else if cell.kind == stringKind {
+        if drop { runNativeStrDrop(cell.word) }
+    } else if cell.kind == sliceKind {
+        if not drop { return runOwnerVisitSlice(runNativeSlicePtr(cell.word), target) }
+        runNativeSliceDrop(cell.word)
+    } else if cell.kind == objectKind {
+        if not drop {
+            if int(target.value) == 0 { return runOwnerContains(CPtr(cell.word), target.destination) }
+            return visitRecord(CPtr(cell.word), target)
+        }
+        runNativeObjectDrop(cell.word)
+    } else if cell.kind == refKind {
+        ref := referenceAt(cell.word)
+        if not drop { return runOwnerVisitRef(&ref.root, target) }
+        runOwnerVisitRef(&ref.root, target)
+        free(CPtr(cell.word))
+    } else if cell.kind != wordKind { failRuntime(CString("invalid native value kind")) }
+    if drop {
+        cell.kind = wordKind
+        cell.word = 0
+    }
+    return false
+}
+
+pub fun runNativeValueDrop(kind int, value int) {
+    cell := CCell{kind: kind, word: value}
+    runNativeCellVisit(&cell, unsafe.pointer(CTarget, 0))
+}
+
+pub fun runNativeObjectInit(value int, index int, kind int, owned int) {
+    slot := field(objectAt(value), index)
+    if slot.word != 0 or slot.kind != wordKind { failRuntime(CString("native field already initialized")) }
+    slot.* = CCell{kind: kind, word: owned}
+}
+
+pub fun runNativeObjectGet(value int, index int) int { return field(objectAt(value), index).word }
+
+pub fun runNativeObjectPut(frame int, obj int, index int, kind int, value int, depth int) {
+    runNativeCellStore(frame, field(objectAt(obj), index), CCell{kind: kind, word: value}, depth)
+}
+
+pub fun runNativeObjectSet(obj int, index int, kind int, value int) {
+    runNativeObjectPut(0, obj, index, kind, value, 0)
+}

@@ -1,0 +1,358 @@
+package main
+
+use "unsafe"
+
+fun elfProgram(out &MachineBytes, index int, kind int, flags int, at int, size int, alignment int) {
+    pos := 64 + index * 56
+    machinePut32(out, pos, kind)
+    machinePut32(out, pos + 4, flags)
+    machinePut64(out, pos + 8, at)
+    machinePut64(out, pos + 16, at)
+    machinePut64(out, pos + 24, at)
+    machinePut64(out, pos + 32, size)
+    machinePut64(out, pos + 40, size)
+    machinePut64(out, pos + 48, alignment)
+}
+
+fun elfDynamic(out &MachineBytes, tag int, value int) {
+    machineQuad(out, tag)
+    machineQuad(out, value)
+}
+
+fun elfHash(name string) int {
+    hash := 0
+    for i in 0..len(name) {
+        hash = hash * 16 + int(name[i])
+        upper := unsafe.bitAnd(hash, 0xf0000000)
+        hash = unsafe.bitXor(unsafe.bitAnd(hash, 0x0fffffff), unsafe.shiftRight(upper, 24))
+    }
+    return hash
+}
+
+fun elfBucket(out &MachineBytes, base int, count int, name string, index int) {
+    bucket := base + 8 + 4 * (elfHash(name) % count)
+    first := unsafe.load32(unsafe.sliceData(out.bytes) + bucket)
+    machinePut32(out, base + 8 + 4 * (count + index), first)
+    machinePut32(out, bucket, index)
+}
+
+// Some older glibc symbol versions implement different ABIs. Unversioned
+// references on x86-64 bind to the obsolete ABI for condition variables,
+// affinity and realpath, even on current systems. Keep the requirements
+// on the original libraries for glibc before the pthread merge.
+fun elfGnuVersion(name string) int {
+    switch name {
+        "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait",
+        "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast" :: {
+            return 2
+        }
+        "posix_spawn" :: {
+            return 3
+        }
+        "sched_setaffinity" :: {
+            return 4
+        }
+        "realpath" :: {
+            return 5
+        }
+    }
+    return 1
+}
+
+fun elfGnuNeeds(out &MachineBytes, strings &MachineBytes, libraries []int) {
+    labels := []string{"GLIBC_2.3.2", "GLIBC_2.15", "GLIBC_2.3.4", "GLIBC_2.3"}
+    for i in 0..len(labels) {
+        if i < 2 {
+            machineWord(out, 1 + 65536 * (if i == 0 :: 1 else 3))
+            machineWord(out, if i == 0 :: libraries[2] else libraries[0])
+            machineWord(out, 16)
+            machineWord(out, if i == 0 :: 32 else 0)
+        }
+        machineWord(out, elfHash(labels[i]))
+        machineWord(out, (i + 2) * 65536)
+        machineWord(out, elfString(strings, labels[i]))
+        machineWord(out, if i == 0 or i == 3 :: 0 else 16)
+    }
+}
+
+// __libc_start_main calls this wrapper with argc and argv. The third
+// argument to run_native_boot is the program's actual Run main function.
+fun elfStart(out &MachineBytes, intel bool, main int, boot int, libc int) int {
+    machinePad(out, 16)
+    wrapper := out.used
+    if boot == 0 {
+        wrapper = main
+    }
+    else if intel {
+        machineHex(out, "488d15")
+        machineWord(out, main - out.used - 4)
+        machineByte(out, 0xe9)
+        machineWord(out, boot - out.used - 4)
+    } else {
+        machinePatchArm(out, machineReserve(out, 8), main, 2, false)
+        machineWord(out, armBranch(out.used, boot, false))
+    }
+    start := out.used
+    if intel {
+        machineHex(out, "31ed4989d15e4889e24883e4f0505431c94531c0488d3d")
+        machineWord(out, wrapper - out.used - 4)
+        machineByte(out, 0xe8)
+        machineWord(out, libc - out.used - 4)
+        machineByte(out, 0xf4)
+    } else {
+        machineWord(out, 0xaa1f03fd)
+        machineWord(out, 0xaa1f03fe)
+        machineWord(out, 0xaa0003e5)
+        machineWord(out, 0xf94003e1)
+        machineWord(out, 0x910023e2)
+        machineWord(out, 0xaa1f03e3)
+        machineWord(out, 0xaa1f03e4)
+        machineWord(out, 0x910003e6)
+        machinePatchArm(out, machineReserve(out, 8), wrapper, 0, false)
+        machineWord(out, armBranch(out.used, libc, true))
+        machineWord(out, 0xd4200000)
+    }
+    return start
+}
+
+// Position-independent ELF64. Imports use eager GLOB_DAT relocations
+// into the read-only-after-relocation part of the data segment. Code
+// and constant pages never need a dynamic relocation.
+fun elfLink(image &MachineImage, out &MachineBytes, output string, shared bool) string {
+    intel := image.target[..6] == "x86_64"
+    android := cliAndroid(image.target)
+    versioned := intel and not android
+    main := image.names["run_main__main"] - 1
+    boot := image.names["run_native_boot"] - 1
+    libc := 0
+    direct := objectDefined(image, "main")
+    if direct {
+        main = image.names["main"] - 1
+    }
+    if not shared {
+        if main < 0 or image.symbols[main].section != 1 {
+            return "MissingMain"
+        }
+        if not direct and (boot < 0 or image.symbols[boot].section != 1) {
+            return "missing runtime startup"
+        }
+        libc = machineSymbol(image, "__libc_start_main")
+    }
+    page := if android :: 16384 else if intel :: 4096 else 65536
+    programs := 8
+    machineReserve(out, 64 + programs * 56)
+    elfProgram(out, 0, 6, 4, 64, programs * 56, 8)
+    if not shared {
+        interp := out.used
+        elfString(out, if intel :: "/lib64/ld-linux-x86-64.so.2" else "/lib/ld-linux-aarch64.so.1")
+        elfProgram(out, 1, 3, 4, interp, out.used - interp, 1)
+    }
+    machinePad(out, 16)
+    text := machineAppend(out, &image.text)
+    total := len(image.symbols)
+    addresses := alloc([]int, total)
+    got := alloc([]int, total)
+    indices := alloc([]int, total)
+    imports := 0
+    for sym in image.symbols {
+        address := 0
+        if sym.section == 1 {
+            address = text + sym.offset
+        }
+        if sym.section == 0 {
+            if len(sym.name) >= 4 and sym.name[..4] == "run_" {
+                return "missing runtime definition: " + sym.name
+            }
+            address = machineReserve(out, if intel :: 6 else 12)
+            imports = imports + 1
+        }
+        addresses = append(addresses, address)
+        got = append(got, 0)
+        indices = append(indices, 0)
+    }
+    entry := 0
+    if not shared {
+        entry = elfStart(out, intel, addresses[main], if direct :: 0 else addresses[boot], addresses[libc])
+    }
+    end := out.used
+    elfProgram(out, 2, 1, 5, 0, end, page)
+    machinePad(out, page)
+    constants := machineAppend(out, &image.constants)
+    machinePad(out, 8)
+    var strings MachineBytes
+    machineByte(&strings, 0)
+    libraries := alloc([]int, 4)
+    soname := 0
+    deps := []string{"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2"}
+    if shared {
+        if android {
+            deps = []string{"libc.so", "libm.so", "libdl.so"}
+        }
+        soname = elfString(&strings, cliBase(output))
+    }
+    for lib in deps {
+        libraries = append(libraries, elfString(&strings, lib))
+    }
+    // Export names for the in-process stack walker. Local constant and
+    // storage symbols remain private and need no dynamic symbol entry.
+    symbols := machineReserve(out, 24)
+    sizes := alloc([]int, total)
+    for i in 0..total {
+        sizes = append(sizes, 0)
+    }
+    for i in 0..len(image.frames) {
+        id := image.frames[i]
+        limit := image.text.used
+        if i + 1 < len(image.frames) {
+            limit = image.symbols[image.frames[i + 1]].offset
+        }
+        sizes[id] = limit - image.symbols[id].offset
+    }
+    for i in 0..total {
+        sym := image.symbols[i]
+        if sym.section == 2 {
+            addresses[i] = constants + sym.offset
+        }
+        if sym.section != 0 and sym.section != 1 {
+            continue
+        }
+        if sym.section == 1 and sym.name == "" {
+            continue
+        }
+        indices[i] = (out.used - symbols) / 24
+        elfSymbol(out, &strings, sym, addresses[i], sizes[i], true)
+        if len(image.objects.members) != 0 and image.objects.weak[sym.name] {
+            out.bytes[out.used - 20] = byte(32 + int(out.bytes[out.used - 20]) % 16)
+        }
+    }
+    symbolSize := out.used - symbols
+    versions := out.used
+    needs := 0
+    if versioned {
+        machineReserve(out, symbolSize / 12)
+        for i in 0..total {
+            if indices[i] == 0 {
+                continue
+            }
+            sym := image.symbols[i]
+            version := if sym.section == 0 :: elfGnuVersion(sym.name) else 1
+            out.bytes[versions + 2 * indices[i]] = byte(version)
+        }
+        machinePad(out, 8)
+        needs = out.used
+        elfGnuNeeds(out, &strings, libraries)
+    }
+    strtab := machineAppend(out, &strings)
+    machinePad(out, 8)
+    buckets := 1031
+    hashSize := 8 + (buckets + symbolSize / 24) * 4
+    hash := machineReserve(out, hashSize)
+    machinePut32(out, hash, buckets)
+    machinePut32(out, hash + 4, symbolSize / 24)
+    for i in 0..total {
+        if image.symbols[i].section == 1 and indices[i] != 0 {
+            elfBucket(out, hash, buckets, image.symbols[i].name, indices[i])
+        }
+    }
+    machinePad(out, 8)
+    relocSize := (imports + len(image.objects.pointers)) * 24
+    relocs := machineReserve(out, relocSize)
+    elfProgram(out, 3, 1, 4, constants, out.used - constants, page)
+    machinePad(out, page)
+    rw := out.used
+    var rela MachineBytes
+    for i in 0..total {
+        if image.symbols[i].section == 0 {
+            slot := machineReserve(out, 8)
+            got[i] = slot
+            elfRela(&rela, slot, indices[i], if intel :: 6 else 1025, 0)
+            machineImportStub(out, addresses[i], slot, intel)
+        }
+    }
+    dynamic := out.used
+    for lib in libraries {
+        elfDynamic(out, 1, lib)
+    }
+    elfDynamic(out, 4, hash)
+    elfDynamic(out, 5, strtab)
+    elfDynamic(out, 6, symbols)
+    elfDynamic(out, 7, relocs)
+    elfDynamic(out, 8, relocSize)
+    elfDynamic(out, 9, 24)
+    elfDynamic(out, 10, strings.used)
+    elfDynamic(out, 11, 24)
+    if versioned {
+        elfDynamic(out, 0x6ffffff0, versions)
+        elfDynamic(out, 0x6ffffffe, needs)
+        elfDynamic(out, 0x6fffffff, 2)
+    }
+    if shared {
+        elfDynamic(out, 14, soname)
+        elfDynamic(out, 0x6ffffffb, 1)
+    } else {
+        elfDynamic(out, 21, 0)
+        elfDynamic(out, 0x6ffffffb, 0x8000001)
+    }
+    elfDynamic(out, 0, 0)
+    dynSize := out.used - dynamic
+    machinePad(out, page)
+    data := machineAppend(out, &image.data)
+    for i in 0..total {
+        if image.symbols[i].section == 3 {
+            addresses[i] = data + image.symbols[i].offset
+        }
+    }
+    for ref in image.objects.pointers {
+        if image.symbols[ref.symbol].section == 0 {
+            elfRela(&rela, data + ref.offset, indices[ref.symbol], if intel :: 1 else 257, ref.addend)
+        } else {
+            elfRela(&rela, data + ref.offset, 0, if intel :: 8 else 1027, addresses[ref.symbol] + ref.addend)
+        }
+    }
+    for i in 0..rela.used {
+        out.bytes[relocs + i] = rela.bytes[i]
+    }
+    elfProgram(out, 4, 1, 6, rw, out.used - rw, page)
+    elfProgram(out, 5, 2, 6, dynamic, dynSize, 8)
+    elfProgram(out, 6, 0x6474e551, 6, 0, 0, 16)
+    elfProgram(out, 7, 0x6474e552, 4, rw, data - rw, 1)
+    problem := machineFixups(image, out, text, addresses, got, intel)
+    if problem != "" {
+        return problem
+    }
+    problem = objectApply(image, out, text, constants, data, addresses, got)
+    if problem != "" {
+        return problem
+    }
+    var names MachineBytes
+    machineByte(&names, 0)
+    machinePad(out, 8)
+    count := if versioned :: 13 else 11
+    var debug Dwarf
+    if len(image.debug.rows) != 0 {
+        dwarfAppend(image, out, &debug, text)
+        machinePad(out, 8)
+        count = count + 3
+    }
+    table := machineReserve(out, count * 64)
+    elfSection(out, table + 64, &names, ".text", 1, 6, text, text, end - text, 0, 0, 16, 0)
+    elfSection(out, table + 128, &names, ".rodata", 1, 2, constants, constants, image.constants.used, 0, 0, 8, 0)
+    elfSection(out, table + 192, &names, ".data", 1, 3, data, data, image.data.used, 0, 0, 16, 0)
+    elfSection(out, table + 256, &names, ".dynsym", 11, 2, symbols, symbols, symbolSize, 5, 1, 8, 24)
+    elfSection(out, table + 320, &names, ".dynstr", 3, 2, strtab, strtab, strings.used, 0, 0, 1, 0)
+    elfSection(out, table + 384, &names, ".hash", 5, 2, hash, hash, hashSize, 4, 0, 4, 4)
+    elfSection(out, table + 448, &names, ".rela.dyn", 4, 2, relocs, relocs, relocSize, 4, 0, 8, 24)
+    elfSection(out, table + 512, &names, ".got", 1, 3, rw, rw, imports * 8, 0, 0, 8, 8)
+    elfSection(out, table + 576, &names, ".dynamic", 6, 3, dynamic, dynamic, dynSize, 5, 0, 8, 16)
+    if versioned {
+        elfSection(out, table + 704, &names, ".gnu.version", 0x6fffffff, 2, versions, versions, symbolSize / 12, 4, 0, 2, 2)
+        elfSection(out, table + 768, &names, ".gnu.version_r", 0x6ffffffe, 2, needs, needs, strtab - needs, 5, 2, 8, 0)
+    }
+    if debug.info.used > 0 {
+        dwarfElf(out, table + (count - 3) * 64, &names, &debug, false)
+    }
+    elfSection(out, table + 640, &names, ".shstrtab", 3, 0, 0, out.used, names.used + 10, 0, 0, 1, 0)
+    machineAppend(out, &names)
+    elfHeader(out, intel, 3, entry, programs, table, count, 10)
+    return ""
+}

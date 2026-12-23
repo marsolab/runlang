@@ -1,0 +1,134 @@
+package rtsystem
+
+use "unsafe"
+
+// A NUMA mapping is not a generational heap block. All checked references
+// to it share a small owner in the heap. An explicit free unmaps the region
+// and invalidates the aliases. Scope exit releases any remaining mapping.
+let numaReference = -2
+
+type NumaRegion struct {
+    data CPtr
+    size CSize
+}
+
+fun releaseRegion(region &NumaRegion) {
+    runNumaFree(region.data, region.size)
+    region.data = CPtr(0)
+}
+
+fun visitRegion(ptr CPtr, target &CTarget) bool {
+    if unsafe.address(target) == 0 {
+        region := unsafe.pointer(NumaRegion, int(ptr))
+        if int(region.data) != 0 {
+            releaseRegion(region)
+        }
+    }
+    return false
+}
+
+fun liveRegion(owner int) &NumaRegion {
+    region := unsafe.pointer(NumaRegion, owner)
+    if int(region.data) == 0 {
+        failRuntime(CString("NUMA allocation already freed"))
+    }
+    return region
+}
+
+fun allocateRegion(node int, size int, interleave bool) int {
+    result := runNativeObjectNew(2)
+    if size <= 0 or size > abiLimit() or node >= int(runNumaNodeCount()) {
+        return result
+    }
+    var data CPtr
+    if interleave {
+        data = runNumaInterleaveAlloc(CSize(size))
+    }
+    else if node < 0 {
+        data = runNumaLocalAlloc(CSize(size))
+    }
+    else {
+        data = runNumaNodeAlloc(u32(node), CSize(size))
+    }
+    if int(data) == 0 {
+        return result
+    }
+    width := CSize(unsafe.sizeOf(NumaRegion))
+    ptr := runGenAlloc(width)
+    region := unsafe.pointer(NumaRegion, int(ptr))
+    region.data = data
+    region.size = CSize(size)
+    runGenSetElementVisitor(ptr, width, CVisit(unsafe.address(visitRegion)))
+    runGenMarkDropOnly(ptr)
+    ref := newRef(0)
+    ref.root = runGenRefOwned(ptr)
+    ref.sliceKind = numaReference
+    runNativeObjectInit(result, 0, wordKind, 1)
+    runNativeObjectInit(result, 1, refKind, unsafe.address(ref))
+    return result
+}
+
+pub fun runNativeNumaLocalAlloc(size int) int {
+    return allocateRegion(-1, size, false)
+}
+
+pub fun runNativeNumaInterleaveAlloc(size int) int {
+    return allocateRegion(-1, size, true)
+}
+
+pub fun runNativeNumaNodeAlloc(node int, size int) int {
+    if node < 0 {
+        return runNativeObjectNew(2)
+    }
+    return allocateRegion(node, size, false)
+}
+
+pub fun runNativeNumaFree(value int, size int) {
+    ref := referenceAt(value)
+    if ref.sliceKind != numaReference or ref.readOnly or ref.length != 0 {
+        failRuntime(CString("invalid NUMA allocation"))
+    }
+    region := liveRegion(int(runGenRefDeref(ref.root)))
+    if size != int(region.size) {
+        failRuntime(CString("NUMA allocation size mismatch"))
+    }
+    releaseRegion(region)
+}
+
+// Run's public word ABI uses 64-bit arguments and results on every target.
+// In particular a failed platform operation must return a sign-extended -1.
+pub fun runNativeNumaNodeCount() int {
+    return int(runNumaNodeCount())
+}
+
+pub fun runNativeNumaCurrentNode() int {
+    return int(runNumaCurrentNode())
+}
+
+pub fun runNativeNumaPreferredNode() int {
+    return int(runNumaPreferredNode())
+}
+
+pub fun runNativeNumaCpuCount(id int) int {
+    return int(runNumaCpuCount(u32(id)))
+}
+
+pub fun runNativeNumaMemoryOnNode(id int) int {
+    return int(runNumaMemoryOnNode(u32(id)))
+}
+
+pub fun runNativeNumaDistance(a int, b int) int {
+    return int(runNumaDistance(u32(a), u32(b)))
+}
+
+pub fun runNativeNumaBindGreenThread(id int) {
+    runNumaPin(u32(id))
+}
+
+pub fun runNativeNumaBindThread(id int) int {
+    return int(runNumaBindThread(u32(id)))
+}
+
+pub fun runNativeNumaSetMemoryPolicy(policy int, node int) int {
+    return int(runNumaSetMemoryPolicy(u32(policy), u32(node)))
+}

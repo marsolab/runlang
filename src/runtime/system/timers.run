@@ -1,0 +1,254 @@
+package rtsystem
+
+use "unsafe"
+
+fun runRuntimeWallNanos() int
+fun runRuntimeMonotonicNanos() int
+
+// The poller lock protects deadlines and all heap positions. A sleeper
+// lends the queue an entry on its suspended stack. A timer channel owns
+// its entry until the final release, so an abandoned ticker cannot keep
+// the channel or the program alive.
+type Alarm struct {
+    deadline int
+    period int
+    slot int
+    task &CGoroutine
+    channel &Channel
+    native bool
+}
+
+type AlarmSlot struct { item &Alarm }
+var alarms &AlarmSlot
+var alarmCount int
+var alarmCapacity int
+let lastDeadline = 9223372036854775807
+
+// Slots are one-based. Zero denotes a stopped or already delivered alarm.
+fun alarmAt(i int) &Alarm { return unsafe.offset(alarms, i - 1).item }
+
+fun putAlarm(i int, alarm &Alarm) {
+    unsafe.offset(alarms, i - 1).item = alarm
+    alarm.slot = i
+}
+
+fun siftUp(i int, alarm &Alarm) {
+    pos := i
+    for pos > 1 {
+        parent := alarmAt(pos / 2)
+        if parent.deadline <= alarm.deadline { break }
+        putAlarm(pos, parent)
+        pos = pos / 2
+    }
+    putAlarm(pos, alarm)
+}
+
+fun addAlarm(alarm &Alarm) {
+    if alarmCount == alarmCapacity {
+        size := unsafe.sizeOf(AlarmSlot)
+        if alarmCapacity > abiLimit() / size / 2 { failRuntime(CString("too many timers")) }
+        capacity := if alarmCapacity == 0 :: 16 else 2 * alarmCapacity
+        p := realloc(CPtr(unsafe.address(alarms)), CSize(capacity * size))
+        if int(p) == 0 { failRuntime(CString("failed to grow timer queue")) }
+        alarms = unsafe.pointer(AlarmSlot, int(p))
+        alarmCapacity = capacity
+    }
+    alarmCount = alarmCount + 1
+    siftUp(alarmCount, alarm)
+}
+
+fun removeAlarm(alarm &Alarm) bool {
+    pos := alarm.slot
+    if pos == 0 { return false }
+    last := alarmAt(alarmCount)
+    unsafe.offset(alarms, alarmCount - 1).item = unsafe.pointer(Alarm, 0)
+    alarmCount = alarmCount - 1
+    alarm.slot = 0
+    if pos > alarmCount { return true }
+    if pos > 1 and alarmAt(pos / 2).deadline > last.deadline {
+        siftUp(pos, last)
+        return true
+    }
+    for pos * 2 <= alarmCount {
+        child := pos * 2
+        if child < alarmCount and alarmAt(child + 1).deadline < alarmAt(child).deadline { child = child + 1 }
+        smaller := alarmAt(child)
+        if smaller.deadline >= last.deadline { break }
+        putAlarm(pos, smaller)
+        pos = child
+    }
+    putAlarm(pos, last)
+    return true
+}
+
+fun deadlineAfter(now int, delay int) int {
+    if delay <= 0 { return now }
+    if delay > lastDeadline - now { return lastDeadline }
+    return now + delay
+}
+
+// Bound even an indefinite descriptor wait by the nearest deadline.
+fun alarmTimeout(limit int) int {
+    if alarmCount == 0 { return limit }
+    remaining := alarmAt(1).deadline - runRuntimeMonotonicNanos()
+    if remaining <= 0 { return 0 }
+    if limit < 0 or remaining < limit { return remaining }
+    return limit
+}
+
+fun dropAlarms() {
+    for alarmCount > 0 {
+        alarm := alarmAt(alarmCount)
+        alarm.slot = 0
+        alarmCount = alarmCount - 1
+        if unsafe.address(alarm.task) != 0 { runGReady(alarm.task) }
+    }
+    free(CPtr(unsafe.address(alarms)))
+    alarms = unsafe.pointer(AlarmSlot, 0)
+    alarmCapacity = 0
+}
+
+/// Park the calling task for at least the requested monotonic interval.
+/// Nonpositive durations return immediately.
+pub fun runRuntimeSleep(nanos int) {
+    if nanos <= 0 { return }
+    task := runCurrentG()
+    if unsafe.address(task) == 0 { failRuntime(CString("sleep requires a suspendable task")) }
+    var alarm Alarm
+    alarm.deadline = deadlineAfter(runRuntimeMonotonicNanos(), nanos)
+    alarm.task = task
+    lockPoller()
+    for alarm.deadline > runRuntimeMonotonicNanos() {
+        storeStatus(task, waiting)
+        addAlarm(&alarm)
+        publishWaiters()
+        unlockPoller()
+        runSchedule()
+        lockPoller()
+        // A separate wakeup may have resumed this task before its deadline.
+        if removeAlarm(&alarm) { publishWaiters() }
+    }
+    unlockPoller()
+}
+
+type TimeValue struct {
+    seconds int
+    nanoseconds int
+}
+
+fun newTimerChannel(delay int, periodic bool, native bool) &Channel {
+    if periodic and delay <= 0 { failRuntime(CString("ticker interval must be positive")) }
+    ch := unsafe.pointer(Channel, 0)
+    if native { ch = channelPtr(runNativeChanNew(1)) }
+    else { ch = runChanNew(CSize(unsafe.sizeOf(TimeValue)), CSize(1)) }
+    alarm := unsafe.pointer(Alarm, zeroAlloc(unsafe.sizeOf(Alarm)))
+    ch.alarm = alarm
+    alarm.channel = ch
+    alarm.native = native
+    if periodic { alarm.period = delay }
+    alarm.deadline = deadlineAfter(runRuntimeMonotonicNanos(), delay)
+    lockPoller()
+    addAlarm(alarm)
+    publishWaiters()
+    unlockPoller()
+    return ch
+}
+
+/// Timer channels have a single buffered timestamp. A positive period
+/// coalesces missed ticks. Stop and reset serialize with publication.
+pub fun runRuntimeNewTimer(delay int) &Channel { return newTimerChannel(delay, false, false) }
+pub fun runRuntimeNewTicker(interval int) &Channel { return newTimerChannel(interval, true, false) }
+pub fun runNativeRuntimeNewTimer(delay int) int { return unsafe.address(newTimerChannel(delay, false, true)) }
+pub fun runNativeRuntimeNewTicker(interval int) int { return unsafe.address(newTimerChannel(interval, true, true)) }
+
+fun releaseAlarm(alarm &Alarm) {
+    lockPoller()
+    if removeAlarm(alarm) { publishWaiters() }
+    unlockPoller()
+    free(CPtr(unsafe.address(alarm)))
+}
+
+pub fun runRuntimeTimerStop(ch &Channel) bool {
+    if unsafe.address(ch) == 0 or unsafe.address(ch.alarm) == 0 { return false }
+    lockPoller()
+    stopped := removeAlarm(ch.alarm)
+    if stopped { publishWaiters() }
+    unlockPoller()
+    return stopped
+}
+
+pub fun runNativeRuntimeTimerStop(ch int) int { return flag(runRuntimeTimerStop(unsafe.pointer(Channel, ch))) }
+
+pub fun runRuntimeTimerReset(ch &Channel, nanos int) {
+    if unsafe.address(ch) == 0 or unsafe.address(ch.alarm) == 0 { failRuntime(CString("invalid timer")) }
+    lockPoller()
+    alarm := ch.alarm
+    removeAlarm(alarm)
+    // The poller is the only producer of time values. Retire a buffered
+    // tick from the previous interval before publishing the new deadline.
+    lockChannel(ch)
+    if ch.closed { failRuntime(CString("reset of closed timer")) }
+    if ch.length > 0 {
+        if alarm.native { dropMessage(ch.buffer) }
+        ch.length = 0
+    }
+    unlockChannel(ch)
+    alarm.deadline = deadlineAfter(runRuntimeMonotonicNanos(), nanos)
+    addAlarm(alarm)
+    publishWaiters()
+    unlockPoller()
+}
+
+pub fun runNativeRuntimeTimerReset(ch int, nanos int) { runRuntimeTimerReset(channelPtr(ch), nanos) }
+
+fun deliverTime(alarm &Alarm) {
+    ch := alarm.channel
+    lockChannel(ch)
+    // A slow consumer needs only the oldest unread tick. Avoid allocating
+    // a native record or reading the wall clock if it would be dropped.
+    if ch.closed or ch.length == ch.capacity {
+        unlockChannel(ch)
+        return
+    }
+    nanos := runRuntimeWallNanos()
+    stamp := TimeValue{seconds: nanos / 1000000000, nanoseconds: nanos % 1000000000}
+    // Match time.unix even before the epoch. Normalizing the remainder
+    // directly also works for the minimum signed timestamp.
+    if stamp.nanoseconds < 0 {
+        stamp.seconds = stamp.seconds - 1
+        stamp.nanoseconds = stamp.nanoseconds + 1000000000
+    }
+    if ch.receivers.len != 0 { woken = woken + 1 }
+    if alarm.native {
+        value := runNativeObjectNew(2)
+        runNativeObjectSet(value, 0, wordKind, stamp.seconds)
+        runNativeObjectSet(value, 1, wordKind, stamp.nanoseconds)
+        cell := CCell{kind: objectKind, word: value}
+        publishChannel(ch, CConstPtr(unsafe.address(@cell)))
+    } else {
+        publishChannel(ch, CConstPtr(unsafe.address(@stamp)))
+    }
+}
+
+fun expireAlarms() {
+    if alarmCount == 0 { return }
+    now := runRuntimeMonotonicNanos()
+    for alarmCount != 0 {
+        alarm := alarmAt(1)
+        if alarm.deadline > now { break }
+        removeAlarm(alarm)
+        if unsafe.address(alarm.task) != 0 {
+            woken = woken + 1
+            runGReady(alarm.task)
+        } else {
+            deliverTime(alarm)
+            // Keep the original phase when a worker misses several ticks.
+            if alarm.period > 0 and now < lastDeadline {
+                delay := alarm.period - (now - alarm.deadline) % alarm.period
+                alarm.deadline = deadlineAfter(now, delay)
+                addAlarm(alarm)
+            }
+        }
+    }
+    if alarmCount == 0 { publishWaiters() }
+}

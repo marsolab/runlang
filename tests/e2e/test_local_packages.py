@@ -162,6 +162,23 @@ class LocalPackages(unittest.TestCase):
         )
         self.error("'scanner.twice' is private", "stage1/main.run:5:")
 
+    def test_switch_pattern_from_package_constant(self):
+        (self.pkg / "scanner/kinds.run").write_text(
+            "package scanner\npub let digit = 4\nlet secret = 5\n"
+        )
+        entry = self.pkg / "main.run"
+        entry.write_text(
+            'package main\nuse "scanner"\nuse "fmt"\n'
+            'pub fun main() {\n    switch 4 {\n'
+            '        scanner.digit :: { fmt.println(42) }\n'
+            '        _ :: { fmt.println(0) }\n    }\n}\n'
+        )
+        for flags in ([], ["--backend=native"]):
+            self.cli("build", *flags, "-o", "pattern", "stage1")
+            self.assertEqual(subprocess.check_output([self.root / "pattern"]), b"42\n")
+        entry.write_text(entry.read_text().replace("scanner.digit", "scanner.secret"))
+        self.error("'scanner.secret' is private", "stage1/main.run:6:")
+
     def test_switch_selector_diagnostics_across_commands(self):
         for subject, pattern, reason in [
             ("4", '1, scanner.twice("hi")', "'scanner.twice' is private"),

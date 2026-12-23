@@ -1,0 +1,134 @@
+package contextabi
+
+use "unsafe"
+
+// The save areas are shared with run_context_*.S. Check the boundaries
+// of every register bank in the target compiler, including cross builds.
+abi {
+    bind(CRegister, ptr(void))
+    if unsafe.defined(__wasi__) {
+        declare(CWasiContext, run_context_t)
+    } else if unsafe.defined(__aarch64__) or unsafe.defined(__arm64__) {
+        declare(CArm64Context, run_context_t,
+            offset(sp, 0), offset(lr, 8), offset(x19, 16), offset(x28, 88),
+            offset(fp, 96), offset(d8, 112), offset(d15, 168))
+    } else if unsafe.defined(__linux__) and unsafe.defined(__arm__) and unsafe.macro(__ARM_ARCH) >= 7 {
+        bind(CArmGprs, array(uint32_t, 8))
+        bind(CArmFprs, array(uint64_t, 8))
+        declare(CArmContext, run_context_t,
+            offset(sp, 0), offset(lr, 4), offset(r4R11, 8), offset(d8D15, 40), offset(fpscr, 104))
+    } else if unsafe.defined(__linux__) and unsafe.defined(__i386__) {
+        declare(CX86Context, run_context_t, offset(esp, 0), offset(eip, 4), offset(ebx, 8),
+            offset(edi, 20), offset(mxcsr, 24), offset(x87Control, 28))
+    } else if unsafe.defined(_WIN32) and (unsafe.defined(_M_X64) or unsafe.defined(__x86_64__)) {
+        // MOVAPS requires an aligned address even when the context is a field.
+        bind(CXmm, aligned(array(uint8_t, 16), 16))
+        declare(CWin64Context, run_context_t,
+            offset(rsp, 0), offset(rip, 8), offset(rbx, 16), offset(rdi, 32), offset(r12, 48),
+            offset(r15, 72), offset(xmm6, 80), offset(xmm15, 224))
+    } else {
+        declare(CAmd64Context, run_context_t,
+            offset(rsp, 0), offset(rip, 8), offset(rbx, 16), offset(r12, 32), offset(r15, 56))
+    }
+
+    bind(CContext, run_context_t)
+    if unsafe.defined(__wasi__) {
+        prototype(runWasiSafepoint)
+    } else {
+        callback(CResume)
+        prototype(runContextSwitch)
+        prototype(runContextInit)
+    }
+}
+
+type CRegister int
+type CContext struct {}
+type CResume = fun(CRegister)
+fun runContextSwitch(from &CContext, to &CContext)
+fun runContextInit(ctx &CContext, top CRegister, entry CResume, arg CRegister)
+fun runWasiSafepoint()
+
+type CWasiContext struct {
+    unused CRegister
+}
+
+type CArm64Context struct {
+    sp CRegister
+    lr CRegister
+    x19 CRegister
+    x20 CRegister
+    x21 CRegister
+    x22 CRegister
+    x23 CRegister
+    x24 CRegister
+    x25 CRegister
+    x26 CRegister
+    x27 CRegister
+    x28 CRegister
+    fp CRegister
+    reserved CRegister
+    d8 u64
+    d9 u64
+    d10 u64
+    d11 u64
+    d12 u64
+    d13 u64
+    d14 u64
+    d15 u64
+}
+
+type CArmGprs struct {}
+type CArmFprs struct {}
+type CArmContext struct {
+    sp CRegister
+    lr CRegister
+    r4R11 CArmGprs
+    d8D15 CArmFprs
+    fpscr u32
+}
+
+type CX86Context struct {
+    esp CRegister
+    eip CRegister
+    ebx u32
+    ebp u32
+    esi u32
+    edi u32
+    mxcsr u32
+    x87Control u16
+}
+
+type CXmm struct {}
+type CWin64Context struct {
+    rsp CRegister
+    rip CRegister
+    rbx CRegister
+    rbp CRegister
+    rdi CRegister
+    rsi CRegister
+    r12 CRegister
+    r13 CRegister
+    r14 CRegister
+    r15 CRegister
+    xmm6 CXmm
+    xmm7 CXmm
+    xmm8 CXmm
+    xmm9 CXmm
+    xmm10 CXmm
+    xmm11 CXmm
+    xmm12 CXmm
+    xmm13 CXmm
+    xmm14 CXmm
+    xmm15 CXmm
+}
+
+type CAmd64Context struct {
+    rsp CRegister
+    rip CRegister
+    rbx CRegister
+    rbp CRegister
+    r12 CRegister
+    r13 CRegister
+    r14 CRegister
+    r15 CRegister
+}

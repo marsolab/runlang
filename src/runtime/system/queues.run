@@ -1,0 +1,197 @@
+package rtsystem
+
+use "unsafe"
+
+type CTask = fun(CPtr)
+
+type CGoroutine struct {
+    id u64
+    status CAtomicStatus
+    stackBase CPtr
+    stackLo CPtr
+    stackSize int
+    stackCommitted int
+    stackWatermark int
+    context CContext
+    entryFn CTask
+    entryArg CPtr
+    schedNext &CGoroutine
+    lastP &CProcessor
+    preferredNode i32
+    preempt bool
+    chanDataPtr CPtr
+    chanPanic bool
+    inSyscall bool
+}
+
+type CQueue struct {
+    head &CGoroutine
+    tail &CGoroutine
+    len u32
+}
+
+fun noTask() &CGoroutine { return unsafe.pointer(CGoroutine, 0) }
+
+pub fun runGQueueInit(queue &CQueue) {
+    queue.head = noTask()
+    queue.tail = noTask()
+    queue.len = 0
+}
+
+pub fun runGQueuePush(queue &CQueue, task &CGoroutine) {
+    task.schedNext = noTask()
+    if unsafe.address(queue.tail) != 0 {
+        queue.tail.schedNext = task
+    } else {
+        queue.head = task
+    }
+    queue.tail = task
+    queue.len = queue.len + 1
+}
+
+pub fun runGQueuePop(queue &CQueue) &CGoroutine {
+    task := queue.head
+    if unsafe.address(task) != 0 {
+        queue.head = task.schedNext
+        if unsafe.address(queue.head) == 0 { queue.tail = noTask() }
+        task.schedNext = noTask()
+        queue.len = queue.len - 1
+    }
+    return task
+}
+
+pub fun runGQueueRemove(queue &CQueue, task &CGoroutine) bool {
+    prev := noTask()
+    cursor := queue.head
+    for unsafe.address(cursor) != 0 {
+        if unsafe.address(cursor) == unsafe.address(task) {
+            if unsafe.address(prev) == 0 {
+                queue.head = task.schedNext
+            } else {
+                prev.schedNext = task.schedNext
+            }
+            if unsafe.address(queue.tail) == unsafe.address(task) { queue.tail = prev }
+            task.schedNext = noTask()
+            queue.len = queue.len - 1
+            return true
+        }
+        prev = cursor
+        cursor = cursor.schedNext
+    }
+    return false
+}
+
+type CAtomic32 u32
+type CTaskRing struct {}
+type CAtomicTask &CGoroutine
+type CDeque struct {
+    head CAtomic32
+    tail CAtomic32
+    buf CTaskRing
+}
+
+fun abiWasi() bool { return unsafe.defined(__wasi__) }
+let queueSize u32 = 256
+
+fun claimHead(ptr &CAtomic32, expected u32, value u32, owner bool) bool {
+    if unsafe.defined(__aarch64__) and unsafe.defined(__linux__) and not unsafe.defined(__ANDROID__) and not unsafe.defined(RUN_DISABLE_LSE) {
+        // The owner often pops its only task. Keep the capability check
+        // off the thief's path, which already has a full fence.
+        if owner and unsafe.atomicLoad(&useLse, relaxed) {
+            // casal w0, w2, [x1]
+            actual := asm(int(expected) -> r0, unsafe.address(ptr) -> r1, int(value) -> r2; clobber: memory) int {
+                #arm64 { .inst 0x88e0fc22 }
+            }
+            return u32(actual) == expected
+        }
+    }
+    old := expected
+    return unsafe.atomicCompareExchange(ptr, &old, value, seqCst, relaxed)
+}
+
+fun queueSlot(queue &CDeque, slot u32) &CAtomicTask {
+    first := unsafe.pointer(CAtomicTask, unsafe.address(&queue.buf))
+    return unsafe.offset(first, int(slot))
+}
+
+fun queueItem(queue &CDeque, slot u32) &CGoroutine {
+    return unsafe.atomicLoad(queueSlot(queue, slot), relaxed)
+}
+
+fun storeItem(queue &CDeque, slot u32, task &CGoroutine) {
+    unsafe.atomicStore(queueSlot(queue, slot), task, relaxed)
+}
+
+// A processor owns its tail. Other workers take from the head. Slots are
+// atomic because a late thief may race the next turn around the ring.
+// Index subtraction always wraps at 32 bits, including when tail is zero.
+pub fun runLocalQueueInit(queue &CDeque) {
+    unsafe.atomicStore(&queue.head, 0, relaxed)
+    unsafe.atomicStore(&queue.tail, 0, relaxed)
+    // The owner publishes the queue only after initialization. Clear its
+    // storage in bulk before any concurrent access to the atomic slots.
+    zeroBytes(CPtr(unsafe.address(&queue.buf)), unsafe.sizeOf(CTaskRing))
+}
+
+pub fun runLocalQueuePush(queue &CDeque, task &CGoroutine) bool {
+    tail := unsafe.atomicLoad(&queue.tail, relaxed)
+    head := unsafe.atomicLoad(&queue.head, acquire)
+    if u32(tail - head) >= queueSize { return false }
+    storeItem(queue, tail % queueSize, task)
+    unsafe.atomicStore(&queue.tail, u32(tail + 1), release)
+    return true
+}
+
+pub fun runLocalQueuePop(queue &CDeque) &CGoroutine {
+    if abiWasi() { return takeFirst(queue, true) }
+    end := unsafe.atomicLoad(&queue.tail, relaxed)
+    head := unsafe.atomicLoad(&queue.head, acquire)
+    if end == head { return noTask() }
+    // Only this owner can move the tail. With one item left, both an
+    // owner and a thief can claim the head without first moving the tail.
+    if u32(end - head) == 1 {
+        task := queueItem(queue, head % queueSize)
+        if claimHead(&queue.head, head, end, true) { return task }
+        return noTask()
+    }
+    tail := u32(end - 1)
+    unsafe.atomicStore(&queue.tail, tail, relaxed)
+    unsafe.atomicFence(seqCst)
+    head = unsafe.atomicLoad(&queue.head, relaxed)
+    if i32(tail - head) < 0 {
+        unsafe.atomicStore(&queue.tail, end, relaxed)
+        return noTask()
+    }
+    task := queueItem(queue, tail % queueSize)
+    if tail == head {
+        // A thief and the owner can both see this last slot. Only one wins.
+        if not claimHead(&queue.head, head, u32(head + 1), true) { task = noTask() }
+        unsafe.atomicStore(&queue.tail, end, relaxed)
+    }
+    return task
+}
+
+inline fun takeFirst(queue &CDeque, owner bool) &CGoroutine {
+    head := unsafe.atomicLoad(&queue.head, acquire)
+    // The owner cannot race itself changing the tail. Thieves still need
+    // the fence paired with the owner's pop and the publication acquire.
+    if not owner and not abiWasi() { unsafe.atomicFence(seqCst) }
+    tail := if owner :: unsafe.atomicLoad(&queue.tail, relaxed) else unsafe.atomicLoad(&queue.tail, acquire)
+    if i32(tail - head) <= 0 { return noTask() }
+    task := queueItem(queue, head % queueSize)
+    if abiWasi() {
+        unsafe.atomicStore(&queue.head, u32(head + 1), release)
+    } else if not claimHead(&queue.head, head, u32(head + 1), owner) {
+        return noTask()
+    }
+    return task
+}
+
+pub fun runLocalQueueSteal(src &CDeque, dst &CDeque) &CGoroutine { return takeFirst(src, false) }
+
+pub fun runLocalQueueLen(queue &CDeque) u32 {
+    head := unsafe.atomicLoad(&queue.head, relaxed)
+    tail := unsafe.atomicLoad(&queue.tail, relaxed)
+    if i32(tail - head) > 0 { return u32(tail - head) }
+    return 0
+}

@@ -1,0 +1,179 @@
+package main
+
+use "fmt"
+
+// A public interface starts with the SDK's checked data reference and
+// CMethods header. The remaining table entries have the declared signatures.
+// Keep the address of the type descriptor stable across different views.
+fun boundaryMethodSignature(b &Backend, api &NativeBoundary, id int, words bool) string {
+    tail := boundarySignature(b, api, id, words)
+    self := if words :: "self int" else "self CInterface"
+    return "(" + self + (if tail[1] == ')' :: "" else ", ") + tail[1..]
+}
+
+fun boundaryMethod(b &Backend, api &NativeBoundary, id int, elem string) string {
+    key := fmt.sprint(id)
+    caller := "bridgeMethod" + key
+    if api.declared[caller] {
+        return ""
+    }
+    api.declared[caller] = true
+    local := "_run_local_" + key
+    recv := backendType(b, b.nodes[receiverId(b, id)].lhs)
+    mutable := if mutatingReceiver(b, id) :: "true" else "false"
+    args := if isRef(recv) :: "ref" else "runNativeRefGet(ref, 0)"
+    setup := "runInterfaceCheck(self, " + mutable + ")\n"
+    setup = setup + "ref := runNativeImportRef(self.data, " + elem + ", " + (if constRef(recv) :: "true" else "self.readOnly") + ")\n"
+    finish := ""
+    if mutatingReceiver(b, id) {
+        finish = "runNativeSyncRef(self.data, ref, " + elem + ")\n"
+    }
+    finish = finish + "runNativeValueDrop(4, ref)\n"
+    text := "fun " + local + boundaryMethodSignature(b, api, id, true) + "\n"
+    text = text + "fun " + caller + boundaryMethodSignature(b, api, id, false) + " {\n"
+    return text + boundaryWrap(b, api, id, local, setup, args, finish)
+}
+
+fun boundaryReceiver(b &Backend, api &NativeBoundary, c &BoundaryConversion, ty string, key string, concrete string) {
+    view := b.interfaces[ty]
+    if ty != "any" and not supportsProjection(b, concrete, ty) {
+        return
+    }
+    contract := b.nodes[view]
+    count := if view == 0 :: 0 else contract.rhs
+    methods := alloc([]int, count)
+    for i in 0..count {
+        sig := b.nodes[b.extra[contract.lhs + i]]
+        method := b.methods[concrete + "." + backendText(b, sig.mainToken)]
+        if method == 0 or not api.compiled[method] {
+            return
+        }
+        methods = append(methods, method)
+    }
+    elem := boundaryElement(api, concrete)
+    tag := fmt.sprint(nativeTypeId(b, concrete))
+    info := "bridgeType" + tag
+    table := "bridgeTable" + key + "_" + tag
+    copy := "bridgeCopy" + tag
+    if not api.declared[info] {
+        api.declared[info] = true
+        c.decl = c.decl + "var " + info + " CDynamic\n"
+        c.decl = c.decl + "fun " + copy + "(data CRef, ro bool) CRef {\nreturn runNativeCopyReceiver(data, ro, " + elem + ")\n}\n"
+    }
+    c.decl = c.decl + "var " + table + " ApiTable" + key + "\n"
+    label := packageTypeName(b, concrete)
+    publish := "runNativeMethodsLock()\nif unsafe.address(" + table + ".header.typeId) == 0 {\n"
+    publish = publish + "if int(" + info + ".name) == 0 {\n" + info + ".name = CString(\"" + label + "\").ptr\n"
+    publish = publish + info + ".copy = CCopy(unsafe.address(" + copy + "))\n}\n"
+    publish = publish + table + ".header.typeId = @" + info + "\n"
+    check := "unsafe.address(x.methods) == unsafe.address(@" + table + ".header)"
+    if ty == "any" {
+        check = "unsafe.address(x.methods) != 0 and unsafe.address(x.methods.typeId) == unsafe.address(@" + info + ")"
+    }
+    c.read = c.read + "if " + check + " {\nv := runNativeImportReceiver(x, " + tag + ", " + fmt.sprint(view) + ", " + fmt.sprint(count) + ", " + elem + ")\n"
+    c.sync = c.sync + "if " + check + " and not x.readOnly { runNativeSyncRef(x.data, runNativeObjectGet(v, 1), " + elem + ") }\n"
+    for i in 0..len(methods) {
+        id := methods[i]
+        n := fmt.sprint(i)
+        mid := fmt.sprint(id)
+        c.decl = c.decl + boundaryMethod(b, api, id, elem)
+        publish = publish + table + ".slot" + n + " = ApiSlot" + key + "_" + n + "(unsafe.address(bridgeMethod" + mid + "))\n"
+        if mutatingReceiver(b, id) {
+            publish = publish + table + ".header.mutates = true\n"
+        }
+        mode := nativeReceiverMode(backendType(b, b.nodes[receiverId(b, id)].lhs))
+        c.read = c.read + "runNativeObjectInit(v, " + fmt.sprint(4 + i * 2) + ", 0, unsafe.address(_run_local_" + mid + "))\n"
+        c.read = c.read + "runNativeObjectInit(v, " + fmt.sprint(5 + i * 2) + ", 0, " + fmt.sprint(mode) + ")\n"
+    }
+    c.read = c.read + "return v\n}\n"
+    c.write = c.write + "if runNativeObjectGet(v, 0) == " + tag + " {\n" + publish + "}\nrunNativeMethodsUnlock()\n"
+    c.write = c.write + "return runNativeExportReceiver(v, @" + table + ".header, " + elem + ")\n}\n"
+}
+
+// An any value retains a concrete type identity, even when the caller
+// passed a view with methods. Never interpret another module's data using a
+// local layout just because the nominal type names happen to match.
+fun boundaryAny(b &Backend, api &NativeBoundary, c &BoundaryConversion, key string) {
+    c.decl = "type ApiTable" + key + " struct { header CMethods }\n"
+    for concrete in b.dispatch.receivers {
+        boundaryReceiver(b, api, c, "any", key, concrete)
+    }
+    c.decl = c.decl + "fun bridgeUnbox" + key + "(x CInterface) int {\n" + c.read
+    c.decl = c.decl + "var opaque AbiElement\nreturn runNativeImportReceiver(x, -1, 0, 0, opaque)\n}\n"
+    c.decl = c.decl + "fun bridgeBox" + key + "(v int) CInterface {\n" + c.write + "return runNativeExportForeign(v)\n}\n"
+    c.decl = c.decl + "fun bridgeUpdate" + key + "(x CInterface, v int) {\n" + c.sync + "}\n"
+    c.read = "if runNativeAnyIsReceiver(x) { return bridgeUnbox" + key + "(x.val.object) }\nreturn runNativeImportAny(x)"
+    c.write = "tag := runNativeObjectGet(v, 0)\nif tag < 0 or tag >= 256 {\nreturn runNativeAnyReceiver(bridgeBox" + key + "(v))\n}\nreturn runNativeExportAny(v)"
+    c.sync = "if runNativeAnyIsReceiver(x) { bridgeUpdate" + key + "(x.val.object, v) }"
+    c.visit = "return runNativeVisitAny(p, target)"
+}
+
+fun boundaryInterface(b &Backend, api &NativeBoundary, c &BoundaryConversion, ty string, key string) {
+    contract := b.nodes[b.interfaces[ty]]
+    slots := "type ApiTable" + key + " struct {\nheader CMethods\n"
+    foreign := "var opaque AbiElement\nv := runNativeImportReceiver(x, -" + fmt.sprint(b.interfaces[ty]) + ", " + fmt.sprint(b.interfaces[ty]) + ", " + fmt.sprint(contract.rhs) + ", opaque)\n"
+    for i in 0..contract.rhs {
+        sig := b.extra[contract.lhs + i]
+        index := fmt.sprint(i)
+        suffix := key + "_" + index
+        slots = slots + "slot" + index + " ApiSlot" + suffix + "\n"
+        c.decl = c.decl + "type ApiSlot" + suffix + " = fun" + boundaryMethodSignature(b, api, sig, false) + "\n"
+        head := "fun bridgeForeign" + suffix + "(receiver int"
+        body := "self := runNativeForeignReceiver(receiver)\nrunInterfaceCheck(self, false)\n"
+        body = body + "table := unsafe.pointer(ApiTable" + key + ", unsafe.address(self.methods))\ncall := table.slot" + index + "\n"
+        c.decl = c.decl + boundaryInvoke(b, api, sig, head, body, "self")
+        foreign = foreign + "runNativeObjectInit(v, " + fmt.sprint(4 + 2 * i) + ", 0, unsafe.address(bridgeForeign" + suffix + "))\n"
+    }
+    c.decl = c.decl + slots + "}\n"
+    for concrete in b.dispatch.receivers {
+        boundaryReceiver(b, api, c, ty, key, concrete)
+    }
+    c.read = c.read + foreign + "return v"
+    c.write = c.write + "return bridgeExportForeign" + key + "(v)"
+    c.visit = "item := unsafe.pointer(CInterface, int(p))\nreturn runOwnerVisitRef(&item.data, target)"
+}
+
+// An imported table belongs to its original view. Forward projected calls
+// with exactly that receiver and signature, even when the order changes.
+// Emit after conversion discovery so both tables are already known.
+fun boundaryProjections(b &Backend, api &NativeBoundary, ty string) string {
+    key := boundaryId(api, ty)
+    contract := b.nodes[b.interfaces[ty]]
+    text := ""
+    body := "fun bridgeExportForeign" + key + "(v int) CInterface {\n"
+    for from in api.types {
+        if from == ty or not interfaceSubset(b, from, ty) {
+            continue
+        }
+        source := boundaryId(api, from)
+        suffix := source + "_" + key
+        table := "projectTable" + suffix
+        info := "projectType" + suffix
+        text = text + "var " + table + " ApiTable" + key + "\nvar " + info + " CDynamic\n"
+        body = body + "if runNativeObjectGet(v, 0) == -" + fmt.sprint(b.interfaces[from]) + " {\n"
+        body = body + "runNativeMethodsLock()\nif unsafe.address(" + table + ".header.typeId) == 0 {\n"
+        body = body + info + ".name = CString(\"" + packageTypeName(b, ty) + "\").ptr\n"
+        body = body + info + ".copy = CCopy(unsafe.address(runNativeCopyProjection))\n"
+        body = body + table + ".header.typeId = @" + info + "\n"
+        for i in 0..contract.rhs {
+            sig := b.extra[contract.lhs + i]
+            index := nativeInterfaceIndex(b, from, backendText(b, b.nodes[sig].mainToken))
+            n := fmt.sprint(i)
+            call := "projectMethod" + suffix + "_" + n
+            text = text + "fun " + call + boundaryMethodSignature(b, api, sig, false) + " {\n"
+            text = text + "input := runNativeProjectedInput(self)\n"
+            text = text + "table := unsafe.pointer(ApiTable" + source + ", unsafe.address(input.methods))\n"
+            if functionResult(b, sig) != "void" {
+                text = text + "return "
+            }
+            text = text + "table.slot" + fmt.sprint(index) + "(input"
+            for j in 0..listCount(b, b.nodes[sig].lhs) {
+                text = text + ", a" + fmt.sprint(j)
+            }
+            text = text + ")\n}\n"
+            body = body + table + ".slot" + n + " = ApiSlot" + key + "_" + n + "(unsafe.address(" + call + "))\n"
+        }
+        body = body + "}\nrunNativeMethodsUnlock()\nreturn runNativeExportProjection(v, @" + table + ".header)\n}\n"
+    }
+    return text + body + "return runNativeExportForeign(v)\n}\n"
+}

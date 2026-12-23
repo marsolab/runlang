@@ -1,0 +1,196 @@
+const AT_HWCAP 16
+const AT_SYMLINK_NOFOLLOW 256
+const CLOCK_MONOTONIC 1
+const CLOCK_REALTIME 0
+const CPU_SETSIZE 1024
+const DT_DIR 4
+const DT_LNK 10
+const DT_REG 8
+const EACCES 13
+const EAGAIN 11
+const EEXIST 17
+const EFBIG 27
+const EFD_CLOEXEC 524288
+const EFD_NONBLOCK 2048
+const EILSEQ 84
+const EINTR 4
+const EINVAL 22
+const EIO 5
+const EISDIR 21
+const ENOENT 2
+const ENOEXEC 8
+const ENOMEM 12
+const ENOSPC 28
+const ENOSYS 38
+const ENOTDIR 20
+const ENOTSUP 95
+const EOPNOTSUPP 95
+const EPERM 1
+const EPOLLIN 1
+const EPOLLONESHOT 1073741824
+const EPOLLOUT 4
+const EPOLL_CLOEXEC 524288
+const EPOLL_CTL_ADD 1
+const EPOLL_CTL_DEL 2
+const EPOLL_CTL_MOD 3
+const ETIMEDOUT 110
+const FD_CLOEXEC 1
+const F_DUPFD_CLOEXEC 1030
+const F_SETFD 2
+const F_SETFL 4
+const HWCAP_ATOMICS 256
+const IORING_ENTER_GETEVENTS 1
+const IORING_FEAT_NODROP 2
+const IORING_FEAT_SINGLE_MMAP 1
+const IORING_OFF_CQ_RING 134217728
+const IORING_OFF_SQES 268435456
+const IORING_OFF_SQ_RING 0
+const IORING_OP_POLL_ADD 6
+const IORING_OP_POLL_REMOVE 7
+const IORING_SQ_CQ_OVERFLOW 2
+const MADV_DONTNEED 4
+const MADV_FREE 8
+const MAP_ANONYMOUS 32
+const MAP_POPULATE 32768
+const MAP_PRIVATE 2
+const MAP_SHARED 1
+const O_CLOEXEC 524288
+const O_CREAT 64
+const O_EXCL 128
+const O_NONBLOCK 2048
+const O_RDWR 2
+const O_WRONLY 1
+const POLLIN 1
+const POLLOUT 4
+const PROT_NONE 0
+const PROT_READ 1
+const PROT_WRITE 2
+const PTRDIFF_MAX 9223372036854775807
+const PT_LOAD 1
+const RADIXCHAR 65536
+const SA_ONSTACK 134217728
+const SA_RESTART 268435456
+const SA_SIGINFO 4
+const SIGALRM 14
+const SIGBUS 7
+const SIGCHLD 17
+const SIGCONT 18
+const SIGHUP 1
+const SIGINT 2
+const SIGPIPE 13
+const SIGQUIT 3
+const SIGSEGV 11
+const SIGTERM 15
+const SIGTRAP 5
+const SIGTSTP 20
+const SIGURG 23
+const SIGUSR1 10
+const SIGUSR2 12
+const SIG_BLOCK 0
+const SIG_UNBLOCK 1
+const SS_DISABLE 2
+const STDERR_FILENO 2
+const SYS_getrandom 278
+const SYS_io_uring_enter 426
+const SYS_io_uring_setup 425
+const S_IFBLK 24576
+const S_IFCHR 8192
+const S_IFDIR 16384
+const S_IFIFO 4096
+const S_IFLNK 40960
+const S_IFMT 61440
+const S_IFREG 32768
+const S_IFSOCK 49152
+const UINT64_MAX -1
+const X_OK 1
+const _SC_NPROCESSORS_ONLN 84
+const _SC_PAGESIZE 30
+const _SC_SIGSTKSZ 250
+const __NR_mbind 235
+const __NR_set_mempolicy 237
+const PTHREAD_MUTEX_INITIALIZER 0
+record Dl_info 32 8
+field Dl_info.dli_fname 0 8
+field Dl_info.dli_sname 16 8
+field Dl_info.dli_fbase 8 8
+record Elf64_Phdr 56 8
+field Elf64_Phdr.p_type 0 4
+field Elf64_Phdr.p_vaddr 16 8
+field Elf64_Phdr.p_memsz 40 8
+scalar clockid_t 4 4
+record cpu_set_t 128 8
+record epoll_data_t 8 8
+field epoll_data_t.u64 0 8
+record max_align_t 32 16
+scalar pid_t 4 4
+record posix_spawn_file_actions_t 80 8
+record pthread_cond_t 48 8
+record pthread_condattr_t 8 4
+scalar pthread_key_t 4 4
+record pthread_mutex_t 48 8
+scalar pthread_t 8 8
+record siginfo_t 128 8
+field siginfo_t.si_addr 16 8
+record sigset_t 128 8
+scalar size_t 8 8
+record stack_t 24 8
+field stack_t.ss_sp 0 8
+field stack_t.ss_size 16 8
+field stack_t.ss_flags 8 4
+record struct_dirent 280 8
+field struct_dirent.d_type 18 1
+field struct_dirent.d_name 19 256
+record struct_dl_phdr_info 64 8
+field struct_dl_phdr_info.dlpi_addr 0 8
+field struct_dl_phdr_info.dlpi_phnum 24 2
+field struct_dl_phdr_info.dlpi_phdr 16 8
+record struct_epoll_event 16 8
+field struct_epoll_event.events 0 4
+field struct_epoll_event.data 8 8
+record struct_io_cqring_offsets 40 8
+field struct_io_cqring_offsets.head 0 4
+field struct_io_cqring_offsets.tail 4 4
+field struct_io_cqring_offsets.ring_mask 8 4
+field struct_io_cqring_offsets.cqes 20 4
+record struct_io_sqring_offsets 40 8
+field struct_io_sqring_offsets.head 0 4
+field struct_io_sqring_offsets.tail 4 4
+field struct_io_sqring_offsets.ring_mask 8 4
+field struct_io_sqring_offsets.flags 16 4
+field struct_io_sqring_offsets.array 24 4
+record struct_io_uring_cqe 16 8
+field struct_io_uring_cqe.user_data 0 8
+record struct_io_uring_params 120 8
+field struct_io_uring_params.sq_entries 0 4
+field struct_io_uring_params.cq_entries 4 4
+field struct_io_uring_params.features 20 4
+field struct_io_uring_params.sq_off 40 40
+field struct_io_uring_params.cq_off 80 40
+record struct_io_uring_sqe 64 8
+field struct_io_uring_sqe.opcode 0 1
+field struct_io_uring_sqe.fd 4 4
+field struct_io_uring_sqe.addr 16 8
+field struct_io_uring_sqe.poll_events 28 2
+field struct_io_uring_sqe.user_data 32 8
+record struct_lconv 96 8
+field struct_lconv.decimal_point 0 8
+record struct_pollfd 8 4
+field struct_pollfd.fd 0 4
+field struct_pollfd.events 4 2
+field struct_pollfd.revents 6 2
+record struct_sigaction 152 8
+field struct_sigaction.sa_handler 0 8
+field struct_sigaction.sa_sigaction 0 8
+field struct_sigaction.sa_flags 136 4
+field struct_sigaction.sa_mask 8 128
+record struct_stat 128 8
+field struct_stat.st_dev 0 8
+field struct_stat.st_ino 8 8
+field struct_stat.st_mode 16 4
+field struct_stat.st_size 48 8
+field struct_stat.st_mtime 88 8
+record struct_timespec 16 8
+field struct_timespec.tv_sec 0 8
+field struct_timespec.tv_nsec 8 8
+scalar uintptr_t 8 8
+record va_list 32 8

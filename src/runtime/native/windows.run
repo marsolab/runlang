@@ -1,0 +1,66 @@
+package rtwincrt
+
+use "unsafe"
+
+abi {
+    bind(CGoroutine, run_g_t)
+}
+
+type CGoroutine struct {
+    id u64
+    stackLo int
+    stackBase int
+    stackSize int
+}
+
+fun runCurrentG() &CGoroutine
+
+// Windows' system walker can reject a green stack outside the native
+// thread's StackBase and StackLimit. Follow only in-bounds frame links
+// of this task. The switch trampoline terminates the chain at zero.
+pub fun runNativeCapture(skip int, capacity int, frames &int) int {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 or task.id == 0 {
+        return 0
+    }
+    low := task.stackLo
+    high := task.stackBase + task.stackSize
+    frame := unsafe.framePointer()
+    remaining := skip
+    n := 0
+    for frame >= low and frame <= high - 16 and n < capacity {
+        pc := unsafe.loadWord(frame + 8)
+        if pc == 0 {
+            break
+        }
+        if remaining > 0 {
+            remaining = remaining - 1
+        }
+        else {
+            unsafe.offset(frames, n).* = pc
+            n = n + 1
+        }
+        next := unsafe.loadWord(frame)
+        if next <= frame or unsafe.bitAnd(next, 15) != 0 {
+            break
+        }
+        frame = next
+    }
+    return n
+}
+
+// The UCRT exposes the common stdio routines. Keep all va_list handling
+// and selection of the output stream in Run.
+fun ___acrt_iob_func(stream u32) int
+
+fun ___stdio_common_vfprintf(options u64, file int, format int, locale int, list int) i32
+
+fun ___stdio_common_vsprintf(options u64, dest int, count int, format int, locale int, list int) i32
+
+pub fun runNativeVprintf(format int, list int) i32 {
+    return ___stdio_common_vfprintf(u64(0), ___acrt_iob_func(u32(1)), format, 0, list)
+}
+
+pub fun runNativeVsnprintf(dest int, count int, format int, list int) i32 {
+    return ___stdio_common_vsprintf(u64(2), dest, count, format, 0, list)
+}

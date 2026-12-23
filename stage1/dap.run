@@ -1,0 +1,240 @@
+package main
+
+use "fmt"
+
+fun dapVariable(name string, value string, ty string) string {
+    return fmt.sprintf("{\"name\":%s,\"value\":%s,\"type\":%s,\"variablesReference\":0}", editorQuote(name), editorQuote(value), editorQuote(ty))
+}
+
+fun dapEvaluate(s &DapSession, expression string, frame int) DapResult {
+    if expression == "" {
+        return dapFailure("Missing expression")
+    }
+    if not s.active {
+        return dapFailure("No active debug session")
+    }
+    if s.backend == "lldb-dap" {
+        args := "{\"expression\":" + editorQuote(expression) + ",\"context\":\"watch\""
+        if frame >= 0 {
+            args = args + fmt.sprintf(",\"frameId\":%d", frame)
+        }
+        return lldbRequest(s, "evaluate", args + "}")
+    }
+    return miEvaluate(s, expression, frame)
+}
+
+fun dapValue(s &DapSession, expression string, frame int) string {
+    result := dapEvaluate(s, expression, frame)
+    if result.problem != "" {
+        return ""
+    }
+    m := editorNewMessage(result.body, false)
+    if not editorParse(&m) {
+        return ""
+    }
+    return editorString(&m, 1, "result")
+}
+
+fun dapInspect(s &DapSession, command string, expression string, frame int) DapResult {
+    if not s.active or expression == "" {
+        return dapFailure("Missing expression or no active session")
+    }
+    expr := "(" + expression + ")"
+    values := alloc([]string, 8)
+    if command == "run/inspectMap" {
+        size := dapValue(s, "run_map_len(" + expression + ")", frame)
+        if size == "" {
+            return dapFailure("Failed to evaluate map length")
+        }
+        values = append(values, dapVariable("length", size, "int"))
+    } else if command == "run/inspectGenRef" {
+        ptr := dapValue(s, expr + ".ptr", frame)
+        gen := dapValue(s, expr + ".generation", frame)
+        if ptr == "" or gen == "" {
+            return dapFailure("Failed to read reference fields")
+        }
+        current := dapValue(s, "run_gen_get(" + expr + ".ptr)", frame)
+        valid := "unknown"
+        if current != "" {
+            valid = if current == gen :: "true" else "false"
+        }
+        values = append(values, dapVariable("ptr", ptr, "ptr"))
+        values = append(values, dapVariable("generation", gen, "int"))
+        values = append(values, dapVariable("valid", valid, "bool"))
+    } else {
+        for field in []string{"elem_size", "buffer_cap", "buffer_len", "closed", "send_q.len", "recv_q.len"} {
+            value := dapValue(s, expr + "->" + field, frame)
+            if value == "" {
+                continue
+            }
+            ty := if field == "closed" :: "bool" else "int"
+            values = append(values, dapVariable(field, value, ty))
+        }
+    }
+    return dapSuccess("{\"variables\":" + editorArray(values) + "}")
+}
+
+fun dapStep(command string) bool {
+    return command == "continue" or command == "next" or command == "stepIn" or command == "stepOut"
+}
+
+fun dapAction(s &DapSession, m &EditorMessage, command string, args int) DapResult {
+    if command == "initialize" {
+        return dapSuccess("{\"supportsConfigurationDoneRequest\":true,\"supportsEvaluateForHovers\":true,\"supportsSetVariable\":false,\"supportsConditionalBreakpoints\":true,\"supportsHitConditionalBreakpoints\":true,\"supportsFunctionBreakpoints\":true,\"supportsStepBack\":false}")
+    }
+    if command == "launch" {
+        return dapLaunch(s, editorString(m, args, "program"))
+    }
+    if command == "disconnect" {
+        return dapSuccess("")
+    }
+    frame := editorInt(m, args, "frameId", -1)
+    if command == "evaluate" {
+        return dapEvaluate(s, editorString(m, args, "expression"), frame)
+    }
+    if command == "run/inspectMap" or command == "run/inspectGenRef" or command == "run/inspectChannel" {
+        return dapInspect(s, command, editorString(m, args, "expression"), frame)
+    }
+    thread := editorInt(m, args, "threadId", s.thread)
+    if thread == 1 and s.thread > 1 {
+        thread = s.thread
+    }
+    if dapStep(command) {
+        if not s.active {
+            return dapFailure("No active debug session")
+        }
+        s.stop = ""
+        if s.backend == "lldb-dap" {
+            return lldbRequest(s, command, fmt.sprintf("{\"threadId\":%d}", thread))
+        }
+        return miResume(s, command)
+    }
+    if s.active and s.backend == "lldb-dap" {
+        if command == "stackTrace" {
+            return lldbRequest(s, command, fmt.sprintf("{\"threadId\":%d,\"startFrame\":%d,\"levels\":%d}", thread, editorInt(m, args, "startFrame", 0), editorInt(m, args, "levels", 0)))
+        }
+        return lldbRequest(s, command, editorRaw(m, args))
+    }
+    switch command {
+        "threads" :: {
+            return dapSuccess("{\"threads\":[{\"id\":1,\"name\":\"main\"}]}")
+        }
+        "scopes" :: {
+            ref := if frame < 0 :: 1 else frame + 1
+            return dapSuccess(fmt.sprintf("{\"scopes\":[{\"name\":\"Locals\",\"variablesReference\":%d,\"expensive\":false}]}", ref))
+        }
+        "variables" :: {
+            if not s.active {
+                return dapSuccess("{\"variables\":[]}")
+            }
+            return miVariables(s, editorInt(m, args, "variablesReference", 1) - 1)
+        }
+        "stackTrace" :: {
+            if not s.active {
+                return dapSuccess("{\"stackFrames\":[],\"totalFrames\":0}")
+            }
+            return miStack(s, thread)
+        }
+        "setBreakpoints", "setFunctionBreakpoints" :: {
+            if not s.active {
+                return dapSuccess("{\"breakpoints\":[]}")
+            }
+            return miBreakpoints(s, m, args, command == "setFunctionBreakpoints")
+        }
+    }
+    return dapSuccess("")
+}
+
+fun dapEvent(s &DapSession, name string, body string) bool {
+    s.sequence = s.sequence + 1
+    text := fmt.sprintf("{\"seq\":%d,\"type\":\"event\",\"event\":%s", s.sequence, editorQuote(name))
+    if body != "" {
+        text = text + ",\"body\":" + body
+    }
+    return editorSend(text + "}")
+}
+
+fun dapWait(s &DapSession) bool {
+    if s.stop == "" {
+        if s.backend == "lldb-dap" {
+            lldbRead(s, 0)
+        }
+        else {
+            miRead(s, "")
+        }
+    }
+    if s.stop == "" {
+        return dapEvent(s, "terminated", "")
+    }
+    return dapEvent(s, "stopped", s.stop)
+}
+
+fun dapResponse(command string, result DapResult) string {
+    text := "\"command\":" + editorQuote(command)
+    if result.problem != "" {
+        reason := editorQuote(result.problem)
+        return text + ",\"success\":false,\"message\":" + reason + ",\"body\":{\"error\":{\"id\":1,\"format\":" + reason + "}}"
+    }
+    if result.body != "" {
+        text = text + ",\"body\":" + result.body
+    }
+    return text + ",\"success\":true"
+}
+
+fun dapBatch(s &DapSession, m &EditorMessage, args int) DapResult {
+    commands := editorField(m, args, "commands")
+    i := commands + 1
+    items := alloc([]string, 8)
+    for i < m.fields[commands].next {
+        command := editorString(m, i, "command")
+        arg := editorField(m, i, "args")
+        result := dapAction(s, m, command, arg)
+        if result.problem == "" and dapStep(command) {
+            dapWait(s)
+        }
+        items = append(items, "{" + dapResponse(command, result) + "}")
+        i = m.fields[i].next
+    }
+    return dapSuccess("{\"results\":" + editorArray(items) + "}")
+}
+
+fun dapServe(s &DapSession) int {
+    var input EditorInput
+    for true {
+        request := editorReceive(&input)
+        if request == "" {
+            return 0
+        }
+        m := editorNewMessage(request, false)
+        if not editorParse(&m) or editorString(&m, 1, "type") != "request" {
+            continue
+        }
+        command := editorString(&m, 1, "command")
+        seq := editorInt(&m, 1, "seq", 0)
+        args := editorField(&m, 1, "arguments")
+        result := if command == "runBatch" :: dapBatch(s, &m, args) else dapAction(s, &m, command, args)
+        s.sequence = s.sequence + 1
+        prefix := fmt.sprintf("{\"seq\":%d,\"type\":\"response\",\"request_seq\":%d,", s.sequence, seq)
+        if not editorSend(prefix + dapResponse(command, result) + "}") {
+            return 1
+        }
+        if command == "disconnect" {
+            return 0
+        }
+        if command == "initialize" and not dapEvent(s, "initialized", "") {
+            return 1
+        }
+        if dapStep(command) and result.problem == "" and not dapWait(s) {
+            return 1
+        }
+    }
+    return 0
+}
+
+fun dapCommand() int {
+    var state DapSession
+    state.thread = 1
+    code := dapServe(&state)
+    dapClose(&state)
+    return code
+}

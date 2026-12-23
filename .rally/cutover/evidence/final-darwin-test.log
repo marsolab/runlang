@@ -1,0 +1,317 @@
+PASS aggregate_ownership.run
+PASS aggregate_ownership_readonly.run
+PASS alloc_capacity_expr.run
+PASS anon_struct_decl.run
+PASS any_wrong_type.run
+PASS arithmetic_add.run
+PASS arithmetic_compound.run
+PASS arithmetic_div.run
+PASS arithmetic_mod.run
+PASS arithmetic_mul.run
+PASS arithmetic_sub.run
+PASS break_loop.run
+PASS callback_variadic_forward.run
+PASS chan_send_callback_error.run
+PASS chan_send_ref_error.run
+PASS chan_send_type_error.run
+PASS chan_spawn.run
+PASS chan_typed_spawn.run
+PASS chan_unbuffered.run
+PASS char_literal.run
+PASS closure_call.run
+PASS closure_void.run
+PASS comparison_ops.run
+PASS continue_loop.run
+PASS crypto_rand.run
+PASS defer_order.run
+PASS defer_scope_exits.run
+PASS empty_main.run
+PASS err_alloc_capacity_type.run
+PASS err_arch_query_arity.run
+PASS err_break_outside_loop.run
+PASS err_callback_signature.run
+PASS err_capturing_closure.run
+PASS err_char_literal_escape.run
+PASS err_char_literal_multiple.run
+PASS err_char_literal_unterminated.run
+PASS err_const_keyword.run
+PASS err_continue_outside_loop.run
+PASS err_double_semicolon.run
+PASS err_duplicate_def.run
+PASS err_empty_file.run
+PASS err_for_collection_field.run
+PASS err_index_write.run
+PASS err_let_reassign.run
+PASS err_local_write.run
+PASS err_method_invalid_receiver.run
+PASS err_method_readonly_member.run
+PASS err_method_readonly_nested.run
+PASS err_missing_brace.run
+PASS err_missing_import.run
+PASS err_naming.run
+PASS err_newtype_conversion.run
+PASS err_no_main.run
+PASS err_no_package.run
+PASS err_os_write_type.run
+PASS err_return_outside_fn.run
+PASS err_semicolon.run
+PASS err_slice_readonly_addr.run
+PASS err_slice_readonly_append.run
+PASS err_slice_readonly_conversion.run
+PASS err_slice_readonly_field.run
+PASS err_slice_readonly_method.run
+PASS err_slice_readonly_write.run
+PASS err_spawn_closure_capture.run
+PASS err_spawn_closure_missing_args.run
+PASS err_string_index_type.run
+PASS err_string_order.run
+PASS err_struct_nested_const_ref_addr.run
+PASS err_struct_nested_const_ref_assign.run
+PASS err_struct_nested_const_ref_method.run
+PASS err_switch_payload_field.run
+PASS err_syntax.run
+PASS err_undefined_ref.run
+PASS err_unterminated_string.run
+PASS err_variadic_element.run
+PASS err_variadic_position.run
+PASS err_wrong_arg_count.run
+PASS err_wrong_arg_type.run
+PASS err_wrong_keyword.run
+PASS error_union_bare.run
+PASS error_union_err.run
+PASS error_union_ok.run
+PASS exec_driver.run
+PASS exec_errors.run
+PASS fizzbuzz.run
+PASS fn_params.run
+PASS for_collection_bindings.run
+PASS for_count.run
+PASS for_in_range.run
+PASS for_in_range_nested.run
+PASS for_loop.run
+PASS for_string_bytes.run
+PASS for_string_codepoints.run
+PASS global_callback_order.run
+PASS hello.run
+PASS if_false.run
+PASS if_nested.run
+PASS if_true.run
+PASS import_stdlib_conversions.run
+PASS import_stdlib_sort.run
+PASS int64_literal.run
+PASS int_literal.run
+PASS logical_short_circuit.run
+PASS loop_accumulate.run
+PASS map_basic.run
+PASS map_get.run
+PASS map_iterate.run
+PASS map_missing_key.run
+PASS maps_and_slices.run
+PASS module_globals.run
+PASS multi_return.run
+PASS multiple_prints.run
+PASS named_callback.run
+PASS negative_number.run
+PASS newtype_conversion.run
+PASS nullable_compare.run
+PASS nullable_compound.run
+PASS nullable_null.run
+PASS nullable_return.run
+PASS nullable_some.run
+PASS os_copy.run
+PASS os_invalid_path.run
+PASS os_read_switch.run
+PASS ownership_return_alloc.run
+PASS ownership_return_caller_cleanup.run
+PASS ownership_return_tokens.run
+PASS shadowing.run
+PASS slice_basic.run
+PASS slice_elem_address.run
+PASS slice_elem_stale_receiver.run
+PASS slice_for_in.run
+PASS slice_index.run
+PASS slice_index_assign.run
+PASS slice_index_value.run
+PASS slice_nullable_elem.run
+PASS slice_padded_layout.run
+PASS slice_range.run
+PASS slice_range_borrowed_append.run
+PASS slice_range_bounds.run
+PASS slice_range_readonly_address.run
+PASS slice_range_readonly_method.run
+PASS slice_range_readonly_read.run
+PASS slice_range_readonly_write.run
+PASS slice_range_return.run
+PASS slice_range_reversed.run
+PASS slice_range_stale.run
+PASS spawn_borrow_error.run
+PASS spawn_closure.run
+PASS stdlib_path.run
+PASS string_byte_bounds.run
+PASS string_byte_conversion.run
+PASS string_byte_index.run
+PASS string_concat.run
+PASS string_eq.run
+PASS string_literal.run
+PASS string_range.run
+PASS string_range_bounds.run
+PASS string_range_negative.run
+PASS struct_as_arg.run
+PASS struct_field_assign.run
+PASS struct_literal.run
+PASS struct_method_mut.run
+PASS struct_method_readonly.run
+PASS struct_method_value.run
+PASS struct_nested_field_addr.run
+PASS struct_nested_field_assign.run
+PASS struct_nested_field_ref_assign.run
+PASS struct_nested_method_mut.run
+PASS sum_type_return.run
+PASS sum_type_switch.run
+PASS switch_default.run
+PASS switch_int.run
+PASS switch_payload_bindings.run
+PASS switch_string.run
+PASS try_context.run
+PASS variable_let.run
+PASS variable_var.run
+PASS variadic_calls.run
+PASS variant_nested_records.run
+PASS void_fn_call.run
+
+180 passed, 0 failed, 180 total (103633ms)
+  test_runtime_yield                                 [PASS]
+  test_runtime_caller                                [PASS]
+  test_runtime_stack                                 [PASS]
+
+=== debug_api ===
+  test_debug_assert_true                             [PASS]
+  test_debug_stack_trace                             [PASS]
+  test_debug_print_stack                             goroutine stack trace:
+  1  0x10249c7a8  test_debug_print_stack  (test_debug_api.c:51)
+  2  0x10249b870  run_test_debug_api  (test_debug_api.c:82)
+  3  0x10247a8f4  main  (test_main.c:45)
+[PASS]
+  test_debug_format_stack                            [PASS]
+  test_debug_unreachable_msg                         [PASS]
+  test_debug_todo_msg                                [PASS]
+
+=== run_scheduler ===
+  test_scheduler_init                                [PASS]
+  test_scheduler_maxprocs_config                     [PASS]
+  test_g_queue_basic                                 [PASS]
+  test_g_queue_push_pop                              [PASS]
+  test_g_queue_remove                                [PASS]
+  test_spawn_single                                  [PASS]
+  test_spawn_multiple                                [PASS]
+  test_spawn_with_arg                                [PASS]
+  test_yield                                         [PASS]
+  test_spawn_many                                    [PASS]
+  test_multi_p_progress                              [PASS]
+  test_stack_growth                                  [PASS]
+  test_stack_shrink                                  [PASS]
+  test_runtime_metrics                               [PASS]
+  test_signal_preemption_tight_loop                  [PASS]
+  test_lone_task_keeps_its_timeslice                 [PASS]
+
+=== run_chan ===
+  test_chan_buffered_basic                           [PASS]
+  test_chan_buffered_fifo                            [PASS]
+  test_chan_release_buffered_values                  [PASS]
+  test_chan_unbuffered                               [PASS]
+  test_chan_producer_consumer                        [PASS]
+  test_chan_close_recv_zero                          [PASS]
+  test_chan_close_wakes_receivers                    [PASS]
+
+=== run_poller ===
+  test_poller_has_waiters                            [PASS]
+  test_poller_open_close                             [PASS]
+  test_poller_pipe_read                              [PASS]
+  test_poller_pipe_read_delayed                      [PASS]
+  test_poller_multiple_fds                           [PASS]
+  test_poller_close_while_waiting                    [PASS]
+  test_poller_write_park                             [PASS]
+
+=== stress ===
+  test_stress_spawn_10000                            [PASS]
+  test_stress_producer_consumer                      [PASS]
+  test_stress_work_stealing_asymmetric               [PASS]
+  test_stress_tight_loop_preemption                  [PASS]
+  test_stress_yield_chain                            [PASS]
+  test_stress_concurrent_spawn                       [PASS]
+  test_stress_channel_pingpong                       [PASS]
+  test_stress_mixed_io_cpu                           [PASS]
+
+--- Results ---
+Total:  122
+Passed: 122
+Failed: 0
+Build Summary: 46/46 steps succeeded; 35/35 tests passed
+test success
++- test-tools success
+|  +- run test 35 pass (35 total) 591ms MaxRSS:9M
+|  |  +- compile test Debug native success 2s MaxRSS:304M
+|  |  +- stage1 cached
+|  |     +- install run cached
+|  |     |  +- compile exe run Debug native cached 284ms MaxRSS:31M
+|  |     |     +- WriteFile cached
+|  |     |     +- compile lib runrt Debug native cached 256ms MaxRSS:31M
+|  |     |     |  +- WriteFile cached
+|  |     |     |  +- compile obj run_xev_bridge Debug native cached 222ms MaxRSS:32M
+|  |     |     |  +- compile obj run_xev_bridge Debug native (reused)
+|  |     |     +- run exe run-seed (compiler.c) cached
+|  |     |     |  +- compile exe run-seed ReleaseSafe native cached 593ms MaxRSS:31M
+|  |     |     |  |  +- WriteFile cached
+|  |     |     |  |  +- compile lib runrt ReleaseSafe native cached 256ms MaxRSS:31M
+|  |     |     |  |  |  +- WriteFile cached
+|  |     |     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native cached 213ms MaxRSS:32M
+|  |     |     |  |  |  +- compile obj run_xev_bridge ReleaseSafe native (reused)
+|  |     |     |  |  +- compile lib runrt ReleaseSafe native (+3 more reused dependencies)
+|  |     |     |  +- WriteFile share/run/stdlib cached
+|  |     |     |  +- WriteFile stage1 cached
+|  |     |     +- compile lib runrt Debug native (+3 more reused dependencies)
+|  |     +- install generated to runc1 cached
+|  |     |  +- compile exe run Debug native (+4 more reused dependencies)
+|  |     +- runtime cached
+|  |     |  +- install runrt cached
+|  |     |  |  +- compile lib runrt Debug native (+3 more reused dependencies)
+|  |     |  +- install generated to lib/librunxev.a cached
+|  |     |  |  +- run ar (librunxev.a) cached
+|  |     |  |     +- compile obj run_xev_bridge Debug native (reused)
+|  |     |  +- install src/runtime/ cached
+|  |     |  +- install generated/ cached
+|  |     |     +- WriteFile share/run/stdlib (reused)
+|  |     +- install run-tools cached
+|  |        +- compile exe run-tools Debug native cached 270ms MaxRSS:32M
+|  +- run python3 success 1s
+|     +- stage1 (+4 more reused dependencies)
+|     +- install run-tools (+1 more reused dependencies)
++- run python3 success 13s
+|  +- stage1 (+4 more reused dependencies)
++- test-runtime success
+   +- run /var/folders/nf/34vrzd4j16q2jqbypz4pt4440000gp/T/run-cutover.C8YxkcTf/final-darwin-prefix/bin/runtime-tests success 1s
+      +- compile exe runtime-tests Debug native success 1s MaxRSS:87M
+      |  +- WriteFile (reused)
+      |  +- compile obj run_xev_bridge Debug native (reused)
+      |  +- compile obj run_xev_bridge Debug native (reused)
+      +- run dsymutil success 239ms
+         +- install runtime-tests success
+            +- compile exe runtime-tests Debug native (+3 more reused dependencies)
+test-e2e success
++- run exe e2e-tests success 1m
+   +- compile exe e2e-tests Debug native success 2s MaxRSS:279M
+   +- install success
+      +- runtime (+4 more reused dependencies)
+      +- install run (+1 more reused dependencies)
+      +- install run-tools (+1 more reused dependencies)
+      +- install runtime-tests (+1 more reused dependencies)
+      +- install runtime-bench success
+         +- compile exe runtime-bench ReleaseFast native success 913ms MaxRSS:77M
+            +- WriteFile cached
+            +- compile lib runxev-bench ReleaseFast native success 7s MaxRSS:356M
+            +- compile lib runxev-bench ReleaseFast native (reused)
+test-examples success
++- run exe examples-tests success 1s
+   +- compile exe examples-tests Debug native success 2s MaxRSS:274M
+   +- install (+5 more reused dependencies)
+

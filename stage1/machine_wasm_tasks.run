@@ -1,0 +1,251 @@
+package main
+
+// Preview 1 has no stack-switch instruction. Use an explicit continuation
+// only at call boundaries. Arguments have already been evaluated into slots.
+// A suspended caller records which call to resume, then returns to the
+// dispatcher. Reentry restores the slots and jumps straight to that call.
+// No evaluation or side effect preceding the call is repeated.
+fun wasmControl(image &MachineImage, part &WasmBody, name string) {
+    image.wasm.dataRefs[name] = true
+    wasmReloc(part, 0x41, 4, machineSymbol(image, name))
+    machineHex(&part.code, "280200")
+}
+
+fun wasmMode(image &MachineImage, part &WasmBody, mode int) {
+    wasmControl(image, part, "run_wasm_mode")
+    wasmI32(&part.code, mode)
+    machineHex(&part.code, "46ad")
+}
+
+fun wasmResumeTest(image &MachineImage, part &WasmBody) {
+    wasmMode(image, part, 2)
+    part.resumeTest = wasmBranch(part, 2)
+}
+
+fun wasmAfterCall(image &MachineImage, part &WasmBody, at int, scratch int) {
+    if part.resumeTest < 0 {
+        return
+    }
+    wasmConst(&part.code, len(part.resume) / 2)
+    wasmSet(&part.code, scratch)
+    wasmMode(image, part, 1)
+    branch := wasmBranch(part, 2)
+    part.resume = append(part.resume, at)
+    part.resume = append(part.resume, branch)
+}
+
+fun wasmStackMove(part &WasmBody, size int) {
+    wasmReloc(part, 0x23, 7, 0)
+    wasmI32(&part.code, size)
+    machineByte(&part.code, 0x6a)
+    wasmReloc(part, 0x24, 7, 0)
+}
+
+fun wasmWordEnter(image &MachineImage, part &WasmBody, size int) {
+    image.wasm.stack = true
+    wasmStackMove(part, -size)
+    wasmReloc(part, 0x23, 7, 0)
+    wasmControl(image, part, "run_wasm_bottom")
+    machineHex(&part.code, "490440000b")
+    wasmResumeTest(image, part)
+}
+
+fun wasmSaveSlot(part &WasmBody, slot int, offset int, load bool) {
+    wasmReloc(part, 0x23, 7, 0)
+    if not load {
+        wasmGet(&part.code, slot)
+    }
+    wasmMemoryOp(&part.code, load, 8, false, offset)
+    if load {
+        wasmSet(&part.code, slot)
+    }
+}
+
+// Raw locals already have stable addresses on this task's linear stack.
+// Ordinary Run functions use VM locals and spill them only on suspension.
+fun wasmContinuation(part &WasmBody, slots int, scratch int, size int, result byte) {
+    if part.resumeTest < 0 {
+        return
+    }
+    out := &part.code
+    machineByte(out, 0)
+    if len(part.resume) > 0 {
+        for i in 0..len(part.resume) / 2 {
+            part.jumps[part.resume[i * 2 + 1] + 1] = out.used
+        }
+        wasmSaveSlot(part, scratch, 0, false)
+        for i in 0..slots {
+            wasmSaveSlot(part, i, 8 + i * 8, false)
+        }
+        wasmStackMove(part, size)
+        if result == 'l' {
+            wasmConst(out, 0)
+        }
+        else if result == 'i' {
+            wasmI32(out, 0)
+        }
+        else if result == 'd' {
+            machineHex(out, "440000000000000000")
+        }
+        else if result == 'f' {
+            machineHex(out, "4300000000")
+        }
+        machineByte(out, 0x0f)
+    }
+    part.jumps[part.resumeTest + 1] = out.used
+    if len(part.resume) > 0 {
+        wasmSaveSlot(part, scratch, 0, true)
+        for i in 0..slots {
+            wasmSaveSlot(part, i, 8 + i * 8, true)
+        }
+        for i in 0..len(part.resume) / 2 {
+            wasmGet(out, scratch)
+            wasmConst(out, i)
+            machineHex(out, "51ad")
+            at := wasmBranch(part, 2)
+            part.jumps[at + 1] = part.resume[2 * i]
+        }
+    }
+    machineByte(out, 0)
+}
+
+fun wasmSchedulerOp(image &MachineImage, part &WasmBody, name string) bool {
+    switch name {
+        "run_wasm_stack" :: {
+            wasmReloc(part, 0x23, 7, 0)
+        }
+        "run_wasm_switch" :: {
+            wasmReloc(part, 0x24, 7, 0)
+        }
+        "run_wasm_suspend" :: {
+            image.wasm.calls.suspend[image.frames[len(image.frames) - 1]] = true
+            // Running -> unwinding, or rewinding -> running.
+            wasmReloc(part, 0x41, 4, machineSymbol(image, "run_wasm_mode"))
+            wasmControl(image, part, "run_wasm_mode")
+            machineHex(&part.code, "45360200")
+        }
+        _ :: {
+            return false
+        }
+    }
+    return true
+}
+
+// A linked command is a closed world. Compute the callers of the actual
+// suspension instruction, including callbacks matched by their Wasm type.
+// This keeps the compiler and ordinary single-task programs off the
+// continuation path. Relocatable objects must allow unknown future callers.
+type WasmCalls struct {
+    direct []int
+    indirect []int
+    addressed []int
+    suspend map[int]bool
+    signatures map[int]bool
+    closed bool
+}
+
+fun wasmCallsInit(c &WasmCalls) {
+    c.direct = alloc([]int, 128)
+    c.indirect = alloc([]int, 64)
+    c.addressed = alloc([]int, 64)
+    c.suspend = alloc(map[int]bool)
+    c.signatures = alloc(map[int]bool)
+}
+
+fun wasmCallEdge(c &WasmCalls, caller int, kind int, target int) {
+    if kind == 0 {
+        ids := append(c.direct, caller)
+        c.direct = append(ids, target)
+    } else if kind == 6 {
+        ids := append(c.indirect, caller)
+        c.indirect = append(ids, target + 1)
+    } else if kind == 4 {
+        c.addressed = append(c.addressed, target)
+    }
+}
+
+// Scan only call edges, signatures and function addresses. Keeping the
+// complete instruction lists here would retain every temporary of stage1.
+fun wasmProgramCalls(image &MachineImage, module string, start int) {
+    if image.names["run_wasm_mode"] == 0 {
+        return
+    }
+    w := &image.wasm
+    var r = MachineReader{text: module, pos: start}
+    caller := 0
+    for r.pos < len(module) {
+        op := machineToken(&r)
+        if op == "fn" {
+            name := machineToken(&r)
+            machineNumber(&r)
+            params := machineNumber(&r)
+            result := machineNumber(&r)
+            caller = wasmRequire(image, name, wasmWordSignature(params, result != 0))
+        } else if op == "call" {
+            wasmCallEdge(&w.calls, caller, 0, machineSymbol(image, machineToken(&r)))
+        } else if op == "addr" {
+            machineNumber(&r)
+            wasmCallEdge(&w.calls, caller, 4, machineSymbol(image, machineToken(&r)))
+        } else if op == "indirect" {
+            machineNumber(&r)
+            result := machineNumber(&r)
+            if result != 0 {
+                machineNumber(&r)
+            }
+            count := 0
+            for not machineEnd(&r) {
+                machineNumber(&r)
+                count = count + 1
+            }
+            wasmCallEdge(&w.calls, caller, 6, wasmType(w, wasmWordSignature(count, result != 0)))
+        }
+        for r.pos < len(module) and module[r.pos] != '\n' {
+            r.pos = r.pos + 1
+        }
+        machineNextLine(&r)
+    }
+    wasmResolveCalls(image)
+}
+
+fun wasmResolveCalls(image &MachineImage) {
+    w := &image.wasm
+    c := &w.calls
+    c.closed = image.names["run_wasm_mode"] != 0
+    changed := c.closed
+    for changed {
+        changed = false
+        for id in c.addressed {
+            if c.suspend[id] {
+                c.signatures[w.signatures[image.symbols[id].name]] = true
+            }
+        }
+        for i in 0..len(c.indirect) / 2 {
+            caller := c.indirect[2 * i]
+            if not c.suspend[caller] and c.signatures[c.indirect[2 * i + 1]] {
+                c.suspend[caller] = true
+                changed = true
+            }
+        }
+        for i in 0..len(c.direct) / 2 {
+            caller := c.direct[2 * i]
+            if not c.suspend[caller] and c.suspend[c.direct[2 * i + 1]] {
+                c.suspend[caller] = true
+                changed = true
+            }
+        }
+    }
+}
+
+fun wasmMaySuspend(image &MachineImage, ins MachineInstruction) bool {
+    if ins.op != "call" and ins.op != "indirect" {
+        return false
+    }
+    w := &image.wasm
+    if not w.calls.closed {
+        return true
+    }
+    if ins.op == "indirect" {
+        return w.calls.signatures[wasmType(w, wasmWordSignature(ins.count, ins.dst >= 0)) + 1]
+    }
+    return w.calls.suspend[image.names[ins.name] - 1]
+}

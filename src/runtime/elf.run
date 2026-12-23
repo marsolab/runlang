@@ -1,0 +1,52 @@
+package rtelf
+
+use "unsafe"
+
+abi {
+    header("link.h")
+    bind(CModule, record(dl_phdr_info))
+    bind(CHeader, element(member(record(dl_phdr_info), dlpi_phdr)))
+    callback(CLookup)
+}
+
+type CPtr int
+type CSize int
+type CLookup = fun(&CModule, CSize, CPtr) i32
+type CSymbol struct {
+    base CPtr
+    address u64
+}
+type CHeader struct {
+    pType u32
+    pVaddr u64
+    pMemsz u64
+}
+type CModule struct {
+    dlpiAddr u64
+    dlpiPhnum u32
+    dlpiPhdr @CHeader
+}
+
+fun dlIteratePhdr(callback CLookup, arg CPtr) i32
+
+// dlpi_addr is the slide, including zero for ET_EXEC. Subtracting the
+// image base reported by dladdr is incorrect for non-PIE executables.
+fun lookup(info &CModule, size CSize, arg CPtr) i32 {
+    symbol := unsafe.pointer(CSymbol, int(arg))
+    headers := unsafe.address(info.dlpiPhdr)
+    for i in 0..int(info.dlpiPhnum) {
+        ph := unsafe.pointer(CHeader, headers + i * unsafe.sizeOf(CHeader))
+        start := info.dlpiAddr + ph.pVaddr
+        if ph.pType == unsafe.constant(PT_LOAD) and u64(symbol.address - start) < ph.pMemsz {
+            symbol.address = u64(symbol.address - info.dlpiAddr)
+            return 1
+        }
+    }
+    return 0
+}
+
+inline pub fun resolveSlide(symbol &CSymbol) {
+    if dlIteratePhdr(lookup, CPtr(unsafe.address(symbol))) == 0 {
+        symbol.base = CPtr(0)
+    }
+}

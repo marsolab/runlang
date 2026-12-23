@@ -1,3 +1,4 @@
+#include "../run_host_sched.h"
 #include "../run_scheduler.h"
 #include "test_framework.h"
 
@@ -12,6 +13,7 @@ static _Atomic int g_counter = 0;
 static _Atomic int multi_p_counter = 0;
 static _Atomic int tight_loop_entered = 0;
 static _Atomic int tight_loop_stop = 0;
+static size_t tight_loop_committed;
 static volatile size_t stack_growth_committed = 0;
 static volatile size_t stack_growth_watermark = 0;
 static volatile size_t stack_shrink_before = 0;
@@ -44,6 +46,7 @@ static void multi_p_yield_fn(void *arg) {
 
 static void tight_loop_fn(void *arg) {
     (void)arg;
+    tight_loop_committed = run_current_g()->stack_committed;
     atomic_store_explicit(&tight_loop_entered, 1, memory_order_release);
     while (!atomic_load_explicit(&tight_loop_stop, memory_order_acquire)) {
     }
@@ -106,7 +109,7 @@ static void test_scheduler_init(void) {
 
 static void test_scheduler_maxprocs_config(void) {
     const char *env = getenv("RUN_MAXPROCS");
-    int expected = env ? atoi(env) : 1;
+    long expected = env ? strtol(env, NULL, 10) : 1;
     if (expected < 1 || expected > RUN_MAX_P_COUNT) {
         expected = 1;
     }
@@ -144,6 +147,29 @@ static void test_yield(void) {
     RUN_ASSERT_EQ(atomic_load_explicit(&g_counter, memory_order_relaxed), 4);
 }
 
+typedef struct {
+    unsigned started;
+    unsigned first_resume;
+} yield_order_t;
+
+static void yield_to_peer(void *arg) {
+    yield_order_t *state = arg;
+    ++state->started;
+    run_yield();
+    if (!state->first_resume)
+        state->first_resume = state->started;
+}
+
+static void test_yield_to_peers(void) {
+    if (run_scheduler_get_maxprocs() != 1)
+        return;
+    yield_order_t state = {0};
+    for (unsigned i = 0; i < 8; ++i)
+        run_spawn(yield_to_peer, &state);
+    run_scheduler_run();
+    RUN_ASSERT_EQ(state.first_resume, 8);
+}
+
 static void test_spawn_many(void) {
     atomic_store_explicit(&g_counter, 0, memory_order_relaxed);
     for (int i = 0; i < 100; i++) {
@@ -171,8 +197,8 @@ static void test_stack_growth(void) {
     stack_growth_watermark = 0;
     run_spawn(stack_growth_fn, NULL);
     run_scheduler_run();
-    RUN_ASSERT(stack_growth_committed > 8 * 1024);
-    RUN_ASSERT(stack_growth_watermark > 8 * 1024);
+    RUN_ASSERT(stack_growth_committed > (size_t)8 * 1024);
+    RUN_ASSERT(stack_growth_watermark > (size_t)8 * 1024);
 }
 
 static void test_stack_shrink(void) {
@@ -180,11 +206,102 @@ static void test_stack_shrink(void) {
     stack_shrink_after = 0;
     run_spawn(stack_shrink_fn, NULL);
     run_scheduler_run();
-    RUN_ASSERT(stack_shrink_before > 8 * 1024);
+    RUN_ASSERT(stack_shrink_before > (size_t)8 * 1024);
     RUN_ASSERT(stack_shrink_after < stack_shrink_before);
 }
 
 /* --- G Queue Tests --- */
+
+static void test_local_queue_wrap_and_steal(void) {
+    run_local_queue_t queue, other;
+    run_g_t items[RUN_LOCAL_QUEUE_SIZE] = {0};
+    run_local_queue_init(&queue);
+    run_local_queue_init(&other);
+    queue.head = queue.tail = UINT32_MAX - 1;
+    RUN_ASSERT(run_local_queue_pop(&queue) == NULL);
+    RUN_ASSERT(run_local_queue_push(&queue, items));
+    RUN_ASSERT(run_local_queue_push(&queue, items + 1));
+    RUN_ASSERT(run_local_queue_len(&queue) == 2);
+    RUN_ASSERT(run_local_queue_pop(&queue) == items + 1);
+    RUN_ASSERT(run_local_queue_steal(&queue, &other) == items);
+    RUN_ASSERT(run_local_queue_len(&queue) == 0);
+    for (size_t i = 0; i < RUN_LOCAL_QUEUE_SIZE; ++i)
+        RUN_ASSERT(run_local_queue_push(&queue, items + i));
+    RUN_ASSERT(!run_local_queue_push(&queue, items));
+    for (size_t i = 0; i < RUN_LOCAL_QUEUE_SIZE; ++i)
+        RUN_ASSERT(run_local_queue_steal(&queue, &other) == items + i);
+    RUN_ASSERT(run_local_queue_pop(&queue) == NULL);
+    RUN_ASSERT(run_local_queue_steal(&queue, &other) == NULL);
+}
+
+enum { queue_tasks = 16387, thieves = 4 };
+typedef struct {
+    run_local_queue_t queue;
+    _Atomic unsigned ready;
+    _Atomic bool stop;
+    _Atomic unsigned visits[queue_tasks];
+} queue_race_t;
+
+static void record_task(queue_race_t *race, run_g_t *task) {
+    if (task) {
+        if (task->id >= queue_tasks)
+            abort();
+        atomic_fetch_add_explicit(&race->visits[task->id], 1, memory_order_relaxed);
+    }
+}
+
+static void *steal_tasks(void *arg) {
+    queue_race_t *race = arg;
+    run_local_queue_t local;
+    run_local_queue_init(&local);
+    atomic_fetch_add(&race->ready, 1);
+    while (!atomic_load(&race->stop)) {
+        record_task(race, run_local_queue_steal(&race->queue, &local));
+    }
+    return NULL;
+}
+
+// Race a single owner against several thieves while reusing every slot
+// many times. Check individual identities so a duplicate cannot hide a loss.
+static void test_local_queue_concurrent_wrap(void) {
+    queue_race_t race = {0};
+    run_thread_t threads[thieves];
+    run_g_t *tasks = calloc(queue_tasks, sizeof(*tasks));
+    RUN_ASSERT(tasks);
+    run_local_queue_init(&race.queue);
+    race.queue.head = race.queue.tail = UINT32_MAX - 7;
+    int started = 0;
+    while (started < thieves && run_thread_create(&threads[started], steal_tasks, &race) == 0) {
+        ++started;
+    }
+    while (atomic_load(&race.ready) != (unsigned)started) {
+    }
+    for (unsigned i = 0; i < queue_tasks; ++i) {
+        tasks[i].id = i;
+        while (!run_local_queue_push(&race.queue, tasks + i)) {
+            record_task(&race, run_local_queue_pop(&race.queue));
+        }
+        if (i % 3 == 0)
+            record_task(&race, run_local_queue_pop(&race.queue));
+    }
+    atomic_store(&race.stop, true);
+    for (int i = 0; i < started; ++i) {
+#ifdef _WIN32
+        WaitForSingleObject(threads[i], INFINITE);
+        CloseHandle(threads[i]);
+#else
+        pthread_join(threads[i], NULL);
+#endif
+    }
+    run_g_t *task;
+    while ((task = run_local_queue_pop(&race.queue)) != NULL)
+        record_task(&race, task);
+    free(tasks);
+    RUN_ASSERT_EQ(started, thieves);
+    RUN_ASSERT_EQ(run_local_queue_len(&race.queue), 0);
+    for (unsigned i = 0; i < queue_tasks; ++i)
+        RUN_ASSERT_EQ(atomic_load(&race.visits[i]), 1);
+}
 
 static void test_g_queue_basic(void) {
     run_g_queue_t q;
@@ -283,6 +400,57 @@ static void test_runtime_metrics(void) {
     RUN_ASSERT(after.poll_waiter_count >= 0);
 }
 
+static void poll_on_one_processor(void *unused) {
+    (void)unused;
+    // Supply ticks explicitly. A peer queued locally can only run here if
+    // the poll actually gives the processor back to the scheduler.
+    run_preemption_stop();
+    run_m_t *worker = run_current_m();
+    for (int i = 0; i < 64; ++i) {
+        run_spawn(increment_fn, NULL);
+        run_loop_poll();
+        RUN_ASSERT_EQ(atomic_load(&g_counter), i);
+        run_preempt_tick(NULL);
+        RUN_ASSERT(atomic_load(&worker->preempt_requested));
+        worker->current_g->in_syscall = true;
+        run_loop_poll();
+        worker->current_g->in_syscall = false;
+        RUN_ASSERT_EQ(atomic_load(&g_counter), i);
+        run_loop_poll();
+        RUN_ASSERT_EQ(atomic_load(&g_counter), i + 1);
+        RUN_ASSERT(!atomic_load(&worker->preempt_requested));
+#ifndef _WIN32
+        // Windows timer ticks explicitly request every worker.
+        run_preempt_tick(NULL);
+#endif
+    }
+    // The original public entry point still honors a direct worker flag.
+    run_spawn(increment_fn, NULL);
+    atomic_store(&worker->preempt_requested, true);
+    run_preemption_check();
+    RUN_ASSERT_EQ(atomic_load(&g_counter), 65);
+}
+
+static void test_loop_poll_requests(void) {
+    if (run_scheduler_get_maxprocs() != 1)
+        return;
+    atomic_store(&g_counter, 0);
+    run_spawn(poll_on_one_processor, NULL);
+    run_scheduler_run();
+    RUN_ASSERT_EQ(atomic_load(&g_counter), 65);
+}
+
+static void test_preemption_stop_before_tick(void) {
+    // In particular stop may run before the worker enters timed wait.
+    // The public API also permits a redundant start or stop.
+    for (int i = 0; i < 48; ++i) {
+        run_preemption_start();
+        run_preemption_start();
+        run_preemption_stop();
+        run_preemption_stop();
+    }
+}
+
 static void test_signal_preemption_tight_loop(void) {
 #if defined(__linux__) || defined(__APPLE__)
     atomic_store_explicit(&tight_loop_entered, 0, memory_order_relaxed);
@@ -294,6 +462,9 @@ static void test_signal_preemption_tight_loop(void) {
     run_scheduler_run();
 
     RUN_ASSERT_EQ(atomic_load_explicit(&tight_loop_stop, memory_order_relaxed), 1);
+    /* The kernel must have room for a signal frame before delivery. */
+    RUN_ASSERT(tight_loop_committed >= (size_t)32 * 1024 ||
+               tight_loop_committed == run_stack_max_size());
 #else
     RUN_ASSERT(1);
 #endif
@@ -330,6 +501,8 @@ void run_test_scheduler(void) {
     TEST_SUITE("run_scheduler");
     RUN_TEST(test_scheduler_init);
     RUN_TEST(test_scheduler_maxprocs_config);
+    RUN_TEST(test_local_queue_wrap_and_steal);
+    RUN_TEST(test_local_queue_concurrent_wrap);
     RUN_TEST(test_g_queue_basic);
     RUN_TEST(test_g_queue_push_pop);
     RUN_TEST(test_g_queue_remove);
@@ -337,6 +510,7 @@ void run_test_scheduler(void) {
     RUN_TEST(test_spawn_multiple);
     RUN_TEST(test_spawn_with_arg);
     RUN_TEST(test_yield);
+    RUN_TEST(test_yield_to_peers);
     RUN_TEST(test_spawn_many);
     RUN_TEST(test_multi_p_progress);
 #ifndef _WIN32
@@ -344,6 +518,8 @@ void run_test_scheduler(void) {
     RUN_TEST(test_stack_shrink);
 #endif
     RUN_TEST(test_runtime_metrics);
+    RUN_TEST(test_loop_poll_requests);
+    RUN_TEST(test_preemption_stop_before_tick);
     RUN_TEST(test_signal_preemption_tight_loop);
 #if defined(__linux__) || defined(__APPLE__)
     RUN_TEST(test_lone_task_keeps_its_timeslice);

@@ -8,7 +8,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-FUNCTION_BODY = re.compile(r"^(?:pub )?fun [^\n{}]*\{[ \t]*\n", re.MULTILINE)
+FUNCTION_BODY = re.compile(r"^(?:(?:inline|pub) )*fun [^\n{}]*\{[ \t]*\n", re.MULTILINE)
 
 
 def verify(compiler, prefix, source_root):

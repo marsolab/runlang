@@ -1,0 +1,16 @@
+// expect-stderr: run: string index out of bounds (0 >= 0)
+// expect-exit: 134
+// expect-signal: ABRT
+package main
+
+use "fmt"
+
+fun choose(x int) string {
+    if x == 0 { return "" }
+    return "abc"
+}
+
+pub fun main() {
+    s := choose(0)
+    fmt.println(s[len(s)])
+}

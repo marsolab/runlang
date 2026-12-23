@@ -1,0 +1,591 @@
+package main
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// Raw expressions use x0 or rax for a scalar or an aggregate address. Slots start
+// above the outgoing argument area. No expression survives a call in a
+// volatile register.
+fun rawImm(rt &RawTarget, value int) {
+    rawImmediate(rt, 0, value)
+}
+
+fun rawMove(rt &RawTarget, dst int, src int) {
+    if rt.wasm {
+        wasmRawGet(rt, src)
+        wasmRawSet(rt, dst)
+        return
+    }
+    if rt.narrow {
+        narrowMove(&rt.image.text, rt.intel, dst, src)
+        return
+    }
+    if rt.intel {
+        x64Move(&rt.image.text, rawX64Reg(dst), rawX64Reg(src))
+        return
+    }
+    machineWord(&rt.image.text, 0xaa0003e0 + src * 65536 + dst)
+}
+
+fun rawSave(rt &RawTarget, reg int, slot int) {
+    if rt.wasm {
+        wasmRawMemory(rt, false, reg, 31, slot * 8, 8, false)
+        return
+    }
+    if rt.narrow {
+        narrowMemory(&rt.image.text, rt.intel, false, reg, 31, slot * 8, 8, false)
+        return
+    }
+    if rt.intel {
+        rawMemory(rt, false, reg, 31, slot * 8, 8, false)
+    }
+    else {
+        armSave(&rt.image.text, reg, slot)
+    }
+}
+
+fun rawLoad(rt &RawTarget, reg int, slot int) {
+    if rt.wasm {
+        wasmRawMemory(rt, true, reg, 31, slot * 8, 8, false)
+        return
+    }
+    if rt.narrow {
+        narrowMemory(&rt.image.text, rt.intel, true, reg, 31, slot * 8, 8, false)
+        return
+    }
+    if rt.intel {
+        x64Load(&rt.image.text, rawX64Reg(reg), slot)
+    }
+    else {
+        armLoad(&rt.image.text, reg, slot)
+    }
+}
+
+fun rawSpill(rt &RawTarget) int {
+    slot := rawTemp(rt, 8)
+    rawSave(rt, 0, slot)
+    return slot
+}
+
+fun rawImmediate(rt &RawTarget, reg int, value int) {
+    if rt.wasm {
+        wasmConst(&rt.body.code, value)
+        wasmRawSet(rt, reg)
+        return
+    }
+    if rt.narrow {
+        narrowImm(&rt.image.text, rt.intel, reg, value)
+        return
+    }
+    if rt.intel {
+        x64Immediate(&rt.image.text, rawX64Reg(reg), value)
+    }
+    else {
+        armImmediate(&rt.image.text, reg, value)
+    }
+}
+
+fun rawOp(rt &RawTarget, op string) {
+    if rt.wasm {
+        wasmOp(&rt.image.wasm, &rt.body.code, op, rt.body.params, rt.body.params + 1, rt.body.params + 10)
+        wasmRawSet(rt, 0)
+        return
+    }
+    if rt.narrow {
+        narrowOp(&rt.image.text, rt.intel, op)
+        return
+    }
+    if rt.intel {
+        x64Operation(&rt.image.text, op)
+    }
+    else {
+        armOperation(&rt.image.text, op)
+    }
+}
+
+fun rawCall(rt &RawTarget, name string) {
+    if rt.wasm {
+        wasmRawWords(rt, name, 0)
+        return
+    }
+    if rt.narrow {
+        rawNarrowCall(rt, name, 0, false)
+        return
+    }
+    if rt.intel {
+        x64Relocate(&rt.image, machineSymbol(&rt.image, name), 1)
+    }
+    else {
+        armCall(&rt.image, name)
+    }
+}
+
+// Intrinsics pass up to three word operands in the expression registers.
+fun rawCallWords(rt &RawTarget, name string, count int) {
+    if rt.wasm {
+        wasmRawWords(rt, name, count)
+        return
+    }
+    if rt.narrow {
+        rawNarrowWords(rt, name, count)
+        return
+    }
+    if rt.intel {
+        remaining := count
+        for remaining > 0 {
+            remaining = remaining - 1
+            x64Move(&rt.image.text, x64Arg(remaining, rt.windows), remaining)
+        }
+    }
+    rawCall(rt, name)
+}
+
+fun rawAddress(rt &RawTarget, symbol int) {
+    if rt.wasm {
+        wasmAddress(&rt.image, &rt.body, symbol)
+        wasmRawSet(rt, 0)
+        return
+    }
+    if rt.narrow {
+        narrowRelocate(&rt.image, rt.intel, symbol, 2)
+        return
+    }
+    if rt.intel {
+        x64Relocate(&rt.image, symbol, 2)
+    }
+    else {
+        armAddress(&rt.image, symbol)
+    }
+}
+
+fun rawImported(rt &RawTarget, name string) {
+    if rt.narrow {
+        narrowRelocate(&rt.image, rt.intel, machineSymbol(&rt.image, name), 4)
+        return
+    }
+    if rt.intel {
+        x64Relocate(&rt.image, machineSymbol(&rt.image, name), 4)
+        return
+    }
+    machineRelocate(&rt.image, machineSymbol(&rt.image, name), 4)
+    machineReserve(&rt.image.text, 8)
+}
+
+fun rawPlus(rt &RawTarget, reg int, base int, offset int) {
+    if rt.wasm {
+        wasmRawAddress(rt, base, offset)
+        wasmRawSet(rt, reg)
+        return
+    }
+    if rt.narrow {
+        narrowPlus(&rt.image.text, rt.intel, reg, base, offset)
+        return
+    }
+    if offset == 0 and base == reg {
+        return
+    }
+    if rt.intel {
+        x64Lea(&rt.image.text, rawX64Reg(reg), rawX64Reg(base), offset)
+    } else if offset >= 0 and offset < 4096 {
+        machineWord(&rt.image.text, 0x91000000 + offset * 1024 + base * 32 + reg)
+    } else {
+        armImmediate(&rt.image.text, 10, offset)
+        machineWord(&rt.image.text, 0x8b2a6000 + base * 32 + reg)
+    }
+}
+
+fun rawSlotAddress(rt &RawTarget, reg int, slot int) {
+    if slot < 0 {
+        rawLoad(rt, reg, -slot)
+    }
+    else {
+        rawPlus(rt, reg, 31, slot * 8)
+    }
+}
+
+fun rawHere(rt &RawTarget) int {
+    return if rt.wasm :: rt.body.code.used else rt.image.text.used
+}
+
+// mode 0 is unconditional, 1 branches on zero, 2 on nonzero.
+fun rawBranch(rt &RawTarget, mode int) int {
+    if rt.wasm {
+        if mode != 0 {
+            wasmRawGet(rt, 0)
+        }
+        return wasmBranch(&rt.body, mode)
+    }
+    if rt.narrow {
+        return narrowJump(&rt.image.text, rt.intel, mode)
+    }
+    if rt.intel {
+        return x64Jump(&rt.image.text, mode)
+    }
+    if mode == 1 {
+        machineWord(&rt.image.text, 0xb5000040)
+    }
+    if mode == 2 {
+        machineWord(&rt.image.text, 0xb4000040)
+    }
+    return machineReserve(&rt.image.text, 4)
+}
+
+fun rawPatch(rt &RawTarget, at int, target int) {
+    if rt.wasm {
+        rt.body.jumps[at + 1] = target
+        return
+    }
+    if rt.narrow {
+        narrowPatch(&rt.image.text, rt.intel, at, target)
+        return
+    }
+    if rt.intel {
+        x64Patch(&rt.image.text, at, target)
+        return
+    }
+    machinePut32(&rt.image.text, at, armBranch(at, target, false))
+}
+
+fun rawEnd(rt &RawTarget, at int) {
+    rawPatch(rt, at, rawHere(rt))
+}
+
+fun rawFrame(rt &RawTarget) int {
+    return machineReserve(&rt.image.text, if rt.narrow :: 64 else 44)
+}
+
+fun rawFinishFrame(rt &RawTarget, at int) {
+    var enter MachineBytes
+    if rt.narrow {
+        narrowFrame(&enter, rt.intel, rt.high * 8)
+        if enter.used > 64 - 5 {
+            machineFatal("invalid ILP32 frame header")
+        }
+        narrowPatch(&enter, rt.intel, narrowJump(&enter, rt.intel, 0), 64)
+        memory.memcpy(unsafe.sliceData(rt.image.text.bytes) + at, unsafe.sliceData(enter.bytes), enter.used)
+        return
+    }
+    if rt.intel {
+        x64Enter(&enter, machineAlign(rt.high * 8, 16))
+        if enter.used + 5 > 44 {
+            machineFatal("invalid x86-64 frame header")
+        }
+        x64Patch(&enter, x64Jump(&enter, 0), 44)
+    } else {
+        armEnter(&enter, machineAlign(rt.high * 8, 16))
+        if rt.home {
+            machinePut32(&enter, 0, 0xa9bb7bfd)
+        }
+    }
+    if enter.used > 44 {
+        machineFatal("invalid frame header")
+    }
+    memory.memcpy(unsafe.sliceData(rt.image.text.bytes) + at, unsafe.sliceData(enter.bytes), enter.used)
+    if not rt.intel and enter.used < 44 {
+        rawPatch(rt, at + enter.used, at + 44)
+    }
+}
+
+fun rawLeave(rt &RawTarget) {
+    if rt.narrow {
+        narrowLeave(&rt.image.text, rt.intel, rt.indirect != 0)
+        return
+    }
+    if rt.intel {
+        x64Leave(&rt.image.text)
+    }
+    else {
+        armLeave(&rt.image.text)
+        if rt.home {
+            machinePut32(&rt.image.text, rawHere(rt) - 8, 0xa8c57bfd)
+        }
+    }
+}
+
+fun rawExtend(rt &RawTarget, shape RawShape) {
+    if rt.wasm {
+        wasmRawGet(rt, 0)
+        wasmRawExtend(&rt.body.code, shape)
+        wasmRawSet(rt, 0)
+        return
+    }
+    if shape.size >= 8 or shape.kind == "record" or shape.size == 0 {
+        return
+    }
+    if rt.narrow {
+        if rt.intel {
+            i386Extend(&rt.image.text, shape.size, shape.kind == "signed")
+        }
+        else {
+            arm32Extend(&rt.image.text, 0, shape.size, shape.kind == "signed")
+        }
+        return
+    }
+    if rt.intel {
+        signed := shape.kind == "signed"
+        if shape.size == 1 {
+            machineHex(&rt.image.text, if signed :: "480fbec0" else "0fb6c0")
+        }
+        else if shape.size == 2 {
+            machineHex(&rt.image.text, if signed :: "480fbfc0" else "0fb7c0")
+        }
+        else {
+            machineHex(&rt.image.text, if signed :: "4863c0" else "89c0")
+        }
+        return
+    }
+    code := if shape.kind == "signed" :: 0x93400000 else 0xd3400000
+    machineWord(&rt.image.text, code + (shape.size * 8 - 1) * 1024)
+}
+
+fun rawMemory(rt &RawTarget, load bool, reg int, base int, offset int, size int, signed bool) {
+    if rt.wasm {
+        wasmRawMemory(rt, load, reg, base, offset, size, signed)
+        return
+    }
+    if rt.narrow {
+        narrowMemory(&rt.image.text, rt.intel, load, reg, base, offset, size, signed)
+        return
+    }
+    if rt.intel {
+        mapped := rawX64Reg(reg)
+        if reg == 31 {
+            mapped = 10
+            x64Immediate(&rt.image.text, mapped, 0)
+        }
+        x64Memory(&rt.image.text, load, mapped, rawX64Reg(base), offset, size, signed)
+        return
+    }
+    var code = 0
+    switch size {
+        1 :: {
+            code = 0x39000000
+        }
+        2 :: {
+            code = 0x79000000
+        }
+        4 :: {
+            code = 0xb9000000
+        }
+        8 :: {
+            code = 0xf9000000
+        }
+        _ :: {
+            machineFatal("invalid scalar width")
+        }
+    }
+    if load {
+        code = code + (if signed and size < 8 :: 0x800000 else 0x400000)
+    }
+    if offset < 0 or offset % size != 0 or offset / size >= 4096 {
+        machineFatal("invalid memory offset")
+    }
+    machineWord(&rt.image.text, code + (offset / size) * 1024 + base * 32 + reg)
+}
+
+fun rawRead(rt &RawTarget, shape RawShape) {
+    if shape.kind != "record" {
+        rawMemory(rt, true, 0, 0, 0, shape.size, shape.kind == "signed")
+    }
+}
+
+// Copy the whole object, including padding, but never read a byte beyond
+// the source. Larger values use the freestanding implementation from Run.
+fun rawTransfer(rt &RawTarget, size int, zero bool) {
+    // The separate poller object must not import rtcore, even when it
+    // initializes larger kernel records such as Linux io_uring_params.
+    if size > 64 and not rt.standaloneEvents {
+        if zero {
+            rawImmediate(rt, 1, 0)
+        }
+        rawImmediate(rt, 2, size)
+        rawCallWords(rt, if zero :: "run_rtcore__memset" else "run_rtcore__memmove", 3)
+        return
+    }
+    pos := 0
+    width := 8
+    for pos < size {
+        if pos + width > size {
+            width = width / 2
+            continue
+        }
+        if not zero {
+            rawMemory(rt, true, 9, 1, pos, width, false)
+        }
+        rawMemory(rt, false, if zero :: 31 else 9, 0, pos, width, false)
+        pos = pos + width
+    }
+}
+
+fun rawWrite(rt &RawTarget, shape RawShape) {
+    if shape.kind == "record" {
+        rawTransfer(rt, shape.size, false)
+    }
+    else {
+        rawMemory(rt, false, 1, 0, 0, shape.size, false)
+    }
+}
+
+fun rawSaveValue(rt &RawTarget, slot int, shape RawShape) {
+    if shape.kind != "record" {
+        rawSave(rt, 0, slot)
+        return
+    }
+    rawMove(rt, 1, 0)
+    rawSlotAddress(rt, 0, slot)
+    rawTransfer(rt, shape.size, false)
+}
+
+fun rawFloatBits(rt &RawTarget, fp int, reg int, size int, toFloat bool) {
+    if rt.intel {
+        x64FloatBits(&rt.image.text, fp, rawX64Reg(reg), size, toFloat)
+        return
+    }
+    var code = if size == 4 :: 0x1e260000 else 0x9e660000
+    if toFloat {
+        code = code + 65536 + reg * 32 + fp
+    }
+    else {
+        code = code + fp * 32 + reg
+    }
+    machineWord(&rt.image.text, code)
+}
+
+// Emit only the architectural context handoff. Offsets are the save areas
+// declared by headers/scheduler.run and match the assembly SDK entry points.
+fun rawArmContext(rt &RawTarget) {
+    image := &rt.image
+    out := &image.text
+    if rt.shapes["run_context_t"].size != 176 or rt.offsets["run_context_t.d8"] != 113 {
+        image.diagnostic = "incompatible AArch64 context ABI"
+        return
+    }
+    machineDefine(image, "run_context_switch", 1, out.used, true)
+    machineWord(out, 0x910003e2)
+    for base in 0..2 {
+        load := base == 1
+        armStack(out, load, base, 2, 0)
+        armStack(out, load, base, 30, 1)
+        for i in 0..11 {
+            armStack(out, load, base, 19 + i, 2 + i)
+        }
+        for i in 0..8 {
+            machineWord(out, 0xfd000000 + (if load :: 0x400000 else 0) + (14 + i) * 1024 + base * 32 + 8 + i)
+        }
+    }
+    machineWord(out, 0x9100005f)
+    machineWord(out, 0xd65f03c0)
+    machineDefine(image, "run_context_init", 1, out.used, true)
+    machineWord(out, 0x927cec21)
+    machineWord(out, 0xd1004021)
+    armStack(out, false, 0, 1, 0)
+    adr := machineReserve(out, 4)
+    armStack(out, false, 0, 4, 1)
+    armStack(out, false, 0, 2, 2)
+    armStack(out, false, 0, 3, 3)
+    for i in 4..22 {
+        armStack(out, false, 0, 31, i)
+    }
+    machineWord(out, 0xd65f03c0)
+    machinePut32(out, adr, 0x10000004 + (out.used - adr) * 8)
+    machineWord(out, 0xaa1403e0)
+    machineWord(out, 0xd63f0260)
+    armCall(image, "run_g_exit")
+    machineWord(out, 0xd4200000)
+}
+
+// Inline LSE operations in the Run runtime use fixed GPR operands and
+// an architecture-specific .inst directive. Load every input after its
+// expression has been evaluated so a nested call cannot clobber it.
+fun rawArmAssembly(b &Backend, rt &RawTarget, id int) string {
+    n := b.nodes[id]
+    count := b.extra[n.lhs]
+    clob := n.lhs + count + 1
+    ret := backendType(b, b.extra[clob + 1 + b.extra[clob]])
+    slots := rawTemp(rt, count * 8)
+    for i in 0..count {
+        arg := b.extra[n.lhs + i + 1]
+        reg := rawName(b, arg)
+        if len(reg) != 2 or reg[0] != 'r' or reg[1] < '0' or reg[1] > '7' {
+            backendError(b, id, "unsupported inline register " + reg)
+            return "invalid"
+        }
+        rawExpr(b, rt, b.nodes[arg].lhs)
+        rawSave(rt, 0, slots + i)
+    }
+    for i in 0..count {
+        reg := rawName(b, b.extra[n.lhs + i + 1])
+        rawLoad(rt, int(reg[1]) - 48, slots + i)
+    }
+    body := b.nodes[n.rhs]
+    for i in 0..body.rhs {
+        item := b.nodes[b.extra[body.lhs + i]]
+        label := backendText(b, item.mainToken + 1)
+        if label != "arm64" and label != "aarch64" {
+            continue
+        }
+        line := asmTrim(b.source[item.lhs..item.rhs])
+        if len(line) != 16 or line[..8] != ".inst 0x" {
+            break
+        }
+        ins := 0
+        for j in 8..16 {
+            digit := machineDigit(line[j])
+            if digit < 0 {
+                backendError(b, id, "invalid .inst")
+                return "invalid"
+            }
+            ins = ins * 16 + digit
+        }
+        machineWord(&rt.image.text, ins)
+        return ret
+    }
+    backendError(b, id, "expected one AArch64 .inst")
+    return "invalid"
+}
+
+fun rawArmVaList(rt &RawTarget, state &RawAbi) int {
+    if rt.windows {
+        // The caller's stack follows the integer argument home area.
+        rt.home = true
+        for i in state.words..8 {
+            rawMemory(rt, false, i, 29, 16 + 8 * i, 8, false)
+        }
+        list := rawTemp(rt, 8)
+        rawPlus(rt, 9, 29, 16 + 8 * state.words + state.stack)
+        rawSave(rt, 9, list)
+        return list
+    }
+    if rt.defined["__APPLE__"] {
+        list := rawTemp(rt, 8)
+        rawPlus(rt, 9, 29, 16 + machineAlign(state.stack, 8))
+        rawSave(rt, 9, list)
+        return list
+    }
+    // AAPCS64 va_list contains the stack argument pointer, two register
+    // save area tops, and signed byte offsets from those tops.
+    if rt.cursor % 2 != 0 {
+        rawTemp(rt, 8)
+    }
+    gp := rawTemp(rt, 64)
+    fp := rawTemp(rt, 128)
+    for i in state.words..8 {
+        rawSave(rt, i, gp + i)
+    }
+    for i in state.floats..8 {
+        machineWord(&rt.image.text, 0x3d8003e0 + (fp / 2 + i) * 1024 + i)
+    }
+    list := rawTemp(rt, 32)
+    rawPlus(rt, 9, 29, 16 + state.stack)
+    rawSave(rt, 9, list)
+    rawSlotAddress(rt, 9, gp + 8)
+    rawSave(rt, 9, list + 1)
+    rawSlotAddress(rt, 9, fp + 16)
+    rawSave(rt, 9, list + 2)
+    rawImmediate(rt, 9, (state.words - 8) * 8)
+    rawMemory(rt, false, 9, 31, list * 8 + 24, 4, false)
+    rawImmediate(rt, 9, (state.floats - 8) * 16)
+    rawMemory(rt, false, 9, 31, list * 8 + 28, 4, false)
+    return list
+}

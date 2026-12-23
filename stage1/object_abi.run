@@ -1,0 +1,46 @@
+package main
+
+// Imports available from the system libraries linked by the native driver.
+// Windows resolves its imports to individual DLLs in peLibrary.
+fun objectSystemImport(name string, target string) bool {
+    if cliEndsWith(target, "-windows-gnu") {
+        return peLibrary(name) != 0
+    }
+    if name == "__assert_rtn" or name == "sys_dcache_flush" {
+        return cliEndsWith(target, "-macos") or cliIOS(target)
+    }
+    if name == "__assert_fail" {
+        return cliEndsWith(target, "-linux-gnu")
+    }
+    if name == "__assert2" {
+        return cliAndroid(target)
+    }
+    switch name {
+        "_Exit", "_GLOBAL_OFFSET_TABLE_", "_NSGetEnviron", "_Unwind_Backtrace", "_Unwind_GetIP", "__errno", "__errno_location",
+        "__error", "__fprintf_chk", "__libc_start_main", "__main", "__memcpy_chk", "__memset_chk", "__printf_chk",
+        "__snprintf_chk", "__sprintf_chk", "__stack_chk_fail", "__stack_chk_guard", "__stderrp", "__stdoutp", "__vfprintf_chk",
+        "_exit", "abort", "abs", "access", "arc4random_buf", "atoi", "atol", "bcmp", "bcopy", "bzero", "calloc", "ceil", "ceilf", "chmod",
+        "clock_gettime", "close", "closedir", "dirfd", "dl_iterate_phdr", "dladdr", "environ", "epoll_create1", "epoll_ctl",
+        "epoll_wait", "eventfd", "exit", "fclose", "fcntl", "fdopen", "feof", "ferror", "fflush", "flockfile", "floor", "floorf",
+        "fmaf", "fopen", "fprintf", "fputc", "fread", "free", "fstatat", "funlockfile", "fwrite", "getauxval", "getchar", "getcwd",
+        "getentropy", "getenv", "kevent", "kqueue", "labs", "link", "lstat", "madvise", "malloc", "memcmp", "memcpy", "memmove",
+        "memset", "mkdir", "mkstemp", "mmap", "mprotect", "munmap", "nearbyintf", "nl_langinfo", "open", "opendir", "os_unfair_lock_lock",
+        "os_unfair_lock_unlock", "perror", "pipe", "pipe2", "poll", "posix_spawn", "posix_spawn_file_actions_addchdir_np",
+        "posix_spawn_file_actions_addclose", "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addopen",
+        "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_init", "printf", "pthread_cond_broadcast",
+        "pthread_cond_destroy", "pthread_cond_init", "pthread_cond_signal", "pthread_cond_timedwait",
+        "pthread_cond_timedwait_relative_np", "pthread_cond_wait", "pthread_condattr_destroy", "pthread_condattr_init",
+        "pthread_condattr_setclock", "pthread_create", "pthread_detach", "pthread_getspecific", "pthread_join",
+        "pthread_key_create", "pthread_kill", "pthread_mutex_destroy", "pthread_mutex_init", "pthread_mutex_lock",
+        "pthread_mutex_unlock", "pthread_self", "pthread_setspecific", "pthread_sigmask", "putchar", "puts", "qsort", "raise",
+        "rand", "read", "readdir", "realloc", "realpath", "remove", "rename", "rmdir", "round", "roundf", "sched_getcpu",
+        "sched_setaffinity", "setenv", "sigaction", "sigaddset", "sigaltstack", "sigemptyset", "signal", "sleep", "snprintf",
+        "sprintf", "sqrt", "sqrtf", "srand", "stat", "stderr", "stdin", "stdout", "strcasecmp", "strchr", "strcmp", "strdup",
+        "strerror", "strlen", "strncasecmp", "strncmp", "strncpy", "strrchr", "strstr", "strtod", "strtol", "strtoll", "strtoul",
+        "syscall", "sysconf", "time", "unw_get_proc_name", "unw_get_reg", "unw_getcontext", "unw_init_local",
+        "unw_is_signal_frame", "unw_step", "usleep", "vfprintf", "vprintf", "vsnprintf", "vsprintf", "waitpid", "wcslen", "write" :: {
+            return true
+        }
+    }
+    return false
+}

@@ -1,0 +1,368 @@
+package main
+
+use "fmt"
+
+use "os"
+
+use "unsafe"
+
+use "unsafe/memory"
+
+fun machineFatal(message string) {
+    fmt.eprintln("native encoder: " + message)
+    os.exit(1)
+}
+
+// Offsets survive growth. Raw addresses are borrowed only until the next
+// reservation, and new storage is zeroed for padding and relocation fields.
+type MachineBytes struct {
+    bytes []byte
+    used int
+}
+
+fun machineAlign(n int, alignment int) int {
+    return unsafe.bitAnd(n + alignment - 1, -alignment)
+}
+
+fun machineZeros(n int) []byte {
+    zeros := "\0\0\0\0\0\0\0\0"
+    for len(zeros) < n {
+        zeros = zeros + zeros
+    }
+    var result []byte = zeros[..n]
+    return result
+}
+
+fun machineReserve(out &MachineBytes, size int) int {
+    pos := out.used
+    end := pos + size
+    if end > len(out.bytes) {
+        capacity := len(out.bytes) * 2
+        if capacity < 256 {
+            capacity = 256
+        }
+        for capacity < end {
+            capacity = capacity * 2
+        }
+        next := machineZeros(capacity)
+        if pos > 0 {
+            memory.memcpy(unsafe.sliceData(next), unsafe.sliceData(out.bytes), pos)
+        }
+        out.bytes = next
+    }
+    out.used = end
+    return pos
+}
+
+fun machinePad(out &MachineBytes, alignment int) {
+    machineReserve(out, machineAlign(out.used, alignment) - out.used)
+}
+
+fun machinePut32(out &MachineBytes, at int, value int) {
+    if at < 0 or at > out.used - 4 {
+        machineFatal("invalid 32-bit output offset")
+    }
+    unsafe.store32(unsafe.sliceData(out.bytes) + at, value)
+}
+
+fun machinePut64(out &MachineBytes, at int, value int) {
+    if at < 0 or at > out.used - 8 {
+        machineFatal("invalid 64-bit output offset")
+    }
+    unsafe.storeWord(unsafe.sliceData(out.bytes) + at, value)
+}
+
+fun machineByte(out &MachineBytes, value int) {
+    pos := machineReserve(out, 1)
+    out.bytes[pos] = byte(value)
+}
+
+fun machineWord(out &MachineBytes, value int) {
+    pos := machineReserve(out, 4)
+    unsafe.store32(unsafe.sliceData(out.bytes) + pos, value)
+}
+
+fun machineQuad(out &MachineBytes, value int) {
+    pos := machineReserve(out, 8)
+    unsafe.storeWord(unsafe.sliceData(out.bytes) + pos, value)
+}
+
+fun machineTextAt(out &MachineBytes, at int, value string) {
+    if at < 0 or at > out.used - len(value) {
+        machineFatal("invalid string output offset")
+    }
+    for i in 0..len(value) {
+        out.bytes[at + i] = value[i]
+    }
+}
+
+fun machineText(out &MachineBytes, value string) int {
+    pos := machineReserve(out, len(value))
+    machineTextAt(out, pos, value)
+    return pos
+}
+
+fun machineAppend(out &MachineBytes, other &MachineBytes) int {
+    pos := machineReserve(out, other.used)
+    if other.used > 0 {
+        memory.memcpy(unsafe.sliceData(out.bytes) + pos, unsafe.sliceData(other.bytes), other.used)
+    }
+    return pos
+}
+
+fun machineUleb(out &MachineBytes, value int) {
+    n := value
+    for n >= 128 {
+        machineByte(out, 128 + n % 128)
+        n = n / 128
+    }
+    machineByte(out, n)
+}
+
+// Sections are numbered like the object writer. Section zero denotes a
+// declaration that still needs to be resolved at link time.
+type MachineSymbol struct {
+    name string
+    section int
+    offset int
+    exported bool
+    weak bool = false
+}
+
+type MachineFixup struct {
+    at int
+    symbol int
+    kind int
+}
+
+type MachineImage struct {
+    wasm WasmState
+    objects ObjectInput
+    debug MachineDebug
+    text MachineBytes
+    constants MachineBytes
+    data MachineBytes
+    symbols []MachineSymbol
+    names map[string]int
+    strings map[string]int
+    frames []int
+    fixups []int
+    target string
+    iosMin int
+    androidApi int
+    diagnostic string
+}
+
+fun machineInit(image &MachineImage, target string) {
+    image.target = target
+    if cliIOS(target) {
+        image.iosMin = 0xf0000
+    }
+    if cliAndroid(target) {
+        image.androidApi = 29
+    }
+    if wasmTarget(target) {
+        wasmInit(&image.wasm)
+    }
+    image.objects.dll = alloc(map[string]string)
+    image.objects.importData = alloc(map[string]bool)
+    image.symbols = alloc([]MachineSymbol, 256)
+    image.frames = alloc([]int, 256)
+    image.fixups = alloc([]int, 1536)
+    image.names = alloc(map[string]int)
+    image.strings = alloc(map[string]int)
+}
+
+fun machineSymbol(image &MachineImage, name string) int {
+    id := image.names[name]
+    if id > 0 {
+        return id - 1
+    }
+    index := len(image.symbols)
+    image.names[name] = index + 1
+    image.symbols = append(image.symbols, MachineSymbol{name: name, section: 0, offset: 0, exported: false})
+    return index
+}
+
+fun machineDefine(image &MachineImage, name string, section int, offset int, exported bool) int {
+    id := machineSymbol(image, name)
+    if image.symbols[id].section != 0 {
+        image.diagnostic = "duplicate native symbol " + name
+    }
+    if section == 1 {
+        image.frames = append(image.frames, id)
+    }
+    image.symbols[id].section = section
+    image.symbols[id].offset = offset
+    image.symbols[id].exported = exported
+    return id
+}
+
+fun machineRelocate(image &MachineImage, symbol int, kind int) {
+    // Keep the relocation stream flat. A slice of owning records would
+    // require checking every previous record on each append.
+    entries := append(image.fixups, image.text.used)
+    entries = append(entries, symbol)
+    image.fixups = append(entries, kind)
+}
+
+fun machineFixup(image &MachineImage, i int) MachineFixup {
+    return MachineFixup{at: image.fixups[3 * i], symbol: image.fixups[3 * i + 1], kind: image.fixups[3 * i + 2]}
+}
+
+fun machineConstant(image &MachineImage) int {
+    machinePad(&image.constants, 8)
+    return machineDefine(image, fmt.sprintf("run_const_%d", image.constants.used), 2, image.constants.used, false)
+}
+
+fun machineDigit(c byte) int {
+    if c >= '0' and c <= '9' {
+        return int(c) - 48
+    }
+    if c >= 'a' and c <= 'f' {
+        return int(c) - 87
+    }
+    if c >= 'A' and c <= 'F' {
+        return int(c) - 55
+    }
+    return -1
+}
+
+fun machineLiteral(image &MachineImage, hex string) int {
+    prior := image.strings[hex]
+    if prior != 0 {
+        return prior - 1
+    }
+    id := machineConstant(image)
+    image.strings[hex] = id + 1
+    if narrowTarget(image.target) or image.target == "wasm32-wasi" {
+        machineWord(&image.constants, 0)
+        machineWord(&image.constants, len(hex) / 2)
+    } else {
+        machineQuad(&image.constants, 0)
+        machineQuad(&image.constants, len(hex) / 2)
+    }
+    for i in 0..len(hex) / 2 {
+        hi := machineDigit(hex[2 * i])
+        lo := machineDigit(hex[2 * i + 1])
+        if hi < 0 or lo < 0 {
+            image.diagnostic = "invalid native literal"
+        }
+        machineByte(&image.constants, hi * 16 + lo)
+    }
+    return id
+}
+
+fun machineDeployment(image &MachineImage, opts &CliBuild) {
+    if opts.iosMin != 0 {
+        image.iosMin = opts.iosMin
+    }
+    if opts.androidApi != 0 {
+        image.androidApi = opts.androidApi
+    }
+}
+
+fun machineBuild(opts &CliBuild, module string, prefix string, target string) int {
+    var rt RawTarget
+    rt.output = opts.output
+    rt.generated = opts.generated
+    image := &rt.image
+    reactor := target == "wasm32-freestanding" and opts.shared
+    machineInit(image, if reactor :: "wasm32-wasi" else target)
+    machineDeployment(image, opts)
+    image.wasm.reactor = reactor
+    runtime := opts.linkRuntime
+    if opts.runtimeSource != "" {
+        runtime = ""
+        image.diagnostic = rawRuntime(&rt, opts.runtimeSource, prefix)
+    }
+    if image.diagnostic == "" and module != "" {
+        machineCompile(image, module)
+    }
+    if image.diagnostic == "" and opts.adapters != "" {
+        root := if opts.runtimeSource == "" :: driverJoin(prefix, "share/run/runtime") else opts.runtimeSource
+        if opts.runtimeSource == "" {
+            image.diagnostic = rawProfile(&rt, root)
+        }
+        if image.diagnostic == "" {
+            rt.unit = "adapters"
+            rt.adapters = opts.adapters
+            image.diagnostic = rawCompilePackage(&rt, driverJoin(root, "system"), prefix, false)
+        }
+    }
+    return machineOutput(image, opts, runtime, target)
+}
+
+fun machineOutput(image &MachineImage, opts &CliBuild, runtime string, target string) int {
+    var out MachineBytes
+    if image.diagnostic == "" {
+        if wasmTarget(target) {
+            image.diagnostic = wasmLink(image, &out, opts.objectOnly)
+        }
+        else if opts.objectOnly and narrowTarget(target) {
+            elf32Object(image, &out)
+        }
+        else if narrowTarget(target) {
+            image.diagnostic = elf32Link(image, &out, opts.output)
+        }
+        else if opts.objectOnly and cliEndsWith(target, "-windows-gnu") {
+            coffObject(image, &out)
+        }
+        else if opts.objectOnly and (cliEndsWith(target, "-linux-gnu") or cliAndroid(target)) {
+            elfObject(image, &out)
+        }
+        else if opts.objectOnly {
+            machObject(image, &out)
+        }
+        else if cliEndsWith(target, "-linux-gnu") or cliAndroid(target) {
+            image.diagnostic = elfLink(image, &out, opts.output, opts.shared)
+        }
+        else if cliEndsWith(target, "-windows-gnu") {
+            image.diagnostic = peLink(image, &out, opts.shared, cliBase(opts.output))
+        }
+        else {
+            image.diagnostic = machLink(image, &out, runtime, opts.shared, opts.output)
+        }
+    }
+    return machineWriteOutput(image, opts, &out)
+}
+
+fun machineWriteOutput(image &MachineImage, opts &CliBuild, out &MachineBytes) int {
+    if image.diagnostic != "" {
+        fmt.eprintln(image.diagnostic)
+        return 1
+    }
+    if opts.objectOnly {
+        switch os.writeObject(opts.output, out.bytes[..out.used]) {
+            .ok :: {
+                return 0
+            },
+            .err(e) :: {
+                fmt.eprintln(opts.output + ": " + e)
+            },
+        }
+    } else {
+        switch os.writeExecutable(opts.output, out.bytes[..out.used]) {
+            .ok :: {
+                return 0
+            },
+            .err(e) :: {
+                fmt.eprintln(opts.output + ": " + e)
+            },
+        }
+    }
+    return 1
+}
+
+fun machineHex(out &MachineBytes, bytes string) int {
+    start := machineReserve(out, len(bytes) / 2)
+    for i in 0..len(bytes) / 2 {
+        a := machineDigit(bytes[i * 2])
+        b := machineDigit(bytes[i * 2 + 1])
+        if a < 0 or b < 0 {
+            machineFatal("invalid instruction encoding")
+        }
+        out.bytes[start + i] = byte(a * 16 + b)
+    }
+    return start
+}

@@ -1,0 +1,32 @@
+package rtposixthreads
+
+abi {
+    bind(CPlatformStart, run_thread_fn)
+    bind(CPlatformChars, constPtr(char))
+    bind(CPlatformTimer, run_platform_timer_t)
+    bind(CTimerCallback, run_timer_fn)
+}
+
+type CPlatformThread int
+type CPlatformStart = fun(CPlatformPtr) CPlatformPtr
+type CPlatformPtr int
+type CPlatformChars int
+type CPlatformTimer struct {}
+type CTimerCallback = fun(CPlatformPtr)
+
+fun pthreadCreate(thread &CPlatformThread, attr CPlatformPtr, callback CPlatformStart, arg CPlatformPtr) i32
+fun setenv(name CPlatformChars, value CPlatformChars, overwrite i32) i32
+
+inline pub fun runThreadCreate(thread &CPlatformThread, callback CPlatformStart, arg CPlatformPtr) i32 {
+    return pthreadCreate(thread, CPlatformPtr(0), callback, arg)
+}
+inline pub fun runSetenv(name CPlatformChars, value CPlatformChars, overwrite i32) i32 {
+    return setenv(name, value, overwrite)
+}
+
+// The timer-queue API is exclusive to Win32. POSIX scheduler timers
+// use interruptible timed waits in system/preemption.run.
+inline pub fun runTimerStart(_ &CPlatformTimer, _ u32, _ CTimerCallback, _ CPlatformPtr) bool {
+    return false
+}
+inline pub fun runTimerStop(_ &CPlatformTimer) {}

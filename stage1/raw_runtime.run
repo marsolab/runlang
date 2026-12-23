@@ -1,0 +1,455 @@
+package main
+
+use "fmt"
+
+use "os"
+
+// The source runtime uses the same lexer, parser, package graph, and symbol
+// visibility rules as the ordinary compiler. Its ABI declarations describe
+// concrete storage, never managed Run references.
+type RawShape struct {
+    size int
+    alignment int
+    kind string
+    // AAPCS64 homogeneous floating-point element width and the System V
+    // class of each eightbyte (zero for padding, 1 integer, 2 SSE).
+    lane int
+    first int
+    second int
+}
+
+type RawTarget struct {
+    image MachineImage
+    intel bool
+    narrow bool
+    wasm bool
+    body WasmBody
+    windows bool
+    home bool
+    output string
+    generated string
+    adapters string
+    standaloneEvents bool
+    shapes map[string]RawShape
+    offsets map[string]int
+    widths map[string]int
+    constants map[string]int
+    defined map[string]bool
+    shared map[string]string
+    unit string
+    bindings map[string]string
+    overrides map[string]string
+    requiredOffsets map[string]int
+    unions map[string]bool
+    decls map[string]int
+    globals map[string]string
+    arrays map[string]bool
+    keys map[string]int
+    keyCount int
+    localCount int
+    locals []RawLocal
+    cursor int
+    high int
+    result string
+    indirect int
+    breaks PendingBranches
+    loop int
+}
+
+type RawLocal struct {
+    name string
+    ty string
+    slot int
+}
+
+fun rawShape(size int, alignment int, kind string) RawShape {
+    lane := if kind == "float" :: size else 0
+    return RawShape{size: size, alignment: alignment, kind: kind, lane: lane,
+    first: if lane != 0 :: 2 else 1, second: if size > 8 :: 1 else 0}
+}
+
+fun rawScalar(rt &RawTarget, key string, width int, signed bool) {
+    rt.shapes[key] = rawShape(width, width, if signed :: "signed" else "unsigned")
+}
+
+fun rawDefine(rt &RawTarget, key string, value int) {
+    rt.constants[key] = value
+    rt.defined[key] = true
+}
+
+fun rawProfile(rt &RawTarget, root string) string {
+    rt.wasm = rt.image.target == "wasm32-wasi"
+    rt.narrow = narrowTarget(rt.image.target)
+    rt.intel = rt.image.target[..6] == "x86_64" or rt.image.target == "x86-linux-android"
+    rt.windows = cliEndsWith(rt.image.target, "-windows-gnu")
+    rt.shapes = alloc(map[string]RawShape)
+    rt.offsets = alloc(map[string]int)
+    rt.widths = alloc(map[string]int)
+    rt.constants = alloc(map[string]int)
+    rt.defined = alloc(map[string]bool)
+    rt.shared = alloc(map[string]string)
+    path := driverJoin(root, "abi/" + rt.image.target + ".abi")
+    collision := driverCheckPair(rt.output, path)
+    if collision == "" {
+        collision = driverCheckPair(rt.generated, path)
+    }
+    if collision != "" {
+        return collision
+    }
+    var text string
+    switch os.readFile(path) {
+        .ok(data) :: {
+            text = data
+        },
+        .err(e) :: {
+            return path + ": " + e
+        },
+    }
+    r := MachineReader{text: text, pos: 0}
+    for r.pos < len(text) {
+        kind := machineToken(&r)
+        name := machineToken(&r)
+        value := machineNumber(&r)
+        if kind == "const" {
+            rawDefine(rt, name, value)
+        }
+        else if kind == "field" {
+            rt.offsets[name] = value + 1
+            rt.widths[name] = machineNumber(&r)
+        } else if kind == "record" or kind == "scalar" {
+            alignment := machineNumber(&r)
+            if value <= 0 or alignment <= 0 or alignment > 16 or value % alignment != 0 {
+                return "invalid ABI type " + name
+            }
+            rt.shapes[name] = rawShape(value, alignment, if kind == "record" :: "record" else "unsigned")
+        } else {
+            return "unknown ABI entry " + kind
+        }
+        machineNextLine(&r)
+    }
+    for name in []string{"byte", "u8", "uint8_t", "bool", "char"} {
+        rawScalar(rt, name, 1, false)
+    }
+    for name in []string{"u16", "uint16_t"} {
+        rawScalar(rt, name, 2, false)
+    }
+    for name in []string{"u32", "uint32_t"} {
+        rawScalar(rt, name, 4, false)
+    }
+    for name in []string{"u64", "uint64_t", "pointer"} {
+        rawScalar(rt, name, 8, false)
+    }
+    for name in []string{"i8", "int8_t"} {
+        rawScalar(rt, name, 1, true)
+    }
+    for name in []string{"i16", "int16_t"} {
+        rawScalar(rt, name, 2, true)
+    }
+    for name in []string{"i32", "int32_t", "pid_t", "c_int"} {
+        rawScalar(rt, name, 4, true)
+    }
+    for name in []string{"int", "int64_t", "long"} {
+        rawScalar(rt, name, 8, true)
+    }
+    rt.shapes["f64"] = rawShape(8, 8, "float")
+    rt.shapes["f32"] = rawShape(4, 4, "float")
+    rt.shapes["void"] = rawShape(0, 1, "void")
+    if rt.narrow or rt.wasm {
+        rawScalar(rt, "pointer", 4, false)
+        rawScalar(rt, "long", 4, true)
+        if rt.intel {
+            for name in []string{"int", "int64_t", "u64", "uint64_t", "f64"} {
+                rt.shapes[name] = rawShape(8, 4, rt.shapes[name].kind)
+            }
+        }
+    }
+    if rt.wasm {
+        rawDefine(rt, "__wasi__", 1)
+        if rt.image.wasm.reactor {
+            rawDefine(rt, "RUN_WASM_REACTOR", 1)
+        }
+        rawDefine(rt, "RUN_WASM_CONTINUATIONS", 1)
+        rawDefine(rt, "__wasm32__", 1)
+        rawDefine(rt, "CLOCK_MONOTONIC", 1)
+        rawDefine(rt, "CLOCK_REALTIME", 0)
+    } else if rt.windows {
+        rawDefine(rt, "_WIN32", 1)
+        rawDefine(rt, "_WIN64", 1)
+        rawDefine(rt, "RUN_NATIVE_FRAMES", 1)
+        rawScalar(rt, "long", 4, true)
+        rawScalar(rt, "LONG", 4, true)
+    } else if cliIOS(rt.image.target) {
+        rawDefine(rt, "__APPLE__", 1)
+        rawDefine(rt, "TARGET_OS_IPHONE", 1)
+        if cliEndsWith(rt.image.target, "-simulator") {
+            rawDefine(rt, "TARGET_OS_SIMULATOR", 1)
+        }
+        version := rt.image.iosMin
+        rawDefine(rt, "__IPHONE_OS_VERSION_MIN_REQUIRED", version / 65536 * 10000 + version / 256 % 256 * 100 + version % 256)
+    } else if cliEndsWith(rt.image.target, "-macos") {
+        rawDefine(rt, "__APPLE__", 1)
+        rawDefine(rt, "__MAC_OS_X_VERSION_MIN_REQUIRED", 130000)
+    } else {
+        rawDefine(rt, "__linux__", 1)
+        if cliAndroid(rt.image.target) {
+            rawDefine(rt, "__ANDROID__", 1)
+            rawDefine(rt, "__ANDROID_API__", rt.image.androidApi)
+        } else {
+            rawDefine(rt, "__GLIBC__", 1)
+        }
+    }
+    if rt.image.target[..7] == "aarch64" {
+        rawDefine(rt, "__arm64__", 1)
+        rawDefine(rt, "__aarch64__", 1)
+    } else if rt.narrow and not rt.intel {
+        rawDefine(rt, "__arm__", 1)
+        rawDefine(rt, "__ARM_ARCH", 7)
+    } else if not rt.wasm {
+        rawDefine(rt, if rt.narrow :: "__i386__" else "__x86_64__", 1)
+        rawDefine(rt, "__SSE__", 1)
+        rawDefine(rt, "__SSE2__", 1)
+    }
+    rawDefine(rt, "__builtin_debugtrap", 1)
+    rawDefine(rt, "__builtin_elementwise_minimum", 1)
+    return ""
+}
+
+fun rawCompilePackage(rt &RawTarget, path string, prefix string, bare bool) string {
+    graph := loadGraphForMode(path, prefix, bare)
+    if (rt.unit == "system" or rt.unit == "adapters") and graph.diagnostic == "" {
+        loadPackageFiles(&graph, 0, []string{driverJoin(driverDir(path), "native/exports.run"),
+        driverJoin(driverDir(path), "native/processor.run")})
+        if rt.unit == "adapters" {
+            graph.files[graph.fileCount] = PackageFile{path: "<native exports>", source: rt.adapters, packageId: 0}
+            graph.fileCount = graph.fileCount + 1
+        }
+    }
+    if rt.wasm and rt.unit == "system" and graph.diagnostic == "" {
+        // Reuse the runtime's number renderer for the Wasm variadic ABI.
+        loadPackageFiles(&graph, 0, []string{driverJoin(driverDir(path), "native/wasi_format.run"),
+        driverJoin(driverDir(path), "native/wasi_scheduler.run")})
+    }
+    if rt.unit == "native/wasi" and graph.diagnostic == "" {
+        host := if rt.image.wasm.reactor :: "browser.run" else "preview1.run"
+        loadPackageFiles(&graph, 0, []string{driverJoin(driverDir(path), host)})
+    }
+    if graph.diagnostic != "" {
+        return graph.diagnostic
+    }
+    paths := alloc([]string, graph.fileCount)
+    for i in 0..graph.fileCount {
+        paths = append(paths, graph.files[i].path)
+    }
+    collision := driverValidateOutputs(paths, rt.generated, rt.output)
+    if collision != "" {
+        return collision
+    }
+    graph.nativeTarget = rt.image.target
+    graph.freestanding = bare
+    graph.unsafeAbi = not bare
+    result := analyzePackageTarget(paths, &graph, true, false, bare, true, rt)
+    if result.diagnostic != "" {
+        return result.diagnostic
+    }
+    if bare {
+        machineCompile(&rt.image, result.code)
+    }
+    return rt.image.diagnostic
+}
+
+fun rawRuntime(rt &RawTarget, root string, prefix string) string {
+    problem := rawProfile(rt, root)
+    if problem != "" {
+        return problem
+    }
+    for unit in []string{"core", "scalar.run"} {
+        problem = rawCompilePackage(rt, driverJoin(root, unit), prefix, true)
+        if problem != "" {
+            return problem
+        }
+    }
+    units := []string{"headers/platform", "headers/scheduler", "headers/host_os", "headers/host_exec",
+    "headers/cpu_count", "headers/core", "headers/memory", "policy"}
+    if not rt.wasm {
+        units = append(units, "platform")
+        if not rt.windows {
+            units = append(units, "posix_threads")
+        }
+    }
+    for unit in []string{"system", "simd/host", "current", "events", "trace"} {
+        units = append(units, unit)
+    }
+    if rt.wasm {
+        for unit in []string{"posix", "native/posix", "wasi", "wasipoll", "descriptors", "native/wasi"} {
+            units = append(units, unit)
+        }
+    } else if rt.windows {
+        for unit in []string{"winthreads", "windows", "winexec", "winpoll", "descriptors", "wintrace", "native/windows"} {
+            units = append(units, unit)
+        }
+    } else {
+        for unit in []string{"unix", "posix", "native/posix"} {
+            units = append(units, unit)
+        }
+        if not rt.defined["TARGET_OS_IPHONE"] {
+            units = append(units, "spawn")
+        }
+    }
+    if rt.defined["__APPLE__"] {
+        units = append(units, "kqueue")
+        units = append(units, if rt.defined["TARGET_OS_IPHONE"] :: "mobile_trace" else "unwind")
+    } else if rt.defined["__linux__"] {
+        units = append(units, "uring")
+        if not rt.defined["__ANDROID__"] {
+            units = append(units, "elf")
+        }
+        units = append(units, "native/frames")
+        units = append(units, "native/linux")
+    }
+    if rt.narrow {
+        units = append(units, "native/convert")
+    }
+    if not rt.wasm {
+        units = append(units, "native/start")
+    }
+    for unit in units {
+        rt.unit = unit
+        rawDefine(rt, "RUN_TLS_COUNT", rt.keyCount)
+        path := if unit == "system" or unit == "native/wasi" :: unit else unit + ".run"
+        problem = rawCompilePackage(rt, driverJoin(root, path), prefix, false)
+        if problem != "" {
+            return problem
+        }
+    }
+    if rt.wasm {
+        return rt.image.diagnostic
+    }
+    if rt.narrow {
+        rawNarrowContext(rt)
+    }
+    else if rt.intel {
+        rawX64Context(rt)
+    }
+    else {
+        rawArmContext(rt)
+    }
+    return rt.image.diagnostic
+}
+
+fun rawName(b &Backend, id int) string {
+    return backendText(b, b.nodes[id].mainToken)
+}
+
+fun rawDeclName(b &Backend, id int) string {
+    return backendText(b, b.nodes[id].mainToken + 1)
+}
+
+fun rawUnit(b &Backend, rt &RawTarget) {
+    root := b.nodes[0]
+    rt.bindings = alloc(map[string]string)
+    rt.overrides = alloc(map[string]string)
+    rt.requiredOffsets = alloc(map[string]int)
+    rt.unions = alloc(map[string]bool)
+    rt.decls = alloc(map[string]int)
+    rt.globals = alloc(map[string]string)
+    rt.keys = alloc(map[string]int)
+    rt.arrays = alloc(map[string]bool)
+    for i in 0..root.rhs {
+        id := checkDecl(b, b.extra[root.lhs + i])
+        n := b.nodes[id]
+        if backendPackage(b, id) != 0 {
+            continue
+        }
+        if n.tag == "fn_decl" {
+            b.functions[rawDeclName(b, id)] = id
+        }
+        if n.tag == "type_decl" {
+            name := rawDeclName(b, id)
+            rt.decls[name] = id
+            if b.nodes[n.lhs].tag == "type_anon_struct" {
+                b.records[name] = id
+            }
+            else {
+                b.calls.aliases[name] = id
+            }
+        }
+        if n.tag == "var_decl" or n.tag == "let_decl" {
+            name := rawDeclName(b, id)
+            b.globals.byName[name] = id
+            b.globals.order = append(b.globals.order, id)
+        }
+    }
+    // SDK constants and typedefs precede layouts even when a later file
+    // provides the declarations used by an earlier one.
+    for pass in 0..2 {
+        for i in 0..root.rhs {
+            id := checkDecl(b, b.extra[root.lhs + i])
+            n := b.nodes[id]
+            if n.tag == "abi_decl" {
+                rawDirective(b, rt, n.lhs, pass)
+            }
+            if b.diagnostic != "" {
+                return
+            }
+        }
+    }
+    if rt.unit == "adapters" {
+        // Reuse the declarations of the actual runtime, including target
+        // layout overrides. The library does not define a second runtime.
+        for id in b.globals.order {
+            if b.paths[backendFile(b, b.tokens[b.nodes[id].mainToken].start)] == "<native exports>" {
+                rawGlobal(b, rt, id)
+                if b.diagnostic != "" {
+                    return
+                }
+            }
+        }
+        for i in 0..root.rhs {
+            id := checkDecl(b, b.extra[root.lhs + i])
+            n := b.nodes[id]
+            if n.tag == "fn_decl" and n.rhs != 0 and b.paths[backendFile(b, b.tokens[n.mainToken].start)] == "<native exports>" {
+                rawFunction(b, rt, id)
+                if b.diagnostic != "" {
+                    return
+                }
+            }
+        }
+        return
+    }
+    for i in 0..root.rhs {
+        id := checkDecl(b, b.extra[root.lhs + i])
+        n := b.nodes[id]
+        if n.tag == "type_decl" and rt.bindings[rawDeclName(b, id)] != "" {
+            // Incomplete SDK records, such as _Unwind_Context, may be
+            // referenced by pointer without a target storage definition.
+            if b.nodes[n.lhs].tag == "type_anon_struct" and b.nodes[n.lhs].rhs == 0 {
+                continue
+            }
+            rawLayout(b, rt, rawDeclName(b, id))
+        }
+        if b.diagnostic != "" {
+            return
+        }
+    }
+    for id in b.globals.order {
+        rawGlobal(b, rt, id)
+        if b.diagnostic != "" {
+            return
+        }
+    }
+    for i in 0..root.rhs {
+        id := checkDecl(b, b.extra[root.lhs + i])
+        n := b.nodes[id]
+        if n.tag == "fn_decl" and n.rhs != 0 and backendPackage(b, id) == 0 {
+            // Supply only the unclaimed variadic entry points. A user
+            // object or archive can provide one or both of them.
+            if rt.unit == "native/win_stdio" and not peNeedsStdio(&rt.image, abiName(rawDeclName(b, id))) {
+                continue
+            }
+            rawFunction(b, rt, id)
+            if b.diagnostic != "" {
+                return
+            }
+        }
+    }
+}

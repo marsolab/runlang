@@ -1,0 +1,102 @@
+package rtplatform
+
+use "unsafe"
+
+abi {
+    bind(CPlatformMutex, run_mutex_t)
+    bind(CPlatformCond, run_cond_t)
+    bind(CPlatformThread, run_thread_t)
+    bind(CThreadId, uintptr_t)
+    bind(CPlatformPtr, ptr(void))
+    bind(CPlatformConst, constPtr(void))
+}
+
+// These definitions are in the installed public header. Keep locks and
+// I/O calls inlinable in every translation unit that uses the SDK.
+type CPlatformMutex struct {}
+type CPlatformCond struct {}
+type CPlatformThread int
+type CPlatformPtr int
+type CPlatformConst int
+type CThreadId int
+
+fun _InitializeSRWLock(lock &CPlatformMutex)
+fun _AcquireSRWLockExclusive(lock &CPlatformMutex)
+fun _ReleaseSRWLockExclusive(lock &CPlatformMutex)
+fun _InitializeConditionVariable(cond &CPlatformCond)
+fun _SleepConditionVariableSRW(cond &CPlatformCond, lock &CPlatformMutex, millis u32, flags u32) i32
+fun _WakeConditionVariable(cond &CPlatformCond)
+fun _GetCurrentThread() CPlatformThread
+fun _GetCurrentThreadId() u32
+fun _CloseHandle(thread CPlatformThread) i32
+fun __read(fd i32, buf CPlatformPtr, n u32) i32
+fun __write(fd i32, buf CPlatformConst, n u32) i32
+
+fun pthreadMutexInit(lock &CPlatformMutex, attr CPlatformPtr) i32
+fun pthreadMutexDestroy(lock &CPlatformMutex) i32
+fun pthreadMutexLock(lock &CPlatformMutex) i32
+fun pthreadMutexUnlock(lock &CPlatformMutex) i32
+fun pthreadCondInit(cond &CPlatformCond, attr CPlatformPtr) i32
+fun pthreadCondDestroy(cond &CPlatformCond) i32
+fun pthreadCondWait(cond &CPlatformCond, lock &CPlatformMutex) i32
+fun pthreadCondSignal(cond &CPlatformCond) i32
+fun pthreadDetach(thread CPlatformThread) i32
+fun pthreadSelf() CPlatformThread
+fun read(fd i32, buf CPlatformPtr, n u32) int
+fun write(fd i32, buf CPlatformConst, n u32) int
+
+inline pub fun runMutexInit(lock &CPlatformMutex) {
+    if unsafe.defined(_WIN32) { _InitializeSRWLock(lock) }
+    else { pthreadMutexInit(lock, CPlatformPtr(0)) }
+}
+// Win32 SRW locks and condition variables have no destructor.
+inline pub fun runMutexDestroy(lock &CPlatformMutex) {
+    if unsafe.defined(_WIN32) { lock }
+    else { pthreadMutexDestroy(lock) }
+}
+inline pub fun runMutexLock(lock &CPlatformMutex) {
+    if unsafe.defined(_WIN32) { _AcquireSRWLockExclusive(lock) }
+    else { pthreadMutexLock(lock) }
+}
+inline pub fun runMutexUnlock(lock &CPlatformMutex) {
+    if unsafe.defined(_WIN32) { _ReleaseSRWLockExclusive(lock) }
+    else { pthreadMutexUnlock(lock) }
+}
+inline pub fun runCondInit(cond &CPlatformCond) {
+    if unsafe.defined(_WIN32) { _InitializeConditionVariable(cond) }
+    else { pthreadCondInit(cond, CPlatformPtr(0)) }
+}
+inline pub fun runCondDestroy(cond &CPlatformCond) {
+    if unsafe.defined(_WIN32) { cond }
+    else { pthreadCondDestroy(cond) }
+}
+inline pub fun runCondWait(cond &CPlatformCond, lock &CPlatformMutex) {
+    if unsafe.defined(_WIN32) { _SleepConditionVariableSRW(cond, lock, u32(unsafe.constant(INFINITE)), 0) }
+    else { pthreadCondWait(cond, lock) }
+}
+inline pub fun runCondSignal(cond &CPlatformCond) {
+    if unsafe.defined(_WIN32) { _WakeConditionVariable(cond) }
+    else { pthreadCondSignal(cond) }
+}
+
+inline pub fun runThreadDetach(thread CPlatformThread) {
+    if unsafe.defined(_WIN32) { _CloseHandle(thread) }
+    else { pthreadDetach(thread) }
+}
+inline pub fun runThreadSelf() CPlatformThread {
+    if unsafe.defined(_WIN32) { return _GetCurrentThread() }
+    else { return pthreadSelf() }
+}
+inline pub fun runThreadSeed() CThreadId {
+    if unsafe.defined(_WIN32) { return CThreadId(int(_GetCurrentThreadId())) }
+    else { return CThreadId(int(pthreadSelf())) }
+}
+
+inline pub fun runFdRead(fd i32, buf CPlatformPtr, count u32) i32 {
+    if unsafe.defined(_WIN32) { return __read(fd, buf, count) }
+    else { return i32(read(fd, buf, count)) }
+}
+inline pub fun runFdWrite(fd i32, buf CPlatformConst, count u32) i32 {
+    if unsafe.defined(_WIN32) { return __write(fd, buf, count) }
+    else { return i32(write(fd, buf, count)) }
+}

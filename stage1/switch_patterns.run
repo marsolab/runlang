@@ -91,9 +91,29 @@ fun resolveSwitchPattern(b &Backend, id int, coverage &SwitchCoverage) SwitchPat
     return pattern
 }
 
+// A package let can name a literal. Only substitute values unchanged by
+// storage, with the same shadowing and visibility rules as an ordinary read.
+fun namedLiteral(b &Backend, id int) int {
+    gid := referencedGlobalId(b, id)
+    if gid == 0 or b.nodes[gid].tag != "let_decl" { return id }
+    value := b.nodes[gid].rhs
+    if value == 0 { return id }
+    n := b.nodes[value]
+    if n.tag != "int_literal" and n.tag != "bool_literal" { return id }
+    prepareGlobal(b, gid)
+    ty := b.globals.types[gid]
+    if n.tag == "bool_literal" and ty == "bool" { return value }
+    if n.tag == "int_literal" and nativeNumeric(ty) {
+        bits := integerBits(b, value, backendText(b, n.mainToken), false, wideUnsigned(ty))
+        if irNarrowInteger(ty, bits) == bits { return value }
+    }
+    return id
+}
+
 // A pattern must be a constant. In particular it cannot introduce evaluation
 // between the closing brace of one arm and the condition of the next.
-fun patternLiteral(b &Backend, id int, ty string) CValue {
+fun patternLiteral(b &Backend, pattern int, ty string) CValue {
+    id := namedLiteral(b, pattern)
     n := b.nodes[id]
     if n.tag == "unary_op" and backendText(b, n.mainToken) == "-" {
         operand := b.nodes[n.lhs]
@@ -103,7 +123,7 @@ fun patternLiteral(b &Backend, id int, ty string) CValue {
     }
     if n.tag == "int_literal" and wideUnsigned(ty) {
         value := integerBits(b, id, backendText(b, n.mainToken), false, true)
-        if b.irMode { b.irTypes[id] = ty }
+        if b.irMode { b.irTypes[pattern] = ty }
         return CValue{ty: ty, code: "((uint64_t)" + integerSpelling(value) + ")"}
     }
     switch n.tag {

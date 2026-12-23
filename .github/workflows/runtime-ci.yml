@@ -9,8 +9,16 @@ on:
       - 'benchmarks/runtime/**'
       - 'build.zig'
       - 'build.zig.zon'
+      - 'bootstrap/**'
+      - 'tests/native_codegen/**'
       - 'src/runtime/**'
-      - 'zig-pkg/**'
+      - 'stage1/**'
+      - 'stdlib/unsafe/**'
+      - 'tests/runtime_policy/**'
+      - 'tools/build_mobile_runtime.py'
+      - 'tools/decimal_powers.py'
+      - 'tools/runtime_headers.py'
+      - 'tools/specialize_simd.py'
   pull_request:
     paths:
       - '.github/workflows/runtime-ci.yml'
@@ -18,8 +26,16 @@ on:
       - 'benchmarks/runtime/**'
       - 'build.zig'
       - 'build.zig.zon'
+      - 'bootstrap/**'
+      - 'tests/native_codegen/**'
       - 'src/runtime/**'
-      - 'zig-pkg/**'
+      - 'stage1/**'
+      - 'stdlib/unsafe/**'
+      - 'tests/runtime_policy/**'
+      - 'tools/build_mobile_runtime.py'
+      - 'tools/decimal_powers.py'
+      - 'tools/runtime_headers.py'
+      - 'tools/specialize_simd.py'
 
 permissions:
   contents: read
@@ -54,13 +70,18 @@ jobs:
       - name: Build runtime
         run: zig build
 
-      - name: Test the installed Windows linker
+      - name: Verify the native Windows compiler, source runtime and linker
         if: runner.os == 'Windows'
-        run: zig build test-linker
+        run: |
+          zig build -Doptimize=ReleaseFast bootstrap-native test-source-runtime test-source-windows
+          zig build test-linker
 
       - name: Runtime tests
         run: zig build test-runtime
 
+      - name: Check the runtime translations and SDK ABI
+        if: runner.os != 'Windows'
+        run: zig build test-runtime-policy
       - name: Run benchmarks
         run: zig build bench-runtime 2>&1 | tee runtime-benchmarks.txt
 

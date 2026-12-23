@@ -1,0 +1,314 @@
+package main
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// Signatures start with the result followed by the arguments. 'l' is a Run
+// word, 'i' a 32-bit integer or pointer and 'v' an absent result. Intern
+// them in encounter order so both type indices and relocations are stable.
+type WasmState struct {
+    calls WasmCalls
+    types []string
+    indices map[string]int
+    signatures map[string]int
+    dataRefs map[string]bool
+    table map[string]int
+    elements []int
+    hosted bool
+    reactor bool
+    memory bool
+    stack bool
+    indirect bool
+}
+
+type WasmBody struct {
+    code MachineBytes
+    locations []int
+    fixups []int
+    jumps []int
+    resume []int
+    resumeTest int
+    params int
+    locals int
+    result bool
+}
+
+fun wasmInit(w &WasmState) {
+    wasmCallsInit(&w.calls)
+    w.types = alloc([]string, 32)
+    w.indices = alloc(map[string]int)
+    w.signatures = alloc(map[string]int)
+    w.dataRefs = alloc(map[string]bool)
+    w.table = alloc(map[string]int)
+    w.elements = alloc([]int, 64)
+}
+
+fun wasmStart(part &WasmBody, params int, locals int, result bool) {
+    var blank MachineBytes
+    part.code = blank
+    part.fixups = alloc([]int, 24)
+    part.jumps = alloc([]int, 24)
+    part.locations = alloc([]int, 0)
+    part.resume = alloc([]int, 8)
+    part.resumeTest = -1
+    part.params = params
+    part.locals = locals
+    part.result = result
+}
+
+fun wasmType(w &WasmState, sig string) int {
+    old := w.indices[sig]
+    if old > 0 {
+        return old - 1
+    }
+    index := len(w.types)
+    w.types = append(w.types, sig)
+    w.indices[sig] = index + 1
+    return index
+}
+
+fun wasmRequire(image &MachineImage, name string, sig string) int {
+    w := &image.wasm
+    index := wasmType(w, sig)
+    old := w.signatures[name]
+    if old != 0 and old != index + 1 {
+        image.diagnostic = "different WebAssembly signatures for " + name + ": " + w.types[old - 1] + " and " + sig
+    }
+    w.signatures[name] = index + 1
+    return machineSymbol(image, name)
+}
+
+fun wasmWordSignature(n int, result bool) string {
+    sig := if result :: "l" else "v"
+    for i in 0..n {
+        sig = sig + "l"
+    }
+    return sig
+}
+
+fun wasmBlob(out &MachineBytes, value string) {
+    machineUleb(out, len(value))
+    machineText(out, value)
+}
+
+fun wasmIndex(out &MachineBytes, op int, index int) {
+    machineByte(out, op)
+    machineUleb(out, index)
+}
+
+fun wasmGet(out &MachineBytes, slot int) {
+    wasmIndex(out, 0x20, slot)
+}
+
+fun wasmSet(out &MachineBytes, slot int) {
+    wasmIndex(out, 0x21, slot)
+}
+
+fun wasmSigned(out &MachineBytes, n int) {
+    value := n
+    for true {
+        part := unsafe.bitAnd(value, 127)
+        next := if value < 0 :: unsafe.bitXor(unsafe.shiftRight(unsafe.bitXor(value, -1), 7), -1) else unsafe.shiftRight(value, 7)
+        if (next == 0 and part < 64) or (next == -1 and part >= 64) {
+            machineByte(out, part)
+            return
+        }
+        machineByte(out, part + 128)
+        value = next
+    }
+}
+
+fun wasmConst(out &MachineBytes, value int) {
+    machineByte(out, 0x42)
+    wasmSigned(out, value)
+}
+
+fun wasmI32(out &MachineBytes, value int) {
+    machineByte(out, 0x41)
+    wasmSigned(out, value)
+}
+
+fun wasmPadded(out &MachineBytes, at int, value int, signed bool) {
+    n := value
+    for i in 0..4 {
+        out.bytes[at + i] = byte(128 + unsafe.bitAnd(n, 127))
+        n = unsafe.shiftRight(n, 7)
+    }
+    part := unsafe.bitAnd(n, 15)
+    if signed and part >= 8 {
+        part = part + 112
+    }
+    out.bytes[at + 4] = byte(part)
+}
+
+// Record the offset before block structure has been added. Keeping every
+// relocatable immediate at five bytes allows in-place linking.
+fun wasmReloc(part &WasmBody, op int, kind int, id int) {
+    machineByte(&part.code, op)
+    part.fixups = append(part.fixups, machineReserve(&part.code, 5))
+    part.fixups = append(part.fixups, id)
+    part.fixups = append(part.fixups, kind)
+}
+
+fun wasmCall(image &MachineImage, part &WasmBody, name string, sig string) {
+    wasmReloc(part, 0x10, 0, wasmRequire(image, name, sig))
+}
+
+fun wasmIndirect(image &MachineImage, part &WasmBody, sig string) {
+    image.wasm.indirect = true
+    wasmReloc(part, 0x11, 6, wasmType(&image.wasm, sig))
+    machineByte(&part.code, 0)
+}
+
+fun wasmAddress(image &MachineImage, part &WasmBody, id int) {
+    wasmReloc(part, 0x41, 4, id)
+    machineByte(&part.code, 0xad)
+}
+
+fun wasmBranch(part &WasmBody, mode int) int {
+    if mode != 0 {
+        machineByte(&part.code, 0x50)
+    }
+    if mode == 2 {
+        machineByte(&part.code, 0x45)
+    }
+    at := len(part.jumps)
+    part.jumps = append(part.jumps, machineReserve(&part.code, 1))
+    part.jumps = append(part.jumps, -1)
+    part.jumps = append(part.jumps, mode)
+    return at
+}
+
+fun wasmCopy(out &MachineBytes, source &MachineBytes, first int, last int) {
+    if last <= first {
+        return
+    }
+    dest := machineReserve(out, last - first)
+    memory.memcpy(unsafe.sliceData(out.bytes) + dest, unsafe.sliceData(source.bytes) + first, last - first)
+}
+
+// Forward branches exit nested blocks. Only functions with back edges
+// need a dispatch loop, and only actual jump targets need a block.
+fun wasmFinish(image &MachineImage, part &WasmBody) {
+    targets := alloc([]int, 32)
+    targets = append(targets, 0)
+    loop := false
+    for i in 0..len(part.jumps) / 3 {
+        dest := part.jumps[3 * i + 1]
+        if dest < 0 or dest > part.code.used {
+            image.diagnostic = "invalid Wasm branch"
+            return
+        }
+        if dest <= part.jumps[3 * i] {
+            loop = true
+        }
+        k := len(targets)
+        for k > 0 and targets[k - 1] > dest {
+            k = k - 1
+        }
+        if k > 0 and targets[k - 1] == dest {
+            continue
+        }
+        targets = append(targets, 0)
+        j := len(targets) - 1
+        for j > k {
+            targets[j] = targets[j - 1]
+            j = j - 1
+        }
+        targets[k] = dest
+    }
+    var body MachineBytes
+    dispatch := part.params + part.locals
+    machineUleb(&body, (if part.locals > 0 :: 1 else 0) + (if loop :: 1 else 0))
+    if part.locals > 0 {
+        machineUleb(&body, part.locals)
+        machineByte(&body, 0x7e)
+    }
+    if loop {
+        machineHex(&body, "017f0340")
+    }
+    blocks := len(targets)
+    for i in 0..(if loop :: blocks else blocks - 1) {
+        machineHex(&body, "0240")
+    }
+    if loop {
+        wasmGet(&body, dispatch)
+        wasmIndex(&body, 0x0e, blocks - 1)
+        for i in 0..blocks {
+            machineUleb(&body, i)
+        }
+    }
+    jump := 0
+    fix := 0
+    loc := 0
+    for current in 0..blocks {
+        if loop or current > 0 {
+            machineByte(&body, 0x0b)
+        }
+        first := targets[current]
+        last := if current + 1 == blocks :: part.code.used else targets[current + 1]
+        for first < last {
+            next := last
+            if jump < len(part.jumps) and part.jumps[jump] < last {
+                next = part.jumps[jump]
+            }
+            for fix < len(part.fixups) and part.fixups[fix] < next {
+                part.fixups[fix] = part.fixups[fix] + body.used - first
+                fix = fix + 3
+            }
+            for loc < len(part.locations) and part.locations[loc] <= next {
+                part.locations[loc] = part.locations[loc] + body.used - first
+                loc = loc + 3
+            }
+            wasmCopy(&body, &part.code, first, next)
+            if next == last {
+                break
+            }
+            dest := 0
+            for targets[dest] != part.jumps[jump + 1] {
+                dest = dest + 1
+            }
+            conditional := part.jumps[jump + 2] != 0
+            if dest > current {
+                wasmIndex(&body, if conditional :: 0x0d else 0x0c, dest - current - 1)
+            } else {
+                if conditional {
+                    machineHex(&body, "0440")
+                }
+                wasmI32(&body, dest)
+                wasmSet(&body, dispatch)
+                wasmIndex(&body, 0x0c, blocks - current - 1 + (if conditional :: 1 else 0))
+                if conditional {
+                    machineByte(&body, 0x0b)
+                }
+            }
+            jump = jump + 3
+            first = next + 1
+        }
+    }
+    if loop {
+        machineByte(&body, 0x0b)
+    }
+    if part.result {
+        machineByte(&body, 0)
+    }
+    machineByte(&body, 0x0b)
+    machineUleb(&image.text, body.used)
+    base := machineAppend(&image.text, &body)
+    for i in 0..loc / 3 {
+        machineDebugLine(image, base + part.locations[3 * i], part.locations[3 * i + 1], part.locations[3 * i + 2])
+    }
+    for i in 0..len(part.fixups) / 3 {
+        if not image.wasm.hosted and image.target == "wasm32-wasi" {
+            wasmCallEdge(&image.wasm.calls, image.frames[len(image.frames) - 1], part.fixups[3 * i + 2], part.fixups[3 * i + 1])
+        }
+        image.fixups = append(image.fixups, base + part.fixups[3 * i])
+        image.fixups = append(image.fixups, part.fixups[3 * i + 1])
+        image.fixups = append(image.fixups, part.fixups[3 * i + 2])
+    }
+}
+
+fun wasmTarget(target string) bool {
+    return target == "wasm32-wasi" or target == "wasm32-freestanding"
+}

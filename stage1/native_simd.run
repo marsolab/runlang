@@ -1,19 +1,6 @@
 package main
 
 // A vector is a value object with one scalar word per lane, including masks.
-// All loads and stores use the usual checked references. Alignment describes
-// the source ABI type (the same answer as unsafe.alignof in the C backend).
-fun nativeSimdAlignment(ty string) int {
-    width := simdLanes(ty)
-    switch simdElement(ty) {
-        "f64" :: { width = width * 8 }
-        "i32","f32" :: { width = width * 4 }
-        "i16" :: { width = width * 2 }
-    }
-    if width < 16 { return 16 }
-    return width
-}
-
 fun nativeSimdLiteral(b &Backend,m &NativeLower,id int) int {
     n := b.nodes[id]
     ty := nativeValueType(b,id)

@@ -1,0 +1,131 @@
+package reactor
+
+use "unsafe"
+
+// The generated frontend keeps its functions private. Compile this unit
+// with the frontend and redirect just its host calls to the browser.
+abi {
+    header("frontend.c")
+    header("stdlib.inc")
+    bind(CSize, size_t)
+    bind(CPtr, ptr(void))
+    bind(CConstPtr, constPtr(void))
+    bind(CChars, constPtr(char))
+    bind(CString, run_string_t)
+    bind(CSlice, run_slice_t)
+    bind(CSliceResult, run_err_run_slice_t)
+    bind(CTable, constPtr(run_string_t))
+}
+
+type CSize int
+type CPtr int
+type CConstPtr int
+type CChars int
+type CTable int
+type CString struct {
+    ptr CChars
+    len int
+    managed bool
+}
+type CSlice struct {}
+type CSliceResult struct {
+    isError bool
+    errorMsg CString
+    value CSlice
+}
+
+fun _f_playgroundDiagnostic(source CString) CString
+fun _f_toolsSnapshotMode(source CString, parse bool) CString
+fun runStringEq(left CString, right CString) bool
+fun runStringRange(text CString, start u64, end u64) CString
+fun runStringConcat(left CString, right CString) CString
+fun runStringToBytes(text CString) CSlice
+fun runStringFromParts(ptr CChars, length CSize) CString
+fun runSliceNew(width CSize, capacity CSize) CSlice
+fun runSliceAppend(names &CSlice, value CConstPtr)
+fun runOwnerStringDrop(text &CString)
+
+var editorSource CString
+var browserResponse CString
+
+pub fun playgroundArgs() CSlice {
+    return runSliceNew(CSize(unsafe.sizeOf(CString)), CSize(0))
+}
+
+fun asset(table CTable, index int) CString {
+    return unsafe.pointer(CString, int(table) + index * unsafe.sizeOf(CString)).*
+}
+
+fun readSource(path CString, data &CString) bool {
+    if runStringEq(path, CString("source.run")) {
+        data.* = editorSource
+        return true
+    }
+    for i in 0..unsafe.constant(PLAYGROUND_FILE_COUNT) {
+        if runStringEq(path, asset(unsafe.hostValue(CTable, playground_paths), i)) {
+            data.* = asset(unsafe.hostValue(CTable, playground_sources), i)
+            return true
+        }
+    }
+    return false
+}
+
+pub fun playgroundIsFile(path CString) bool {
+    var data CString
+    return readSource(path, &data)
+}
+
+pub fun playgroundReadFile(path CString) CSliceResult {
+    var data CString
+    var result CSliceResult
+    if readSource(path, &data) {
+        result.value = runStringToBytes(data)
+    } else {
+        result.isError = true
+        result.errorMsg = CString("file not found")
+    }
+    return result
+}
+
+fun directChild(path CString, dir CString) bool {
+    if path.len <= dir.len or unsafe.loadByte(int(path.ptr) + dir.len) != '/' { return false }
+    if not runStringEq(runStringRange(path, 0, u64(dir.len)), dir) { return false }
+    for i in dir.len + 1..path.len {
+        if unsafe.loadByte(int(path.ptr) + i) == '/' { return false }
+    }
+    return true
+}
+
+// The generated table is sorted by path. The frontend adopts and frees
+// the returned names, so each name needs storage independent of the table.
+pub fun playgroundReadDir(dir CString) CSliceResult {
+    var result CSliceResult
+    result.value = runSliceNew(CSize(unsafe.sizeOf(CString)), CSize(0))
+    for i in 0..unsafe.constant(PLAYGROUND_FILE_COUNT) {
+        path := asset(unsafe.hostValue(CTable, playground_paths), i)
+        if not directChild(path, dir) { continue }
+        name := runStringRange(path, u64(dir.len + 1), u64(path.len))
+        entry := runStringConcat(CString(""), name)
+        runSliceAppend(&result.value, CConstPtr(unsafe.address(@entry)))
+    }
+    return result
+}
+
+// Requests run synchronously on the WebAssembly stack. The host owns
+// the input until return and borrows the response until playgroundRelease.
+pub fun playgroundFrontend(source CChars, length CSize, operation i32, size &CSize) CChars {
+    editorSource = runStringFromParts(source, length)
+    if operation == 2 {
+        browserResponse = _f_playgroundDiagnostic(editorSource)
+    } else {
+        browserResponse = _f_toolsSnapshotMode(editorSource, operation == 1)
+    }
+    var empty CString
+    editorSource = empty
+    size.* = CSize(browserResponse.len)
+    return browserResponse.ptr
+}
+
+pub fun playgroundRelease() { runOwnerStringDrop(&browserResponse) }
+pub fun playgroundPreemptionCheck() {}
+pub fun playgroundStackCheck(sp CPtr) {}

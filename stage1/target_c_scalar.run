@@ -9,6 +9,7 @@ fun scalarCType(ty string) string {
         "i32" :: { return "int32_t" }
         "int", "i64" :: { return "int64_t" }
         "byte" :: { return "uint8_t" }
+        "u16" :: { return "uint16_t" }
         "u32" :: { return "uint32_t" }
         "uint", "u64" :: { return "uint64_t" }
         "f32" :: { return "float" }
@@ -18,7 +19,7 @@ fun scalarCType(ty string) string {
 }
 
 fun isArchitectureQuery(name string) bool {
-    return name == "__builtin_is_x86_64" or name == "__builtin_is_aarch64" or name == "__builtin_is_riscv64" or name == "__builtin_is_wasm32"
+    return name == "__builtin_is_x86" or name == "__builtin_is_arm" or name == "__builtin_is_x86_64" or name == "__builtin_is_aarch64" or name == "__builtin_is_riscv64" or name == "__builtin_is_wasm32"
 }
 
 fun anyKind(ty string) string {
@@ -126,15 +127,26 @@ fun integerConstant(b &Backend, id int, s string) CValue {
     return signedIntegerConstant(b, id, s, false)
 }
 
+// Hashing and comparison only borrow the key. Snapshot the descriptor
+// after evaluating the expression once. Insertion still copies its bytes
+// before the map can outlive the key, and assignment preserves RHS order.
+fun mapProbeKey(b &Backend, id int, expr int, ty string) CValue {
+    borrow := ty == "string" and not b.debug.enabled
+    key := coerceValue(b, id, backendExprMode(b, expr, borrow), ty)
+    if not borrow { return copiedValue(b, key.ty, key.code) }
+    name := freshName(b)
+    backendLine(b, "run_string_t " + name + " = " + key.code + ";")
+    return CValue{ty: "string", code: name}
+}
+
 fun mapPredicate(b &Backend, id int, name string, start int, count int) CValue {
     if count != 2 { return badValue(b, id, "expected map and key") }
-    m := backendExpr(b, b.extra[start])
+    m := readOperand(b, b.extra[start], b.extra[start + 1])
     if name == "delete" and readOnlyPath(b,b.extra[start]) {
         return badValue(b,id,"cannot delete through read-only reference (@T)")
     }
     if not isMap(m.ty) { return badValue(b, id, "expected map") }
-    k := coerceValue(b, id, backendExpr(b, b.extra[start + 1]), m.ty[4..mapSplit(m.ty)])
-    key := copiedValue(b, k.ty, k.code)
+    key := mapProbeKey(b, id, b.extra[start + 1], m.ty[4..mapSplit(m.ty)])
     if name == "hasKey" { return tempValue(b, "bool", "run_map_has(" + ownerMap(m.code) + ", &" + key.code + ")") }
     return tempValue(b, "bool", "run_owner_map_delete(" + m.code + ", &" + key.code + ")")
 }
@@ -146,7 +158,7 @@ fun mapIteration(b &Backend, id int, n AstNode, base CValue, name string, second
     backendLine(b, "run_map_iter_t " + it + "; run_map_iter_init(&" + it + ", " + ownerMap(base.code) + ");")
     backendLine(b, "const void *" + k + ", *" + v + ";")
     backendLine(b, "while (run_owner_map_next(" + base.code + ", &" + it + ", &" + k + ", &" + v + ")) {")
-    backendLine(b, "run_preemption_check();")
+    backendLoopPoll(b)
     ownerEnterScope(b)
     mid := mapSplit(base.ty)
     if name != "_" {
@@ -198,11 +210,14 @@ fun constantInteger(b &Backend, id int) int? {
 
 fun wideUnsigned(ty string) bool { return ty == "uint" or ty == "u64" }
 
-fun checkConstantDivisor(b &Backend, id int) {
-    if b.diagnostic != "" { return }
+fun constantDivisor(b &Backend, id int) int {
+    if b.diagnostic != "" { return 0 }
     switch constantInteger(b, b.nodes[id].rhs) {
-        .some(v) :: { if v == 0 { backendError(b, id, "division by zero") } },
-        .null :: {},
+        .some(v) :: {
+            if v == 0 { backendError(b, id, "division by zero") }
+            return v
+        },
+        .null :: { return 0 },
     }
 }
 
@@ -210,9 +225,31 @@ fun integerOperation(b &Backend, id int, op string, left CValue, right CValue) C
     if op == "+" or op == "-" or op == "*" {
         return tempValue(b, "int", "(int64_t)((uint64_t)(" + left.code + ") " + op + " (uint64_t)(" + right.code + "))")
     }
-    checkConstantDivisor(b, id)
-    var prefix = "run_int_"
-    if wideUnsigned(left.ty) or wideUnsigned(right.ty) { prefix = "run_uint_" }
-    fnName := prefix + (if op == "/" :: "div" else "rem")
-    return tempValue(b, "int", fnName + "(" + left.code + ", " + right.code + ")")
+    divisor := constantDivisor(b, id)
+    // Keep the successful path in the caller, including in the runtime
+    // itself. Snapshot the divisor before checking it so a volatile or
+    // atomic operand is observed exactly once.
+    unsigned := wideUnsigned(left.ty) or wideUnsigned(right.ty)
+    kind := if unsigned :: "uint64_t" else "int64_t"
+    a := "(" + kind + ")(" + left.code + ")"
+    rhs := "(" + kind + ")(" + right.code + ")"
+    if divisor == 0 {
+        saved := freshName(b)
+        backendLine(b, kind + " " + saved + " = " + rhs + ";")
+        if b.kernelPrefix != "" {
+            backendLine(b, "if (" + saved + " == 0) __builtin_trap();")
+        } else {
+            backendLine(b, "if (" + saved + " == 0) { run_check_divisor(0); __builtin_unreachable(); }")
+        }
+        rhs = saved
+    }
+    var code = "(int64_t)(" + a + " " + op + " " + rhs + ")"
+    if not unsigned and (divisor == 0 or divisor == -1) {
+        // INT64_MIN / -1 is defined in Run. Unsigned negation wraps
+        // for that input and avoids evaluating either undefined operator.
+        neg := if op == "/" :: "(int64_t)(UINT64_C(0) - (uint64_t)(" + a + "))" else "INT64_C(0)"
+        if divisor == -1 { code = neg }
+        else { code = "(" + rhs + " == -1 ? " + neg + " : " + code + ")" }
+    }
+    return tempValue(b, "int", code)
 }

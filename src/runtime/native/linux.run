@@ -1,0 +1,18 @@
+package rtlinux
+
+use "unsafe"
+
+abi {
+    bind(CCpuSet, cpu_set_t)
+}
+
+type CCpuSet struct {}
+
+// Linux cpu_set_t is a bit array in unsigned long order.
+pub fun _CPU_SET(cpu u32, set &CCpuSet) {
+    if cpu >= unsafe.constant(CPU_SETSIZE) {
+        return
+    }
+    pos := unsafe.address(set) + int(cpu) / 8
+    unsafe.storeByte(pos, unsafe.bitOr(unsafe.loadByte(pos), unsafe.shiftLeft(1, int(cpu) % 8)))
+}

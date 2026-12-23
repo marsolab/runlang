@@ -1,0 +1,34 @@
+package library
+
+type Triple struct { pub x f64, pub y f64, pub z f64 }
+type Pair struct { pub x f32, pub y f32 }
+type Mixed struct { pub count int, pub weight f64 }
+type Choice = .none | .value(int) | .text(string)
+
+pub fun scale(x f64, n i16, extra f32) f64 { return x * f64(n) + f64(extra) }
+pub fun small(x i8, y u16) i32 { return i32(x) + i32(y) }
+pub fun bump(value &int) { value.* = value.* + 2 }
+pub fun selectText(input Choice) Choice {
+    switch input {
+        .none :: { return .value(42) },
+        .value(v) :: { return .value(v + 1) },
+        .text(t) :: { return .text(t + "!") },
+    }
+}
+pub fun turn(x Triple, s f64) Triple { return Triple{x: x.z, y: x.x, z: x.y + s} }
+pub fun transform(x Pair, f fun(Pair) Pair) Pair { return f(x) }
+pub fun measure(n int, x Mixed) Mixed {
+    return Mixed{count: x.count + n, weight: x.weight + 0.5}
+}
+pub fun digits(n [3]i32) [3]i32 {
+    return [3]i32{n[2], n[0], n[1]}
+}
+
+pub fun post(ch chan int) { ch <- 42 }
+pub fun fetch(ch chan int) int { return <-ch }
+pub fun channel() chan string {
+    ch := alloc(chan[string], 2)
+    ch <- "native"
+    return ch
+}
+pub fun readMessage(ch chan string) string { return <-ch }

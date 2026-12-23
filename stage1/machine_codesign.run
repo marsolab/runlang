@@ -1,0 +1,156 @@
+package main
+
+use "unsafe"
+
+use "unsafe/memory"
+
+// Apple's embedded ad-hoc CodeDirectory uses a SHA-256 digest per 4 KiB.
+// Keep the block workspace outside the page loop, including for cross links.
+fun machRoundConstants() []int {
+    return []int{
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    }
+}
+
+inline fun machSwap(value int) int {
+    halves := unsafe.bitOr(unsafe.shiftLeft(unsafe.bitAnd(value, 0x00ff00ff), 8), unsafe.bitAnd(unsafe.shiftRight(value, 8), 0x00ff00ff))
+    return unsafe.shiftLeft(unsafe.bitAnd(halves, 65535), 16) + unsafe.shiftRight(halves, 16)
+}
+
+inline fun machRotate(x int, n int) int {
+    return unsafe.bitAnd(unsafe.bitOr(unsafe.shiftRight(x, n), unsafe.shiftLeft(x, 32 - n)), 0xffffffff)
+}
+
+inline fun machXor(a int, b int, c int) int {
+    return unsafe.bitXor(unsafe.bitXor(a, b), c)
+}
+
+fun machCompress(state int, schedule int, k int, block int) {
+    for i in 0..16 {
+        unsafe.store32(schedule + i * 4, machSwap(unsafe.load32(block + i * 4)))
+    }
+    for i in 16..64 {
+        addr := schedule + i * 4
+        x := unsafe.load32(addr - 60)
+        y := unsafe.load32(addr - 8)
+        s0 := machXor(machRotate(x, 7), machRotate(x, 18), unsafe.shiftRight(x, 3))
+        s1 := machXor(machRotate(y, 17), machRotate(y, 19), unsafe.shiftRight(y, 10))
+        unsafe.store32(addr, unsafe.load32(addr - 64) + s0 + unsafe.load32(addr - 28) + s1)
+    }
+    a := unsafe.load32(state)
+    b := unsafe.load32(state + 4)
+    c := unsafe.load32(state + 8)
+    d := unsafe.load32(state + 12)
+    e := unsafe.load32(state + 16)
+    f := unsafe.load32(state + 20)
+    g := unsafe.load32(state + 24)
+    h := unsafe.load32(state + 28)
+    for i in 0..64 {
+        s1 := machXor(machRotate(e, 6), machRotate(e, 11), machRotate(e, 25))
+        ch := unsafe.bitXor(g, unsafe.bitAnd(e, unsafe.bitXor(f, g)))
+        t1 := h + s1 + ch + unsafe.load32(k + i * 4) + unsafe.load32(schedule + i * 4)
+        s0 := machXor(machRotate(a, 2), machRotate(a, 13), machRotate(a, 22))
+        maj := unsafe.bitXor(unsafe.bitAnd(a, b), unsafe.bitAnd(c, unsafe.bitXor(a, b)))
+        h = g
+        g = f
+        f = e
+        e = unsafe.bitAnd(d + t1, 0xffffffff)
+        d = c
+        c = b
+        b = a
+        a = unsafe.bitAnd(t1 + s0 + maj, 0xffffffff)
+    }
+    unsafe.store32(state, unsafe.load32(state) + a)
+    unsafe.store32(state + 4, unsafe.load32(state + 4) + b)
+    unsafe.store32(state + 8, unsafe.load32(state + 8) + c)
+    unsafe.store32(state + 12, unsafe.load32(state + 12) + d)
+    unsafe.store32(state + 16, unsafe.load32(state + 16) + e)
+    unsafe.store32(state + 20, unsafe.load32(state + 20) + f)
+    unsafe.store32(state + 24, unsafe.load32(state + 24) + g)
+    unsafe.store32(state + 28, unsafe.load32(state + 28) + h)
+}
+
+fun machDigest(work int, data int, count int, dest int) {
+    state := work + 256
+    schedule := state + 32
+    tail := schedule + 256
+    unsafe.store32(state, 0x6a09e667)
+    unsafe.store32(state + 4, 0xbb67ae85)
+    unsafe.store32(state + 8, 0x3c6ef372)
+    unsafe.store32(state + 12, 0xa54ff53a)
+    unsafe.store32(state + 16, 0x510e527f)
+    unsafe.store32(state + 20, 0x9b05688c)
+    unsafe.store32(state + 24, 0x1f83d9ab)
+    unsafe.store32(state + 28, 0x5be0cd19)
+    for i in 0..count / 64 {
+        machCompress(state, schedule, work, data + i * 64)
+    }
+    n := count % 64
+    size := if n > 55 :: 128 else 64
+    memory.memset(tail, 0, size)
+    memory.memcpy(tail, data + count - n, n)
+    unsafe.storeByte(tail + n, 128)
+    unsafe.store32(tail + size - 8, machSwap(unsafe.shiftRight(count, 29)))
+    unsafe.store32(tail + size - 4, machSwap(count * 8))
+    machCompress(state, schedule, work, tail)
+    if size == 128 {
+        machCompress(state, schedule, work, tail + 64)
+    }
+    for i in 0..8 {
+        unsafe.store32(dest + i * 4, machSwap(unsafe.load32(state + i * 4)))
+    }
+}
+
+fun machSignatureSize(limit int) int {
+    return 123 + 32 * ((limit + 4095) / 4096)
+}
+
+fun machSign(out &MachineBytes, limit int, textSize int, uuid int, shared bool) {
+    scratch := machineZeros(704)
+    work := unsafe.sliceData(scratch)
+    constants := machRoundConstants()
+    for i in 0..64 {
+        unsafe.store32(work + i * 4, constants[i])
+    }
+    data := unsafe.sliceData(out.bytes)
+    machDigest(work, data, limit, work + 672)
+    memory.memcpy(data + uuid, work + 672, 16)
+    unsafe.storeByte(data + uuid + 6, 128 + unsafe.bitAnd(unsafe.loadByte(data + uuid + 6), 15))
+    unsafe.storeByte(data + uuid + 8, 128 + unsafe.bitAnd(unsafe.loadByte(data + uuid + 8), 63))
+
+    size := out.used - limit
+    machinePut32(out, limit, machSwap(0xfade0cc0))
+    machinePut32(out, limit + 4, machSwap(size))
+    machinePut32(out, limit + 8, machSwap(1))
+    machinePut32(out, limit + 16, machSwap(20))
+    cd := limit + 20
+    count := (limit + 4095) / 4096
+    machinePut32(out, cd, machSwap(0xfade0c02))
+    machinePut32(out, cd + 4, machSwap(size - 20))
+    machinePut32(out, cd + 8, machSwap(0x20400))
+    machinePut32(out, cd + 12, machSwap(0x20002))
+    machinePut32(out, cd + 16, machSwap(103))
+    machinePut32(out, cd + 20, machSwap(88))
+    machinePut32(out, cd + 28, machSwap(count))
+    machinePut32(out, cd + 32, machSwap(limit))
+    machinePut32(out, cd + 36, machSwap(0x2002000c))
+    machinePut32(out, cd + 76, machSwap(textSize))
+    if not shared {
+        machinePut32(out, cd + 84, machSwap(1))
+    }
+    machineTextAt(out, cd + 88, if shared :: "run.library" else "run.executable")
+    for i in 0..count {
+        n := limit - i * 4096
+        if n > 4096 {
+            n = 4096
+        }
+        machDigest(work, data + i * 4096, n, data + cd + 103 + i * 32)
+    }
+}

@@ -99,20 +99,18 @@ sudo snap install run-lang
 
 ## From Source
 
-Building from source requires [Zig](https://ziglang.org/) version 0.16.0.
+A source checkout needs a host C compiler once. On macOS or Linux, use Python 3 to verify the checked-in snapshot and build the initial compiler.
 
 ```bash
 git clone https://github.com/marsolab/runlang.git
 cd runlang
-zig build
+python3 bootstrap/native.py --prefix run-out
+./run-out/bin/run run examples/hello
 ```
 
-The build installs `zig-out/bin/run` alongside its runtime, standard library and tool helper. To install under a directory already on your PATH, choose its parent as the prefix.
+The [direct bootstrap instructions](/reference/self-hosting-plan/) show the same steps using only the shell and a C compiler. The resulting Run compiler builds the runtime and applications itself. Use `./run-out/bin/run install --prefix ~/.local .` to create another installation from the checkout.
 
-```bash
-zig build -p ~/.local
-~/.local/bin/run --version
-```
+Alternatively, `zig build` with Zig 0.16.0 installs the native compiler under `zig-out/`. Keep `bin/run` and `share/run` together when moving an installation. The optional `--sdk` installation also includes C interoperability headers and libraries.
 
 :::note
 Building from source gives you the latest development version, which may include unreleased features and changes.
@@ -187,21 +185,8 @@ sudo snap remove run-lang
 
 ### From Source
 
-Remove the installed Run files from the prefix you chose. These include `bin/run`, `bin/run-tools`, `lib/librunrt.a`, `lib/librunxev.a`, `include/run/` and `share/run/stdlib/`.
+Remove the Run files under your chosen prefix. A source installation contains `bin/run` and `share/run/`. The bootstrap wrapper also keeps `bin/run-seed`. If you installed an SDK, remove only the corresponding Run libraries and `include/run/` headers.
 
-## Note about Zig
+## Toolchain requirements
 
-Run's self-hosted compiler translates Run source into C. Building native programs requires Zig 0.16.0 on PATH. The source distribution includes the C snapshot used to start a clean build.
-
-You can install Zig from [ziglang.org/download](https://ziglang.org/download/) or via your system's package manager:
-
-```bash
-# macOS
-brew install zig
-
-# Arch Linux
-pacman -S zig
-
-# Using zigup (cross-platform)
-zigup 0.16.0
-```
+Running the installed compiler requires the system ABI for the target host. Zig 0.16.0 is used for optional development workflows such as regression comparisons. A normal application build can run with an empty `PATH`.

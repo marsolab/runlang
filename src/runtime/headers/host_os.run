@@ -1,0 +1,17 @@
+package osabi
+
+use "unsafe"
+
+abi {
+    header("run_os.h")
+    header("run_platform.h")
+    header("errno.h")
+    header("stdio.h")
+    header("sys/stat.h")
+    if unsafe.defined(_WIN32) {
+        header("direct.h")
+    } else {
+        header("dirent.h")
+        header("unistd.h")
+    }
+}

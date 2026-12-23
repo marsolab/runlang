@@ -1,0 +1,325 @@
+package rtsystem
+
+use "unsafe"
+
+let stringKey = 1
+let anyKey = 2
+
+// Robin Hood probes only displace small metadata records. Entry offsets
+// are one-based so a zero-filled bucket array starts empty. A deleted
+// slot stores the next free offset in its first word.
+type Bucket struct {
+    hash int
+    entry int
+}
+
+type Table struct {
+    buckets int
+    entries int
+    cap int
+    count int
+    keySize int
+    valueSize int
+    valueOffset int
+    stride int
+    freeHead int
+    hash CHash
+    equal CEqual
+}
+
+fun hashBytes(address int, size int) int {
+    hash := -3750763034362895579
+    if size == 8 {
+        for i in 0..8 { hash = unsafe.bitXor(hash, unsafe.loadByte(address + i)) * 1099511628211 }
+    } else {
+        for i in 0..size { hash = unsafe.bitXor(hash, unsafe.loadByte(address + i)) * 1099511628211 }
+    }
+    return hash
+}
+
+/// Built-in hash functions
+pub fun runHashInt(key CConstPtr, size CSize) u64 {
+    return u64(hashBytes(int(key), int(size)))
+}
+
+pub fun runHashString(key CConstPtr, size CSize) u64 {
+    text := unsafe.pointer(CString, int(key))
+    return u64(hashBytes(int(text.ptr), text.len))
+}
+
+/// Built-in equality functions
+pub fun runEqInt(a CConstPtr, b CConstPtr, size CSize) bool {
+    return sameBytes(int(a), int(b), int(size))
+}
+
+pub fun runEqString(a CConstPtr, b CConstPtr, size CSize) bool {
+    return runStringEq(unsafe.pointer(CString, int(a)).*, unsafe.pointer(CString, int(b)).*)
+}
+
+// Only the active payload participates. Signed zeros must be equal.
+fun hashAny(key CConstPtr, size CSize) u64 {
+    item := unsafe.pointer(CAny, int(key))
+    ptr := unsafe.address(@item.val)
+    hash := 0
+    switch item.tag {
+        intTag, uintTag :: { hash = hashBytes(ptr, 8) },
+        floatTag :: {
+            bits := unsafe.loadWord(ptr)
+            if bits * 2 == 0 { bits = 0 }
+            hash = hashBytes(unsafe.address(&bits), 8)
+        },
+        stringTag :: { hash = int(runHashString(CConstPtr(ptr), size)) },
+        boolTag :: { hash = unsafe.loadByte(ptr) },
+        interfaceTag :: {
+            ref := item.val.object.data
+            hash = unsafe.bitXor(hashBytes(unsafe.address(&ref.ptr), unsafe.sizeOf(CPtr)), int(ref.generation))
+        },
+    }
+    return u64(unsafe.bitXor(unsafe.bitXor(hash, item.bits), item.tag * -7046029254386353131))
+}
+
+fun equalAny(a CConstPtr, b CConstPtr, size CSize) bool {
+    return runAnyEq(unsafe.pointer(CAny, int(a)).*, unsafe.pointer(CAny, int(b)).*)
+}
+
+fun bucket(table &Table, index int) &Bucket {
+    return unsafe.pointer(Bucket, table.buckets + index * unsafe.sizeOf(Bucket))
+}
+
+fun tableStorage(count int, size int) int {
+    if count <= 0 or size <= 0 or count > abiLimit() / size { failRuntime(CString("map capacity overflow")) }
+    ptr := int(calloc(CSize(count), CSize(size)))
+    if ptr == 0 { failRuntime(CString("failed to allocate map storage")) }
+    return ptr
+}
+
+// A 3/4-full table grows on the next insertion. Live entries occupy
+// a separate array, so no storage is needed for the empty quarter of
+// the probe array. Free entries are reused before growing the table.
+fun entryLimit(cap int) int { return cap - cap / 4 }
+
+/// Create a map with key and value sizes in bytes. Null callbacks select
+/// the default bytewise hash and equality operations.
+pub fun runMapNew(keySize CSize, valueSize CSize, hash CHash, equal CEqual) &Table {
+    table := unsafe.pointer(Table, tableStorage(1, unsafe.sizeOf(Table)))
+    width := int(valueSize)
+    alignment := abiAlignment()
+    if width < 0 or int(keySize) < 0 or int(keySize) > abiLimit() - width - alignment * 2 {
+        failRuntime(CString("map capacity overflow"))
+    }
+    valueAlign := alignment
+    for width % valueAlign != 0 { valueAlign = valueAlign / 2 }
+    table.keySize = int(keySize)
+    table.valueSize = width
+    table.valueOffset = alignedSize(table.keySize, valueAlign)
+    table.stride = alignedSize(table.valueOffset + width, alignment)
+    if table.stride < 8 { table.stride = 8 }
+    table.hash = hash
+    table.equal = equal
+    table.cap = 8
+    table.buckets = tableStorage(table.cap, unsafe.sizeOf(Bucket))
+    table.entries = tableStorage(entryLimit(table.cap), table.stride)
+    return table
+}
+
+/// Choose the hash and equality functions for the declared key representation.
+pub fun runMapNewTyped(keySize CSize, valueSize CSize, kind int) &Table {
+    if kind == stringKey { return runMapNew(keySize, valueSize, CHash(unsafe.address(runHashString)), CEqual(unsafe.address(runEqString))) }
+    if kind == anyKey { return runMapNew(keySize, valueSize, CHash(unsafe.address(hashAny)), CEqual(unsafe.address(equalAny))) }
+    return runMapNew(keySize, valueSize, CHash(0), CEqual(0))
+}
+
+/// Free the map and all its entries.
+pub fun runMapFree(table &Table) {
+    if unsafe.address(table) == 0 { return }
+    free(CPtr(table.buckets))
+    free(CPtr(table.entries))
+    free(CPtr(unsafe.address(table)))
+}
+
+fun keyHash(table &Table, key CConstPtr) int {
+    if int(table.hash) != 0 { return int(table.hash(key, CSize(table.keySize))) }
+    return hashBytes(int(key), table.keySize)
+}
+
+fun keyEqual(table &Table, address int, key CConstPtr) bool {
+    if int(table.equal) != 0 { return table.equal(CConstPtr(address), key, CSize(table.keySize)) }
+    if table.keySize == 8 { return unsafe.loadWord(address) == unsafe.loadWord(int(key)) }
+    return sameBytes(address, int(key), table.keySize)
+}
+
+// A match returns its bucket. A miss encodes the insertion point as -1-i.
+// Once a less displaced bucket is reached, the key cannot occur later.
+fun probe(table &Table, key CConstPtr, hash int) int {
+    mask := table.cap - 1
+    index := unsafe.bitAnd(hash, mask)
+    distance := 0
+    for {
+        slot := bucket(table, index)
+        if slot.entry == 0 or unsafe.bitAnd(index - slot.hash, mask) < distance { return -1 - index }
+        if slot.hash == hash and keyEqual(table, table.entries + slot.entry - 1, key) { return index }
+        index = unsafe.bitAnd(index + 1, mask)
+        distance = distance + 1
+    }
+}
+
+fun insertBucket(table &Table, start int, value Bucket) {
+    mask := table.cap - 1
+    index := start
+    pending := value
+    for {
+        slot := bucket(table, index)
+        if slot.entry == 0 {
+            slot.* = pending
+            return
+        }
+        if unsafe.bitAnd(index - slot.hash, mask) < unsafe.bitAnd(index - pending.hash, mask) {
+            displaced := slot.*
+            slot.* = pending
+            pending = displaced
+        }
+        index = unsafe.bitAnd(index + 1, mask)
+    }
+}
+
+// Preserve the old bytes until the caller has copied any aliased inputs.
+// Rehashing needs neither a callback nor a temporary allocation per entry.
+fun growTable(table &Table) int {
+    old := table.*
+    if old.cap > abiLimit() / 2 { failRuntime(CString("map capacity overflow")) }
+    table.cap = old.cap * 2
+    table.buckets = tableStorage(table.cap, unsafe.sizeOf(Bucket))
+    table.entries = tableStorage(entryLimit(table.cap), table.stride)
+    copyBytes(table.entries, old.entries, old.count * old.stride)
+    for i in 0..old.cap {
+        item := bucket(&old, i)
+        if item.entry != 0 { insertBucket(table, unsafe.bitAnd(item.hash, table.cap - 1), item.*) }
+    }
+    free(CPtr(old.buckets))
+    return old.entries
+}
+
+fun copySlot(dst int, src int, size int) {
+    if size == 8 {
+        unsafe.storeWord(dst, unsafe.loadWord(src))
+    } else if size == 16 {
+        a := unsafe.loadWord(src)
+        b := unsafe.loadWord(src + 8)
+        unsafe.storeWord(dst, a)
+        unsafe.storeWord(dst + 8, b)
+    } else { moveBytes(dst, src, size) }
+}
+
+// A probe has already proved the key absent. On growth start at
+// its new home bucket, preserving any aliased input until both copies
+// finish. Updating a full table needs no allocation.
+fun insertEntry(table &Table, key CConstPtr, value CConstPtr, hash int, start int) {
+    old := 0
+    index := start
+    if table.count >= entryLimit(table.cap) {
+        old = growTable(table)
+        index = unsafe.bitAnd(hash, table.cap - 1)
+    }
+    entry := table.freeHead
+    if entry != 0 {
+        table.freeHead = unsafe.loadWord(table.entries + entry - 1)
+    } else {
+        entry = table.count * table.stride + 1
+    }
+    ptr := table.entries + entry - 1
+    copySlot(ptr, int(key), table.keySize)
+    copySlot(ptr + table.valueOffset, int(value), table.valueSize)
+    insertBucket(table, index, Bucket{hash: hash, entry: entry})
+    table.count = table.count + 1
+    if old != 0 { free(CPtr(old)) }
+}
+
+/// Insert or update a key-value pair.
+pub fun runMapSet(table &Table, key CConstPtr, value CConstPtr) {
+    hash := keyHash(table, key)
+    found := probe(table, key, hash)
+    if found < 0 {
+        insertEntry(table, key, value, hash, -1 - found)
+        return
+    }
+    ptr := table.entries + bucket(table, found).entry - 1
+    copySlot(ptr + table.valueOffset, int(value), table.valueSize)
+}
+
+/// Look up a key. Returns true if found, copies value to val_out.
+pub fun runMapValueSlot(table &Table, key CConstPtr) CPtr {
+    if table.count == 0 { return CPtr(0) }
+    found := probe(table, key, keyHash(table, key))
+    if found < 0 { return CPtr(0) }
+    return CPtr(table.entries + bucket(table, found).entry - 1 + table.valueOffset)
+}
+
+pub fun runMapHas(table &Table, key CConstPtr) bool {
+    return int(runMapValueSlot(table, key)) != 0
+}
+
+pub fun runMapGet(table &Table, key CConstPtr, out CPtr) bool {
+    slot := runMapValueSlot(table, key)
+    if int(slot) == 0 { return false }
+    if int(out) != 0 { copySlot(int(out), int(slot), table.valueSize) }
+    return true
+}
+
+/// Delete a key. Returns true if the key was found and removed.
+pub fun runMapDelete(table &Table, key CConstPtr) bool {
+    return runMapDeleteOwned(table, key, CVisit(0), CVisit(0))
+}
+
+pub fun runMapDeleteOwned(table &Table, key CConstPtr, keyVisit CVisit, valueVisit CVisit) bool {
+    if table.count == 0 { return false }
+    index := probe(table, key, keyHash(table, key))
+    if index < 0 { return false }
+    slot := bucket(table, index)
+    ptr := table.entries + slot.entry - 1
+    if int(keyVisit) != 0 { keyVisit(CPtr(ptr), unsafe.pointer(CTarget, 0)) }
+    if int(valueVisit) != 0 { valueVisit(CPtr(ptr + table.valueOffset), unsafe.pointer(CTarget, 0)) }
+    unsafe.storeWord(ptr, table.freeHead)
+    table.freeHead = slot.entry
+    table.count = table.count - 1
+    mask := table.cap - 1
+    for {
+        index = unsafe.bitAnd(index + 1, mask)
+        next := bucket(table, index)
+        if next.entry == 0 or unsafe.bitAnd(next.hash, mask) == index { break }
+        slot.* = next.*
+        slot = next
+    }
+    slot.entry = 0
+    return true
+}
+
+/// Return the number of entries in the map.
+pub fun runMapLen(table &Table) CSize { return CSize(table.count) }
+
+pub fun runMapContainsSlot(table &Table, ptr CConstPtr) bool {
+    return u64(int(ptr) - table.entries) < u64(table.stride * entryLimit(table.cap))
+}
+
+/// Initialize an iterator over the map.
+pub fun runMapIterInit(iter &CIterator, table &Table) {
+    iter.map = table
+    iter.index = 0
+}
+
+/// Advance the iterator. Returns true if a key-value pair was found.
+/// key_out and val_out are set to point into the map's internal storage
+/// (valid until the next mutation).
+pub fun runMapIterNext(iter &CIterator, key &CConstPtr, value &CConstPtr) bool {
+    table := iter.map
+    for u64(iter.index) < u64(table.cap) {
+        slot := bucket(table, iter.index)
+        iter.index = iter.index + 1
+        if slot.entry != 0 {
+            ptr := table.entries + slot.entry - 1
+            if unsafe.address(key) != 0 { key.* = CConstPtr(ptr) }
+            if unsafe.address(value) != 0 { value.* = CConstPtr(ptr + table.valueOffset) }
+            return true
+        }
+    }
+    return false
+}

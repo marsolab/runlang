@@ -1,0 +1,34 @@
+// expect: 5 0 195 169
+// expect: true true true
+// expect: true default 128
+package main
+
+use "fmt"
+
+type Entry struct { name string }
+var title = "default"
+
+fun choose(n int) string {
+    if n % 2 == 0 { return "a\0éz" }
+    return "line\n\\\"\t"
+}
+
+fun emit(ch chan string) { ch <- choose(2) }
+
+pub fun main() {
+    first := choose(0)
+    fmt.println(len(first), first[1], first[2], first[3])
+    var values = alloc([]Entry, 0)
+    var keys = alloc(map[string]int)
+    for i in 0..256 {
+        key := choose(i)
+        keys[key] = keys[key] + 1
+        values = append(values, Entry{name: key})
+    }
+    var owned = title + choose(1)
+    fmt.println(values[200].name == "a\0éz", owned[7..] == "line\n\\\"\t", first[1..4] == "\0é")
+    messages := alloc(chan[string], 1)
+    run emit(messages)
+    word := <-messages
+    fmt.println(word == first, title, keys[word])
+}

@@ -60,11 +60,14 @@ run_context_init:
 
 .type .Lentry,@function
 .Lentry:
+    .cfi_startproc
+    .cfi_undefined %eip
     subl    $12, %esp
     pushl   %edi
     call    *%esi
     addl    $16, %esp
     call    run_g_exit@PLT
     ud2
+    .cfi_endproc
 .size .Lentry, .-.Lentry
 .section .note.GNU-stack,"",@progbits

@@ -1,0 +1,199 @@
+package rtsystem
+
+use "unsafe"
+
+type NativeMap struct {
+    entries COwnerMap
+    keyKind int
+    valueKind int
+    changed bool
+}
+
+fun hashText(word int) int {
+    return hashBytes(int(runNativeStrBytes(word)), runNativeStrLen(word))
+}
+
+fun hashStringSlot(ptr CConstPtr, size CSize) u64 {
+    return u64(hashText(unsafe.loadWord(int(ptr))))
+}
+
+fun equalStringSlots(a CConstPtr, b CConstPtr, size CSize) bool {
+    return runNativeStrEqual(unsafe.loadWord(int(a)), unsafe.loadWord(int(b))) != 0
+}
+
+fun hashDynamicSlot(ptr CConstPtr, size CSize) u64 {
+    key := unsafe.loadWord(int(ptr))
+    stamp := runNativeObjectGet(key, 0)
+    value := runNativeObjectGet(key, 1)
+    hash := stamp * -7046029254386353131
+    if stamp >= 256 {
+        id := runNativeDynamicIdentity(key)
+        return u64(unsafe.bitXor(hash, hashBytes(unsafe.address(@id), 8)))
+    }
+    if stamp == 0 { return u64(hash) }
+    if stamp == 3 { return u64(unsafe.bitXor(hash, hashText(value))) }
+    if stamp == 10 and value * 2 == 0 { value = 0 }
+    if stamp == 11 {
+        value = int(u32(value))
+        if u32(value * 2) == 0 { value = 0 }
+    }
+    return u64(unsafe.bitXor(hash, hashBytes(unsafe.address(@value), 8)))
+}
+
+fun equalDynamicSlots(a CConstPtr, b CConstPtr, size CSize) bool {
+    return runNativeDynamicEqual(unsafe.loadWord(int(a)), unsafe.loadWord(int(b))) != 0
+}
+
+// A table has a single key kind and a single value kind. Store one word
+// per slot and reconstruct its tag only for the visitor or a transfer.
+// The visitor can move ownership in the referenced object. A cleared
+// temporary cell after a drop is discarded along with the deleted entry.
+fun visitMapSlot(ptr CPtr, target &CTarget, kind int) bool {
+    cell := CCell{kind: kind, word: unsafe.loadWord(int(ptr))}
+    return runNativeCellVisit(&cell, target)
+}
+
+fun visitMapString(ptr CPtr, target &CTarget) bool { return visitMapSlot(ptr, target, stringKind) }
+fun visitMapSlice(ptr CPtr, target &CTarget) bool { return visitMapSlot(ptr, target, sliceKind) }
+fun visitMapObject(ptr CPtr, target &CTarget) bool { return visitMapSlot(ptr, target, objectKind) }
+fun visitMapRef(ptr CPtr, target &CTarget) bool { return visitMapSlot(ptr, target, refKind) }
+fun visitMapChannel(ptr CPtr, target &CTarget) bool { return visitMapSlot(ptr, target, channelKind) }
+
+fun mapVisitor(kind int) CVisit {
+    switch kind {
+        wordKind :: { return CVisit(0) },
+        stringKind :: { return CVisit(unsafe.address(visitMapString)) },
+        sliceKind :: { return CVisit(unsafe.address(visitMapSlice)) },
+        objectKind :: { return CVisit(unsafe.address(visitMapObject)) },
+        refKind :: { return CVisit(unsafe.address(visitMapRef)) },
+        channelKind :: { return CVisit(unsafe.address(visitMapChannel)) },
+    }
+    failRuntime(CString("invalid native map cell kind"))
+    return CVisit(0)
+}
+
+fun visitMap(ptr CPtr, target &CTarget) bool {
+    if unsafe.address(target) != 0 and int(target.value) == 0 and int(target.destination) == int(ptr) { return true }
+    item := unsafe.pointer(NativeMap, int(ptr))
+    found := runOwnerMapEntries(CPtr(unsafe.address(&item.entries)), target)
+    if unsafe.address(target) == 0 { free(ptr) }
+    return found
+}
+
+fun nativeMap(value int, write bool) &NativeMap {
+    if value == 0 { failRuntime(CString("null pointer dereference")) }
+    ptr := runNativeObjectPtr(value)
+    if write and runNativeObjectReadOnly(value) { failRuntime(CString("cannot mutate a read-only map")) }
+    return unsafe.pointer(NativeMap, int(ptr))
+}
+
+/// Maps use the native object ABI. All arguments borrow. Get and entry transfer
+/// one managed result to the caller. A zero get needs the declared type's zero
+/// value. Use has to distinguish absent entries from zero or null values.
+pub fun runNativeMapNew(keyKind int, valueKind int, unique int) int {
+    ptr := malloc(CSize(unsafe.sizeOf(NativeMap)))
+    if int(ptr) == 0 { failRuntime(CString("out of memory allocating native map")) }
+    item := unsafe.pointer(NativeMap, int(ptr))
+    item.keyKind = keyKind
+    item.valueKind = valueKind
+    item.changed = false
+    hash := CHash(0)
+    equal := CEqual(0)
+    if keyKind == stringKind {
+        hash = CHash(unsafe.address(hashStringSlot))
+        equal = CEqual(unsafe.address(equalStringSlots))
+    } else if keyKind != wordKind {
+        hash = CHash(unsafe.address(hashDynamicSlot))
+        equal = CEqual(unsafe.address(equalDynamicSlots))
+    }
+    item.entries.map = runMapNew(CSize(8), CSize(8), hash, equal)
+    item.entries.keyVisit = mapVisitor(keyKind)
+    item.entries.valueVisit = mapVisitor(valueKind)
+    item.entries.hasUniqueChildren = unique != 0
+    return runNativeObjectResourceVisit(ptr, CVisit(unsafe.address(visitMap)))
+}
+
+pub fun runNativeMapLen(value int) int { return nativeMap(value, false).entries.map.count }
+
+fun nativeSlot(item &NativeMap, key int) int {
+    return int(runMapValueSlot(item.entries.map, CConstPtr(unsafe.address(@key))))
+}
+
+pub fun runNativeMapHas(value int, key int) int { return flag(nativeSlot(nativeMap(value, false), key) != 0) }
+
+fun readMapSlot(handle int, kind int, address int) int {
+    value := unsafe.loadWord(address)
+    if kind == wordKind { return value }
+    if kind == stringKind {
+        runNativeStrRetain(value)
+        return value
+    }
+    return runNativeValueCopy(kind, value, flag(runNativeObjectReadOnly(handle)))
+}
+
+pub fun runNativeMapGet(value int, key int) int {
+    item := nativeMap(value, false)
+    ptr := nativeSlot(item, key)
+    if ptr == 0 { return 0 }
+    return readMapSlot(value, item.valueKind, ptr)
+}
+
+pub fun runNativeMapSet(frame int, handle int, key int, value int) {
+    item := nativeMap(handle, true)
+    item.changed = true
+    k := CCell{kind: item.keyKind, word: key}
+    v := CCell{kind: item.valueKind, word: value}
+    table := item.entries.map
+    address := CConstPtr(unsafe.address(@key))
+    hash := keyHash(table, address)
+    found := probe(table, address, hash)
+    if found >= 0 {
+        slot := table.entries + bucket(table, found).entry - 1 + table.valueOffset
+        if v.kind == wordKind {
+            unsafe.storeWord(slot, value)
+            return
+        }
+        // Ownership checks must use the real destination inside the map.
+        current := CCell{kind: v.kind, word: unsafe.loadWord(slot)}
+        storeCopy(frame, &current, v, -1, CConstPtr(slot))
+        unsafe.storeWord(slot, current.word)
+        return
+    }
+    // Lookup keys can borrow a named binding. Only temporaries donate
+    // unique storage to keys, while values can escape the current scope.
+    dest := CConstPtr(unsafe.address(item))
+    if k.kind != wordKind {
+        k.word = runNativeValueCopy(k.kind, k.word, 0)
+        runNativeCellClaim(frame, &k, 9223372036854775807, dest)
+    }
+    if v.kind != wordKind {
+        v = runNativeCellCopy(v, false)
+        runNativeCellClaim(frame, &v, -1, dest)
+    }
+    insertEntry(table, CConstPtr(unsafe.address(@k.word)), CConstPtr(unsafe.address(@v.word)), hash, -1 - found)
+}
+
+pub fun runNativeMapDelete(value int, key int) int {
+    item := nativeMap(value, true)
+    item.changed = true
+    return flag(runMapDeleteOwned(item.entries.map, CConstPtr(unsafe.address(@key)), item.entries.keyVisit, item.entries.valueVisit))
+}
+
+/// Cursors are one past a live bucket. Start at zero, stop at zero. Never
+/// keep an address into the bucket array across evaluation of a loop body.
+pub fun runNativeMapNext(value int, cursor int) int {
+    iter := CIterator{map: nativeMap(value, false).entries.map, index: cursor}
+    none := unsafe.pointer(CConstPtr, 0)
+    if runMapIterNext(&iter, none, none) { return iter.index }
+    return 0
+}
+
+pub fun runNativeMapEntry(handle int, cursor int, value int) int {
+    table := nativeMap(handle, false)
+    iter := CIterator{map: table.entries.map, index: cursor - 1}
+    var key CConstPtr
+    var item CConstPtr
+    if not runMapIterNext(&iter, &key, &item) or iter.index != cursor { failRuntime(CString("invalid native map iterator")) }
+    if value != 0 { return readMapSlot(handle, table.valueKind, int(item)) }
+    return readMapSlot(handle, table.keyKind, int(key))
+}

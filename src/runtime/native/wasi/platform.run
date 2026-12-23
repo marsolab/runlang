@@ -1,0 +1,162 @@
+package rtwasi
+
+use "unsafe"
+
+use "unsafe/memory"
+
+abi {
+    bind(CTime, record(timespec))
+}
+
+type CTime struct {
+    tvSec int
+    tvNsec i32
+}
+
+fun ___builtin_trap()
+
+pub fun abort() {
+    ___builtin_trap()
+}
+
+fun checked(err i32) i32 {
+    if err == 0 {
+        return 0
+    }
+    runWasmErrno = err
+    return -1
+}
+
+pub fun sysconf(name int) i32 {
+    if name == unsafe.constant(_SC_NPROCESSORS_ONLN) {
+        return 1
+    }
+    if name == unsafe.constant(_SC_PAGESIZE) {
+        return 65536
+    }
+    return checked(i32(unsafe.constant(EINVAL)))
+}
+
+// No OS threads or shared memory in Preview 1. Runnable tasks are
+// dispatched cooperatively by the existing single-threaded scheduler.
+// Waiting on an OS condition would have no possible waker.
+pub fun runMutexInit(lock CPtr) {}
+
+pub fun runMutexLock(lock CPtr) {}
+
+pub fun runMutexUnlock(lock CPtr) {}
+
+pub fun runMutexDestroy(lock CPtr) {}
+
+pub fun runCondInit(cond CPtr) {}
+
+pub fun runCondDestroy(cond CPtr) {}
+
+pub fun runCondWait(cond CPtr, lock CPtr) {
+    abort()
+}
+
+pub fun runCondSignal(cond CPtr) {}
+
+pub fun pthreadCondBroadcast(cond CPtr) i32 {
+    return 0
+}
+
+pub fun runThreadSeed() int {
+    return 1
+}
+
+pub fun runThreadSelf() u32 {
+    return 1
+}
+
+pub fun runThreadCreate(thread CPtr, callback CPtr, arg CPtr) i32 {
+    return i32(unsafe.constant(ENOTSUP))
+}
+
+pub fun runThreadDetach(thread u32) {}
+
+pub fun clockGettime(clock u32, now &CTime) i32 {
+    var nanos u64
+    err := _wasi_clock_time_get(clock, 1, &nanos)
+    if err != 0 {
+        return checked(err)
+    }
+    now.tvSec = int(nanos / 1000000000)
+    now.tvNsec = i32(nanos % 1000000000)
+    return 0
+}
+
+pub fun getentropy(data CPtr, length CSize) i32 {
+    return checked(_wasi_random_get(data, length))
+}
+
+var env CPtr
+
+pub fun getenv(name CChars) CChars {
+    if int(env) == 0 {
+        var count u32
+        var length u32
+        if _wasi_environ_sizes_get(&count, &length) != 0 {
+            return CChars(0)
+        }
+        list := calloc(CSize(int(count) + 1), CSize(4))
+        bytes := malloc(CSize(length))
+        if int(list) == 0 or int(bytes) == 0 or _wasi_environ_get(list, bytes) != 0 {
+            free(list)
+            free(bytes)
+            return CChars(0)
+        }
+        env = list
+    }
+    n := strlen(name)
+    pos := int(env)
+    for unsafe.load32(pos) != 0 {
+        entry := unsafe.load32(pos)
+        if strlen(CChars(entry)) > n and unsafe.loadByte(entry + n) == '=' and memory.memcmp(entry, int(name), n) == 0 {
+            return CChars(entry + n + 1)
+        }
+        pos = pos + 4
+    }
+    return CChars(0)
+}
+
+pub fun strstr(text CChars, pattern CChars) CChars {
+    n := strlen(pattern)
+    end := int(text) + strlen(text) - n
+    at := int(text)
+    for at <= end {
+        if memory.memcmp(at, int(pattern), n) == 0 {
+            return CChars(at)
+        }
+        at = at + 1
+    }
+    return CChars(0)
+}
+
+fun floor(value f64) f64
+
+fun ceil(value f64) f64
+
+pub fun round(value f64) f64 {
+    if value < 0.0 {
+        n := ceil(value)
+        if n - value >= 0.5 {
+            return n - 1.0
+        }
+        return n
+    }
+    n := floor(value)
+    if value - n >= 0.5 {
+        return n + 1.0
+    }
+    return n
+}
+
+pub fun roundf(value f32) f32 {
+    return f32(round(f64(value)))
+}
+
+pub fun fmaf(a f32, b f32, c f32) f32 {
+    return f32(f64(a) * f64(b) + f64(c))
+}

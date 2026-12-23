@@ -1,0 +1,390 @@
+package main
+
+// Raw expressions have the same virtual word registers as the native
+// backends. Function parameters use the Wasm C calling convention. A
+// record parameter is copied by its caller, and a record result takes a
+// hidden destination. Addressable locals live on a bounded linear stack.
+fun wasmAbiType(shape RawShape) string {
+    if shape.kind == "record" {
+        return "i"
+    }
+    if shape.kind == "float" {
+        return if shape.size == 4 :: "f" else "d"
+    }
+    if shape.kind == "void" {
+        return "v"
+    }
+    return if shape.size == 8 :: "l" else "i"
+}
+
+fun wasmAbiResult(shape RawShape) string {
+    return if shape.kind == "record" :: "vi" else wasmAbiType(shape)
+}
+
+fun wasmRawGet(rt &RawTarget, reg int) {
+    out := &rt.body.code
+    if reg == 31 {
+        wasmConst(out, 0)
+    }
+    else {
+        wasmGet(out, rt.body.params + (if reg == 29 :: 5 else reg))
+    }
+}
+
+fun wasmRawSet(rt &RawTarget, reg int) {
+    wasmSet(&rt.body.code, rt.body.params + reg)
+}
+
+fun wasmRawBase(rt &RawTarget, base int) {
+    wasmRawGet(rt, if base == 31 :: 5 else base)
+}
+
+fun wasmRawAddress(rt &RawTarget, base int, offset int) {
+    wasmRawBase(rt, base)
+    if offset != 0 {
+        wasmConst(&rt.body.code, offset)
+        machineByte(&rt.body.code, 0x7c)
+    }
+}
+
+fun wasmRawMemory(rt &RawTarget, load bool, reg int, base int, offset int, width int, signed bool) {
+    out := &rt.body.code
+    wasmRawBase(rt, base)
+    machineByte(out, 0xa7)
+    if not load {
+        wasmRawGet(rt, reg)
+    }
+    wasmMemoryOp(out, load, width, signed, offset)
+    if load {
+        wasmRawSet(rt, reg)
+    }
+}
+
+fun wasmRawExtend(out &MachineBytes, shape RawShape) {
+    if shape.size >= 8 or shape.kind == "record" or shape.size == 0 {
+        return
+    }
+    if shape.kind == "signed" {
+        machineByte(out, if shape.size == 1 :: 0xc2 else if shape.size == 2 :: 0xc3 else 0xc4)
+    } else if shape.size == 4 {
+        machineHex(out, "a7ad")
+    }
+    else {
+        wasmConst(out, if shape.size == 1 :: 255 else 65535)
+        machineByte(out, 0x83)
+    }
+}
+
+fun wasmRawUnbox(out &MachineBytes, shape RawShape) {
+    if shape.kind == "float" {
+        wasmFloatBits(out, shape.size == 4)
+    }
+    else if shape.kind == "record" or shape.size <= 4 {
+        machineByte(out, 0xad)
+        wasmRawExtend(out, shape)
+    }
+}
+
+fun wasmRawBox(out &MachineBytes, shape RawShape) {
+    if shape.kind == "float" {
+        if shape.size == 4 {
+            machineHex(out, "a7be")
+        }
+        else {
+            machineByte(out, 0xbf)
+        }
+    } else if shape.kind == "record" or shape.size <= 4 {
+        machineByte(out, 0xa7)
+    }
+}
+
+fun wasmRawCast(rt &RawTarget, from string, to string, shape RawShape) {
+    out := &rt.body.code
+    wasmRawGet(rt, 0)
+    unsigned := if shape.kind == "unsigned" :: 1 else 0
+    if isFloat(to) {
+        machineByte(out, (if to == "f64" :: 0xb9 else 0xb4) + unsigned)
+        wasmFloatBits(out, to == "f32")
+    } else {
+        if from == "f32" {
+            machineHex(out, "a7be")
+        }
+        else {
+            machineByte(out, 0xbf)
+        }
+        machineByte(out, 0xfc)
+        machineByte(out, (if from == "f64" :: 6 else 4) + unsigned)
+        wasmRawExtend(out, shape)
+    }
+    wasmRawSet(rt, 0)
+}
+
+fun wasmRawWords(rt &RawTarget, name string, count int) {
+    for i in 0..count {
+        wasmRawGet(rt, i)
+    }
+    result := name != "abort" and name != "run_native_tls_set"
+    wasmCall(&rt.image, &rt.body, name, wasmWordSignature(count, result))
+    if result {
+        wasmRawSet(rt, 0)
+    }
+}
+
+fun wasmRawEnter(rt &RawTarget) int {
+    rt.image.wasm.stack = true
+    part := &rt.body
+    out := &part.code
+    wasmReloc(part, 0x23, 7, 0)
+    machineByte(out, 0xad)
+    wasmRawSet(rt, 6)
+    wasmRawGet(rt, 6)
+    machineByte(out, 0x42)
+    offset := machineReserve(out, 5)
+    machineByte(out, 0x7d)
+    wasmRawSet(rt, 5)
+    wasmRawGet(rt, 5)
+    wasmControl(&rt.image, part, "run_wasm_bottom")
+    machineHex(out, "ad540440000b")
+    wasmRawGet(rt, 5)
+    machineByte(out, 0xa7)
+    wasmReloc(part, 0x24, 7, 0)
+    return offset
+}
+
+fun wasmRawLeave(rt &RawTarget) {
+    wasmRawGet(rt, 6)
+    machineByte(&rt.body.code, 0xa7)
+    wasmReloc(&rt.body, 0x24, 7, 0)
+    machineByte(&rt.body.code, 0x0f)
+}
+
+fun wasmRawSignature(b &Backend, rt &RawTarget, id int) string {
+    n := b.nodes[id]
+    sig := wasmAbiResult(rawLayout(b, rt, functionResult(b, id)))
+    count := listCount(b, n.lhs)
+    for i in 0..count {
+        p := b.nodes[b.extra[n.lhs + i]]
+        shape := rawLayout(b, rt, backendType(b, p.lhs))
+        sig = sig + (if p.tag == "variadic_param" :: "i" else wasmAbiType(shape))
+    }
+    return sig
+}
+
+fun wasmRawFunction(b &Backend, rt &RawTarget, id int) {
+    n := b.nodes[id]
+    name := rawDeclName(b, id)
+    symbol := rawSymbol(b, rt, name)
+    result := rawLayout(b, rt, rt.result)
+    count := listCount(b, n.lhs)
+    sig := wasmRawSignature(b, rt, id)
+    if b.diagnostic != "" {
+        return
+    }
+    wasmRequire(&rt.image, symbol, sig)
+    wasmStart(&rt.body, len(sig) - 1, 12, sig[0] != 'v')
+    frame := wasmRawEnter(rt)
+    if name != "dispatchWasm" {
+        wasmResumeTest(&rt.image, &rt.body)
+    }
+    rt.cursor = 1
+    rt.high = 1
+    first := if result.kind == "record" :: 1 else 0
+    out := &rt.body.code
+    for i in 0..count {
+        param := b.extra[n.lhs + i]
+        p := b.nodes[param]
+        ty := backendType(b, p.lhs)
+        shape := rawLayout(b, rt, ty)
+        slot := rawTemp(rt, 8)
+        wasmGet(out, first + i)
+        wasmRawUnbox(out, shape)
+        wasmRawSet(rt, 0)
+        rawSave(rt, 0, slot)
+        if p.tag == "variadic_param" {
+            pointer := rawTemp(rt, 8)
+            rawSlotAddress(rt, 0, slot)
+            rawSave(rt, 0, pointer)
+            slot = pointer
+            ty = "&" + ty
+        } else if shape.kind == "record" {
+            slot = -slot
+        }
+        rawBind(rt, rawName(b, param), ty, slot)
+    }
+    rawStmt(b, rt, n.rhs)
+    if b.diagnostic != "" {
+        return
+    }
+    if sig[0] == 'v' {
+        wasmRawLeave(rt)
+    }
+    frameSize := machineAlign(rt.high * 8, 16)
+    wasmPadded(out, frame, frameSize, true)
+    wasmContinuation(&rt.body, 0, rt.body.params + 7, frameSize, sig[0])
+    wasmFinish(&rt.image, &rt.body)
+}
+
+fun wasmRawReturn(b &Backend, rt &RawTarget, value int) {
+    if value != 0 {
+        rawExpr(b, rt, value)
+        if b.diagnostic != "" {
+            return
+        }
+        shape := rawLayout(b, rt, rt.result)
+        out := &rt.body.code
+        if shape.kind == "record" {
+            wasmGet(out, 0)
+            wasmRawGet(rt, 0)
+            machineByte(out, 0xa7)
+            wasmI32(out, shape.size)
+            machineHex(out, "fc0a0000")
+        } else {
+            wasmRawGet(rt, 0)
+            wasmRawBox(out, shape)
+        }
+    }
+    wasmRawLeave(rt)
+}
+
+fun wasmBuiltin(out &MachineBytes, name string) bool {
+    switch name {
+        "__builtin_trap", "__builtin_debugtrap", "abort" :: {
+            machineByte(out, 0)
+        }
+        "run_wasm_pages" :: {
+            machineHex(out, "3f00")
+        }
+        "run_wasm_grow" :: {
+            machineHex(out, "4000")
+        }
+        "sqrt" :: {
+            machineByte(out, 0x9f)
+        }
+        "sqrtf" :: {
+            machineByte(out, 0x91)
+        }
+        "floor" :: {
+            machineByte(out, 0x9c)
+        }
+        "floorf" :: {
+            machineByte(out, 0x8e)
+        }
+        "ceil" :: {
+            machineByte(out, 0x9b)
+        }
+        "ceilf" :: {
+            machineByte(out, 0x8d)
+        }
+        "nearbyintf", "__builtin_roundevenf" :: {
+            machineByte(out, 0x90)
+        }
+        _ :: {
+            return false
+        }
+    }
+    return true
+}
+
+fun wasmRawInvoke(b &Backend, rt &RawTarget, id int, fnId int, name string, address int) string {
+    n := b.nodes[id]
+    decl := b.nodes[fnId]
+    ty := functionResult(b, fnId)
+    shape := rawLayout(b, rt, ty)
+    if name == "run_cpu_count" or name == "sysconf" {
+        shape = rt.shapes["long"]
+    }
+    sig := wasmAbiResult(shape)
+    out := &rt.body.code
+    storage := 0
+    if shape.kind == "record" {
+        storage = rawTemp(rt, shape.size)
+    }
+    mark := rt.cursor
+    count := listCount(b, n.rhs)
+    if count != listCount(b, decl.lhs) {
+        backendError(b, id, "invalid argument count for " + name)
+        return "invalid"
+    }
+    // Stage every argument before pushing any values. A later argument
+    // may contain a branch, which must not cross a partially filled stack.
+    args := alloc([]RawArgument, count)
+    for i in 0..count {
+        p := b.nodes[b.extra[decl.lhs + i]]
+        arg := rawLayout(b, rt, backendType(b, p.lhs))
+        sig = sig + wasmAbiType(arg)
+        slot := rawTemp(rt, arg.size)
+        saved := rt.cursor
+        rawExpr(b, rt, b.extra[n.rhs + i])
+        if b.diagnostic != "" {
+            return "invalid"
+        }
+        rawSaveValue(rt, slot, arg)
+        args = append(args, RawArgument{source: slot, location: i, shape: arg})
+        rt.cursor = saved
+    }
+    resume := out.used
+    if storage > 0 {
+        wasmRawAddress(rt, 31, storage * 8)
+        machineByte(out, 0xa7)
+    }
+    for arg in args {
+        if arg.shape.kind == "record" {
+            wasmRawAddress(rt, 31, arg.source * 8)
+        }
+        else {
+            rawLoad(rt, 0, arg.source)
+            wasmRawGet(rt, 0)
+        }
+        wasmRawBox(out, arg.shape)
+    }
+    if address != 0 {
+        rawLoad(rt, 0, address)
+        wasmRawGet(rt, 0)
+        machineByte(out, 0xa7)
+        wasmIndirect(&rt.image, &rt.body, sig)
+    } else if not wasmSchedulerOp(&rt.image, &rt.body, name) and not wasmBuiltin(out, name) {
+        wasmCall(&rt.image, &rt.body, name, sig)
+    }
+    if shape.kind == "record" {
+        rawSlotAddress(rt, 0, storage)
+    }
+    else if shape.size != 0 {
+        wasmRawUnbox(out, shape)
+        wasmRawSet(rt, 0)
+    }
+    wasmAfterCall(&rt.image, &rt.body, resume, rt.body.params + 7)
+    rt.cursor = mark
+    return ty
+}
+
+// Preview 1 is single-threaded. Compare-exchange still writes back to
+// expected on mismatch and every RMW returns the value before the update.
+fun wasmRawAtomic(rt &RawTarget, name string, shape RawShape) {
+    out := &rt.body.code
+    wasmRawMemory(rt, true, 9, 0, 0, shape.size, false)
+    if name == "atomicLoad" {
+        rawMove(rt, 0, 9)
+        return
+    }
+    if name == "atomicCompareExchange" {
+        wasmRawMemory(rt, true, 3, 1, 0, shape.size, false)
+        wasmRawGet(rt, 3)
+        wasmRawGet(rt, 9)
+        machineHex(out, "510440")
+        wasmRawMemory(rt, false, 2, 0, 0, shape.size, false)
+        rawImm(rt, 1)
+        machineByte(out, 0x05)
+        wasmRawMemory(rt, false, 9, 1, 0, shape.size, false)
+        rawImm(rt, 0)
+        machineByte(out, 0x0b)
+        return
+    }
+    if name == "atomicFetchAdd" or name == "atomicFetchSub" {
+        wasmRawGet(rt, 9)
+        wasmRawGet(rt, 1)
+        machineByte(out, if name == "atomicFetchAdd" :: 0x7c else 0x7d)
+        wasmRawSet(rt, 1)
+    }
+    wasmRawMemory(rt, false, 1, 0, 0, shape.size, false)
+    rawMove(rt, 0, 9)
+}

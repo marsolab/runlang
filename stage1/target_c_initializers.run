@@ -1,0 +1,87 @@
+package main
+
+// C clients use compound literals in file-scope initializers. A call to an
+// inline Run function is not a constant expression in that context. Export
+// the same checked constructor as a literal, with at most one caller value
+// and exactly one evaluation of it. No Run expression is pasted into C.
+fun emitSdkInitializer(b &Backend, id int, seen map[string]int) {
+    args := b.nodes[id].rhs
+    name := abiConstant(b, b.extra[args])
+    sdkUnique(b, id, name, seen)
+    fid := b.functions[abiHostName(b, b.extra[args+1], "initializer")]
+    if fid == 0 or b.nodes[fid].rhs == 0 or backendPackage(b, fid) != 0 {
+        backendError(b, id, "abi initializer requires a local constructor")
+        return
+    }
+    decl := b.nodes[fid]
+    body := b.nodes[decl.rhs]
+    count := listCount(b, decl.lhs)
+    ty := functionResult(b, fid)
+    if count > 1 or body.tag != "block" or body.rhs != 1 or b.records[ty] == 0 {
+        backendError(b, id, "abi initializer requires one record return and at most one argument")
+        return
+    }
+    stmt := b.nodes[b.extra[body.lhs]]
+    literal := b.nodes[stmt.lhs]
+    fields := recordFields(b, ty)
+    if stmt.tag != "return_stmt" or literal.tag != "struct_literal" or listCount(b, literal.rhs) != fields.rhs {
+        backendError(b, id, "abi initializer must return a complete record literal")
+        return
+    }
+    record := prototypeType(b, fid, ty)
+    arg := ""
+    param := ""
+    if count == 1 {
+        pid := b.extra[decl.lhs]
+        arg = backendText(b, b.nodes[pid].mainToken)
+        param = parameterType(b, pid, 0, 1)
+    }
+    // Macro substitution also affects tokens following a dot. Use a fresh
+    // identifier even if a parameter and a member have the same spelling.
+    token := "p_" + arg
+    names := alloc(map[string]bool)
+    names[record] = true
+    for i in 0..fields.rhs { names[abiName(fieldNameAt(b, fields, i))] = true }
+    for names[token] { token = token + "_" }
+    if count == 1 { name = name + "(" + token + ")" }
+    text := "#define " + name + " ((" + record + "){"
+    uses := 0
+    for i in 0..fields.rhs {
+        member := b.extra[literal.rhs+i]
+        field := b.nodes[member]
+        key := backendText(b, field.mainToken)
+        expected := fieldType(b, member, ty, key)
+        value := b.nodes[field.lhs]
+        raw := backendText(b, value.mainToken)
+        if i > 0 { text = text + ", " }
+        text = text + "." + abiName(key) + " = "
+        if value.tag == "ident" and raw == arg and expected == param {
+            text = text + "(" + token + ")"
+            uses = uses + 1
+        } else if value.tag == "bool_literal" and expected == "bool" {
+            text = text + raw
+        } else if value.tag == "int_literal" and nativeNumeric(expected) {
+            text = text + sdkNumber(b, field.lhs)
+        } else if sdkNullPointer(b, value, expected) {
+            text = text + "NULL"
+        } else {
+            backendError(b, member, "abi initializer fields require a literal or an unchanged argument")
+            return
+        }
+    }
+    if uses != count {
+        backendError(b, id, "abi initializer must use its argument exactly once")
+        return
+    }
+    prototypeDocs(b, b.nodes[b.nodes[id].lhs].mainToken)
+    backendLine(b, text + "})")
+}
+
+fun sdkNullPointer(b &Backend, value AstNode, ty string) bool {
+    if value.tag != "call" or listCount(b, value.rhs) != 1 { return false }
+    callee := b.nodes[value.lhs]
+    if callee.tag != "ident" or backendText(b, callee.mainToken) != ty { return false }
+    sdk := b.prototypeTypes[ty]
+    arg := b.nodes[b.extra[value.rhs]]
+    return len(sdk) > 0 and sdk[len(sdk)-1] == '*' and arg.tag == "int_literal" and backendText(b, arg.mainToken) == "0"
+}

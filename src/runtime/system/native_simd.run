@@ -1,0 +1,51 @@
+package rtsystem
+
+use "unsafe"
+
+// Native math uses register-sized i64 slots. The C backend uses the same
+// target features when selecting vector operations in run_simd.h.
+fun sqrtf(x f32) f32
+fun sqrt(x f64) f64
+fun floorf(x f32) f32
+fun floor(x f64) f64
+fun ceilf(x f32) f32
+fun ceil(x f64) f64
+fun round(x f64) f64
+fun runSimdRoundLane(x f32, lanes int) f32
+fun runSimdProductLane(x f32, y f32, z f32, lanes int) f32
+fun runSimdConvertLane(x f32, lanes int) i32
+fun abiVector256() bool { return unsafe.defined(__AVX__) }
+
+/// Single-lane math entry points. Arguments and results use the native
+/// backend's i64 slots, with f32 values in the low 32 bits.
+pub fun runNativeSimdSqrtF32(x int) int { return singleWord(sqrtf(asSingle(x))) }
+pub fun runNativeSimdSqrtF64(x int) int { return doubleWord(sqrt(asDouble(x))) }
+pub fun runNativeSimdFloorF32(x int) int { return singleWord(floorf(asSingle(x))) }
+pub fun runNativeSimdFloorF64(x int) int { return doubleWord(floor(asDouble(x))) }
+pub fun runNativeSimdCeilF32(x int) int { return singleWord(ceilf(asSingle(x))) }
+pub fun runNativeSimdCeilF64(x int) int { return doubleWord(ceil(asDouble(x))) }
+pub fun runNativeSimdRoundF64(x int) int { return doubleWord(round(asDouble(x))) }
+
+pub fun runNativeSimdRoundF32(x int, lanes int) int {
+    return singleWord(runSimdRoundLane(asSingle(x), lanes))
+}
+
+pub fun runNativeSimdFmaF32(x int, y int, z int) int {
+    return singleWord(runSimdProductLane(asSingle(x), asSingle(y), asSingle(z), 4))
+}
+
+pub fun runNativeSimdFmaF64(x int, y int, z int) int {
+    return doubleWord(asDouble(x) * asDouble(y) + asDouble(z))
+}
+
+pub fun runNativeSimdF32ToI32(x int, lanes int) int {
+    return int(runSimdConvertLane(asSingle(x), lanes))
+}
+
+fun abiVector128() bool { return unsafe.defined(__SSE__) or unsafe.defined(__aarch64__) }
+
+pub fun runSimdWidth() int {
+    if abiVector256() { return 256 }
+    if abiVector128() { return 128 }
+    return 0
+}

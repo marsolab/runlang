@@ -1,6 +1,7 @@
 .zig-cache/
 /bootstrap/.seed-*/
 zig-out/
+run-out/
 main
 main.o
 /run
@@ -15,9 +16,10 @@ main.o
 /lsp-*-XXXXXX
 /skills-lock.json
 
-# Benchmark results, produced by `zig build runtime-bench` and uploaded as a
+# Benchmark results, produced by `zig build bench-runtime` and uploaded as a
 # CI artifact (.github/workflows/runtime-ci.yml).
 /bench-results.json
+/bench-comparison-results.json
 
 # Compiled Run programs. `run build foo.run` writes the executable to ./foo in
 # the *current* directory — stage1/command_build.run derives the output name from
