@@ -2,6 +2,7 @@ package blake2b
 
 use "crypto"
 use "unsafe"
+use "crypto/internal/b2core"
 
 // Hash sizes in bytes.
 pub let size256 = 32
@@ -13,16 +14,6 @@ pub let blockSize = 128
 
 // Maximum key length for BLAKE2b in bytes.
 pub let maxKeySize = 64
-
-// BLAKE2b IV (initialization vector) values.
-let iv0 u64 = 7640891576956012808
-let iv1 u64 = 13503953896175478587
-let iv2 u64 = 4354685564936845355
-let iv3 u64 = 11912009170470909681
-let iv4 u64 = 5840696475078001361
-let iv5 u64 = 11170449401992604703
-let iv6 u64 = 2270897969802886507
-let iv7 u64 = 6620516959819538809
 
 pub Digest struct {
     implements {
@@ -75,14 +66,15 @@ fun newDigest(outputSize int, key []byte) crypto.Hash {
 }
 
 pub fun (d &Digest) reset() {
-    d.h0 = unsafe.bitXor(iv0, 0x01010000 + d.keyLen * 256 + d.outputSize)
-    d.h1 = iv1
-    d.h2 = iv2
-    d.h3 = iv3
-    d.h4 = iv4
-    d.h5 = iv5
-    d.h6 = iv6
-    d.h7 = iv7
+    state := b2core.initial(d.outputSize, d.keyLen)
+    d.h0 = state[0]
+    d.h1 = state[1]
+    d.h2 = state[2]
+    d.h3 = state[3]
+    d.h4 = state[4]
+    d.h5 = state[5]
+    d.h6 = state[6]
+    d.h7 = state[7]
     d.totalLen = 0
     var tail = alloc([]byte, d.keyLen + blockSize)
     if d.keyLen > 0 {
@@ -104,13 +96,13 @@ pub fun (d &Digest) write(data []byte) !int {
     for pos < len(data) {
         if len(tail) == d.keyLen + blockSize {
             count = count + blockSize
-            compress(h, tail, d.keyLen, count, false)
+            b2core.compress(h, tail, d.keyLen, count, false)
             tail = alloc([]byte, d.keyLen + blockSize)
             for i in 0..d.keyLen { tail = append(tail, d.buf[i]) }
         }
         if len(tail) == d.keyLen and len(data) - pos > blockSize {
             count = count + blockSize
-            compress(h, data, pos, count, false)
+            b2core.compress(h, data, pos, count, false)
             pos = pos + blockSize
         } else {
             tail = append(tail, data[pos])
@@ -136,71 +128,12 @@ pub fun (d &Digest) sum(buf []byte) []byte {
     for i in d.keyLen..len(d.buf) { block = append(block, d.buf[i]) }
     count := d.totalLen + len(block)
     for len(block) < blockSize { block = append(block, 0) }
-    compress(h, block, 0, count, true)
+    b2core.compress(h, block, 0, count, true)
     var out = buf
     for i in 0..d.outputSize {
         out = append(out, byte(unsafe.shiftRight(h[i / 8], (i % 8) * 8)))
     }
     return out
-}
-
-// RFC 7693 sections 2.7 and 3. The last two rounds repeat rows 0 and 1.
-let schedule = []int{
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
-    11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
-    7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
-    9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
-    2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
-    12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
-    13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
-    6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
-    10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
-}
-
-inline fun rotate(x int, n int) int {
-    return unsafe.bitOr(unsafe.shiftRight(x, n), unsafe.shiftLeft(x, 64 - n))
-}
-
-fun mix(v []int, a int, b int, c int, d int, x int, y int) {
-    v[a] = v[a] + v[b] + x
-    v[d] = rotate(unsafe.bitXor(v[d], v[a]), 32)
-    v[c] = v[c] + v[d]
-    v[b] = rotate(unsafe.bitXor(v[b], v[c]), 24)
-    v[a] = v[a] + v[b] + y
-    v[d] = rotate(unsafe.bitXor(v[d], v[a]), 16)
-    v[c] = v[c] + v[d]
-    v[b] = rotate(unsafe.bitXor(v[b], v[c]), 63)
-}
-
-fun rounds(v []int, m []int) {
-    for r in 0..12 {
-        j := (r % 10) * 16
-        mix(v, 0, 4, 8, 12, m[schedule[j]], m[schedule[j + 1]])
-        mix(v, 1, 5, 9, 13, m[schedule[j + 2]], m[schedule[j + 3]])
-        mix(v, 2, 6, 10, 14, m[schedule[j + 4]], m[schedule[j + 5]])
-        mix(v, 3, 7, 11, 15, m[schedule[j + 6]], m[schedule[j + 7]])
-        mix(v, 0, 5, 10, 15, m[schedule[j + 8]], m[schedule[j + 9]])
-        mix(v, 1, 6, 11, 12, m[schedule[j + 10]], m[schedule[j + 11]])
-        mix(v, 2, 7, 8, 13, m[schedule[j + 12]], m[schedule[j + 13]])
-        mix(v, 3, 4, 9, 14, m[schedule[j + 14]], m[schedule[j + 15]])
-    }
-}
-
-fun compress(h []int, data []byte, offset int, count int, last bool) {
-    var m = alloc([]int, 16)
-    for i in 0..16 {
-        var word = 0
-        for j in 0..8 {
-            word = word + unsafe.shiftLeft(data[offset + 8 * i + j], 8 * j)
-        }
-        m = append(m, word)
-    }
-    v := []int{h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
-        iv0, iv1, iv2, iv3, unsafe.bitXor(iv4, count), iv5, iv6, iv7}
-    if last { v[14] = unsafe.bitXor(v[14], -1) }
-    rounds(v, m)
-    for i in 0..8 { h[i] = unsafe.bitXor(h[i], unsafe.bitXor(v[i], v[i + 8])) }
 }
 
 pub fun sum256(data []byte) [32]byte {

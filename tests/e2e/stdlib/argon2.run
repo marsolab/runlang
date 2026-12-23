@@ -1,13 +1,20 @@
 package argon2
 
+use "fmt"
+use "time"
+
 fun repeated(b byte, count int) []byte {
     var data = alloc([]byte, count)
     for i in 0..count { data = append(data, b) }
     return data
 }
 
-// RFC 9106 section 5.3. The private entry point accepts the secret and AD.
+// RFC 9106 section 5.1–5.3. The private entry point accepts the secret and AD.
 pub fun main() {
-    show(deriveKey(typeID, repeated(1, 32), repeated(2, 16),
-                   repeated(3, 8), repeated(4, 12), 3, 32, 4, 32))
+    for kind in []int{typeD, typeI, typeID} {
+        start := time.monotonicNanos()
+        show(deriveKey(kind, repeated(1, 32), repeated(2, 16),
+                       repeated(3, 8), repeated(4, 12), 3, 32, 4, 32))
+        fmt.println("ns/op Argon2", time.monotonicNanos() - start)
+    }
 }
