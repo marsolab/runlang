@@ -1,0 +1,8 @@
+package main
+
+use "fmt"
+
+pub fun main() {
+    panic(fmt.sprintf("stop %d", 42))
+    fmt.println("unreachable")
+}

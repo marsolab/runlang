@@ -102,7 +102,7 @@ fun checkUnit(b &Backend, graph &PackageGraph) {
     layouts := alloc(map[string]int)
     for i in 0..root.rhs {
         id := checkDecl(b,b.extra[root.lhs+i])
-        if graph.contracts[backendPackage(b,id)] { continue }
+        if graph.contracts[backendPackage(b,id)] and (graph.nativeTarget == "" or not nativeContractBody(b,id)) { continue }
         n := b.nodes[id]
         b.localCount = 0
         b.scopeStart = 0

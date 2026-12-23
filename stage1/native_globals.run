@@ -3,7 +3,7 @@ package main
 use "fmt"
 
 fun nativeGlobalAvailable(b &Backend, m &NativeLower, gid int) bool {
-    if not m.contracts[backendPackage(b, gid)] { return true }
+    if not m.contracts[backendPackage(b, gid)] or (not m.freestanding and b.globals.types[gid] != "") { return true }
     backendError(b, gid, "native access to runtime package globals is not supported")
     return false
 }
@@ -147,7 +147,9 @@ fun nativeGlobalOrder(b &Backend, m &NativeLower) []int {
     var mark = 0
     var count = 0
     for id in b.globals.order {
-        if m.contracts[backendPackage(b, id)] { ready[id] = true }
+        // Contract globals are checked lazily at their first reference.
+        // Include those initializers and their dependencies in module storage.
+        if m.contracts[backendPackage(b, id)] and b.globals.types[id] == "" { ready[id] = true }
         else { count = count + 1 }
     }
     for i in 0..count {

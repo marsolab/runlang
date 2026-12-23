@@ -53,8 +53,40 @@ fun nativeArguments(b &Backend,m &NativeLower,id int,fid int,recv int) []int {
     return args
 }
 
+// Some SDK contracts also ship usable Run bodies. Keep the contract's
+// type identity and check these bodies before lowering any calls to them.
+// Do not implicitly opt in every function of a partially implemented SDK.
+fun nativeContractBody(b &Backend,fid int) bool {
+    pkg := backendPackage(b,fid)
+    if pkg <= 0 or b.nodes[fid].tag != "fn_decl" or b.nodes[fid].rhs == 0 { return false }
+    if pkg == b.targets["crypto/chacha20"] or pkg == b.targets["crypto/subtle"] or pkg == b.targets["crypto/hmac"] { return true }
+    if pkg == b.targets["os"] { return fid == b.methods[packageSymbol(pkg,"File")+".write"] }
+    if pkg == b.targets["flag"] {
+        return fid == b.functions[packageSymbol(pkg,"new")] or fid == b.methods[packageSymbol(pkg,"FlagSet")+".args"]
+    }
+    if pkg == b.targets["hash"] {
+        // Keep Hash32 and Hash64 as SDK contracts, including at the C boundary.
+        recv := receiverId(b,fid)
+        if recv != 0 {
+            ty := pointee(backendType(b,b.nodes[recv].lhs))
+            return ty == packageSymbol(pkg,"Fnv32") or ty == packageSymbol(pkg,"Fnv64")
+        }
+        switch backendText(b,b.nodes[fid].mainToken+1) {
+            "fnv32","fnv32a","fnv64","fnv64a","xor32","xor64","mask32" :: { return true }
+        }
+    }
+    if pkg == b.targets["io"] {
+        return fid == b.functions[packageSymbol(pkg,"writeString")] or fid == b.functions[packageSymbol(pkg,"toStringWriter")]
+    }
+    return false
+}
+
+fun nativeExternal(b &Backend,m &NativeLower,fid int) bool {
+    return b.nodes[fid].rhs == 0 or (m.contracts[backendPackage(b,fid)] and not nativeContractBody(b,fid))
+}
+
 fun nativeDirectCall(b &Backend,m &NativeLower,id int,fid int,recv int) int {
-    if m.contracts[backendPackage(b,fid)] or b.nodes[fid].rhs == 0 {
+    if nativeExternal(b,m,fid) {
         backendError(b,id,"unsupported external function in native code")
         return -1
     }

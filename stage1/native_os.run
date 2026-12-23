@@ -2,6 +2,23 @@ package main
 
 use "os"
 
+// The descriptor adapter retries short writes. Preserve its error payload
+// and return the requested byte count only after a complete write.
+fun nativeSyscallWrite(b &Backend,m &NativeLower,id int) int {
+    start := b.nodes[id].rhs
+    fd := nativeExpectedValue(b,m,b.extra[start],"int")
+    data := nativeExpectedValue(b,m,b.extra[start+1],"[]byte")
+    count := nativeExpectedValue(b,m,b.extra[start+2],"int")
+    zero := nativeConst(b,m,0)
+    part := nativeSliceAdopt(b,m,nativeInvoke(b,m,"run_native_slice_range",true,[]int{data,zero,count}))
+    result := nativeResult(b,m,"!int",nativeInvoke(b,m,"run_native_os_write_fd",true,[]int{fd,part}))
+    success := nativeBinary(b,m,"eq",nativeObjectGet(b,m,result,0),zero)
+    skip := nativeJump(b,success)
+    nativeObjectStore(b,m,result,1,"int",count)
+    nativeTarget(b,skip,nativeHere(b,m))
+    return result
+}
+
 // Resolve only the installed os and os/exec contracts. The checker has already
 // validated argument types, including the two accepted os.writeFile overloads.
 fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int {

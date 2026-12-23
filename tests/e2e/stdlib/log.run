@@ -1,0 +1,13 @@
+package log
+use "os"
+use "io"
+use "fmt"
+
+pub fun main() {
+    info("ready", Attr{ key: "port", value: "42" })
+    os.stderr = os.stdout
+    switch io.writeString(os.stderr, "redirected") {
+        .ok(n) :: { fmt.println(n) },
+        .err(e) :: { fmt.println(e) },
+    }
+}

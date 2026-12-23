@@ -19,6 +19,13 @@ pub Cipher struct {
     bufUsed int
 }
 
+// alloc reserves capacity. The block serializer indexes initialized bytes.
+fun zeroBytes(n int) []byte {
+    var data = alloc([]byte, n)
+    for i in 0..n { data = append(data, 0) }
+    return data
+}
+
 // newUnauthenticated returns a ChaCha20 stream cipher.
 // Note: This cipher does not provide authentication. For authenticated
 // encryption, use crypto/chacha20poly1305 instead.
@@ -48,7 +55,7 @@ pub fun newUnauthenticated(key []byte, nonce []byte) !Cipher {
         key:     keyCopy,
         nonce:   nonceCopy,
         counter: 0,
-        buf:     alloc([]byte, 64),
+        buf:     zeroBytes(64),
         bufUsed: 64,
     }
 }
@@ -83,7 +90,7 @@ pub fun newXUnauthenticated(key []byte, nonce []byte) !Cipher {
         key:     subkey,
         nonce:   derivedNonce,
         counter: 0,
-        buf:     alloc([]byte, 64),
+        buf:     zeroBytes(64),
         bufUsed: 64,
     }
 }
@@ -370,7 +377,7 @@ fun hChaCha20(key []byte, nonce []byte) []byte {
     }
 
     // HChaCha20 output: first and last 4 words of state (no final add).
-    var subkey = alloc([]byte, 32)
+    var subkey = zeroBytes(32)
     storeU32LE(subkey, 0, s0)
     storeU32LE(subkey, 4, s1)
     storeU32LE(subkey, 8, s2)

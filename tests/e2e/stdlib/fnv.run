@@ -1,0 +1,17 @@
+package fnv
+use "fmt"
+use "hash"
+
+pub fun main() {
+    var h = new32a()
+    var data []byte = "hello"
+    h.write(data)
+    var view hash.Hash32 = &h
+    fmt.println(view.sum32(), view.size())
+    view.reset()
+    fmt.println(view.sum32())
+    var large = new64a()
+    large.write(data)
+    var wide hash.Hash64 = &large
+    fmt.println(wide.sum64(), wide.size())
+}

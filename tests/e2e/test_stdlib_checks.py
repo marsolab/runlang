@@ -27,6 +27,8 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     archive/tar asm crypto/aes crypto/chacha20 crypto/cipher embed encoding/proto
     errors io/fs iter math/rand net/grpc net/http2 numa simd
     compress/gzip context crypto/jwt net/http io testing text/template
+    cli crypto/chacha20poly1305 crypto/hkdf crypto/hmac crypto/pbkdf2
+    fmt hash/fnv log metrics
 """.split())
 
 
@@ -91,6 +93,10 @@ class StdlibChecks(unittest.TestCase):
         cases = [
             ("defaults", None, "17 42 0 0\ntrue false\ntrue\n", ""),
             ("dynamic", None, "run 18 true\n", ""),
+            ("log", "log", "redirected10\n", "INFO ready port=42\n"),
+            ("fnv", "hash/fnv", "1335831723 4\n2166136261\n11831194018420276491 8\n", ""),
+            ("bindings", None, "true false\nCryptoError.invalidKeyLength\n118 184 224 173\n0\n", ""),
+            ("panic", None, "", "stop 42\n"),
         ]
         for name, package, stdout, stderr in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
@@ -107,7 +113,10 @@ class StdlibChecks(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 result = subprocess.run([app], cwd=root, capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                if name == "panic":
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((result.stdout, result.stderr), (stdout, stderr))
 
     def test_invalid_defaults(self):

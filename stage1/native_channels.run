@@ -99,7 +99,7 @@ fun nativeSpawn(b &Backend,m &NativeLower,id int) {
     fid := taskFunction(b,id)
     if fid == 0 { return }
     f := b.nodes[fid]
-    if m.contracts[backendPackage(b,fid)] or f.rhs == 0 {
+    if nativeExternal(b,m,fid) {
         backendError(b,id,"unsupported external function in native code")
         return
     }
