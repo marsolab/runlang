@@ -37,24 +37,24 @@ inline pub fun indexByte(address int, value int, count int) int {
 // overlapping subranges in the same allocation. Nonpositive sizes do
 // not touch either address.
 inline fun moveTail(dst int, src int, n int) {
+    if n >= 16 {
+        srcEnd := src + n
+        dstEnd := dst + n
+        a := unsafe.loadWord(src)
+        b := unsafe.loadWord(src + 8)
+        c := unsafe.loadWord(srcEnd - 16)
+        d := unsafe.loadWord(srcEnd - 8)
+        unsafe.storeWord(dst, a)
+        unsafe.storeWord(dst + 8, b)
+        unsafe.storeWord(dstEnd - 16, c)
+        unsafe.storeWord(dstEnd - 8, d)
+        return
+    }
     if n == 1 {
         unsafe.storeByte(dst, unsafe.loadByte(src))
         return
     }
     if n >= 8 {
-        if n >= 16 {
-            srcEnd := src + n
-            dstEnd := dst + n
-            a := unsafe.loadWord(src)
-            b := unsafe.loadWord(src + 8)
-            c := unsafe.loadWord(srcEnd - 16)
-            d := unsafe.loadWord(srcEnd - 8)
-            unsafe.storeWord(dst, a)
-            unsafe.storeWord(dst + 8, b)
-            unsafe.storeWord(dstEnd - 16, c)
-            unsafe.storeWord(dstEnd - 8, d)
-            return
-        }
         srcEnd := src + n
         dstEnd := dst + n
         a := unsafe.loadWord(src)
