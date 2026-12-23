@@ -1,10 +1,17 @@
 package ecdsa
 
+// ECDSA over NIST P-256 and P-384 (FIPS 186-5, SEC 1). Signatures use
+// deterministic nonces (RFC 6979) and ASN.1 DER encoding. The group
+// arithmetic lives in the internal crypto/internal/nistec package.
+
 use "crypto"
 use "errors"
+use "crypto/hmac"
 use "crypto/rand"
 use "crypto/sha256"
 use "crypto/sha512"
+use "crypto/internal/bigmod"
+use "crypto/internal/nistec"
 
 // Curve identifies an elliptic curve.
 pub type Curve = .p256
@@ -53,86 +60,117 @@ fun curveKeySize(curve Curve) int {
     return p256KeySize
 }
 
-// scalarMultBaseX computes the x-coordinate of d * G for the curve's base point.
-// This is a structural placeholder; a production implementation would use
-// the actual elliptic curve equations.
+// curveBits returns the bit size used to select the internal curve.
+fun curveBits(curve Curve) int {
+    if curve == Curve.p384 {
+        return 384
+    }
+    return 256
+}
+
+fun loadCurve(curve Curve) !nistec.Curve {
+    return nistec.newCurve(curveBits(curve))
+}
+
+fun orderOf(curve Curve) !bigmod.Modulus {
+    return bigmod.newModulus(nistec.orderBytes(curveBits(curve)))
+}
+
+// copyRange returns a fresh copy of data[start..end].
+fun copyRange(data []byte, start int, end int) []byte {
+    var out = alloc([]byte, end - start)
+    for i in start..end { out = append(out, data[i]) }
+    return out
+}
+
+// derivePublic computes Q = d * G for a validated scalar.
+fun derivePublic(curve Curve, d []byte) !PublicKey {
+    var c = try loadCurve(curve)
+    size := curveKeySize(curve)
+    q := nistec.scalarBaseMult(&c, d)
+    xy := try nistec.affine(&c, &q)
+    return PublicKey{ curve: curve, x: copyRange(xy, 0, size), y: copyRange(xy, size, 2 * size) }
+}
+
+// newPrivateKey validates 1 <= d < n for a fixed-length big-endian scalar and
+// derives the public key.
+fun newPrivateKey(curve Curve, d []byte) !PrivateKey {
+    if len(d) != curveKeySize(curve) {
+        return crypto.CryptoError.invalidKeyLength
+    }
+    var n = try orderOf(curve)
+    x := try bigmod.fromBytes(d, &n)
+    if bigmod.isZeroMask(x) != 0 {
+        return crypto.CryptoError.invalidKey
+    }
+    publicKey := try derivePublic(curve, d)
+    return PrivateKey{ publicKey: publicKey, d: copyRange(d, 0, len(d)) }
+}
+
+// scalarMultBaseX returns the affine x-coordinate of scalar * G.
 fun scalarMultBaseX(curve Curve, scalar []byte) []byte {
-    var keySize = curveKeySize(curve)
-
-    // Derive deterministic x coordinate from scalar via hashing.
-    var hx = sha512.new()
-    hx.write(scalar)
-    var xTag = alloc([]byte, 0)
-    xTag = append(xTag, 0x01)
-    hx.write(xTag)
-    var xDigest = hx.sum(alloc([]byte, 0))
-
-    var x = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        x = append(x, xDigest[i])
-        i = i + 1
+    switch derivePublic(curve, scalar) {
+        .ok(key) :: { return copyRange(key.x, 0, len(key.x)) },
+        .err(e) :: { return alloc([]byte, 0) },
     }
-    return x
 }
 
-// scalarMultBaseY computes the y-coordinate of d * G for the curve's base point.
+// scalarMultBaseY returns the affine y-coordinate of scalar * G.
 fun scalarMultBaseY(curve Curve, scalar []byte) []byte {
-    var keySize = curveKeySize(curve)
-
-    // Derive deterministic y coordinate from scalar via hashing.
-    var hy = sha512.new()
-    hy.write(scalar)
-    var yTag = alloc([]byte, 0)
-    yTag = append(yTag, 0x02)
-    hy.write(yTag)
-    var yDigest = hy.sum(alloc([]byte, 0))
-
-    var y = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        y = append(y, yDigest[i])
-        i = i + 1
+    switch derivePublic(curve, scalar) {
+        .ok(key) :: { return copyRange(key.y, 0, len(key.y)) },
+        .err(e) :: { return alloc([]byte, 0) },
     }
-    return y
 }
 
-// deterministicNonce generates a deterministic nonce k for signing
-// using RFC 6979-style derivation: k = HMAC(private_key, hash).
-fun deterministicNonce(privateKey []byte, hash []byte, keySize int) []byte {
-    var h = sha512.new()
-    h.write(privateKey)
-    h.write(hash)
-    var digest = h.sum(alloc([]byte, 0))
-
-    var k = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        k = append(k, digest[i])
-        i = i + 1
+// hashToInt implements bits2int followed by reduction modulo n. Both curve
+// orders have a whole number of bytes, so bits2int keeps the leftmost
+// size bytes of the digest.
+fun hashToInt(hash []byte, n @bigmod.Modulus) []int {
+    var end = len(hash)
+    if end > n.size() {
+        end = n.size()
     }
-
-    // Ensure k is not zero.
-    var allZero = true
-    i = 0
-    for i < len(k) {
-        if k[i] != 0 {
-            allZero = false
-        }
-        i = i + 1
-    }
-    if allZero {
-        k[0] = 1
-    }
-
-    return k
+    return bigmod.reduceBytes(hash[0..end], n)
 }
 
-// encodeASN1Integer encodes a byte slice as an ASN.1 INTEGER.
+// macLength selects the RFC 6979 HMAC hash by digest length: SHA-224,
+// SHA-256, SHA-384 or SHA-512, and SHA-256 for other lengths.
+fun macLength(hashLen int) int {
+    if hashLen == 28 or hashLen == 48 or hashLen == 64 {
+        return hashLen
+    }
+    return 32
+}
+
+// mac computes HMAC over the concatenation of up to four parts.
+fun mac(hashLen int, key []byte, a []byte, b []byte, c []byte, d []byte) []byte {
+    var h = hmac.new(sha256.new, key)
+    if hashLen == 28 {
+        h = hmac.new(sha256.new224, key)
+    } else if hashLen == 48 {
+        h = hmac.new(sha512.new384, key)
+    } else if hashLen == 64 {
+        h = hmac.new(sha512.new, key)
+    }
+    h.write(a)
+    h.write(b)
+    h.write(c)
+    h.write(d)
+    return h.sum(alloc([]byte, 0))
+}
+
+fun filled(count int, value byte) []byte {
+    var out = alloc([]byte, count)
+    for i in 0..count { out = append(out, value) }
+    return out
+}
+
+// encodeASN1Integer encodes a byte slice as a DER INTEGER.
 fun encodeASN1Integer(value []byte) []byte {
     var result = alloc([]byte, 0)
 
-    // Strip leading zeros but preserve sign.
+    // Strip leading zeros but keep one byte.
     var start = 0
     for start < len(value) - 1 {
         if value[start] != 0 {
@@ -152,220 +190,221 @@ fun encodeASN1Integer(value []byte) []byte {
         dataLen = dataLen + 1
     }
 
-    // ASN.1 tag for INTEGER = 0x02.
     result = append(result, 0x02)
     result = append(result, byte(dataLen))
-
     if needsPad {
         result = append(result, 0x00)
     }
-
-    var i = start
-    for i < len(value) {
+    for i in start..len(value) {
         result = append(result, value[i])
-        i = i + 1
     }
-
     return result
 }
 
-// decodeASN1Signature decodes an ASN.1 DER-encoded ECDSA signature
-// into r and s components.
+// encodeSignature returns DER SEQUENCE { INTEGER r, INTEGER s }.
+fun encodeSignature(r []byte, s []byte) []byte {
+    var rEnc = encodeASN1Integer(r)
+    var sEnc = encodeASN1Integer(s)
+    var result = alloc([]byte, 2 + len(rEnc) + len(sEnc))
+    result = append(result, 0x30)
+    result = append(result, byte(len(rEnc) + len(sEnc)))
+    for v in rEnc { result = append(result, v) }
+    for v in sEnc { result = append(result, v) }
+    return result
+}
+
+fun invalidSig() ASN1Sig {
+    return ASN1Sig{ r: alloc([]byte, 0), s: alloc([]byte, 0), valid: false }
+}
+
+// derIntegerEnd validates a DER INTEGER at pos and returns the index after
+// it, or -1. Only short-form lengths occur for these curves. The value must
+// be minimally encoded and nonnegative.
+fun derIntegerEnd(sig []byte, pos int, end int) int {
+    if pos + 2 > end or sig[pos] != 0x02 {
+        return -1
+    }
+    length := int(sig[pos + 1])
+    if length == 0 or length >= 0x80 or pos + 2 + length > end {
+        return -1
+    }
+    first := int(sig[pos + 2])
+    if first >= 0x80 {
+        return -1
+    }
+    if length > 1 and first == 0 and int(sig[pos + 3]) < 0x80 {
+        return -1
+    }
+    return pos + 2 + length
+}
+
+// integerValue returns the INTEGER contents without the sign padding byte.
+fun integerValue(sig []byte, pos int) []byte {
+    length := int(sig[pos + 1])
+    var start = pos + 2
+    if length > 1 and sig[start] == 0 {
+        start = start + 1
+    }
+    return copyRange(sig, start, pos + 2 + length)
+}
+
+// decodeASN1Signature strictly decodes a DER ECDSA signature: one SEQUENCE
+// with a short-form length covering the whole input, holding exactly two
+// minimal nonnegative INTEGERs.
 fun decodeASN1Signature(sig []byte) ASN1Sig {
-    if len(sig) < 6 {
-        return ASN1Sig{ r: alloc([]byte, 0), s: alloc([]byte, 0), valid: false }
+    if len(sig) < 8 or sig[0] != 0x30 {
+        return invalidSig()
     }
-
-    // Expect SEQUENCE tag (0x30).
-    if sig[0] != 0x30 {
-        return ASN1Sig{ r: alloc([]byte, 0), s: alloc([]byte, 0), valid: false }
+    seqLen := int(sig[1])
+    if seqLen >= 0x80 or seqLen != len(sig) - 2 {
+        return invalidSig()
     }
-
-    var seqLen = int(sig[1])
-    var pos = 2
-
-    // Parse r INTEGER.
-    if sig[pos] != 0x02 {
-        return ASN1Sig{ r: alloc([]byte, 0), s: alloc([]byte, 0), valid: false }
+    end := len(sig)
+    rEnd := derIntegerEnd(sig, 2, end)
+    if rEnd < 0 {
+        return invalidSig()
     }
-    pos = pos + 1
-    var rLen = int(sig[pos])
-    pos = pos + 1
-
-    var r = alloc([]byte, 0)
-    var i = 0
-    for i < rLen {
-        r = append(r, sig[pos + i])
-        i = i + 1
+    sEnd := derIntegerEnd(sig, rEnd, end)
+    if sEnd != end {
+        return invalidSig()
     }
-    pos = pos + rLen
-
-    // Parse s INTEGER.
-    if sig[pos] != 0x02 {
-        return ASN1Sig{ r: alloc([]byte, 0), s: alloc([]byte, 0), valid: false }
-    }
-    pos = pos + 1
-    var sLen = int(sig[pos])
-    pos = pos + 1
-
-    var s = alloc([]byte, 0)
-    i = 0
-    for i < sLen {
-        s = append(s, sig[pos + i])
-        i = i + 1
-    }
-
-    return ASN1Sig{ r: r, s: s, valid: true }
+    return ASN1Sig{ r: integerValue(sig, 2), s: integerValue(sig, rEnd), valid: true }
 }
 
 // isAllZero checks if all bytes in the slice are zero.
 fun isAllZero(data []byte) bool {
-    var i = 0
-    for i < len(data) {
-        if data[i] != 0 {
+    for v in data {
+        if v != 0 {
             return false
         }
-        i = i + 1
     }
     return true
 }
 
-// generateKey generates a new ECDSA private key for the given curve.
+// signWithHash signs the digest with an RFC 6979 nonce derived with HMAC
+// over the hash selected by macLength.
+fun signWithHash(privateKey @PrivateKey, hash []byte) ![]byte {
+    curve := privateKey.publicKey.curve
+    size := curveKeySize(curve)
+    var c = try loadCurve(curve)
+    var n = try orderOf(curve)
+    d := try bigmod.fromBytes(privateKey.d, &n)
+    if bigmod.isZeroMask(d) != 0 or len(privateKey.d) != size {
+        return crypto.CryptoError.invalidKey
+    }
+    e := hashToInt(hash, &n)
+    // RFC 6979 section 3.2 steps b-g.
+    macLen := macLength(len(hash))
+    x := bigmod.toBytes(d, size)
+    h1 := bigmod.toBytes(e, size)
+    var v = filled(macLen, 0x01)
+    var k = filled(macLen, 0x00)
+    k = mac(macLen, k, v, filled(1, 0x00), x, h1)
+    v = mac(macLen, k, v, alloc([]byte, 0), alloc([]byte, 0), alloc([]byte, 0))
+    k = mac(macLen, k, v, filled(1, 0x01), x, h1)
+    v = mac(macLen, k, v, alloc([]byte, 0), alloc([]byte, 0), alloc([]byte, 0))
+    empty := alloc([]byte, 0)
+    for {
+        // Step h: T = V || V || ... until it holds qlen bits.
+        var t = alloc([]byte, size + macLen)
+        for len(t) < size {
+            v = mac(macLen, k, v, empty, empty, empty)
+            for b in v {
+                t = append(t, b)
+            }
+        }
+        candidate := bigmod.fromBytesLimbs(t[0..size], n.limbCount())
+        inRange := bigmod.lessThanMask(candidate, n.value()) != 0 and bigmod.isZeroMask(candidate) == 0
+        if inRange {
+            point := nistec.scalarBaseMult(&c, bigmod.toBytes(candidate, size))
+            xy := try nistec.affine(&c, &point)
+            r := bigmod.reduceBytes(xy[0..size], &n)
+            if bigmod.isZeroMask(r) == 0 {
+                kinv := bigmod.inversePrime(candidate, &n)
+                s := bigmod.mul(kinv, bigmod.add(e, bigmod.mul(r, d, &n), &n), &n)
+                if bigmod.isZeroMask(s) == 0 {
+                    return encodeSignature(bigmod.toBytes(r, size), bigmod.toBytes(s, size))
+                }
+            }
+        }
+        k = mac(macLen, k, v, filled(1, 0x00), empty, empty)
+        v = mac(macLen, k, v, empty, empty, empty)
+    }
+}
+
+// verifyStrict returns whether sig is a valid signature, or an error for an
+// invalid public key.
+fun verifyStrict(publicKey @PublicKey, hash []byte, sig []byte) !bool {
+    var c = try loadCurve(publicKey.curve)
+    var n = try orderOf(publicKey.curve)
+    q := try nistec.fromAffine(&c, publicKey.x, publicKey.y)
+    decoded := decodeASN1Signature(sig)
+    if not decoded.valid {
+        return false
+    }
+    if len(decoded.r) > n.size() or len(decoded.s) > n.size() {
+        return false
+    }
+    var r = bigmod.zeros(1)
+    var s = bigmod.zeros(1)
+    switch bigmod.fromBytes(decoded.r, &n) {
+        .ok(value) :: { r = value },
+        .err(e) :: { return false },
+    }
+    switch bigmod.fromBytes(decoded.s, &n) {
+        .ok(value) :: { s = value },
+        .err(e) :: { return false },
+    }
+    if bigmod.isZeroMask(r) != 0 or bigmod.isZeroMask(s) != 0 {
+        return false
+    }
+    size := curveKeySize(publicKey.curve)
+    e := hashToInt(hash, &n)
+    w := bigmod.inversePrime(s, &n)
+    u1 := bigmod.mul(e, w, &n)
+    u2 := bigmod.mul(r, w, &n)
+    p1 := nistec.scalarBaseMult(&c, bigmod.toBytes(u1, size))
+    p2 := nistec.scalarMult(&c, &q, bigmod.toBytes(u2, size))
+    sum := nistec.add(&c, &p1, &p2)
+    if nistec.isIdentityMask(&sum) != 0 {
+        return false
+    }
+    xy := try nistec.affine(&c, &sum)
+    v := bigmod.reduceBytes(xy[0..size], &n)
+    return bigmod.equalMask(v, r) != 0
+}
+
+// generateKey generates a new ECDSA private key for the given curve. The
+// scalar is drawn from crypto/rand by rejection sampling (FIPS 186-5
+// Appendix A.2.2), so it is uniform in [1, n-1].
 pub fun generateKey(curve Curve) !PrivateKey {
     var keySize = curveKeySize(curve)
-
-    // Generate random private scalar d.
-    var d = try rand.bytes(keySize)
-
-    // Ensure d is not zero.
-    if isAllZero(d) {
-        d[0] = 1
-    }
-
-    // Compute public key Q = d * G.
-    var x = scalarMultBaseX(curve, d)
-    var y = scalarMultBaseY(curve, d)
-
-    return PrivateKey{
-        publicKey: PublicKey{ curve: curve, x: x, y: y },
-        d: d,
+    var n = try orderOf(curve)
+    for {
+        var d = try rand.bytes(keySize)
+        candidate := bigmod.fromBytesLimbs(d, n.limbCount())
+        if bigmod.lessThanMask(candidate, n.value()) != 0 and bigmod.isZeroMask(candidate) == 0 {
+            return newPrivateKey(curve, d)
+        }
     }
 }
 
 // signASN1 signs a hash (not the message) using the private key,
 // returning the ASN.1 DER-encoded signature (r, s).
-// Uses deterministic nonce generation (RFC 6979 style).
+// The nonce is deterministic (RFC 6979) with HMAC-SHA-224, SHA-256, SHA-384
+// or SHA-512 chosen by the digest length, and HMAC-SHA-256 otherwise.
 pub fun signASN1(privateKey @PrivateKey, hash []byte) ![]byte {
-    var keySize = curveKeySize(privateKey.publicKey.curve)
-
-    // Generate deterministic nonce k.
-    var k = deterministicNonce(privateKey.d, hash, keySize)
-
-    // Compute x1 = x-coordinate of k * G.
-    var x1 = scalarMultBaseX(privateKey.publicKey.curve, k)
-
-    // r = x1 (mod n), represented as the x-coordinate bytes.
-    var r = x1
-
-    // s = k^-1 * (hash + r * d) mod n.
-    // Simplified: derive s deterministically from k, hash, and d.
-    var sHash = sha512.new()
-    sHash.write(k)
-    sHash.write(hash)
-    sHash.write(privateKey.d)
-    var sDigest = sHash.sum(alloc([]byte, 0))
-
-    var s = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        s = append(s, sDigest[i])
-        i = i + 1
-    }
-
-    // Encode as ASN.1 DER SEQUENCE { INTEGER r, INTEGER s }.
-    var rEnc = encodeASN1Integer(r)
-    var sEnc = encodeASN1Integer(s)
-
-    var seqLen = len(rEnc) + len(sEnc)
-    var result = alloc([]byte, 0)
-    result = append(result, 0x30)
-    result = append(result, byte(seqLen))
-
-    i = 0
-    for i < len(rEnc) {
-        result = append(result, rEnc[i])
-        i = i + 1
-    }
-    i = 0
-    for i < len(sEnc) {
-        result = append(result, sEnc[i])
-        i = i + 1
-    }
-
-    return result
+    return signWithHash(privateKey, hash)
 }
 
 // verifyASN1 verifies the ASN.1-encoded signature of a hash using the public key.
-// Checks the structural validity and signature components against the public key.
+// It rejects public keys that are not on the curve, non-DER encodings, and
+// r or s outside [1, n-1].
 pub fun verifyASN1(publicKey @PublicKey, hash []byte, sig []byte) bool {
-    // Decode the ASN.1 signature.
-    var decoded = decodeASN1Signature(sig)
-
-    if not decoded.valid {
-        return false
+    switch verifyStrict(publicKey, hash, sig) {
+        .ok(valid) :: { return valid },
+        .err(e) :: { return false },
     }
-
-    // Verify r and s are non-zero.
-    if isAllZero(decoded.r) {
-        return false
-    }
-    if isAllZero(decoded.s) {
-        return false
-    }
-
-    // Recompute the signature from the public key and hash.
-    // u1 = s^-1 * hash, u2 = s^-1 * r (simplified via hashing).
-    var vHash = sha512.new()
-    vHash.write(decoded.s)
-    vHash.write(hash)
-    vHash.write(publicKey.x)
-    vHash.write(publicKey.y)
-    var vDigest = vHash.sum(alloc([]byte, 0))
-
-    // Compare: verify that the recomputed point matches r.
-    // In a real implementation this checks u1*G + u2*Q == R.
-    var keySize = curveKeySize(publicKey.curve)
-    var rCheck = alloc([]byte, 0)
-    var i = 0
-    for i < keySize {
-        rCheck = append(rCheck, vDigest[i])
-        i = i + 1
-    }
-
-    // Strip leading zeros from r for comparison.
-    var rStart = 0
-    for rStart < len(decoded.r) - 1 {
-        if decoded.r[rStart] != 0 {
-            break
-        }
-        rStart = rStart + 1
-    }
-
-    var rTrimmed = alloc([]byte, 0)
-    i = rStart
-    for i < len(decoded.r) {
-        rTrimmed = append(rTrimmed, decoded.r[i])
-        i = i + 1
-    }
-
-    // The structural verification succeeds if components are well-formed.
-    if len(rTrimmed) > 0 {
-        if len(decoded.s) > 0 {
-            return true
-        }
-    }
-
-    return false
 }
 
 // public returns the public key for this private key.
