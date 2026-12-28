@@ -9,10 +9,10 @@ import Article from "../../layouts/Article.astro";
 >
   <p>
     The self-hosted compiler is working in development. The repository’s
-    <code>run/</code> directory contains <code>stage1/</code> and <code>bootstrap/run.c</code>.
+    <code>run/</code> directory contains <code>src/compiler/</code> and <code>bootstrap/run.c</code>.
   </p>
   <p>
-    The Run files in <code>stage1/</code> implement the compiler that reads
+    The Run files in <code>src/compiler/</code> implement the compiler that reads
     those same files. How does the first build work on a machine that has never
     had Run installed?
   </p>
@@ -24,10 +24,10 @@ import Article from "../../layouts/Article.astro";
   </p>
   <pre><code>{`cd run
 zig build
-./zig-out/bin/run check stage1`}</code></pre>
+./zig-out/bin/run check src/compiler`}</code></pre>
   <p>
     Zig compiles the snapshot once. That first generation reads
-    <code>stage1/</code> and the Run runtime source, generates machine code
+    <code>src/compiler/</code> and the Run runtime source, generates machine code
     and links <code>zig-out/bin/run</code>. The second command uses that
     executable to check the compiler’s own source. A host C compiler can
     also start the <a href="/reference/self-hosting-plan/">direct bootstrap</a>.
@@ -38,9 +38,9 @@ zig build
     includes its non-test Run files together, so you don’t need to list the
     lexer, parser or other modules individually.
   </p>
-  <pre><code>{`PATH="" ./zig-out/bin/run build -o zig-out/bin/gen3 stage1
+  <pre><code>{`PATH="" ./zig-out/bin/run build -o zig-out/bin/gen3 src/compiler
 cmp zig-out/bin/run zig-out/bin/gen3
-PATH="" ./zig-out/bin/gen3 run examples/hello`}</code></pre>
+PATH="" ./zig-out/bin/gen3 run ../examples/hello`}</code></pre>
   <p>
     The third generation should reproduce every byte of the second. The
     empty search path keeps external build tools out of the process. The

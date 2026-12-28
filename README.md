@@ -62,14 +62,16 @@ export PATH="$PWD/run-out/bin:$PATH"
 
 The wrapper verifies and compiles `bootstrap/run.c` once. Run builds the installed compiler from source with an empty `PATH`. See [the standalone instructions](run/bootstrap/README.md) for a build without Python or Zig.
 
+If you have `v0.1.0-alpha.1`, its `run install` command expects the old `stage1/` and `stdlib/` directories. Use the wrapper above or [build the new compiler with the installed release](run/bootstrap/README.md#upgrading-from-alpha-1).
+
 ### Usage
 
 ```bash
-run run examples/hello
-run build -o hello examples/hello
-run check examples/hello
-run tokens examples/hello/main.run
-run ast examples/hello/main.run
+run run ../examples/hello
+run build -o hello ../examples/hello
+run check ../examples/hello
+run tokens ../examples/hello/main.run
+run ast ../examples/hello/main.run
 run install --prefix next .
 ```
 
@@ -117,13 +119,16 @@ This is a great time to get involved — the language design is taking shape, an
 
 | Directory | Contents | Commands from the repository root |
 |---|---|---|
-| [run/](run/) | Language specification, compiler, runtime, standard library, editor tools and packaging | `make build`, `make test` |
+| [run/](run/) | Language specification, compiler, runtime, standard library and editor tools | `make build`, `make test` |
+| [examples/](examples/) | Sample programs | `run run examples/hello` |
+| [packaging/](packaging/) | Linux package definitions for Arch, Debian, RPM and Snap | — |
+| [scripts/](scripts/) | Release, signing and installation tools | — |
 | [docs/](docs/) | [Language design notes](docs/design/closures.md) and the [standard library issue directory](docs/stdlib/backlog/README.md) | — |
 | [website/](website/) | Documentation, Playground, blog deployment and design guide | `make website-install`, `make website-dev` |
 
-The [compiler](run/stage1/) starts from a [C snapshot](run/bootstrap/) and builds the
-[runtime](run/src/runtime/) from source. The [standard library](run/stdlib/),
-[examples](run/examples/) and [test suites](run/tests/) use the same toolchain.
+The [compiler](run/src/compiler/) starts from a [C snapshot](run/bootstrap/) and builds the
+[runtime](run/src/runtime/) from source. The [standard library](run/src/library/),
+[examples](examples/) and [test suites](run/tests/) use the same toolchain.
 
 ## Contributing
 

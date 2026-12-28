@@ -78,6 +78,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "zig-out/bin/run")
     parser.add_argument("--runtime-prefix", type=Path)
-    parser.add_argument("--stdlib", type=Path, default=ROOT / "stdlib")
+    parser.add_argument("--stdlib", type=Path, default=ROOT / "src/library")
     args = parser.parse_args()
     verify(args.compiler.resolve(), args.runtime_prefix, args.stdlib)

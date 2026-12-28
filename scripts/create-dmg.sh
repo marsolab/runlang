@@ -3,7 +3,7 @@
 # create-dmg.sh — Create a macOS DMG installer for the Run language compiler.
 #
 # Usage:
-#   ./run/scripts/create-dmg.sh \
+#   ./scripts/create-dmg.sh \
 #       --version 0.1.0 \
 #       --binary-path run/zig-out/bin/run \
 #       --lib-path run/zig-out/lib/librunrt.a \
@@ -88,7 +88,7 @@ test "$(cat "${DMG_CONTENT}/share/run/source-runtime")" = 1
 
 # Copy LICENSE if available in the repo root.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 [[ -f "${REPO_ROOT}/LICENSE" ]] && cp "${REPO_ROOT}/LICENSE" "${DMG_CONTENT}/"
 
 # ---------------------------------------------------------------------------

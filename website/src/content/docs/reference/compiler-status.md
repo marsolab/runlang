@@ -113,7 +113,7 @@ Type checking covers more constructs than native execution. Calls through [inter
 
 The native compiler can emit **96 of 96 standard library packages** as independent objects with `run build -c --no-dce` and an empty `PATH`, including four internal crypto helpers. Of these, 58 also support an explicit C export. Native TCP supports IPv4, IPv6 and hostnames. The TLS record layer remains unimplemented and handshakes return an error. Object emission alone does not establish API or cryptographic correctness. The [standard library tracker](https://github.com/marsolab/runlang/issues/473) lists the remaining work by priority.
 
-Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt and Argon2d/i/id against published vectors, AES with CBC, CFB, OFB, CTR and GCM against FIPS 197, SP 800-38A, the GCM specification and NIST CAVP vectors, ECDSA and ECDH over P-256 and P-384 and RSA against RFC, NIST CAVS and Wycheproof vectors, and X25519 (also through ECDH), Ed25519, Poly1305 and both ChaCha20-Poly1305 nonce sizes against RFC vectors. JWT supports HS256/384/512 with byte keys and EdDSA with Ed25519 keys, and rejects RS and ES methods. The tests establish vector agreement. Constant-time machine code was inspected only for the NIST arithmetic and AES on macOS arm64; see `stdlib/crypto/SECURITY.md` and the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt and Argon2d/i/id against published vectors, AES with CBC, CFB, OFB, CTR and GCM against FIPS 197, SP 800-38A, the GCM specification and NIST CAVP vectors, ECDSA and ECDH over P-256 and P-384 and RSA against RFC, NIST CAVS and Wycheproof vectors, and X25519 (also through ECDH), Ed25519, Poly1305 and both ChaCha20-Poly1305 nonce sizes against RFC vectors. JWT supports HS256/384/512 with byte keys and EdDSA with Ed25519 keys, and rejects RS and ES methods. The tests establish vector agreement. Constant-time machine code was inspected only for the NIST arithmetic and AES on macOS arm64; see `src/library/crypto/SECURITY.md` and the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
 ## Behavior at the limits
 
@@ -127,20 +127,23 @@ Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKD
 
 ## Compiler source
 
+The [compiler package](https://github.com/marsolab/runlang/tree/main/run/src/compiler) lives alongside the runtime in `run/src/`. From `run/`, use `run check src/compiler` to check the whole package.
+
 | Path under `run/` | Responsibility |
 | --- | --- |
-| `stage1/main.run`, `stage1/command_*.run` | Public commands and argument handling |
-| `stage1/lexer.run`, `stage1/parser*.run` | Tokens, syntax trees and parse errors |
-| `stage1/driver_sources.run`, `stage1/target_c_packages.run` | Package discovery, imports and symbol visibility |
-| `stage1/check*.run` | Semantic checks and source diagnostics |
-| `stage1/dispatch.run`, `stage1/target_c_dispatch.run`, `stage1/ir_interfaces.run` | Interface compatibility, method tables, checked receivers and indirect calls |
-| `stage1/literals.run`, `stage1/switch_patterns.run` | Literal validation, pattern binding and switch coverage |
-| `stage1/ir*.run` | Typed intermediate representation for `run ir` |
-| `stage1/target_c*.run` | C generation, including ownership, calls and task spawning |
-| `stage1/native_*.run` | Lowering checked programs and public calling conventions |
-| `stage1/raw_*.run` | Direct lowering of runtime source and target ABI operations |
-| `stage1/machine_*.run`, `stage1/object_*.run` | Instruction encoding, debug data, objects, archives and native linking |
-| `stage1/driver_native.run`, `stage1/native_driver.run` | Input validation and native build selection |
+| `src/compiler/main.run`, `src/compiler/command_*.run` | Public commands and argument handling |
+| `src/compiler/lexer.run`, `src/compiler/parser*.run` | Tokens, syntax trees and parse errors |
+| `src/compiler/driver_sources.run`, `src/compiler/target_c_packages.run` | Package discovery, imports and symbol visibility |
+| `src/compiler/check*.run` | Semantic checks and source diagnostics |
+| `src/compiler/dispatch.run`, `src/compiler/target_c_dispatch.run`, `src/compiler/ir_interfaces.run` | Interface compatibility, method tables, checked receivers and indirect calls |
+| `src/compiler/literals.run`, `src/compiler/switch_patterns.run` | Literal validation, pattern binding and switch coverage |
+| `src/compiler/ir*.run` | Typed intermediate representation for `run ir` |
+| `src/compiler/target_c*.run` | C generation, including ownership, calls and task spawning |
+| `src/compiler/native_*.run` | Lowering checked programs and public calling conventions |
+| `src/compiler/raw_*.run` | Direct lowering of runtime source and target ABI operations |
+| `src/compiler/machine_*.run`, `src/compiler/object_*.run` | Instruction encoding, debug data, objects, archives and native linking |
+| `src/compiler/driver_native.run`, `src/compiler/native_driver.run` | Input validation and native build selection |
+| `src/library/` | Standard library packages and the `packages.txt` manifest |
 | `src/runtime/` | Scheduler, channels, memory management, target layouts and OS bindings |
 | `bootstrap/run.c` | Self-contained initial compiler snapshot |
 | `tests/reference/` | Historical Zig comparison tools and C compilation driver |

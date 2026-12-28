@@ -78,7 +78,7 @@ jobs:
       - name: Bootstrap with Docker's default Linux syscall policy
         if: runner.os == 'Linux'
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /src \
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo/run \
             -v "$(dirname "$(realpath "$(command -v zig)")"):/toolchain:ro" \
             -e ZIG_LOCAL_CACHE_DIR=/tmp/zig-cache -e PATH=/toolchain:/usr/local/bin:/usr/bin:/bin \
             golang:1.27.5-bookworm zig build -p /tmp/run bootstrap
@@ -86,7 +86,7 @@ jobs:
       - name: Rebuild in an empty Linux root with only system libraries
         if: runner.os == 'Linux'
         run: |
-          docker run --rm --network=none -v "$PWD:/src:ro" -w /src \
+          docker run --rm --network=none -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo/run \
             golang:1.27.5-bookworm sh tests/native_codegen/source_linux.sh
 
       - name: Verify file I/O and package loading
@@ -177,7 +177,7 @@ jobs:
           zig build -Dsanitize=true
           test ! -e zig-out/bin/run-tools
           test -f zig-out/comparison/lib/librunrt-sanitized.a
-          PATH='' ./zig-out/bin/run run examples/hello
+          PATH='' ./zig-out/bin/run run ../examples/hello
 
       - name: Test with sanitizers
         run: zig build test -Dsanitize=true
@@ -229,7 +229,7 @@ jobs:
           else
             base="${{ github.event.before }}"
           fi
-          if ! git diff --quiet "$base" HEAD -- stdlib/; then
+          if ! git diff --quiet "$base" HEAD -- src/library/; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           else
             echo "should_run=false" >> "$GITHUB_OUTPUT"
@@ -269,7 +269,7 @@ jobs:
               failed=$((failed + 1))
               failed_files="$failed_files$file"$'\n'
             fi
-          done < <(find stdlib/ -name '*.run' ! -name '*_test.run' | sort)
+          done < <(find src/library/ -name '*.run' ! -name '*_test.run' | sort)
 
           echo ""
           echo "==============================="
@@ -303,4 +303,4 @@ jobs:
                 echo "| | <details><summary>Error</summary><pre>$output</pre></details> |" >> "$GITHUB_STEP_SUMMARY"
               fi
             fi
-          done < <(find stdlib/ -name '*.run' ! -name '*_test.run' | sort)
+          done < <(find src/library/ -name '*.run' ! -name '*_test.run' | sort)

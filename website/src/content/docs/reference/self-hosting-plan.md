@@ -5,7 +5,7 @@ sidebar:
 ---
 
 :::note[Development preview]
-This page describes the self-hosted compiler in development. The repository's `run/` directory contains the compiler in `stage1/` and the snapshot in `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
+This page describes the self-hosted compiler in development. The repository's `run/` directory contains the compiler in `src/compiler/` and the snapshot in `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
 The compiler and runtime are written in Run. This page records how to reproduce the self-hosting check for [issue #188](https://github.com/marsolab/runlang/issues/188) and preserves the earlier migration plan.
@@ -20,12 +20,14 @@ mkdir -p run-out/bin
 cc -O1 -fno-inline-functions -fno-stack-protector -pthread \
   bootstrap/run.c -ldl -lm -o run-out/bin/run-seed
 PATH="" ./run-out/bin/run-seed install --prefix run-out
-PATH="" ./run-out/bin/run build -o run-out/bin/gen3 stage1
+PATH="" ./run-out/bin/run build -o run-out/bin/gen3 src/compiler
 cmp run-out/bin/run run-out/bin/gen3
-PATH="" ./run-out/bin/gen3 run examples/hello
+PATH="" ./run-out/bin/gen3 run ../examples/hello
 ```
 
-The seed compiles `stage1/`, the runtime and its platform bindings to produce generation 2. The resulting compiler rebuilds them for generation 3. The native writer and linker run inside the compiler. A relocated installation needs `bin/run` and `share/run`. Use `run install --prefix next .` in a source checkout to update an existing installation into a new directory.
+The seed installs the standard library from `src/library/` into `share/run/stdlib/`. It compiles `src/compiler/`, the runtime and its platform bindings to produce generation 2. The resulting compiler rebuilds them for generation 3. The native writer and linker run inside the compiler.
+
+A relocated installation needs `bin/run` and `share/run`. With a current compiler, use `run install --prefix next .` from `run/` to create a new installation. If you have `v0.1.0-alpha.1`, follow the [upgrade instructions](/getting-started/installation/#upgrading-from-alpha-1).
 
 ## Direct bootstrap
 

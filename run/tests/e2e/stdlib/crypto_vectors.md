@@ -58,7 +58,7 @@ runtime errors or build failures. Timings in nanoseconds exclude compilation.
   the second JWS payload is plain text. Additional JWT checks use Python
   HMAC, malformed and ambiguous claims, invalid padding and key separation.
 
-See the [native security notes](../../../stdlib/crypto/SECURITY.md) for
+See the [native security notes](../../../src/library/crypto/SECURITY.md) for
 algorithm and timing limitations.
 
 ## ECDSA, ECDH and RSA

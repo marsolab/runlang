@@ -4,7 +4,7 @@ use "fmt"
 use "os"
 use "os/exec"
 
-// This file replaces stage1/native_driver.run only in the comparison
+// This file replaces src/compiler/native_driver.run only in the comparison
 // compiler package constructed by build.zig. It is never part of a seed.
 type DriverBuildResult struct {
     status int

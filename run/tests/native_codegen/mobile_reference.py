@@ -118,7 +118,7 @@ def main():
         include.mkdir(parents=True, exist_ok=True)
         for header in RUNTIME.glob("*.h"):
             shutil.copyfile(header, include / header.name)
-        stdlib = ROOT / "stdlib"
+        stdlib = ROOT / "src/library"
         for source in [stdlib / "packages.txt", *stdlib.rglob("*.run")]:
             if source.name.endswith("_test.run"):
                 continue

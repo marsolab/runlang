@@ -84,13 +84,13 @@ def verify(compiler, prefix, folder, bootstrap, zig):
         print("Independent wasm-ld accepted both objects and the runtime archive", flush=True)
     if bootstrap:
         package = folder / "package"
-        sources(ROOT / "stage1", package, {".run"})
+        sources(ROOT / "src/compiler", package, {".run"})
         work = folder / "guest"
         first = prepare(work, prefix, build(package, "compiler.wasm"), package)
-        shutil.copyfile(ROOT / "examples/hello/main.run", work / "hello.run")
+        shutil.copyfile(ROOT.parent / "examples/hello/main.run", work / "hello.run")
         execute(work, first, "build", "-o", "hello.wasm", "hello.run")
         execute(work, work / "hello.wasm", stdout="Hi there! 👋\n".encode())
-        execute(work, first, "build", "-o", "next.wasm", "stage1")
+        execute(work, first, "build", "-o", "next.wasm", "src/compiler")
         successor = work / "next.wasm"
         if first.read_bytes() != successor.read_bytes():
             raise AssertionError("WASI compiler did not reproduce its own binary")

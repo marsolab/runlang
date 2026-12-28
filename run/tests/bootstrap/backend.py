@@ -306,7 +306,7 @@ def main():
     parser.add_argument("--stage1", type=Path, default=Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run")), help="installed Run compiler")
     parser.add_argument("--runtime-prefix", type=Path, default=Path(os.environ.get("RUN_RUNTIME_PREFIX", ROOT / "zig-out")))
     parser.add_argument("--corpus", action="store_true", help="require every e2e fixture and verify package imports and ownership")
-    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "stage1")), help="Stage 1 compiler package")
+    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "src/compiler")), help="Stage 1 compiler package")
     args = parser.parse_args()
     stage0 = args.stage0.resolve() if args.stage0 else None
     prefix = args.runtime_prefix.resolve()

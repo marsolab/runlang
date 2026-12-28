@@ -12,7 +12,7 @@ def copy_checkout(dest):
         raise SystemExit(f"destination must be empty: {dest}")
     for name in ("build.zig", "build.zig.zon", "build_tools.zig"):
         shutil.copy2(ROOT / name, dest / name)
-    for name in ("bootstrap", "stage1", "stdlib", "tools", "tests", "benchmarks", "examples", "src/runtime"):
+    for name in ("bootstrap", "src", "tools", "tests", "benchmarks"):
         shutil.copytree(ROOT / name, dest / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".seed-*", ".zig-cache"))
     if (ROOT / "zig-pkg").is_dir():
         shutil.copytree(ROOT / "zig-pkg", dest / "zig-pkg")

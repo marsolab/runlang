@@ -49,7 +49,7 @@ def install(root, compiler, target, headers):
         shared = ["--shared"] if mode == "--runtime-only" else []
         archive = dest / ("lib/runrt.lib" if target.endswith("-windows-gnu") else "lib/librunrt.a")
         entry = folder / "hello.run"
-        shutil.copyfile(ROOT / "examples/hello/main.run", entry)
+        shutil.copyfile(ROOT.parent / "examples/hello/main.run", entry)
         obj, image = folder / "hello.o", folder / "linked"
         run(folder, program, "build", *flags, "-c", "-o", obj, entry)
         run(folder, program, "link", *flags, *shared, "--runtime-source", "absent", "-o", image, obj, archive)
@@ -59,8 +59,8 @@ def install(root, compiler, target, headers):
 def verify(seed, compiler, targets):
     with tempfile.TemporaryDirectory(prefix="run-sdk-") as tmp:
         root = Path(tmp).resolve()
-        sources(ROOT / "stage1", root / "stage1", {".run"})
-        sources(ROOT / "stdlib", root / "stdlib", {".run"}, {"packages.txt"})
+        sources(ROOT / "src/compiler", root / "src/compiler", {".run"})
+        sources(ROOT / "src/library", root / "src/library", {".run"}, {"packages.txt"})
         runtime = root / "src/runtime"
         sources(ROOT / "src/runtime", runtime, {".run", ".abi"})
         (root / "bootstrap").mkdir()

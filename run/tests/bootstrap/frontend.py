@@ -23,7 +23,7 @@ def observe(compiler, command, path):
 def main(command, samples):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage1", type=Path, default=Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run")))
-    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "stage1")))
+    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "src/compiler")))
     parser.add_argument("--reference", type=Path, help="also compare a separate compiler live")
     parser.add_argument("--record", action="store_true", help="write reviewed corpus digests using --reference")
     args = parser.parse_args()
@@ -34,7 +34,7 @@ def main(command, samples):
     golden = {} if args.record else json.loads(manifest.read_text())
     dirs = {"e2e": ROOT / "tests/e2e/cases", "compiler": args.source_dir}
     if command == "ast":
-        dirs.update(stdlib=ROOT / "stdlib", packages=ROOT / "tests/e2e/packages")
+        dirs.update(stdlib=ROOT / "src/library", packages=ROOT / "tests/e2e/packages")
     files = {}
     for label, directory in dirs.items():
         paths = sorted(directory.rglob("*.run"))

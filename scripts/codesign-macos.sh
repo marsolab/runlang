@@ -9,25 +9,25 @@
 #
 # Usage:
 #   # Import certificate (run once per CI job)
-#   ./run/scripts/codesign-macos.sh import \
+#   ./scripts/codesign-macos.sh import \
 #       --certificate-base64 "$CERT_B64" \
 #       --certificate-password "$CERT_PASS" \
 #       --keychain-password "$KC_PASS"
 #
 #   # Sign a binary or set of binaries
-#   ./run/scripts/codesign-macos.sh sign \
+#   ./scripts/codesign-macos.sh sign \
 #       --identity "$SIGNING_IDENTITY" \
 #       --file path/to/binary [--file another/binary]
 #
 #   # Notarize a DMG
-#   ./run/scripts/codesign-macos.sh notarize \
+#   ./scripts/codesign-macos.sh notarize \
 #       --apple-id "$APPLE_ID" \
 #       --team-id "$TEAM_ID" \
 #       --password "$APP_SPECIFIC_PASSWORD" \
 #       --file path/to/file.dmg
 #
 #   # Clean up the temporary keychain
-#   ./run/scripts/codesign-macos.sh cleanup
+#   ./scripts/codesign-macos.sh cleanup
 #
 
 set -euo pipefail

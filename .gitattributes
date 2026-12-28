@@ -6,4 +6,4 @@ run/bootstrap/run.c -text
 *.run text eol=lf
 *.abi text eol=lf
 run/bootstrap/native-abi text eol=lf
-run/stdlib/packages.txt text eol=lf
+run/src/library/packages.txt text eol=lf

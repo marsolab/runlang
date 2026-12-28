@@ -76,5 +76,5 @@ another task acquires the lock first. A writer on `sync.RwMutex` closes
 admission to new readers and waits for existing readers to leave. The last
 reader wakes the writer and any readers waiting on the same count.
 
-See `run/stdlib/sync/sync.run` for the acquisition loops and
+See `run/src/library/sync/sync.run` for the acquisition loops and
 `run/src/runtime/system/atomic.run` for the word operations and wait lists.

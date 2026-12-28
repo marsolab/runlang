@@ -26,7 +26,7 @@ from source_cases import programs
 
 def case_list(target):
     return [{"name": f"{i:02d}-{case.parent.name if case.stem == 'main' else case.stem}",
-             "source": case.relative_to(ROOT).as_posix(), "expected": expected.hex()}
+             "source": case.relative_to(ROOT.parent).as_posix(), "expected": expected.hex()}
             for i, (case, expected) in enumerate(programs(target))]
 
 
@@ -39,7 +39,7 @@ def build(compiler, prefix, target, out):
         with tempfile.TemporaryDirectory(prefix="run-build-") as tmp:
             try:
                 run(Path(tmp), compiler, "build", "--runtime-prefix", prefix, "--target", target,
-                    "-o", binary, ROOT / item["source"])
+                    "-o", binary, ROOT.parent / item["source"])
             except AssertionError as err:
                 failures.append({"name": item["name"], "phase": "build", "error": str(err)[:2000]})
                 continue

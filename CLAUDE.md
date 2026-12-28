@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build & Test Commands
 
-Work from `run/` for language commands and paths in the compiler sections below. Run `make` targets from the repository root. Keep design notes and the standard library issue directory in the top-level `docs/` directory. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/` at the repository root.
+Work from `run/` for language commands and paths in the compiler sections below. From there, use `run run ../examples/hello` to try a sample. Run `make` targets from the repository root.
+
+At the repository root, `examples/` contains sample programs, `packaging/` contains Linux package definitions and `scripts/` contains release and installation tools. Keep design notes and the standard library issue directory in `docs/`. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/`.
 
 ```bash
 cd run
@@ -16,11 +18,11 @@ zig build run -- <command> <file.run>  # Run compiler commands
 
 Use `run --help` for commands including `install`, `build`, `build-runtime`, `link`, `run`, `fmt`, `check`, `tokens`, `ast`, `ir`, `lsp` and `debug`.
 
-Pass a package directory to `run check`, `run build`, or `run run` to compile its non-test `.run` files together. For example, `run build -o runc1 stage1` builds the package in `stage1/`. Passing an explicit file selects only that entry file plus its imports. Local import paths are relative to the entry directory. Run `python3 tests/e2e/test_local_packages.py` after building to exercise both modes.
+Pass a package directory to `run check`, `run build`, or `run run` to compile its non-test `.run` files together. For example, `run build -o runc1 src/compiler` builds the package in `src/compiler/`. Passing an explicit file selects only that entry file plus its imports. Local import paths are relative to the entry directory. Run `python3 tests/e2e/test_local_packages.py` after building to exercise both modes.
 
 The installed compiler builds, runs and links programs natively by default. Use `run build -o app input.run`, `run run app.run -- source.run` for program arguments, `run build -c -o library.o library/` for a relocatable object and `run link -o app entry.o lib.a` for existing object files. Inspect lowering with `run ir input.run`. Cross-build with `--target <triple>`. For a mobile library add `--shared`. For Linux or Windows object inputs, `run link --shared --target <triple> -o <library> <objects...>` writes an ELF shared library or DLL. See `../website/src/content/docs/reference/compiler-status.md` for the target matrix.
 
-For a source installation, `python3 bootstrap/native.py --prefix run-out` invokes the host C compiler once on the self-contained `bootstrap/run.c` and starts `run-seed install` with an empty PATH. Direct shell instructions are in `bootstrap/README.md`. A working Run compiler can install a new one with `run install --prefix next .`. Keep `bin/run` and `share/run` together. Use `--runtime-prefix` when launching from another directory. Add `--sdk` for interoperability headers and libraries or `--runtime-only` for a target SDK without a compiler.
+For a source installation, `python3 bootstrap/native.py --prefix run-out` invokes the host C compiler once on the self-contained `bootstrap/run.c` and starts `run-seed install` with an empty PATH. Direct shell instructions are in `bootstrap/README.md`. A current compiler can install a new one with `run install --prefix next .`. The installer copies `src/library/` to `share/run/stdlib/`. The `v0.1.0-alpha.1` installer expects the old `stage1/` and `stdlib/` directories. Use the Python wrapper above or build `src/compiler` first as described in `bootstrap/README.md`. Keep `bin/run` and `share/run` together. Use `--runtime-prefix` when launching from another directory. Add `--sdk` for interoperability headers and libraries or `--runtime-only` for a target SDK without a compiler.
 
 With Zig 0.16.0, `zig build` installs the native compiler and Run sources under `zig-out/`. `zig build stage1` adds the SDK and `runc1` name. `zig build runtime` builds libraries from the Run sources. `zig build comparison-sdk` selects the separate test driver, Zig tools and translated runtime under `zig-out/comparison`. Keep the comparison driver in `tests/reference/`. Neither production builds nor the seed can launch it.
 
@@ -36,13 +38,14 @@ For the runtime dependency map and SDK capabilities see `src/runtime/README.md`.
 
 ## Architecture
 
-The compiler is written in Run. Historical Zig compiler passes are preserved in `archive/stage0/`. `stage1/main.run` dispatches the public CLI. The lexer and recursive-descent parser in `stage1/lexer.run` and `stage1/parser*.run` build a flat AST with node and extra-data indices. The package loader resolves file-scoped imports before semantic checking or native compilation.
+The compiler is written in Run. Historical Zig compiler passes are preserved in `archive/stage0/`. `src/compiler/main.run` dispatches the public CLI. The lexer and recursive-descent parser in `src/compiler/lexer.run` and `src/compiler/parser*.run` build a flat AST with node and extra-data indices. The package loader resolves file-scoped imports before semantic checking or native compilation.
 
-- `stage1/check*.run` checks declarations, signatures, method access, expressions and ownership constraints.
-- `stage1/native_*.run` lowers checked programs. `raw_*.run` handles runtime ABI declarations and unsafe operations. `machine_*.run` assembles, writes objects and libraries, resolves symbols and builds executable images.
-- `stage1/target_c*.run` handles explicit C exports, ABI declarations and seed maintenance. The C compilation and reference linking driver lives in `tests/reference/native_driver.run`.
-- `stage1/ir*.run` lowers typed operations for the public IR inspection command.
-- `stage1/formatter.run`, `lsp*.run`, `dap*.run` and `editor_*.run` implement formatting and editor protocols. `tools/playground/` uses the Run frontend in a WebAssembly reactor.
+- `src/compiler/check*.run` checks declarations, signatures, method access, expressions and ownership constraints.
+- `src/compiler/native_*.run` lowers checked programs. `raw_*.run` handles runtime ABI declarations and unsafe operations. `machine_*.run` assembles, writes objects and libraries, resolves symbols and builds executable images.
+- `src/compiler/target_c*.run` handles explicit C exports, ABI declarations and seed maintenance. The C compilation and reference linking driver lives in `tests/reference/native_driver.run`.
+- `src/compiler/ir*.run` lowers typed operations for the public IR inspection command.
+- `src/compiler/formatter.run`, `lsp*.run`, `dap*.run` and `editor_*.run` implement formatting and editor protocols. `tools/playground/` uses the Run frontend in a WebAssembly reactor.
+- `src/library/` contains the standard library packages and the package manifest `packages.txt`.
 - `src/runtime/` contains the runtime written in Run, its platform bindings and generated C translations. Runtime tests live in `src/runtime/tests/`.
 
 ## Zig 0.16 Conventions

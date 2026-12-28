@@ -11,7 +11,7 @@ FILES = (b"already exists\ntrue false 7 0\n2 a file z 1 sub\n"
 
 
 def programs(target):
-    yield ROOT / "examples/hello/main.run", "Hi there! 👋\n".encode()
+    yield ROOT.parent / "examples/hello/main.run", "Hi there! 👋\n".encode()
     yield HERE / "app.run", OUTPUT
     yield HERE / "channels/packets.run", PACKETS
     yield from SYSTEM_PROGRAMS

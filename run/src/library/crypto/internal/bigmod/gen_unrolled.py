@@ -1,6 +1,6 @@
 """Regenerate the unrolled Montgomery multipliers at the end of bigmod.run.
 
-python3 stdlib/crypto/internal/bigmod/gen_unrolled.py
+python3 src/library/crypto/internal/bigmod/gen_unrolled.py
 
 Everything from the generated-section marker to the end of bigmod.run is
 replaced. Run check reads single files, so the code stays in that file.
@@ -116,6 +116,6 @@ if __name__ == "__main__":
     path = Path(__file__).with_name("bigmod.run")
     text = path.read_text()
     head = text[:text.index(MARKER)] if MARKER in text else text.rstrip("\n") + "\n\n"
-    section = MARKER + " (stdlib/crypto/internal/bigmod/gen_unrolled.py). ---\n\n"
+    section = MARKER + " (src/library/crypto/internal/bigmod/gen_unrolled.py). ---\n\n"
     section += "\n\n".join([gen(4), gen(6), gen_add(4), gen_add(6), gen_sub(4), gen_sub(6)]) + "\n"
     path.write_text(head + section)

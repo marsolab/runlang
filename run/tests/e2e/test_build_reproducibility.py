@@ -89,7 +89,7 @@ class BuildArtifacts(unittest.TestCase):
         )
 
     def test_collection_package_objects(self):
-        stdlib = Path(__file__).resolve().parents[2] / "stdlib"
+        stdlib = Path(__file__).resolve().parents[2] / "src/library"
         for package in ("maps", "slices"):
             with self.subTest(package=package):
                 obj = self.root / f"{package}.o"

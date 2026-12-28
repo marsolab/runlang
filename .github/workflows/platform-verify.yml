@@ -14,9 +14,9 @@ on:
     paths:
       - '.github/workflows/platform-verify.yml'
       - 'run/bootstrap/**'
-      - 'run/stage1/**'
+      - 'run/src/compiler/**'
       - 'run/src/runtime/**'
-      - 'run/stdlib/**'
+      - 'run/src/library/**'
       - 'run/tests/platforms/**'
       - 'run/tests/native_codegen/**'
       - 'run/tests/e2e/test_macho_*.py'
@@ -67,9 +67,9 @@ jobs:
           python3 tests/platforms/step.py --log receipts/steps.jsonl --name self-build-generation-check -- bash -ec '
             file run-out/bin/run-seed run-out/bin/run | tee /dev/stderr | grep -c "Mach-O 64-bit executable x86_64" | grep -qx 2
             codesign --verify run-out/bin/run
-            env PATH= ./run-out/bin/run build -o run-out/bin/gen3 stage1
+            env PATH= ./run-out/bin/run build -o run-out/bin/gen3 src/compiler
             cmp run-out/bin/run run-out/bin/gen3
-            env PATH= ./run-out/bin/gen3 run examples/hello
+            env PATH= ./run-out/bin/gen3 run ../examples/hello
             shasum -a 256 run-out/bin/run'
 
       - name: Source-only fixed point (empty PATH, both generations, byte comparison)
@@ -152,7 +152,7 @@ jobs:
             echo "native    $native"; echo "cross     $cross"; echo "rebuilt   $rebuilt"
             test "$native" = "$cross"
             test "$native" = "$rebuilt"
-            env PATH= ./cross-next/bin/run run examples/hello'
+            env PATH= ./cross-next/bin/run run ../examples/hello'
 
       - name: Receipt
         if: always()

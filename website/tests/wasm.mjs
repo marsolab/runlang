@@ -31,7 +31,7 @@ const component = readFileSync(new URL("website/src/components/playground/Playgr
 const initial = /const DEFAULT_CODE = `([^`]*)`/.exec(component)[1];
 assert.deepEqual(call("run", initial), {ok: true, output: "Hello, Run!\n0\n1\n2\n3\n4\n"});
 for (const [name, output] of [["hello", "Hi there! 👋\n"], ["simple_fun", "Hi there\n"]]) {
-  const source = readFileSync(new URL(`run/examples/${name}/main.run`, root), "utf8");
+  const source = readFileSync(new URL(`examples/${name}/main.run`, root), "utf8");
   assert.deepEqual(call("run", source), {ok: true, output});
 }
 

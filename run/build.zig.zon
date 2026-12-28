@@ -31,13 +31,10 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        "stdlib",
-        "stage1",
         "bootstrap",
         "tools",
         "build_tools.zig",
         "tests",
         "benchmarks",
-        "examples",
     },
 }

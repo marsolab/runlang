@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit the standard library for stubs and functions that native code cannot call.
 
-For every package in stdlib/packages.txt the script
+For every package in src/library/packages.txt the script
 
 1. enumerates public declarations (functions, methods, types, globals) with
    file:line,
@@ -52,13 +52,13 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STDLIB = ROOT / "stdlib"
+STDLIB = ROOT / "src/library"
 
 
 def set_root(root: Path) -> None:
     """Audit another checkout's stdlib (for example an in-flight worktree)."""
     global ROOT, STDLIB
-    ROOT, STDLIB = root, root / "stdlib"
+    ROOT, STDLIB = root, root / "src/library"
 
 MARKER = re.compile(
     r"\b(TODO|FIXME|XXX|simplif\w*|placeholder|stub\w*|not (yet )?implemented|unimplemented|"
@@ -529,7 +529,7 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / ".zig-cache/stdlib_audit"))
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--package", action="append", default=[])
-    ap.add_argument("--root", help="checkout whose stdlib/ to scan (default: this one)")
+    ap.add_argument("--root", help="language directory containing src/library/ (default: this one)")
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--markdown", help="also write the per-package summary table here")
     args = ap.parse_args()

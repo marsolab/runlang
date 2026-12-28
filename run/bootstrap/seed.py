@@ -30,7 +30,7 @@ def main():
             env.update(SystemRoot=os.environ["SystemRoot"], TEMP=str(work), TMP=str(work))
 
         def build(exe, *options):
-            subprocess.run([exe, "build", "--runtime-prefix", prefix, *options, ROOT / "stage1"],
+            subprocess.run([exe, "build", "--runtime-prefix", prefix, *options, ROOT / "src/compiler"],
                            cwd=work, env=env, check=True)
 
         build(compiler, "--emit-c", first, "-o", native)

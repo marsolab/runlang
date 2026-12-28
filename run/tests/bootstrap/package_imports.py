@@ -35,7 +35,7 @@ class NativePackages(unittest.TestCase):
     def test_crlf_package_catalog(self):
         stdlib = self.root / "sdk/share/run/stdlib"
         stdlib.mkdir(parents=True)
-        catalog = (ROOT / "stdlib/packages.txt").read_bytes().replace(b"\r\n", b"\n")
+        catalog = (ROOT / "src/library/packages.txt").read_bytes().replace(b"\r\n", b"\n")
         (stdlib / "packages.txt").write_bytes(catalog.replace(b"\n", b"\r\n"))
         self.source("main.run", 'package main\nuse "fmt"\npub fun main() { fmt.println(42) }\n')
         generated = self.root / "main.c"
@@ -255,7 +255,7 @@ pub fun main() {}
             if path.startswith("+"):
                 pkg = Path(path[1:])
                 file = pkg / (pkg.name + ".run")
-                self.assertEqual((stdlib / file).read_bytes(), (ROOT / "stdlib" / file).read_bytes())
+                self.assertEqual((stdlib / file).read_bytes(), (ROOT / "src/library" / file).read_bytes())
         with (stdlib / "packages.txt").open("a") as manifest:
             manifest.write("+demo/model\n")
         self.models()

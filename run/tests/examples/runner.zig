@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const File = std.Io.File;
+const examples_path = "../examples";
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
@@ -20,7 +21,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var examples_dir = findExamplesDir(io) catch {
-        try stdout.writeAll("error: could not find examples/ directory\n");
+        try stdout.writeAll("error: could not find " ++ examples_path ++ "/ directory\n");
         std.process.exit(1);
     };
     defer examples_dir.close(io);
@@ -30,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
         if (entry.kind != .directory) continue;
 
         // Check if directory contains main.run
-        const main_path = try std.fmt.allocPrint(allocator, "examples/{s}/main.run", .{entry.name});
+        const main_path = try std.fmt.allocPrint(allocator, examples_path ++ "/{s}/main.run", .{entry.name});
         defer allocator.free(main_path);
 
         if (Dir.cwd().access(io, main_path, .{})) |_| {
@@ -65,7 +66,7 @@ pub fn main(init: std.process.Init) !void {
     defer Dir.cwd().deleteTree(io, directory) catch {};
 
     for (examples.items) |name| {
-        const main_path = try std.fmt.allocPrint(allocator, "examples/{s}/main.run", .{name});
+        const main_path = try std.fmt.allocPrint(allocator, examples_path ++ "/{s}/main.run", .{name});
         defer allocator.free(main_path);
 
         const out_path = try std.fs.path.join(allocator, &.{ directory, name });
@@ -160,5 +161,5 @@ fn childExitCode(term: std.process.Child.Term) u8 {
 }
 
 fn findExamplesDir(io: std.Io) !Dir {
-    return Dir.cwd().openDir(io, "examples", .{ .iterate = true });
+    return Dir.cwd().openDir(io, examples_path, .{ .iterate = true });
 }

@@ -119,11 +119,11 @@ pub fn build(b: *std.Build) void {
         _ = sdk.addCopyFile(header, b.fmt("include/run/run_{s}_snapshot.h", .{name}));
     }
     const package_files = b.addWriteFiles();
-    _ = package_files.addCopyDirectory(b.path("stdlib"), "share/run/stdlib", .{
+    _ = package_files.addCopyDirectory(b.path("src/library"), "share/run/stdlib", .{
         .include_extensions = &.{".run"},
         .exclude_extensions = &.{"_test.run"},
     });
-    _ = package_files.add("share/run/stdlib/packages.txt", @embedFile("stdlib/packages.txt"));
+    _ = package_files.add("share/run/stdlib/packages.txt", @embedFile("src/library/packages.txt"));
     // A previous SDK expects every nonempty native string to be writable
     // reference-counted storage. Advertise read-only descriptors separately.
     const arm_linux = target_info.os.tag == .linux and target_info.cpu.arch == .aarch64 and !target_info.abi.isAndroid();
@@ -143,9 +143,9 @@ pub fn build(b: *std.Build) void {
     emit.addDirectoryArg(package_files.getDirectory());
     // Hash the package contents, including added or removed files.
     const sources = b.addWriteFiles();
-    const source_dir = sources.addCopyDirectory(b.path("stage1"), "stage1", .{ .include_extensions = &.{".run"} });
+    const source_dir = sources.addCopyDirectory(b.path("src/compiler"), "src/compiler", .{ .include_extensions = &.{".run"} });
     // The source-only installation is intentionally independent of the SDK,
-    // adapters, stage1 C translation and every prebuilt runtime artifact.
+    // adapters, compiler C translation and every prebuilt runtime artifact.
     const native_files = b.addWriteFiles();
     _ = native_files.addCopyDirectory(package_files.getDirectory().path(b, "share"), "share", .{});
     const native_target = sourceTriple(b, target_info);
@@ -280,11 +280,11 @@ pub fn build(b: *std.Build) void {
     // swaps the driver at build time so no installed SDK can switch the
     // production compiler to external compilation.
     const reference_sources = b.addWriteFiles();
-    const reference_dir = reference_sources.addCopyDirectory(b.path("stage1"), "stage1", .{
+    const reference_dir = reference_sources.addCopyDirectory(b.path("src/compiler"), "src/compiler", .{
         .include_extensions = &.{".run"},
         .exclude_extensions = &.{"native_driver.run"},
     });
-    _ = reference_sources.addCopyFile(b.path("tests/reference/native_driver.run"), "stage1/native_driver.run");
+    _ = reference_sources.addCopyFile(b.path("tests/reference/native_driver.run"), "src/compiler/native_driver.run");
     emit.addDirectoryArg(reference_dir);
     const compiler = nativeCompiler(b, "run", compiler_c, target, optimize, runtime_lib);
     if ((sanitize and !separate_asan_runtime) or tsan) {
@@ -767,12 +767,12 @@ const RuntimeObjects = struct {
 
 fn runtimeObjects(b: *std.Build, seed: *std.Build.Step.Compile, can_compile_native: bool) RuntimeObjects {
     const sdk = b.addWriteFiles();
-    _ = sdk.add("share/run/stdlib/packages.txt", @embedFile("stdlib/packages.txt"));
+    _ = sdk.add("share/run/stdlib/packages.txt", @embedFile("src/library/packages.txt"));
     const run_files: std.Build.Step.WriteFile.Directory.Options = .{
         .include_extensions = &.{".run"},
         .exclude_extensions = &.{"_test.run"},
     };
-    _ = sdk.addCopyDirectory(b.path("stdlib/unsafe/memory"), "share/run/stdlib/unsafe/memory", run_files);
+    _ = sdk.addCopyDirectory(b.path("src/library/unsafe/memory"), "share/run/stdlib/unsafe/memory", run_files);
     const specialize = b.addSystemCommand(&.{"python3"});
     specialize.addFileArg(b.path("tools/specialize_simd.py"));
     // A directory argument alone tracks its path. Include the contents of

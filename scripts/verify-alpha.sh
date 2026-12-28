@@ -32,7 +32,7 @@ for archive in "$dist/$name"-*.tar.gz; do
   if [[ "$archive" == "$dist/$name-linux-amd64.tar.gz" ]]; then
     flags+=(--native)
   fi
-  python3 "$script_dir/../tests/release/installation.py" "$archive" "${flags[@]}"
+  python3 "$script_dir/../run/tests/release/installation.py" "$archive" "${flags[@]}"
 done
 tar xzf "$dist/$name-linux-amd64.tar.gz" -C "$temp"
 test "$("$temp/$name-linux-amd64/bin/run" --version)" = "run $version"

@@ -11,7 +11,7 @@
   "compiler/command_build.run": "d79315fa14dc645e5a4f2f2383b37896de6b81bf1a1b4d2d9cc1d07786c9ad9b",
   "compiler/command_format.run": "e2a4a4676ff00bba8c4ae458f0e9c7ca96148712a537e6b2d4529cabc8d51c1b",
   "compiler/command_init.run": "2d7af0b2031c6fda588e362a57dd17b73f5904867629413a05a653503d254b21",
-  "compiler/command_install.run": "4a7627d1e700aa40921f285718e0f75912acea1f8350421a3359951a908dc0d6",
+  "compiler/command_install.run": "eb0ebfcac17fce1cfc96773510dd349281541234509409b6ed6501dc198312f3",
   "compiler/command_link.run": "2e265865614881a877a618a83c6eedc8a46bf95d98e8e8bf1f56904c6777aba5",
   "compiler/command_testing.run": "cd3b5347a8b421759b8d0fcbea9707aee969288d086f88fc2187a417a23e4f38",
   "compiler/dap.run": "8f95118cfa8452bc1df1a4e892b534d662368fc41e7576e96be39559fb64c9af",

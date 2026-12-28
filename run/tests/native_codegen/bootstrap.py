@@ -78,7 +78,7 @@ def verify(prefix, sources, work, *, corpus=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, required=True)
-    parser.add_argument("--sources", type=Path, default=ROOT / "stage1")
+    parser.add_argument("--sources", type=Path, default=ROOT / "src/compiler")
     parser.add_argument("--corpus", action="store_true", help="run all fixtures with the last generation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="run direct ") as tmp:

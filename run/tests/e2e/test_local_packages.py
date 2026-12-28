@@ -135,7 +135,7 @@ class LocalPackages(unittest.TestCase):
         # Exercise the shipped source through the local-package loader.
         codec = self.pkg / "text/utf8"
         codec.mkdir(parents=True)
-        shutil.copy(HERE.parents[1] / "stdlib/unicode/utf8/utf8.run", codec)
+        shutil.copy(HERE.parents[1] / "src/library/unicode/utf8/utf8.run", codec)
         (self.pkg / "main.run").write_text(
             'package main\nuse "text/utf8"\nuse "fmt"\npub fun main() {\n'
             '    fmt.println(utf8.runeError, utf8.runeSelf, utf8.utfMax)\n'
@@ -230,7 +230,7 @@ class LocalPackages(unittest.TestCase):
         self.error("package 'scanner' has no member 'Token'", "stage1/main.run:3:")
 
     def test_stdlib_variadic_sources(self):
-        stdlib = HERE.parents[1] / "stdlib"
+        stdlib = HERE.parents[1] / "src/library"
         self.cli("check", stdlib / "io/io.run")
         self.cli("build", "-c", "-o", "path.o", stdlib / "path/path.run")
         self.assertGreater((self.root / "path.o").stat().st_size, 0)
@@ -256,7 +256,7 @@ class LocalPackages(unittest.TestCase):
         # A nested path selects the real Run source via the local loader.
         directory = self.root / "app/vendor/sort"
         directory.mkdir(parents=True)
-        shutil.copy(HERE.parents[1] / "stdlib/sort/sort.run", directory)
+        shutil.copy(HERE.parents[1] / "src/library/sort/sort.run", directory)
         (directory / "identity.run").write_text(
             "package sort\npub fun identity(value Less) Less { return value }\n"
         )
@@ -274,7 +274,7 @@ class LocalPackages(unittest.TestCase):
         app = self.root / "app"
         (app / "csv").mkdir(parents=True)
         (app / "stream/io").mkdir(parents=True)
-        csv = (HERE.parents[1] / "stdlib/encoding/csv/csv.run").read_text()
+        csv = (HERE.parents[1] / "src/library/encoding/csv/csv.run").read_text()
         (app / "csv/csv.run").write_text(csv.replace('use "io"', 'use "stream/io"'))
         (app / "stream/io/io.run").write_text("""package io
 pub type Reader struct { pub data string, offset int = 0 }
@@ -319,7 +319,7 @@ pub fun main() {
     def test_time_duration_conversions(self):
         directory = self.root / "app/vendor/time"
         directory.mkdir(parents=True)
-        shutil.copy(HERE.parents[1] / "stdlib/time/time.run", directory)
+        shutil.copy(HERE.parents[1] / "src/library/time/time.run", directory)
         (self.root / "app/main.run").write_text(
             'package main\nuse "vendor/time"\nuse "fmt"\n'
             'pub fun main() {\n'

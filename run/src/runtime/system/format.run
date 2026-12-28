@@ -404,7 +404,7 @@ type CVaList struct {}
 fun vprintf(fmt CChars, args CVaList) i32
 fun vsnprintf(buf CPtr, count CSize, fmt CChars, args CVaList) i32
 
-/// Go-fmt-style convenience entry points used by stdlib/fmt wiring.
+/// Go-fmt-style convenience entry points used by src/library/fmt wiring.
 pub fun runFmtPrintf(spec CChars, args ...CVaList) i32 {
     return runFmtVprint(spec, CPtr(unsafe.address(args)), false)
 }
@@ -417,7 +417,7 @@ pub fun runFmtPrintfln(spec CChars, args ...CVaList) i32 {
 pub fun runFmtSnprintf(buf CBuffer, count CSize, spec CChars, args ...CVaList) i32 {
     return runFmtVformat(CPtr(int(buf)), count, spec, CPtr(unsafe.address(args)))
 }
-/// Bootstrap formatting helpers for stdlib/fmt implementation.
+/// Bootstrap formatting helpers for src/library/fmt implementation.
 /// Supports C-style format specifiers via snprintf semantics.
 /// Returned strings are heap-allocated and owned by caller.
 pub fun runFmtSprintf(spec CChars, args ...CVaList) CString {

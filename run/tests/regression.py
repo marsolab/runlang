@@ -90,7 +90,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--compiler", type=Path, default=Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run")))
     cli.add_argument("--runtime-prefix", type=Path)
-    cli.add_argument("--source-dir", type=Path, default=Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "stage1")))
+    cli.add_argument("--source-dir", type=Path, default=Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "src/compiler")))
     suites = ("lexer", "parser", "semantics", "formatter", "diagnostics")
     cli.add_argument("--suite", choices=suites, action="append")
     cli.add_argument("--full", action="store_true", help="also run frontend, fuzz, bootstrap, corpus and CLI integrations")

@@ -76,7 +76,7 @@ def build(compiler, prefix, target, folder, dry):
     built, records, failures = {}, [], []
     if dry:
         for name, kind, src, expected in cases(target):
-            print(f"plan: {name} ({kind}) from {src.relative_to(ROOT)}, expect {expected[:30]!r}")
+            print(f"plan: {name} ({kind}) from {src.relative_to(ROOT.parent)}, expect {expected[:30]!r}")
         return built, records, failures
     cc, ext, _ = ios_flags(IOS[target][0], MINIMUM)
     client_flags = ["-Wl,-rpath,@executable_path"]

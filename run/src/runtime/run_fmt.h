@@ -38,7 +38,7 @@ void run_native_write_bool(int64_t p_err, int64_t p_value);
 void run_native_write_int(int64_t p_err, int64_t p_value);
 void run_native_write_uint(int64_t p_err, int64_t p_value);
 
-/// Go-fmt-style convenience entry points used by stdlib/fmt wiring.
+/// Go-fmt-style convenience entry points used by src/library/fmt wiring.
 int32_t run_fmt_printf(char const * p_spec, ...);
 int32_t run_fmt_printfln(char const * p_spec, ...);
 
@@ -47,7 +47,7 @@ int32_t run_fmt_printfln(char const * p_spec, ...);
 /// or -1 on formatting error.
 int32_t run_fmt_snprintf(char * p_buf, size_t p_count, char const * p_spec, ...);
 
-/// Bootstrap formatting helpers for stdlib/fmt implementation.
+/// Bootstrap formatting helpers for src/library/fmt implementation.
 /// Supports C-style format specifiers via snprintf semantics.
 /// Returned strings are heap-allocated and owned by caller.
 run_string_t run_fmt_sprintf(char const * p_spec, ...);

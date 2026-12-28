@@ -3,7 +3,7 @@
 # build-rpm.sh — Build an .rpm package for the Run language compiler.
 #
 # Usage:
-#   ./run/packaging/rpm/build-rpm.sh \
+#   ./packaging/rpm/build-rpm.sh \
 #       --version 0.1.0 \
 #       --arch amd64 \
 #       --tarball-path run-0.1.0-linux-amd64.tar.gz \

@@ -251,7 +251,7 @@ fun cliInstall(args []string) int {
     if not installTree(driverJoin(root, "src/runtime"), opts.runtimeSource) {
         return 1
     }
-    if not installTree(driverJoin(root, "stdlib"), driverJoin(share, "stdlib")) {
+    if not installTree(driverJoin(root, "src/library"), driverJoin(share, "stdlib")) {
         return 1
     }
     extra := if target == "aarch64-linux-gnu" :: "arm-atomic-dispatch-v1\n" else ""
@@ -273,7 +273,7 @@ fun cliInstall(args []string) int {
             return 1
         }
         exe := if cliEndsWith(target, "-windows-gnu") :: "run.exe" else if target == "wasm32-wasi" :: "run.wasm" else "run"
-        cmd := []string{"--runtime-prefix", prefix, "--target", target, "-o", driverJoin(prefix, "bin/" + exe), driverJoin(root, "stage1")}
+        cmd := []string{"--runtime-prefix", prefix, "--target", target, "-o", driverJoin(prefix, "bin/" + exe), driverJoin(root, "src/compiler")}
         if cliBuild(cmd, 0, false) != 0 {
             return 1
         }

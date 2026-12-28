@@ -33,7 +33,7 @@ Each row identifies the initial dependency and the check for its replacement.
 | Component | Initial implementation | Dependency | Change made | Priority | Acceptance check |
 | --- | --- | --- | --- | --- | --- |
 | Seed | Generated compiler C and separate runtime inputs | Headers, translations, assembler, extra build steps | Bundle generated Run exports and host context assembly in one reviewed file | P0 | A single host C invocation with only `bootstrap/run.c` produces generation 1 |
-| Frontend and driver | Run parser, checker, ownership and IR | Default C generation and external driver | Make `stage1/native_driver.run` the production driver and add `run install` | P0 | A source tree stripped of C, headers, assembly and objects installs generation 2 |
+| Frontend and driver | Run parser, checker, ownership and IR | Default C generation and external driver | Make `src/compiler/native_driver.run` the production driver and add `run install` | P0 | A source tree stripped of C, headers, assembly and objects installs generation 2 |
 | Instruction selection | Run slot stream | Zig machine encoders in `run-tools` | Lower slots, calls, spills, fixups, debug records and inline assembly in `machine_*.run` | P0 | A relocated compiler rebuilds its own package with no helper |
 | Linking | Zig object readers and executable writers | SDK images, external linking and signing tools | Read objects and archives in `object_*.run`, resolve imports, emit Mach-O, ELF, PE and Wasm and ad hoc sign Mach-O in Run | P0 | Direct output and object round trips work. Invalid inputs preserve earlier output |
 | CPU and memory primitives | CPU query in C, freestanding Run core and scalar kernels | Platform macros, Zig instruction encoder, C cross builds | Express the query in `headers/cpu_count.run`, encode CPU instructions, fold and inline word operations | P0 | Check Windows and POSIX results, feature predicates, overlap and inaccessible page boundaries |
@@ -46,7 +46,8 @@ Each row identifies the initial dependency and the check for its replacement.
 
 ## What remains on disk
 
-* **Production.** The compiler has 164 Run sources in `stage1/`. The runtime
+* **Production.** At the time of this audit the compiler had 164 Run
+  sources. The package now lives in `src/compiler/`. The runtime
   inventory reports 111 Run files, one generated Run data file, six templates
   and 14 ABI descriptions. A normal installation includes the compiler,
   runtime and standard library source, target layouts and package metadata.
@@ -103,7 +104,7 @@ checkout. Generation 1 is a host build of the 10,800,940-byte snapshot
 (SHA-256 `c13a292a18c73dd871c674cc6a2e59387b4b8225b21cc189cb9be5e5adfa4872`).
 Only generation 1 uses a C compiler. From here an installed Run can build
 its successor with `run install --prefix next .` or build the compiler
-package with `run build -o next/bin/run stage1` against installed sources.
+package with `run build -o next/bin/run src/compiler` against installed sources.
 
 The following checks isolate different dependencies.
 
@@ -267,7 +268,7 @@ The eight additional public objects are `crypto`, `crypto/argon2`, `crypto/ecdh`
 The native gate [checks published vectors](../tests/e2e/stdlib/crypto_vectors.md)
 for SHA-2, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt, Argon2d/i/id, X25519,
 Ed25519, Poly1305, ChaCha20-Poly1305, XChaCha20-Poly1305 and JWT signatures.
-See the [security notes](../stdlib/crypto/SECURITY.md) for the validation
+See the [security notes](../src/library/crypto/SECURITY.md) for the validation
 and timing limits.
 
 Run `python3 tests/e2e/crypto_findings.py --required` for seven conformance

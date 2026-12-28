@@ -11,7 +11,7 @@ The generated C translations are inputs to the seed and comparison tests.
 
 | Source | Responsibility | Uses |
 | --- | --- | --- |
-| `stdlib/unsafe/memory`, `core/`, `scalar.run` | Byte operations, UTF-8, range arithmetic, slice growth, size classes and formatting helpers | Freestanding word operations |
+| `src/library/unsafe/memory`, `core/`, `scalar.run` | Byte operations, UTF-8, range arithmetic, slice growth, size classes and formatting helpers | Freestanding word operations |
 | `system/alloc.run`, `virtual_memory.run` | Size-class pools, generation checks, page reservations and protection | Host allocator and VM calls |
 | `system/ownership.run`, `any.run`, `strings.run`, `slices.run`, `slice_copy.run` | Value lifetime, visitors, backing storage, reference counts and conversions | Allocator, core and memory |
 | `system/maps.run`, `map_owners.run`, `sort.run` | Robin Hood probing, entry reuse, owned keys and values, sorting | Strings, allocation and visitors |
@@ -29,7 +29,7 @@ The generated C translations are inputs to the seed and comparison tests.
 | `native/start.run`, `native/posix.run`, `native/linux.run`, `native/windows.run` | Process entry, TLS, OS ABI adaptations and thread services | Target system ABI |
 | `native/processor.run`, `system/native_numa.run` | Feature detection, cache instructions, topology and region lifetime | Platform queries, instruction intrinsics and checked references |
 | `native/wasi/`, `native/preview1.run`, `native/wasi_scheduler.run` | WASI memory management, I/O, directory operations and cooperative tasks | Preview 1 imports and Wasm linear memory |
-| `native/exports.run`, `stage1/native_exports.run` | C ABI conversions for exported Run functions, references, records and callbacks | Native descriptors and target calling conventions |
+| `native/exports.run`, `src/compiler/native_exports.run` | C ABI conversions for exported Run functions, references, records and callbacks | Native descriptors and target calling conventions |
 
 The executable entry lives in a separate archive member. It records process
 arguments, initializes the scheduler, spawns a task and runs the main worker.
@@ -252,7 +252,7 @@ The monotonic deadline is independent of this conversion.
   the same inline `long run_cpu_count(void)` in `run_cpu_count.h`.
   `policy.run` normalizes the result for the public runtime API.
 * The native compiler emits the required context-switch instructions in
-  `stage1/raw_arm64.run`, `raw_x64.run` and `raw_narrow.run`. The five
+  `src/compiler/raw_arm64.run`, `raw_x64.run` and `raw_narrow.run`. The five
   `run_context_*.S` files implement the same transitions for the initial
   C seed and comparison build. `run_link_ubsan.S` provides test linker
   aliases. A native build never invokes an external assembler.
@@ -266,7 +266,7 @@ compile `core/` and `scalar.run` as freestanding kernels. On 64-bit ARM and
 x86 the compiler can inline bounded call trees and keep live values in
 registers. The general emitter handles functions that need spills.
 
-Hosted runtime packages use the raw ABI lowering in `stage1/raw_*.run` for
+Hosted runtime packages use the raw ABI lowering in `src/compiler/raw_*.run` for
 types, fields, constants, callbacks, TLS, atomics and external calls. The
 compiler reads sizes and offsets from the target's `.abi` file.
 `tests/native_codegen/runtime/probe.py` independently checks those entries

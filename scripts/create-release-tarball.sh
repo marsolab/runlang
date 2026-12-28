@@ -2,11 +2,10 @@
 #
 # create-release-tarball.sh
 #
-# Packages the output of zig build distribution into a release tarball for the
-# Run language compiler.
+# Packages the output of zig build distribution in run/ into a release tarball.
 #
 # Usage:
-#   ./run/scripts/create-release-tarball.sh \
+#   ./scripts/create-release-tarball.sh \
 #       --version 0.1.0 \
 #       --os linux \
 #       --arch amd64 \
@@ -19,7 +18,7 @@ OS=""
 ARCH=""
 OUTPUT_DIR="."
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-PREFIX="$SCRIPT_DIR/../zig-out"
+PREFIX="$SCRIPT_DIR/../run/zig-out"
 
 usage() {
     cat <<EOF
@@ -82,7 +81,7 @@ trap 'rm -rf "$STAGING"' EXIT
 DEST="$STAGING/$DIRNAME"
 "$SCRIPT_DIR/install-prefix.sh" "$DEST" "$PREFIX"
 install -m 755 "$SCRIPT_DIR/install-prefix.sh" "$DEST/install.sh"
-cp "$SCRIPT_DIR/../../LICENSE" "$SCRIPT_DIR/../../README.md" "$DEST/"
+cp "$SCRIPT_DIR/../LICENSE" "$SCRIPT_DIR/../README.md" "$DEST/"
 
 mkdir -p "$OUTPUT_DIR"
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$OUTPUT_DIR/$TARBALL" -C "$STAGING" "$DIRNAME"

@@ -2,7 +2,7 @@ package rtsystem
 
 use "unsafe"
 
-// FileMode, FileInfo and DirEntry field order matches stdlib/os/os.run.
+// FileMode, FileInfo and DirEntry field order matches src/library/os/os.run.
 // All handles returned in a tagged result transfer one owner.
 fun tagged(tag int, kind int, owned int) int {
     result := runNativeObjectNew(2)

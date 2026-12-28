@@ -16,14 +16,15 @@ mkdir -p run-out/bin
 cc -O1 -fno-inline-functions -fno-stack-protector -pthread \
   bootstrap/run.c -ldl -lm -o run-out/bin/run-seed
 PATH="" ./run-out/bin/run-seed install --prefix run-out
-PATH="" ./run-out/bin/run build -o run-out/bin/gen3 stage1
+PATH="" ./run-out/bin/run build -o run-out/bin/gen3 src/compiler
 cmp run-out/bin/run run-out/bin/gen3
-PATH="" ./run-out/bin/gen3 run examples/hello
+PATH="" ./run-out/bin/gen3 run ../examples/hello
 ```
 
-`install` copies the standard library, Run runtime sources, target layouts
-and ABI feature list into `share/run`. It compiles `stage1/` and that runtime
-into `bin/run` (generation 2). Generation 3 recompiles both from source.
+`install` copies `src/library/` to `share/run/stdlib/` and `src/runtime/`
+to `share/run/runtime/`. It also installs the target layouts and ABI feature
+list. It compiles `src/compiler/` and the runtime into `bin/run`
+(generation 2). Generation 3 recompiles both from source.
 Keep `bin/run` and `share/run` together when relocating the installation.
 Use `--runtime-prefix PATH` for an executable outside this tree.
 
@@ -34,12 +35,32 @@ Windows. Linux with Zig uses `-lunwind` at this first step.
 
 ```sh
 python3 bootstrap/native.py --prefix run-out
-./run-out/bin/run run examples/hello
+./run-out/bin/run run ../examples/hello
 ```
 
-To rebuild from an existing Run installation, use the same `install`
-command with a new prefix. An optional final argument selects a checkout
-other than the current directory.
+## Upgrading from alpha 1
+
+From the repository's `run/` directory, use `python3 bootstrap/native.py --prefix run-out`.
+The `v0.1.0-alpha.1` installer expects `stage1/` and `stdlib/`. Even
+`run install --sources-only` looks for the old `stdlib/` directory.
+
+To upgrade with just the installed release, keep its `bin/run` and
+`share/run/` together. Use its bundled standard library for the first
+build. The new compiler then installs from `src/compiler/`, `src/library/`
+and `src/runtime/`.
+
+```sh
+mkdir -p run-out
+run build -o run-out/run-next src/compiler
+./run-out/run-next install --prefix run-out .
+./run-out/bin/run run ../examples/hello
+```
+
+## Rebuilding with a current compiler
+
+Use the same `install` command with a new prefix. The optional final
+argument selects the directory containing `src/compiler/`, `src/library/`
+and `src/runtime/`.
 
 ```sh
 PATH="" ./run-out/bin/run install --prefix next .

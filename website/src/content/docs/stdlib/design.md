@@ -35,9 +35,10 @@ context switches.
 
 ### Layer 3 — Standard Library (Run)
 
-The [`run/stdlib/` tree](https://github.com/marsolab/runlang/tree/main/run/stdlib) contains packages such as `strings`, `bytes`,
-`runtime`, `fmt`, `os` and `time`. The manifest in `run/stdlib/packages.txt`
+The [`run/src/library/` tree](https://github.com/marsolab/runlang/tree/main/run/src/library) contains packages such as `strings`, `bytes`,
+`runtime`, `fmt`, `os` and `time`. The manifest in `run/src/library/packages.txt`
 identifies packages that the compiler loads directly from source.
+An installation keeps these sources under `share/run/stdlib/`.
 Other packages supply declarations for compiler-recognized functions.
 Some declarations describe APIs still under development.
 

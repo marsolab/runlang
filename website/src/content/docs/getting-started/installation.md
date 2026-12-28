@@ -105,12 +105,25 @@ A source checkout needs a host C compiler once. On macOS or Linux, use Python 3 
 git clone https://github.com/marsolab/runlang.git
 cd runlang/run
 python3 bootstrap/native.py --prefix run-out
-./run-out/bin/run run examples/hello
+./run-out/bin/run run ../examples/hello
 ```
 
 The [direct bootstrap instructions](/reference/self-hosting-plan/) show the same steps using only the shell and a C compiler. The resulting Run compiler builds the runtime and applications itself. Use `./run-out/bin/run install --prefix ~/.local .` to create another installation from the checkout.
 
 Alternatively, run `zig build` with Zig 0.16.0 from the same `runlang/run` directory to install the native compiler under `zig-out/`. Keep `bin/run` and `share/run` together when moving an installation. The optional `--sdk` installation also includes C interoperability headers and libraries.
+
+### Upgrading from alpha 1
+
+Use the Python bootstrap above to upgrade from `v0.1.0-alpha.1`. That release's installer expects the old `stage1/` and `stdlib/` directories. Even `run install --sources-only` looks for `stdlib/`.
+
+You can also upgrade using only the installed release. Keep its `bin/run` and `share/run/` together and run these commands from `runlang/run`. The first build uses the installed standard library. The new compiler then copies `src/library/` to `run-out/share/run/stdlib/`.
+
+```bash
+mkdir -p run-out
+run build -o run-out/run-next src/compiler
+./run-out/run-next install --prefix run-out .
+./run-out/bin/run run ../examples/hello
+```
 
 :::note
 Building from source gives you the latest development version, which may include unreleased features and changes.

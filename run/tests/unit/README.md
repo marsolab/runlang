@@ -6,7 +6,7 @@ Run the standalone gate from the `run/` directory with Zig 0.16 on PATH.
 python3 tests/regression.py --compiler /path/to/install/bin/run --runtime-prefix /path/to/install --full
 ```
 
-The installation supplies the active Run compiler, its tooling executable, runtime headers, archives and shipped sources. The self-compilation and parser-layout checks read the current compiler package from `stage1/`. Use `--source-dir` for a checkout with a different package location. The unit-only gate omits `--full`. Use `--suite lexer`, `--suite parser`, `--suite semantics` `--suite formatter` or `--suite diagnostics` to isolate a group.
+The installation supplies the active Run compiler, its tooling executable, runtime headers, archives and shipped sources. The self-compilation and parser-layout checks read the current compiler package from `src/compiler/`. Use `--source-dir` for a checkout with a different package location. The unit-only gate omits `--full`. Use `--suite lexer`, `--suite parser`, `--suite semantics` `--suite formatter` or `--suite diagnostics` to isolate a group.
 
 ## Oracle coverage
 

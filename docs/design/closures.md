@@ -36,8 +36,8 @@ semantics. The memory model forbids GC and reference counting.
 
 - A captured local becomes an *owned reference cell* in the declaring frame.
   This reuses the runtime's existing owned/root-alias/borrowed reference
-  states (`stage1`: `run_native_ref_alloc`; runtime:
-  `system/ownership.run`). A closure object holds root-alias copies of its
+  states through `run_native_ref_alloc` in the compiler and
+  `src/runtime/system/ownership.run` in the runtime. A closure object holds root-alias copies of its
   cells. The runtime's existing "claim" pass already runs when a value is
   returned (`run_native_value_escape`) or stored into a longer-lived place
   (`run_native_value_store`, `run_native_object_put`, slice and map stores).
@@ -67,25 +67,25 @@ semantics. The memory model forbids GC and reference counting.
 - [The compiler reference](../../website/src/content/docs/reference/compiler-status.md) states that closures
   that capture local variables are unsupported.
 - The compiler rejects every capture with "closures that capture outer
-  variables are unsupported": `stage1/check_expr.run:150`,
-  `stage1/check_call.run:12`, `stage1/target_c_call.run:117`,
-  `stage1/target_c_methods.run:114`. Capture detection is `hiddenCapture` /
-  `recordClosureScope` in `stage1/target_c_functions.run`.
+  variables are unsupported": `src/compiler/check_expr.run:150`,
+  `src/compiler/check_call.run:12`, `src/compiler/target_c_call.run:117`,
+  `src/compiler/target_c_methods.run:114`. Capture detection is `hiddenCapture` /
+  `recordClosureScope` in `src/compiler/target_c_functions.run`.
 - A closure literal is lowered as a top-level function (`run_closure_<id>` in
   IR, `closure_<id>` in C) and its value is a bare code address:
-  IR `closure_create` (`stage1/ir_expr.run:236,326`), native
-  `nativeFunctionValue` (`stage1/native_calls.run:11`), C `(stage1_fn)closure_<id>`
-  (`stage1/target_c_functions.run:134`), WebAssembly a table index.
+  IR `closure_create` (`src/compiler/ir_expr.run:236,326`), native
+  `nativeFunctionValue` (`src/compiler/native_calls.run:11`), C `(stage1_fn)closure_<id>`
+  (`src/compiler/target_c_functions.run:134`), WebAssembly a table index.
 - Function values are one machine word (one `i32` on wasm). They can be stored
   in locals, records, slices and maps and called indirectly
   (`nativeIndirect`, `callValue`).
 - Function values, slices, maps and references are **not** task-copy safe
-  (`taskCopySafe`, `stage1/target_c_channel.run:14`): they cannot be spawn
+  (`taskCopySafe`, `src/compiler/target_c_channel.run:14`): they cannot be spawn
   arguments or cross tasks. `run fun() { ... }` spawns a non-capturing closure.
 - Ownership: slices, maps, strings and records with managed leaves have unique
   backing storage. Assigning a managed value from a place *borrows* it
   (generation-checked); returning or storing a temporary *moves* it
-  (`stage1/ir_owner.run`). Owners are released deterministically at scope
+  (`src/compiler/ir_owner.run`). Owners are released deterministically at scope
   exit (`owner_unwind`). There is no reference counting and no GC.
 
 ## 2. Constraints from SPEC
@@ -238,7 +238,7 @@ Either way the meaning of a Run function value changes from "code address" to
   signatures). Wasm task switching (`machine_wasm_tasks.run`) must treat the
   extra argument like any other.
 - **Interfaces:** dispatch loads raw code addresses from static method tables
-  (`stage1/native_interfaces.run`), not Run function values, so
+  (`src/compiler/native_interfaces.run`), not Run function values, so
   interfaces are unaffected.
 - **`--unsafe-c-abi` / C ABI types** (`abiImported`, `C…` function typedefs)
   and exported callbacks: these must stay raw C code pointers. Only a named
@@ -290,7 +290,7 @@ function values, not for the C ABI.
 
 ## 9. Implementation (as built)
 
-### 9.1 Checker (`stage1/closures.run`)
+### 9.1 Checker (`src/compiler/closures.run`)
 
 - An identifier that names a local of an enclosing function is recorded as a
   capture of every closure between its use and its declaration, so a nested
@@ -312,7 +312,7 @@ function values, not for the C ABI.
   - inside a loop that also contains the `run` statement but not the
     declaration.
 
-### 9.2 Representation and calls (`stage1/native_closures.run`)
+### 9.2 Representation and calls (`src/compiler/native_closures.run`)
 
 - A function value is one word, a kind-3 object `{code, capture refs...}`.
   `code` takes the object as a hidden first argument. Each capture field is a

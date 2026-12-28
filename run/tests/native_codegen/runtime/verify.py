@@ -84,7 +84,7 @@ def verify(compiler, prefix, cc, tmp, zig=None):
             destination = tmp / "<native exports>"
             destination.write_bytes(b"existing output")
         subprocess.run([compiler, "build", "--runtime-prefix", prefix, "--no-dce", "-c",
-                        "-o", destination, ROOT / "stdlib" / name],
+                        "-o", destination, ROOT / "src/library" / name],
                        cwd=tmp, env=env, check=True, timeout=300)
 
     # Unmapping invalidates every alias. A wrong size or a non-NUMA reference
@@ -109,7 +109,7 @@ def verify(compiler, prefix, cc, tmp, zig=None):
     for client in sorted((ROOT / "tests/native_codegen/exports").glob("*.c")):
         package = client.with_suffix(".run")
         if not package.is_file():
-            package = ROOT / "stdlib" / client.stem
+            package = ROOT / "src/library" / client.stem
         library = tmp / (client.stem + ".o")
         caller = tmp / (client.stem + "-caller.o")
         subprocess.run([compiler, "build", "--runtime-prefix", prefix, "-c", "-o", library, package],

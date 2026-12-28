@@ -64,7 +64,7 @@ def build(args):
                        stdout=subprocess.DEVNULL)
         subprocess.run([*cc, entry, folder / "libnative.so", *link, "-o", folder / "native-caller"], check=True)
         (folder / "expected").write_bytes(expected)
-        manifest["programs"].append({"name": name, "source": str(case.relative_to(ROOT))})
+        manifest["programs"].append({"name": name, "source": case.relative_to(ROOT.parent).as_posix()})
     if args.target == "x86_64-linux-android":
         control = out / "gwp-control"
         control.mkdir()

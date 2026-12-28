@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = Path(os.environ.get("RUN_RUNTIME_PREFIX", ROOT / "zig-out"))
-SOURCES = Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "stage1"))
+SOURCES = Path(os.environ.get("RUN_COMPILER_SOURCES", ROOT / "src/compiler"))
 EXE = ".exe" if os.name == "nt" else ""
 C_SOURCE = b"""#include "run_runtime.h"
 void run_main__main(void) {

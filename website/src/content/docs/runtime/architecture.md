@@ -80,7 +80,7 @@ platform ABI description. This also works for cross-compilation.
 | `core/`, `scalar.run`, `unsafe/memory` | Freestanding kernels without hosted runtime calls |
 | `system/`, `entry.run`, target units and `native/` | Native code for the runtime, application startup and platform services |
 | `headers/`, `abi/<target>.abi` | Declarations, calling conventions, constants, sizes and offsets |
-| `run/stage1/raw_*.run` | Unsafe operations, foreign calls, TLS, atomics and register transitions |
+| `run/src/compiler/raw_*.run` | Unsafe operations, foreign calls, TLS, atomics and register transitions |
 | `simd/*.run.in`, `simd/host.run` | Templates and Run implementations of vector operations |
 
 Run the build commands from the repository’s `run/` directory.

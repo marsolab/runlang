@@ -634,7 +634,7 @@ void run_native_write_bool(int64_t p_err, int64_t p_value);
 void run_native_write_int(int64_t p_err, int64_t p_value);
 void run_native_write_uint(int64_t p_err, int64_t p_value);
 
-/// Go-fmt-style convenience entry points used by stdlib/fmt wiring.
+/// Go-fmt-style convenience entry points used by src/library/fmt wiring.
 int32_t run_fmt_printf(char const * p_spec, ...);
 int32_t run_fmt_printfln(char const * p_spec, ...);
 
@@ -643,7 +643,7 @@ int32_t run_fmt_printfln(char const * p_spec, ...);
 /// or -1 on formatting error.
 int32_t run_fmt_snprintf(char * p_buf, size_t p_count, char const * p_spec, ...);
 
-/// Bootstrap formatting helpers for stdlib/fmt implementation.
+/// Bootstrap formatting helpers for src/library/fmt implementation.
 /// Supports C-style format specifiers via snprintf semantics.
 /// Returned strings are heap-allocated and owned by caller.
 run_string_t run_fmt_sprintf(char const * p_spec, ...);
@@ -36517,7 +36517,7 @@ if (t10438)
 return INT64_C(1);
 }
 run_string_t t10439 __attribute__((cleanup(run_owner_string_drop))) = owner_5_copy(t10283, false);
-run_string_t t10440 __attribute__((cleanup(run_owner_string_drop))) = f_driverJoin(t10439, (run_string_t){"stdlib", 6});
+run_string_t t10440 __attribute__((cleanup(run_owner_string_drop))) = f_driverJoin(t10439, (run_string_t){"src/library", 11});
 run_string_t t10441 __attribute__((cleanup(run_owner_string_drop))) = owner_5_copy(t10430, false);
 run_string_t t10442 __attribute__((cleanup(run_owner_string_drop))) = f_driverJoin(t10441, (run_string_t){"stdlib", 6});
 bool t10443 = f_installTree(t10440, t10442);
@@ -36635,7 +36635,7 @@ run_string_t t10500 __attribute__((cleanup(run_owner_string_drop))) = owner_5_co
 run_string_t *t10499 = run_owner_append_leaf_slot(&t10482, sizeof(run_string_t), _Alignof(run_string_t), owner_5_visit);
 *t10499 = t10500; t10500.managed = false;
 run_string_t t10501 __attribute__((cleanup(run_owner_string_drop))) = owner_5_copy(t10283, false);
-run_string_t t10502 __attribute__((cleanup(run_owner_string_drop))) = f_driverJoin(t10501, (run_string_t){"stage1", 6});
+run_string_t t10502 __attribute__((cleanup(run_owner_string_drop))) = f_driverJoin(t10501, (run_string_t){"src/compiler", 12});
 run_string_t t10504 __attribute__((cleanup(run_owner_string_drop))) = owner_5_copy(t10502, false);
 run_string_t *t10503 = run_owner_append_leaf_slot(&t10482, sizeof(run_string_t), _Alignof(run_string_t), owner_5_visit);
 *t10503 = t10504; t10504.managed = false;

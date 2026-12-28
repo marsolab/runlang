@@ -46,7 +46,7 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
 
 
 def shipped_sources():
-    return sorted(p for p in (ROOT / "stdlib").rglob("*.run")
+    return sorted(p for p in (ROOT / "src/library").rglob("*.run")
                   if not p.name.endswith("_test.run"))
 
 
@@ -61,7 +61,7 @@ def crypto_case(name, fixture=None, *, include_hex=True):
         root = Path(tmp)
         package = "main" if name in MAIN_FIXTURES else name
         if package != "main":
-            lib = ROOT / "stdlib/crypto"
+            lib = ROOT / "src/library/crypto"
             if package != "crypto":
                 lib /= package
             shutil.copy(lib / (package + ".run"), root / "library.run")
@@ -163,7 +163,7 @@ class StdlibChecks(unittest.TestCase):
         built = set()
         failed = 0
         for package in sorted({p.parent for p in shipped_sources()}):
-            name = package.relative_to(ROOT / "stdlib").as_posix()
+            name = package.relative_to(ROOT / "src/library").as_posix()
             with self.subTest(package=name), tempfile.TemporaryDirectory() as tmp:
                 obj, code = Path(tmp) / "library.o", Path(tmp) / "library.c"
                 flags = ["--emit-c", code] if export else []
@@ -211,7 +211,7 @@ class StdlibChecks(unittest.TestCase):
                 root = Path(tmp)
                 src = ROOT / "tests/e2e/stdlib" / (name + ".run")
                 if package:
-                    shutil.copy(ROOT / "stdlib" / package / (name + ".run"), root / "library.run")
+                    shutil.copy(ROOT / "src/library" / package / (name + ".run"), root / "library.run")
                     shutil.copy(src, root / "main.run")
                     src = root
                 app = root / ("app.exe" if os.name == "nt" else "app")
@@ -235,7 +235,7 @@ class StdlibChecks(unittest.TestCase):
                 obj = Path(tmp) / "tls.o"
                 result = subprocess.run(
                     [RUN.resolve(), "build", "-c", "--no-dce", "--target", target,
-                     "-o", obj, ROOT / "stdlib/crypto/tls"],
+                     "-o", obj, ROOT / "src/library/crypto/tls"],
                     env={**os.environ, "PATH": ""}, capture_output=True, text=True, timeout=90,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -256,7 +256,7 @@ class StdlibChecks(unittest.TestCase):
     def test_tls_rejects_placeholder_handshake(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            shutil.copy(ROOT / "stdlib/crypto/tls/tls.run", root / "tls.run")
+            shutil.copy(ROOT / "src/library/crypto/tls/tls.run", root / "tls.run")
             shutil.copy(ROOT / "tests/e2e/stdlib/tls.run", root / "main.run")
             app = root / "tls.exe"
             subprocess.run([RUN.resolve(), "build", "--no-dce", "-o", app, root],
@@ -350,7 +350,7 @@ class StdlibChecks(unittest.TestCase):
     def run_fixture(self, name, root, *args, package=None):
         source = ROOT / "tests/e2e/stdlib" / (name + ".run")
         if package:
-            shutil.copy(ROOT / "stdlib" / package, root / "package.run")
+            shutil.copy(ROOT / "src/library" / package, root / "package.run")
             shutil.copy(source, root / "main.run")
             source = root
         binary = root / name
@@ -436,7 +436,7 @@ class StdlibChecks(unittest.TestCase):
     def test_jwk_lookup_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            shutil.copy(ROOT / "stdlib/crypto/jwk/jwk.run", root / "jwk.run")
+            shutil.copy(ROOT / "src/library/crypto/jwk/jwk.run", root / "jwk.run")
             shutil.copy(ROOT / "tests/e2e/stdlib/jwk.run", root / "main.run")
             binary = root / "test-jwk"
             subprocess.run([RUN, "build", "-o", binary, root], check=True, capture_output=True)

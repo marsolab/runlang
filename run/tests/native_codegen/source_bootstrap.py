@@ -74,7 +74,7 @@ def prepare(folder, prefix, compiler, package):
     sources(prefix / "share/run/runtime", share / "runtime", {".run", ".abi"})
     for name in ("source-runtime", "native-abi"):
         shutil.copyfile(prefix / "share/run" / name, share / name)
-    shutil.copytree(package, folder / "stage1")
+    shutil.copytree(package, folder / "src/compiler")
     (folder / "bin").mkdir()
     exe = folder / ("bin/run" + EXE)
     shutil.copy2(compiler, exe)
@@ -108,7 +108,7 @@ def verify_formatter(folder, compiler):
 
 def verify(seed, prefix, root, unchecked_profile=None):
     package = root / "package"
-    sources(ROOT / "stage1", package, {".run"})
+    sources(ROOT / "src/compiler", package, {".run"})
     compiler = seed
     previous = None
     for gen in (2, 3):
@@ -124,10 +124,10 @@ def verify(seed, prefix, root, unchecked_profile=None):
                 # profile, without borrowing any files from a prebuilt SDK.
                 profile = folder / "src/runtime/abi" / unchecked_profile
                 profile.write_bytes(profile.read_bytes() + b"\nconst RUN_NO_GEN_CHECKS 1\n")
-            sources(ROOT / "stdlib", folder / "stdlib", {".run"}, {"packages.txt"})
+            sources(ROOT / "src/library", folder / "src/library", {".run"}, {"packages.txt"})
             (folder / "bootstrap").mkdir()
             shutil.copyfile(ROOT / "bootstrap/native-abi", folder / "bootstrap/native-abi")
-            shutil.copytree(package, folder / "stage1")
+            shutil.copytree(package, folder / "src/compiler")
             exe = folder / ("seed" + EXE)
             shutil.copy2(compiler, exe)
             dest = folder / "installed/bin" / ("run" + EXE)
@@ -137,7 +137,7 @@ def verify(seed, prefix, root, unchecked_profile=None):
         else:
             exe = prepare(folder, prefix, compiler, package)
             dest = folder / ("next" + EXE)
-            cmd = ["build", "-o", dest, "stage1"]
+            cmd = ["build", "-o", dest, "src/compiler"]
             outputs = set()
         expected_version = run(folder, exe, "--version")
         inputs = {p.relative_to(folder) for p in folder.rglob("*") if p.is_file()}
@@ -177,7 +177,7 @@ def verify(seed, prefix, root, unchecked_profile=None):
     subprocess.run([sys.executable, ROOT / "tests/bootstrap/tools.py", exe], env=env, cwd=folder, check=True, timeout=120)
     cases = [
         *SYSTEM_PROGRAMS,
-        (ROOT / "examples/hello/main.run", "Hi there! 👋\n".encode()),
+        (ROOT.parent / "examples/hello/main.run", "Hi there! 👋\n".encode()),
         (HERE / "channels/packets.run", b"copied 42\nbefore 36\n8386560\nworker 55\n"),
         (ROOT / "tests/bootstrap/cases/interface_dynamic.run", b"42\nitem\n42\n"),
         (HERE / "os/descriptors.run", b"131331\n"),

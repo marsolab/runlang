@@ -288,7 +288,7 @@ static void test_range_borrows_backing_allocation(void) {
 
 static void test_native_atomic_layout(void) {
 #if UINTPTR_MAX == UINT64_MAX
-    // atomic-cells-v1 and stage1/native_atomics.run share these offsets.
+    // atomic-cells-v1 and src/compiler/native_atomics.run share these offsets.
     int64_t record = run_native_object_new(2);
     int64_t root = run_native_object_new(1);
     run_native_object_init(record, 0, RUN_NATIVE_WORD, 277);

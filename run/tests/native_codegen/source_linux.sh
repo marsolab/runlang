@@ -11,11 +11,11 @@ chown 65534:65534 "$root/tmp" "$root/app"
 
 cc -O1 -fno-inline-functions -fno-stack-protector -fstack-clash-protection \
     -pthread bootstrap/run.c -ldl -lm -o "$root/seed"
-find stage1 src/runtime stdlib -type f \
+find src/compiler src/runtime src/library -type f \
     \( -name '*.run' -o -name '*.abi' -o -name packages.txt \) \
     ! -name '*_test.run' ! -path '*/tests/*' -exec cp --parents -t "$root" '{}' +
 cp bootstrap/native-abi "$root/bootstrap/"
-cp examples/hello/main.run "$root/hello.run"
+cp ../examples/hello/main.run "$root/hello.run"
 cp tests/native_codegen/channels/packets.run "$root/packets.run"
 
 # The seed may need the host compiler's unwinder. Successive generations
@@ -41,7 +41,7 @@ test "$(stat -c %a "$root/app/share/run/stdlib/packages.txt")" = 644
 test "$(stat -c %a "$root/app/bin/run")" = 755
 mv "$root/seed" "$work/generation1"
 find "$root" -name libgcc_s.so.1 -exec mv '{}' "$work/" \;
-isolated /app/bin/run build -o /app/bin/next stage1
+isolated /app/bin/run build -o /app/bin/next src/compiler
 cmp "$root/app/bin/run" "$root/app/bin/next"
 sha256sum "$root/app/bin/run" "$root/app/bin/next"
 mv "$root/app/bin/run" "$work/generation2"

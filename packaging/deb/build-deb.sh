@@ -3,7 +3,7 @@
 # build-deb.sh — Build a .deb package for the Run language compiler.
 #
 # Usage:
-#   ./run/packaging/deb/build-deb.sh \
+#   ./packaging/deb/build-deb.sh \
 #       --version 0.1.0 \
 #       --arch amd64 \
 #       --tarball-path run-0.1.0-linux-amd64.tar.gz \
@@ -59,7 +59,7 @@ case "$ARCH" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 DEB_NAME="run_${VERSION}_${DEB_ARCH}.deb"
 WORKDIR="$(mktemp -d)"

@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess as sp
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[3]
+ROOT = HERE.parents[2]
+REPO = ROOT.parent
 BASE = "8d7c50030efaa457b624ed44f7d9f68b42bd0b6f"
 PRE_POLICY = "01f3d9cd30b251acec03875350a8f1be296be36a"
 PATCH = "e160445fe18ddb007cbcd3dec69fbf9de7cc294e36df1569431b2309840867ad"
