@@ -57,7 +57,7 @@ exec
 flag
 fmt
 fs
-+hash
+hash
 +hash/crc32
 hash/fnv
 html
