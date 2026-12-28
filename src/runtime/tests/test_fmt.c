@@ -118,8 +118,10 @@ static void test_integer_formats_match_libc(void) {
                     // Name the case: a libc may differ from Run on flag combinations.
                     // Keep going so one run lists every difference.
                     if (++mismatches <= 40) {
-                        fprintf(stderr, "\n    format mismatch: input \"%s\" value %" PRIu64 " libc \"%s\" run \"%.*s\"", input,
-                                cases[i], expected, (int)out.len, out.ptr);
+                        fprintf(stderr,
+                                "\n    format mismatch: input \"%s\" value %" PRIu64
+                                " libc \"%s\" run \"%.*s\"",
+                                input, cases[i], expected, (int)out.len, out.ptr);
                     }
                 }
                 free((void *)out.ptr);
@@ -141,14 +143,30 @@ static void test_integer_format_fixed_expectations(void) {
         uint64_t value;
         const char *expected;
     } cases[] = {
-        {"%#o", false, 0, "0"},         {"%#.0o", false, 0, "0"},       {"% #.0o", false, 0, "0"},
-        {"%#.0o", false, 8, "010"},     {"%#o", false, 8, "010"},       {"%#.3o", false, 8, "010"},
-        {"%#.5o", false, 8, "00010"},   {"%#8.0o", false, 0, "       0"}, {"%-#8.0o|", false, 0, "0       |"},
-        {"%.0o", false, 0, ""},         {"%.0d", true, 0, ""},          {"%+.0d", true, 0, "+"},
-        {"%.0x", false, 0, ""},         {"%#.0x", false, 0, ""},        {"%#x", false, 0, "0"},
-        {"%#x", false, 255, "0xff"},    {"%08.4d", true, 0, "    0000"}, {"%08.4d", true, 42, "    0042"},
-        {"%-08.4d|", true, 42, "0042    |"}, {"%08d", true, 42, "00000042"}, {"%+08d", true, 42, "+0000042"},
-        {"%+.0d", true, 5, "+5"},       {"% d", true, 42, " 42"},       {"% d", true, (uint64_t)-42, "-42"},
+        {"%#o", false, 0, "0"},
+        {"%#.0o", false, 0, "0"},
+        {"% #.0o", false, 0, "0"},
+        {"%#.0o", false, 8, "010"},
+        {"%#o", false, 8, "010"},
+        {"%#.3o", false, 8, "010"},
+        {"%#.5o", false, 8, "00010"},
+        {"%#8.0o", false, 0, "       0"},
+        {"%-#8.0o|", false, 0, "0       |"},
+        {"%.0o", false, 0, ""},
+        {"%.0d", true, 0, ""},
+        {"%+.0d", true, 0, "+"},
+        {"%.0x", false, 0, ""},
+        {"%#.0x", false, 0, ""},
+        {"%#x", false, 0, "0"},
+        {"%#x", false, 255, "0xff"},
+        {"%08.4d", true, 0, "    0000"},
+        {"%08.4d", true, 42, "    0042"},
+        {"%-08.4d|", true, 42, "0042    |"},
+        {"%08d", true, 42, "00000042"},
+        {"%+08d", true, 42, "+0000042"},
+        {"%+.0d", true, 5, "+5"},
+        {"% d", true, 42, " 42"},
+        {"% d", true, (uint64_t)-42, "-42"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
         run_any_t arg = cases[i].is_signed ? run_any_int((int64_t)cases[i].value)
@@ -216,10 +234,10 @@ static void test_float_formats_match_libc(void) {
         -NAN,
     };
     static const char *specs[] = {
-        "%E",        "%.17G",    "%+012.3E", "%G",
-        "%g",        "%+06g",    "%#.0g",    "%#.2g", "%#g",    "% 020.9g", "%-.17g",  "%#24.19g",
-        "%+014.12g", "%e",       "%+014.2e", "%.16e", "%#.18e", "%.80e",    "%f",      "%.0f",
-        "%#-.2f",    "% 010.1f", "%+20.5f",  "%.17f", "%.80f",  "%.324f",   "%.1074f",
+        "%E",       "%.17G",   "%+012.3E", "%G",     "%g",       "%+06g",     "%#.0g",
+        "%#.2g",    "%#g",     "% 020.9g", "%-.17g", "%#24.19g", "%+014.12g", "%e",
+        "%+014.2e", "%.16e",   "%#.18e",   "%.80e",  "%f",       "%.0f",      "%#-.2f",
+        "% 010.1f", "%+20.5f", "%.17f",    "%.80f",  "%.324f",   "%.1074f",
     };
     for (size_t i = 0; i < sizeof(boundaries) / sizeof(*boundaries); ++i)
         for (size_t j = 0; j < sizeof(specs) / sizeof(*specs); ++j)
