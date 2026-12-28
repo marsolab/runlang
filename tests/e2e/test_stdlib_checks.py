@@ -24,7 +24,7 @@ RUN = Path(os.environ.get("RUN_COMPILER", ROOT / "zig-out/bin/run"))
 # error hide regressions in the native build.
 EXPORT_PACKAGES = set("""
     archive/zip bufio bytes cmp fmt compress/flate compress/zlib compress/zstd
-    crypto/argon2 crypto/internal/b2core crypto/internal/field25519
+    crypto/argon2 crypto/internal/b2core crypto/internal/bigmod crypto/internal/field25519 crypto/internal/nistec
     crypto/blake2b crypto/blake3 crypto/md5 crypto/sha1 crypto/sha256 crypto/sha3 crypto/sha512
     crypto/x509 flag net
     crypto/jwk crypto/rand crypto/subtle debug encoding/base64 encoding/csv
@@ -39,10 +39,9 @@ NATIVE_PACKAGES = EXPORT_PACKAGES | set("""
     errors io/fs iter math/rand net/grpc net/http2 numa simd
     compress/gzip context crypto/jwt net/http testing text/template
     cli crypto/chacha20poly1305 crypto/hkdf crypto/hmac crypto/pbkdf2
-    fmt hash/fnv log metrics os crypto/tls
-    crypto crypto/argon2 crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/rsa
-    crypto/scrypt crypto/x25519 crypto/internal/b2core crypto/internal/field25519
-    crypto/internal/bigmod crypto/internal/nistec
+    hash/fnv log metrics os crypto/tls
+    crypto crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/rsa
+    crypto/scrypt crypto/x25519
 """.split())
 
 
