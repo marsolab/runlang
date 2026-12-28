@@ -17,6 +17,8 @@ typedef run_g_t s_CGoroutine;
 typedef run_m_t s_CMachine;
 typedef run_context_t s_CContext;
 typedef _Atomic(bool) s_CAtomicBool;
+typedef run_g_status_t s_CStatus;
+typedef _Atomic(run_g_status_t) s_CAtomicStatus;
 #if (defined(__linux__) || defined(__APPLE__))
 #include "run_unix_snapshot.inc"
 #else
@@ -87,30 +89,31 @@ s_CMachine * t5 = t4;
 s_CMachine * t6 = t5;
 int64_t t7 = (int64_t)(uintptr_t)(t6);
 bool t8 = t7 == INT64_C(0);
-bool t9 = t8;
-if (!t9) {
-s_CMachine * t10 = t5;
-s_CGoroutine * t11 = ((*t10)).current_g;
-int64_t t12 = (int64_t)(uintptr_t)(t11);
-bool t13 = t12 == INT64_C(0);
-t9 = t13; }
-if (t9)
+if (t8)
 {
 return;
 }
-s_CMachine * t14 = t5;
-s_CGoroutine * t15 = ((*t14)).current_g;
-s_CGoroutine * t16 = t15;
-s_CGoroutine * t17 = t16;
-int64_t t18 = (int64_t)(G_YIELDING);
-int32_t t19 = (int32_t)(t18);
-((*t17)).status = t19;
-s_CGoroutine * t20 = t16;
-s_CContext * t21 = &(((*t20)).context);
-s_CMachine * t22 = t5;
-s_CGoroutine * t23 = ((*t22)).g0;
-s_CContext * t24 = &(((*t23)).context);
-f_runContextSwitch(t21, t24);
+s_CMachine * t9 = t5;
+s_CGoroutine * t10 = ((*t9)).current_g;
+s_CGoroutine * t11 = t10;
+s_CGoroutine * t12 = t11;
+int64_t t13 = (int64_t)(uintptr_t)(t12);
+bool t14 = t13 == INT64_C(0);
+if (t14)
+{
+return;
+}
+s_CGoroutine * t15 = t11;
+s_CAtomicStatus * t16 = &(((*t15)).status);
+int64_t t17 = (int64_t)(G_YIELDING);
+s_CStatus t18 = (s_CStatus)(uintptr_t)(t17);
+atomic_store_explicit(t16, t18, memory_order_seq_cst);
+s_CGoroutine * t19 = t11;
+s_CContext * t20 = &(((*t19)).context);
+s_CMachine * t21 = t5;
+s_CGoroutine * t22 = ((*t21)).g0;
+s_CContext * t23 = &(((*t22)).context);
+f_runContextSwitch(t20, t23);
 }
 #endif
 }
@@ -118,86 +121,86 @@ f_runContextSwitch(t21, t24);
 
 void run_host_bind(s_CMachine * p0) {
 {
-s_CMachine * t25 = p0;
-g_currentWorker = t25;
-bool t26 = f_abiThreads();
-bool t27 = t26;
-if (t27) {
-s_CMachine * t28 = p0;
-int64_t t29 = (int64_t)(uintptr_t)(t28);
-bool t30 = t29 != INT64_C(0);
-t27 = t30; }
-if (t27)
+s_CMachine * t24 = p0;
+g_currentWorker = t24;
+bool t25 = f_abiThreads();
+bool t26 = t25;
+if (t26) {
+s_CMachine * t27 = p0;
+int64_t t28 = (int64_t)(uintptr_t)(t27);
+bool t29 = t28 != INT64_C(0);
+t26 = t29; }
+if (t26)
 {
-s_CMachine * t31 = p0;
-s_CThread t32 = f_runThreadSelf();
-((*t31)).thread = t32;
+s_CMachine * t30 = p0;
+s_CThread t31 = f_runThreadSelf();
+((*t30)).thread = t31;
 }
 }
 }
 
 bool run_host_start_worker(s_CMachine * p0) {
 {
-bool t33 = f_abiThreads();
-bool t34 = !(t33);
-if (t34)
+bool t32 = f_abiThreads();
+bool t33 = !(t32);
+if (t33)
 {
 return false;
 }
-s_CThread t35 = {0};
-s_CThread * t36 = &(t35);
-int64_t t37 = (int64_t)(uintptr_t)((stage1_fn)f_runMThreadEntry);
-s_CStart t38 = (s_CStart)(uintptr_t)(t37);
-s_CMachine * t39 = p0;
-int64_t t40 = (int64_t)(uintptr_t)(t39);
-s_CPtr t41 = (s_CPtr)(uintptr_t)(t40);
-int32_t t42 = f_runThreadCreate(t36, t38, t41);
-bool t43 = t42 != INT64_C(0);
-if (t43)
+s_CThread t34 = {0};
+s_CThread * t35 = &(t34);
+int64_t t36 = (int64_t)(uintptr_t)((stage1_fn)f_runMThreadEntry);
+s_CStart t37 = (s_CStart)(uintptr_t)(t36);
+s_CMachine * t38 = p0;
+int64_t t39 = (int64_t)(uintptr_t)(t38);
+s_CPtr t40 = (s_CPtr)(uintptr_t)(t39);
+int32_t t41 = f_runThreadCreate(t35, t37, t40);
+bool t42 = t41 != INT64_C(0);
+if (t42)
 {
 return false;
 }
-s_CThread t44 = t35;
-f_runThreadDetach(t44);
+s_CThread t43 = t34;
+f_runThreadDetach(t43);
 return true;
 }
 }
 
 void run_preemption_check(void) {
 {
-s_CMachine * t45 = g_currentWorker;
+s_CMachine * t44 = g_currentWorker;
+s_CMachine * t45 = t44;
 s_CMachine * t46 = t45;
-s_CMachine * t47 = t46;
-int64_t t48 = (int64_t)(uintptr_t)(t47);
-bool t49 = t48 == INT64_C(0);
-bool t50 = t49;
-if (!t50) {
-s_CMachine * t51 = t46;
-s_CAtomicBool * t52 = &(((*t51)).preempt_requested);
-bool t53 = atomic_load_explicit(t52, memory_order_relaxed);
-bool t54 = !(t53);
-t50 = t54; }
-if (t50)
+int64_t t47 = (int64_t)(uintptr_t)(t46);
+bool t48 = t47 == INT64_C(0);
+bool t49 = t48;
+if (!t49) {
+s_CMachine * t50 = t45;
+s_CAtomicBool * t51 = &(((*t50)).preempt_requested);
+bool t52 = atomic_load_explicit(t51, memory_order_relaxed);
+bool t53 = !(t52);
+t49 = t53; }
+if (t49)
 {
 return;
 }
-s_CMachine * t55 = t46;
-s_CGoroutine * t56 = ((*t55)).current_g;
+s_CMachine * t54 = t45;
+s_CGoroutine * t55 = ((*t54)).current_g;
+s_CGoroutine * t56 = t55;
 s_CGoroutine * t57 = t56;
-s_CGoroutine * t58 = t57;
-int64_t t59 = (int64_t)(uintptr_t)(t58);
-bool t60 = t59 == INT64_C(0);
-bool t61 = t60;
-if (!t61) {
-s_CGoroutine * t62 = t57;
-bool t63 = ((*t62)).in_syscall;
-t61 = t63; }
-if (t61)
+int64_t t58 = (int64_t)(uintptr_t)(t57);
+bool t59 = t58 == INT64_C(0);
+bool t60 = t59;
+if (!t60) {
+s_CGoroutine * t61 = t56;
+bool t62 = ((*t61)).in_syscall;
+t60 = t62; }
+if (t60)
 {
 return;
 }
-s_CGoroutine * t64 = t57;
-((*t64)).preempt = true;
+s_CGoroutine * t63 = t56;
+((*t63)).preempt = true;
 #if !defined(__wasi__)
 {
 f_runYield();
@@ -208,23 +211,23 @@ f_runYield();
 
 static void f_closeFd(int32_t p0) {
 {
-int32_t t65 = p0;
-bool t66 = t65 < INT64_C(0);
-if (t66)
+int32_t t64 = p0;
+bool t65 = t64 < INT64_C(0);
+if (t65)
 {
 return;
 }
 #if defined(_WIN32)
 {
-int32_t t67 = p0;
-int32_t t68 = f___close(t67);
-(void)(t68);
+int32_t t66 = p0;
+int32_t t67 = f___close(t66);
+(void)(t67);
 }
 #else
 {
-int32_t t69 = p0;
-int32_t t70 = f_close(t69);
-(void)(t70);
+int32_t t68 = p0;
+int32_t t69 = f_close(t68);
+(void)(t69);
 }
 #endif
 }
@@ -232,18 +235,18 @@ int32_t t70 = f_close(t69);
 
 void run_pipe_close(s_CPipe * p0) {
 {
-s_CPipe * t71 = p0;
-int32_t t72 = ((*t71)).read_fd;
-f_closeFd(t72);
-s_CPipe * t73 = p0;
-int32_t t74 = ((*t73)).write_fd;
-f_closeFd(t74);
-s_CPipe * t75 = p0;
-int32_t t76 = (int32_t)(INT64_C(-1));
-((*t75)).read_fd = t76;
-s_CPipe * t77 = p0;
-int32_t t78 = (int32_t)(INT64_C(-1));
-((*t77)).write_fd = t78;
+s_CPipe * t70 = p0;
+int32_t t71 = ((*t70)).read_fd;
+f_closeFd(t71);
+s_CPipe * t72 = p0;
+int32_t t73 = ((*t72)).write_fd;
+f_closeFd(t73);
+s_CPipe * t74 = p0;
+int32_t t75 = (int32_t)(INT64_C(-1));
+((*t74)).read_fd = t75;
+s_CPipe * t76 = p0;
+int32_t t77 = (int32_t)(INT64_C(-1));
+((*t76)).write_fd = t77;
 }
 }
 #undef f_runThreadSelf
