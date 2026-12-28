@@ -1,0 +1,8 @@
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/website"
+    schedule:
+      interval: "weekly"
+    # Keep security updates enabled without adding routine version bumps.
+    open-pull-requests-limit: 0
