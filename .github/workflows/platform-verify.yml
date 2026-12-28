@@ -176,17 +176,15 @@ jobs:
       matrix:
         include:
           - name: ios-simulator-arm64
-            os: macos-15
+            os: macos-26
             target: aarch64-ios-simulator
             cross: true
           - name: ios-simulator-x86_64
             os: macos-15-intel
             target: x86_64-ios-simulator
             cross: false
-    # Standard Arm64 macOS runners are capacity limited. In run 51257017024 a
-    # macos-15 job got no runner for 15 minutes ("The job was not acquired by
-    # Runner of type hosted even after multiple attempts") and was cancelled.
-    # Hence a single Arm64 job carries both the simulator and the cross-build.
+    # Runs 51298092197 and 52227580092 never acquired a macos-15 runner.
+    # Keep the simulator and the cross-build on one Apple Silicon runner.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
