@@ -200,7 +200,8 @@ static void test_single_peer_rotation(void) {
     run_scheduler_run();
     RUN_ASSERT_EQ(rotation.turns, 1026);
     RUN_ASSERT_EQ(rotation.repeats, 0);
-    RUN_ASSERT_EQ(run_runtime_metrics().local_queue_len, 0);
+    run_metrics_t metrics = run_runtime_metrics();
+    RUN_ASSERT_EQ(atomic_load_explicit(&metrics.local_queue_len, memory_order_relaxed), 0);
 }
 
 static void test_spawn_many(void) {
