@@ -44,6 +44,12 @@ them are in packages that pass the object gate. `encoding/base64` is
 the known example. The same applies to `hash/fnv`, `math`, `unicode`,
 `io` and most others.
 
+At `73847f1`, the same probe compiled 621 of 1,493 public calls outside
+`crypto/internal/`. All 436 previously callable names still compiled.
+Another 73 calls compiled in the internal packages. These counts describe
+compilation only. The assignment tables retain the original audit so each
+change can be measured against the same baseline.
+
 Statuses used in the tables:
 
 | Status | Meaning |
@@ -67,9 +73,10 @@ assignments repeat them as QUESTION FOR OWNER blocks.
 
 1. **Binding policy.** Each assignment ends by binding its package. It is
    promoted to `+pkg` when no compiler pass refers to the package, as
-   `hardening/stdlib-placeholders` does for `archive/zip`, `hash`,
-   `hash/crc32` and `text/template`. Otherwise it is added to
-   `nativeContractBody`. The packages with compiler special cases are
+   with `archive/zip`, `hash/crc32` and `text/template`. Otherwise its
+   bodies are enabled through `nativeContractBody`. Keep `hash` as a
+   plain SDK contract to preserve the public names `hash.Hash32` and
+   `hash.Hash64`. The packages with compiler special cases are
    `fmt`, `os`, `os/exec`, `errors`, `unsafe`, `simd`, `net`, `io`, `flag`,
    `hash` and `crypto/x509`. Confirm this policy once.
 2. **Variant error types and `!T`.** `FlagError`, `CliError`, `CertError`,
