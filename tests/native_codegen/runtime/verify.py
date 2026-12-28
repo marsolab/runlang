@@ -76,8 +76,14 @@ def verify(compiler, prefix, cc, tmp, zig=None):
     # Keep all functions reachable. iter contains successive loops with
     # breaks and errors calls methods through a nullable interface.
     for name in ("iter", "errors", "asm", "numa", "simd"):
+        destination = tmp / (name + ".o")
+        # Windows rejects even a stat of the synthetic adapter label. On POSIX
+        # force a false collision if the compiler treats that label as a file.
+        if name == "iter" and os.name == "posix":
+            destination = tmp / "<native exports>"
+            destination.write_bytes(b"existing output")
         subprocess.run([compiler, "build", "--runtime-prefix", prefix, "--no-dce", "-c",
-                        "-o", tmp / (name + ".o"), ROOT / "stdlib" / name],
+                        "-o", destination, ROOT / "stdlib" / name],
                        cwd=tmp, env=env, check=True, timeout=300)
 
     # Unmapping invalidates every alias. A wrong size or a non-NUMA reference
