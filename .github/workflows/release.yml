@@ -12,10 +12,32 @@ env:
   ZIG_VERSION: "0.16.0"
 
 jobs:
+  # A maintainer stages alpha packages in a GitHub prerelease draft before
+  # pushing the tag. Validate that draft without publishing a stable release
+  # or promoting a preview to Homebrew.
+  verify-alpha:
+    if: contains(github.ref_name, '-alpha.')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Download the staged prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --json isPrerelease,targetCommitish \
+            | jq -e --arg sha "$GITHUB_SHA" '.isPrerelease and .targetCommitish == $sha'
+          gh release download "$GITHUB_REF_NAME" --dir dist
+      - name: Verify archives, install the SDK and exercise the Linux compiler
+        run: bash scripts/verify-alpha.sh "${GITHUB_REF_NAME#v}" dist
+
   # ---------------------------------------------------------------------------
   # Build matrix: cross-compile for each target and package a tarball.
   # ---------------------------------------------------------------------------
   build:
+    if: "!contains(github.ref_name, '-alpha.')"
     strategy:
       fail-fast: false
       matrix:
