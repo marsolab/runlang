@@ -4,22 +4,20 @@
 
 ## Goal and scope
 
-Bind `fmt.fprintf` natively. All other `fmt` functions are compiler
-intrinsics and natively callable. **In progress, owner branch
-`hardening/stdlib-placeholders`** (commit bc3c37d routes `fprintf` through the
-runtime formatter shared with the direct print calls and adds `%e/%g/%E/%G`).
+Native `fmt.fprintf` now uses the shared runtime formatter. Verify the
+Writer adapter and resolve the question on optional values below.
 
 - Package path: `fmt`; catalog entry in `stdlib/packages.txt`: `fmt` (plain line: SDK contract).
 - Files: `stdlib/fmt/fmt.run`.
 - Types and globals: `Stringer` (type, `stdlib/fmt/fmt.run:24`).
 
-## Current state
+## Original audit at `9281866`
 
 Audit counts (functions and methods): contract-only 1, implemented 7.
 
 | Declaration | Location | Body (heuristic) | Native probe | Status | Problem / evidence |
 | --- | --- | --- | --- | --- | --- |
-| `fprintf` | `stdlib/fmt/fmt.run:276` | implemented (—) | contract-only | **contract-only** | In progress, owner branch `hardening/stdlib-placeholders` (bc3c37d). At 9281866: Run body exists but not natively callable. |
+| `fprintf` | `stdlib/fmt/fmt.run:276` | implemented (—) | contract-only | **contract-only** | Integrated from `hardening/stdlib-placeholders` (bc3c37d). At 9281866: Run body exists but not natively callable. |
 | `printf` | `stdlib/fmt/fmt.run:337` | implemented (—) | callable | **implemented** | OK; natively callable (compiler intrinsic). |
 | `println` | `stdlib/fmt/fmt.run:343` | implemented (—) | callable | **implemented** | OK; natively callable (compiler intrinsic). |
 | `print` | `stdlib/fmt/fmt.run:357` | implemented (—) | callable | **implemented** | OK; natively callable (compiler intrinsic). |
@@ -30,7 +28,7 @@ Audit counts (functions and methods): contract-only 1, implemented 7.
 
 ## What to implement
 
-- Integrate bc3c37d; re-run the audit for `fmt`.
+- Re-run the audit for `fmt`.
 - Residual: none found; `%v` for optionals is rejected natively (`native formatting is not supported for ?int`, observed while writing audit probes) — decide whether `fmt` should format optionals (`null`/value) like other `any` values (QUESTION below).
 
 ## QUESTION FOR OWNER
@@ -47,7 +45,7 @@ Native `fmt.println(x)` with `x int?` fails to compile (`native formatting is no
 
 ## Acceptance criteria
 
-- [ ] Owner branch integrated.
+- [x] Owner branch integrated.
 - [ ] `python3 tools/stdlib_audit.py --package fmt` reports every function `implemented` and natively callable.
 - [ ] Fixture(s) under `tests/e2e/stdlib/` registered in `tests/e2e/test_stdlib_checks.py`, expected output produced by the named oracle.
 - [ ] Required gates pass (stdlib checks, `zig build test`, `test-e2e`, `test-native-corpus`; seed and `bootstrap-native` when `stage1/` or `src/runtime/` changed).

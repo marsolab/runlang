@@ -56,9 +56,9 @@ Statuses used in the tables:
 
 Package status in the index: **complete** (every function implemented),
 **facade** (bodies look right, but native programs cannot call them),
-**partial**, **stub** (at least half the functions are stubs) and **in
-progress** (an in-flight branch owns the package and the document gives
-only the residual work).
+**partial**, **stub** (at least half the functions are stubs) and
+**integrated** (the implementation branch has landed and the assignment
+describes any residual work).
 
 ## Findings that cut across packages
 
@@ -113,13 +113,13 @@ assignments repeat them as QUESTION FOR OWNER blocks.
 
 ## Index
 
-The table covers the 73 packages that need work. The status counts come
+The audit at `9281866` identified 73 packages needing work. The status counts come
 from the reviewed tables in each assignment: 1,198 function and method rows
 across 86 assignment files. Tiers: **P0** blocks other packages or basic
 programs, **P1** is widely used, **P2** is specialised. Sizes follow
 S < M < L < XL. A split package lists one size per part.
 
-| Package | Status | Assignment(s) | impl | contract-only | partial | stub | unknown | Tier | Depends on | In-flight owner | Size |
+| Package | Status | Assignment(s) | impl | contract-only | partial | stub | unknown | Tier | Depends on | Original branch | Size |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |
 | `archive/tar` | partial | [archive-tar](archive-tar.md) | 0 | 2 | 4 | 2 | 0 | P2 | io, strconv | — | M |
 | `archive/zip` | partial | [archive-zip](archive-zip.md) | 0 | 3 | 4 | 3 | 0 | P1 | compress/flate (deflate) | `hardening/stdlib-placeholders` (stored entries) | M |
@@ -130,29 +130,29 @@ S < M < L < XL. A split package lists one size per part.
 | `compress/zlib` | partial | [compress-zlib](compress-zlib.md) | 0 | 2 | 5 | 4 | 0 | P1 | compress/flate, Adler-32 (new) | — | M |
 | `compress/zstd` | stub | [compress-zstd-1-decoder](compress-zstd-1-decoder.md), [compress-zstd-2-encoder](compress-zstd-2-encoder.md) | 0 | 4 | 1 | 9 | 0 | P2 | hash (XXH64) | — | XL+XL |
 | `context` | partial | [context](context.md) | 0 | 4 | 3 | 0 | 0 | P0 | sync, time | — | S |
-| `crypto` | in progress | [crypto](crypto.md) | 0 | 7 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/aes` | in progress | [crypto-aes](crypto-aes.md) | 0 | 3 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/argon2` | in progress | [crypto-argon2](crypto-argon2.md) | 0 | 3 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/blake2b` | in progress | [crypto-blake2b](crypto-blake2b.md) | 0 | 9 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/blake3` | in progress | [crypto-blake3](crypto-blake3.md) | 0 | 7 | 0 | 2 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/chacha20poly1305` | in progress | [crypto-chacha20poly1305](crypto-chacha20poly1305.md) | 0 | 5 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/cipher` | in progress | [crypto-cipher](crypto-cipher.md) | 0 | 18 | 2 | 0 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/ecdh` | in progress | [crypto-ecdh](crypto-ecdh.md) | 0 | 6 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/ecdsa` | in progress | [crypto-ecdsa](crypto-ecdsa.md) | 0 | 6 | 2 | 1 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/ed25519` | in progress | [crypto-ed25519](crypto-ed25519.md) | 0 | 11 | 1 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/hkdf` | in progress | [crypto-hkdf](crypto-hkdf.md) | 0 | 4 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto` | integrated | [crypto](crypto.md) | 0 | 7 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/aes` | integrated | [crypto-aes](crypto-aes.md) | 0 | 3 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/argon2` | integrated | [crypto-argon2](crypto-argon2.md) | 0 | 3 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/blake2b` | integrated | [crypto-blake2b](crypto-blake2b.md) | 0 | 9 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/blake3` | integrated | [crypto-blake3](crypto-blake3.md) | 0 | 7 | 0 | 2 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/chacha20poly1305` | integrated | [crypto-chacha20poly1305](crypto-chacha20poly1305.md) | 0 | 5 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/cipher` | integrated | [crypto-cipher](crypto-cipher.md) | 0 | 18 | 2 | 0 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/ecdh` | integrated | [crypto-ecdh](crypto-ecdh.md) | 0 | 6 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/ecdsa` | integrated | [crypto-ecdsa](crypto-ecdsa.md) | 0 | 6 | 2 | 1 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/ed25519` | integrated | [crypto-ed25519](crypto-ed25519.md) | 0 | 11 | 1 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/hkdf` | integrated | [crypto-hkdf](crypto-hkdf.md) | 0 | 4 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
 | `crypto/jwk` | stub | [crypto-jwk](crypto-jwk.md) | 0 | 1 | 0 | 8 | 0 | P2 | encoding/base64, encoding/json, crypto key types, net/http | — | M |
-| `crypto/jwt` | in progress | [crypto-jwt](crypto-jwt.md) | 0 | 2 | 1 | 4 | 0 | P1 | crypto/rsa, crypto/ecdsa (for RS/ES) | `hardening/stdlib-no-dce` | M |
-| `crypto/md5` | in progress | [crypto-md5](crypto-md5.md) | 0 | 5 | 0 | 2 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/pbkdf2` | in progress | [crypto-pbkdf2](crypto-pbkdf2.md) | 0 | 1 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/rsa` | in progress | [crypto-rsa](crypto-rsa.md) | 0 | 10 | 2 | 1 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/scrypt` | in progress | [crypto-scrypt](crypto-scrypt.md) | 0 | 1 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/sha1` | in progress | [crypto-sha1](crypto-sha1.md) | 0 | 5 | 0 | 2 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/sha256` | in progress | [crypto-sha256](crypto-sha256.md) | 0 | 8 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
-| `crypto/sha3` | in progress | [crypto-sha3](crypto-sha3.md) | 0 | 14 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
-| `crypto/sha512` | in progress | [crypto-sha512](crypto-sha512.md) | 0 | 10 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/jwt` | integrated | [crypto-jwt](crypto-jwt.md) | 0 | 2 | 1 | 4 | 0 | P1 | crypto/rsa, crypto/ecdsa (for RS/ES) | `hardening/stdlib-no-dce` | M |
+| `crypto/md5` | integrated | [crypto-md5](crypto-md5.md) | 0 | 5 | 0 | 2 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/pbkdf2` | integrated | [crypto-pbkdf2](crypto-pbkdf2.md) | 0 | 1 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/rsa` | integrated | [crypto-rsa](crypto-rsa.md) | 0 | 10 | 2 | 1 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/scrypt` | integrated | [crypto-scrypt](crypto-scrypt.md) | 0 | 1 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/sha1` | integrated | [crypto-sha1](crypto-sha1.md) | 0 | 5 | 0 | 2 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/sha256` | integrated | [crypto-sha256](crypto-sha256.md) | 0 | 8 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/sha3` | integrated | [crypto-sha3](crypto-sha3.md) | 0 | 14 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand, internal bigmod/nistec | `hardening/crypto-nist-rsa` | S |
+| `crypto/sha512` | integrated | [crypto-sha512](crypto-sha512.md) | 0 | 10 | 0 | 1 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
 | `crypto/tls` | partial | [crypto-tls](crypto-tls.md) | 0 | 4 | 7 | 1 | 0 | P1 | crypto/x509, net-2, primitives from `hardening/stdlib-no-dce` and `hardening/crypto-nist-rsa` | — | XL |
-| `crypto/x25519` | in progress | [crypto-x25519](crypto-x25519.md) | 0 | 5 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
+| `crypto/x25519` | integrated | [crypto-x25519](crypto-x25519.md) | 0 | 5 | 0 | 0 | 0 | P1 | crypto/subtle, crypto/rand | `hardening/stdlib-no-dce` | S |
 | `crypto/x509` | partial | [crypto-x509](crypto-x509.md) | 2 | 6 | 6 | 0 | 0 | P1 | encoding/base64, primitives from both crypto branches, time | — | XL |
 | `debug` | stub | [debug](debug.md) | 0 | 0 | 0 | 8 | 0 | P2 | runtime unwinder | — | M |
 | `embed` | partial | [embed](embed.md) | 0 | 26 | 1 | 0 | 0 | P2 | compiler embedding (owner decision) | — | XL |
@@ -166,8 +166,8 @@ S < M < L < XL. A split package lists one size per part.
 | `encoding/yaml` | stub | [encoding-yaml-1-parser](encoding-yaml-1-parser.md), [encoding-yaml-2-marshal](encoding-yaml-2-marshal.md) | 0 | 2 | 0 | 24 | 0 | P2 | strconv; reflection decision | — | XL+M |
 | `errors` | partial | [errors](errors.md) | 0 | 11 | 0 | 1 | 0 | P0 | compiler (dynamic type identity) | — | M |
 | `flag` | stub | [flag](flag.md) | 2 | 1 | 0 | 39 | 0 | P1 | strconv, time, os | — | M |
-| `fmt` | in progress | [fmt](fmt.md) | 7 | 1 | 0 | 0 | 0 | P0 | — | `hardening/stdlib-placeholders` | S |
-| `hash` | in progress | [hash](hash.md) | 14 | 3 | 4 | 0 | 0 | P1 | — | `hardening/stdlib-placeholders` | S |
+| `fmt` | integrated | [fmt](fmt.md) | 7 | 1 | 0 | 0 | 0 | P0 | — | `hardening/stdlib-placeholders` | S |
+| `hash` | integrated | [hash](hash.md) | 14 | 3 | 4 | 0 | 0 | P1 | — | `hardening/stdlib-placeholders` | S |
 | `hash/crc32` | partial | [hash-crc32](hash-crc32.md) | 0 | 9 | 1 | 0 | 0 | P1 | hash | `hardening/stdlib-placeholders` (promotion only) | S |
 | `hash/fnv` | partial | [hash-fnv](hash-fnv.md) | 0 | 4 | 0 | 2 | 0 | P2 | hash | — | S |
 | `html` | partial | [html](html.md) | 0 | 1 | 1 | 0 | 0 | P2 | — | — | M |
@@ -204,10 +204,9 @@ or `src/runtime/` one at a time (finding 8).
 0. **Decisions and integration.** Answer the cross-cutting questions above:
    binding policy, variant errors, private fields, reflection for typed
    encoders (json/toml/yaml/xml/proto/template), `unsafe` type arguments,
-   the toml `Value` payloads and the `embed` mechanism. Integrate the
-   in-flight branches: `hardening/stdlib-placeholders`, then
-   `hardening/stdlib-no-dce`, then `hardening/crypto-nist-rsa`. This closes
-   most of the 23 "in progress" rows. Re-run the audit afterwards.
+   the toml `Value` payloads and the `embed` mechanism. The three implementation branches for
+   the 23 integrated rows have landed. Check the residual work in each
+   assignment against the current compiler before scheduling it.
 1. **Foundations (P0).** [unsafe-memory](unsafe-memory.md) (compiler
    defect), [strconv](strconv.md), [math](math.md), [errors](errors.md),
    [io](io.md), [context](context.md), [encoding-base64](encoding-base64.md),
@@ -271,7 +270,7 @@ tests when the test runner works (finding 6).
 | `crypto/rand` | 6 | Probe, `tests/e2e/test_crypto_rand.py` and a check of `bytes(8)`. |
 | `crypto/chacha20` | 4 | Probe. The `bindings` fixture's keystream `76 b8 e0 ad` matches RFC 8439 Appendix A.1 test vector 1 for an all-zero key and nonce. |
 | `crypto/subtle` | 7 | Probe and the `bindings` fixture (`hmac.equal`). |
-| `crypto/hmac` | 7 | Probe and fixture. Until the in-flight crypto branches land, no standard library hash constructor is natively callable, so HMAC cannot be used with `crypto/sha256` at 9281866. |
+| `crypto/hmac` | 7 | Probe and fixture. Native SHA-256 is available after integration. |
 | `os` | 48 | Probe, `tests/e2e/test_os.py`, `test_os_windows.py` and the `os_files` fixture. |
 | `os/exec` | 15 | The placeholder bodies are contracts. The calls lower to runtime services (`stage1/target_c_native.run:nativeCliSpec`) and are exercised by `tests/e2e/test_exec.py`. Child processes are unavailable on WASI and iOS by design. |
 | `simd` | 20 | The functions are compiler intrinsics covered by the native SIMD corpus. Two probe failures come from probe argument shapes: `shuffle` needs literal indices, and `broadcast` is called as `simd.broadcast(v4f32, 1.0)` although `simd.run:147` declares `broadcast(v v4f32)`. That declaration does not match the intrinsic's usage. |
@@ -291,5 +290,5 @@ python3 tools/stdlib_audit.py --root ../other-worktree --run ../other-worktree/z
 
 Pass the compiler built from the checkout under audit. Probes resolve
 `use` paths against the compiler's installed `share/run/stdlib`. The
-in-flight measurements in the crypto assignments come from the owner
+original branch measurements in the crypto assignments come from the owner
 worktrees' compilers as built on 2026-12-23.
