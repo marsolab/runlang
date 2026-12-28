@@ -55,7 +55,7 @@ FIXTURES = ROOT / "tests/e2e/stdlib"
 MAIN_FIXTURES = {"crypto_vectors", "crypto_client", "hashes", "ciphers"}
 
 
-def crypto_case(name, fixture=None):
+def crypto_case(name, fixture=None, *, include_hex=True):
     """Run either an SDK client or a driver alongside the actual package."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -66,8 +66,10 @@ def crypto_case(name, fixture=None):
                 lib /= package
             shutil.copy(lib / (package + ".run"), root / "library.run")
         shutil.copy(FIXTURES / ((fixture or name) + ".run"), root / "main.run")
-        helper = (FIXTURES / "show_hex.run").read_text()
-        (root / "hex.run").write_text(helper.replace("package main", "package " + package, 1))
+        # Generated vector fixtures already define their own hex helpers.
+        if include_hex:
+            helper = (FIXTURES / "show_hex.run").read_text()
+            (root / "hex.run").write_text(helper.replace("package main", "package " + package, 1))
         app = root / ("app.exe" if os.name == "nt" else "app")
         build = subprocess.run([RUN.resolve(), "build", "--no-dce", "-o", app, root],
                                env={**os.environ, "PATH": ""}, capture_output=True,
@@ -129,8 +131,8 @@ class StdlibChecks(unittest.TestCase):
         expected = json.loads((FIXTURES / "nist_vectors.json").read_text())
         for name in ("ecdsa", "ecdh", "rsa"):
             with self.subTest(package=name):
-                self.assertEqual(crypto_case(name), expected[name])
-            print(f"Compared {len(expected[name])} native {name} results")
+                self.assertEqual(crypto_case(name, include_hex=False), expected[name])
+                print(f"Compared {len(expected[name])} native {name} results")
 
     def test_native_symmetric_vectors(self):
         # SHA-1, MD5, SHA-3, AES and the cipher modes against RFC, FIPS,
@@ -140,8 +142,8 @@ class StdlibChecks(unittest.TestCase):
         expected = json.loads((FIXTURES / "symmetric_vectors.json").read_text())
         for name in ("hashes", "ciphers"):
             with self.subTest(fixture=name):
-                self.assertEqual(crypto_case(name), expected[name])
-            print(f"Compared {len(expected[name])} native {name} results")
+                self.assertEqual(crypto_case(name, include_hex=False), expected[name])
+                print(f"Compared {len(expected[name])} native {name} results")
 
     def test_shipped_sources(self):
         files = shipped_sources()
