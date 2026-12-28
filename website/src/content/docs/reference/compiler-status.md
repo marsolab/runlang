@@ -122,6 +122,7 @@ Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKD
 - The native backend loads `cmp`, `math/bits`, `mime`, `regex` and `url` from the installed standard library sources. Regex matching uses byte offsets. Group nesting is limited to 64 levels.
 - A channel send or a spawned task cannot copy interface values, including interfaces nested in a record. The compiler checks both user-defined and SDK interfaces. If an `any` value hides a receiver, the runtime checks it before transfer.
 - In the `context` package, call `result.cancel()` on the returned `CancelResult`. Cancellation is a method that uses storage owned by the result. Parent cancellation and automatic deadline notification remain incomplete.
+- `asm.flushCacheLine` uses `clflush` on supported x86 CPUs, `dc civac` on Arm64 Linux and Android, and the system routine on Arm64 Apple platforms. On Windows Arm64, `dc civac` faults in user mode. Run issues a full memory fence (`dmb ish`) there. It orders memory accesses but does not guarantee data cache eviction, writeback or persistence.
 - The browser playground shares the compiler frontend. Its evaluator implements a subset of Run and checks the input before executing it.
 
 ## Compiler source

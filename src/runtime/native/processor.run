@@ -116,10 +116,11 @@ pub fun runNativeCacheLineFlush(value int) {
     } else if unsafe.defined(__aarch64__) {
         if unsafe.defined(__APPLE__) {
             _sys_dcache_flush(CPtr(location.ptr), CSize(1))
-        }
-        else {
+        } else if not unsafe.defined(_WIN32) {
             unsafe.flushLine(location.ptr)
         }
+        // Windows on Arm faults on dc civac in user mode. Keep the fence
+        // below for memory ordering, without promising writeback or eviction.
     }
     unsafe.atomicFence(seqCst)
 }
