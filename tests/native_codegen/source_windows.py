@@ -63,12 +63,19 @@ def check_arm64_host_message(pe):
     raise AssertionError("No Arm64 ADRP/ADD pair addresses the host message")
 
 
+def zig_command(out, *argv):
+    # Zig may run under x64 emulation on Windows Arm64. Bound each invocation
+    # so that a stuck tool reports its arguments and later checks can run.
+    subprocess.run(argv, cwd=out, check=True, timeout=600)
+
+
 def verify(compiler, prefix, zig, target, out):
     out.mkdir(parents=True, exist_ok=True)
     flags = ["--target", target, "--runtime-prefix", prefix]
     runtime = ROOT / "src/runtime"
     for name, options in ((DLL, ["--shared"]), ("runrt-link.lib", ["--import-library", DLL]),
                           ("runrt.lib", ["--archive"]), ("runxev.lib", ["--archive", "--events"])):
+        print(f"{target}: building {name}", flush=True)
         run(out, compiler, "build-runtime", *flags, *options, "-o", name, runtime)
     machine = MACHINES[target.split("-")[0]]
     dll = PE(out / DLL, machine)
@@ -90,14 +97,15 @@ def verify(compiler, prefix, zig, target, out):
         ("import_data", HERE / "runtime/import_data.c", "runrt-link.lib", b"imports ok\n"),
     ):
         # Only the independent client and the reference link need a C toolchain.
+        print(f"{target}: checking {name}", flush=True)
         obj = out / (name + ".obj")
         cc = [zig, "cc", "-target", target, "-O1", "-fno-sanitize=undefined"]
-        subprocess.run([*cc, "-I", runtime, "-c", source, "-o", obj], cwd=out, check=True)
+        zig_command(out, *cc, "-I", runtime, "-c", source, "-o", obj)
         dynamic = library == "runrt-link.lib"
         for suffix, provider in [("", None), ("-run", library)] + ([("-dll", DLL)] if dynamic else []):
             binary = out / (name + suffix + ".exe")
             if provider is None:
-                subprocess.run([*cc, obj, library, "-lws2_32", "-o", binary], cwd=out, check=True)
+                zig_command(out, *cc, obj, library, "-lws2_32", "-o", binary)
             else:
                 # A supplied library must suffice with no runtime source tree.
                 run(out, compiler, "link", *flags, "--runtime-source", "absent",
@@ -128,14 +136,14 @@ def verify(compiler, prefix, zig, target, out):
     # should add only the missing legacy variadic entry points, even when
     # the input does not use the Run runtime or writable global data.
     stdio = HERE / "runtime/stdio.c"
-    subprocess.run([*cc, "-fno-builtin", "-c", stdio, "-o", "stdio.obj"], cwd=out, check=True)
+    zig_command(out, *cc, "-fno-builtin", "-c", stdio, "-o", "stdio.obj")
     for override in (False, True):
         inputs = ["stdio.obj"]
         if override:
             # A definition in a user archive wins over the SDK provider.
             (out / "provider.c").write_text("int printf(const char *fmt, ...) { return 25; }\n")
-            subprocess.run([*cc, "-fno-builtin", "-c", "provider.c", "-o", "provider.obj"], cwd=out, check=True)
-            subprocess.run([zig, "ar", "rcs", "provider.lib", "provider.obj"], cwd=out, check=True)
+            zig_command(out, *cc, "-fno-builtin", "-c", "provider.c", "-o", "provider.obj")
+            zig_command(out, zig, "ar", "rcs", "provider.lib", "provider.obj")
             inputs.append("provider.lib")
         binary = out / ("override.exe" if override else "stdio.exe")
         run(out, compiler, "link", *flags, "-o", binary, *inputs)
