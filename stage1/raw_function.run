@@ -177,10 +177,13 @@ fun rawFunction(b &Backend, rt &RawTarget, id int) {
         wasmRawFunction(b, rt, id)
         return
     }
-    if not rt.intel and not rt.narrow and rt.unit == "system" and rawArmForwardMemory(b, rt, id) {
+    // Windows ARM64 unwind records describe the standard FP/LR frame.
+    // Frameless tail branches and extra callee saves need different records.
+    flexibleArmFrame := not rt.intel and not rt.narrow and not rt.windows
+    if flexibleArmFrame and rt.unit == "system" and rawArmForwardMemory(b, rt, id) {
         return
     }
-    rt.armHot = not rt.intel and not rt.narrow and rawArmHot(rt, name)
+    rt.armHot = flexibleArmFrame and rawArmHot(rt, name)
     rt.armPinned = 0
     rt.armLive = 16
     frame := rawFrame(rt)

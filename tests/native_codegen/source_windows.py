@@ -14,6 +14,32 @@ from win.run import MACHINES, PE
 DLL = "runrt-link.dll"
 
 
+def check_arm64_unwind(pe):
+    """Check that FP/LR-only unwind records match the runtime DLL's frames."""
+    directory = pe.opt + 112 + 3 * 8  # IMAGE_DIRECTORY_ENTRY_EXCEPTION
+    start, size = pe.offset(pe.uint(directory)), pe.uint(directory + 4)
+    assert size and size % 8 == 0
+    for entry in range(start, start + size, 8):
+        rva, info = pe.uint(entry), pe.uint(entry + 4)
+        if info & 3:  # Packed records have their own frame description.
+            continue
+        xdata = pe.offset(info)
+        # set_fp, save_fplr_x (16 or 80 bytes), end, nop
+        codes = pe.data[xdata + 4:xdata + 8]
+        if codes not in (b"\xe1\x81\xe4\xe3", b"\xe1\x89\xe4\xe3"):
+            continue
+        pos = pe.offset(rva)
+        words = pe.uint(xdata) & 0x3FFFF
+        save = 0xA9BF7BFD if codes[1] == 0x81 else 0xA9BB7BFD
+        assert words >= 2 and pe.uint(pos) == save and pe.uint(pos + 4) == 0x910003FD, (
+            f"Arm64 unwind describes a missing FP/LR frame at {rva:#x}")
+        for offset in range(pos + 8, pos + words * 4, 4):
+            insn = pe.uint(offset)
+            # STP x19..x28, ..., [sp, #offset] needs additional unwind codes.
+            if insn & 0xFFC003E0 == 0xA90003E0 and 19 <= (insn & 31) <= 28:
+                raise AssertionError(f"unrecorded Arm64 callee save at {rva + offset - pos:#x}")
+
+
 def check_arm64_host_message(pe):
     """Resolve the ADRP/ADD pair used by target.c to pass "host ok" to puts."""
     # A COFF section-relative addend is in bytes, even in PAGEBASE_REL21.
@@ -46,6 +72,8 @@ def verify(compiler, prefix, zig, target, out):
         run(out, compiler, "build-runtime", *flags, *options, "-o", name, runtime)
     machine = MACHINES[target.split("-")[0]]
     dll = PE(out / DLL, machine)
+    if machine == MACHINES["aarch64"]:
+        check_arm64_unwind(dll)
     assert set(dll.imports()) == {"kernel32.dll", "ucrtbase.dll", "ws2_32.dll"}
     exports = dll.exports()
     assert {"run_os_host_target", "run_start_program", "run_xev_init", "run_native_boot"} <= exports
