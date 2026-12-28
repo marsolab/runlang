@@ -113,9 +113,11 @@ class BuildArtifacts(unittest.TestCase):
                 self.assertEqual(b'#line' in first[0], bool(flags))
                 binary = self.root / "app"
                 self.assertEqual(subprocess.check_output([binary]), b"first\n")
-                symbols = subprocess.check_output(["nm", binary])
-                for name in (b"alpha", b"beta"):
-                    self.assertIn(b"run_main__" + name, symbols)
+                # Run's ELF executables keep function names in .dynsym only.
+                nm = ["nm", "-D", "--defined-only"] if platform.system() == "Linux" else ["nm"]
+                symbols = subprocess.check_output([*nm, binary], text=True)
+                for name in ("alpha", "beta"):
+                    self.assertRegex(symbols, rf"(?m)^[0-9a-fA-F]+ [Tt] _?run_main__{name}$")
 
     def test_concurrent_builds(self):
         self.source("other.run", "second")
