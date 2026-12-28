@@ -238,7 +238,7 @@ x86-64 emulator with `tests/native_codegen/android_device.py`.
 
 ### Standard library boundary
 
-Run `python3 tests/e2e/test_stdlib_checks.py` to check all 94 non-test
+Run `python3 tests/e2e/test_stdlib_checks.py` to check all 96 non-test
 sources and exercise native builds. To see just the package-by-package
 measurement, append `StdlibChecks.test_shipped_objects`. It builds each
 directory with `run build -c --no-dce` and an empty `PATH`, prints the
@@ -249,8 +249,10 @@ cutover reached 66. Support for defaults, boxing and SDK calls raised
 that to 82. Native `os`, `net` and the crypto algorithms brought the native
 compiler to **96 of 96** independent objects: the original 92 packages and
 four internal crypto helpers (`b2core`, `bigmod`, `field25519`, `nistec`).
-Requiring a C side output as well gives 57, including `io` and
-`crypto/argon2`.
+The gate also requires explicit C output from 58 packages, including
+all four internal helpers. The native `hash/fnv` object works. Its optional
+C export cannot yet resolve concrete `hash.Fnv32` and `hash.Fnv64` types
+through the SDK contract.
 
 Empty record literals now initialize zero values alongside declared defaults.
 Native dynamic values can carry slices, maps and function signatures.
@@ -268,10 +270,10 @@ Ed25519, Poly1305, ChaCha20-Poly1305, XChaCha20-Poly1305 and JWT signatures.
 See the [security notes](../stdlib/crypto/SECURITY.md) for the validation
 and timing limits.
 
-Run `python3 tests/e2e/crypto_findings.py --required` for the six new
-conformance drivers. Omit the flag to also run the pending ECDH, ECDSA
-and RSA probes. Those three implementations still return incorrect bytes.
-JWT rejects RS and ES methods as unsupported.
+Run `python3 tests/e2e/crypto_findings.py --required` for seven conformance
+drivers, including X25519 through the ECDH API. The full stdlib suite also
+checks ECDH and ECDSA over P-256 and P-384, RSA, SHA-1, MD5, SHA-3, SHAKE,
+AES and cipher modes. JWT still rejects RS and ES methods as unsupported.
 
 The required set includes `os`, `net` and `crypto/tls`. Native file methods
 use the existing descriptor, metadata and directory services plus target

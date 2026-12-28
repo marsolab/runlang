@@ -62,7 +62,10 @@ jobs:
       - name: Run E2E tests and build the examples
         run: zig build test-e2e test-examples
 
-      - name: Check standard library sources and run the JWK lookup fixture
+      - name: Check SDK interface names, signatures and dispatch
+        run: python3 tests/e2e/test_sdk_interfaces.py
+
+      - name: Check standard library sources, native objects and fixtures
         run: python3 tests/e2e/test_stdlib_checks.py
 
       - name: Verify Stage 1 frontend, bootstrap and behavioral parity
