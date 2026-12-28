@@ -299,9 +299,9 @@ native program that calls every public function of every catalog package. A
 call to an SDK contract (a plain `packages.txt` line) that is not allowlisted
 in `nativeContractBody` fails with `unsupported external function in native
 code`, even in packages that pass the object gate. The tool also flags stub
-bodies. `docs/stdlib/backlog/README.md` lists, package by package, what
-remains. Each `docs/stdlib/backlog/<package>.md` is a self-contained
-implementation assignment.
+bodies. The [standard library tracker](https://github.com/marsolab/runlang/issues/473)
+links the remaining assignments and their acceptance criteria. Use the
+[package directory](../docs/stdlib/backlog/README.md) to find an issue by package.
 
 ## Local performance sample
 
