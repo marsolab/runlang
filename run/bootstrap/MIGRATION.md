@@ -67,10 +67,11 @@ Each row identifies the initial dependency and the check for its replacement.
   one harness header. C benchmarks and ABI fixtures stay independent of
   the implementation. The retired frontend and six former production
   adapters live in `archive/stage0/`.
-* **Maintenance tools.** Python regenerates the seed, compatibility headers,
-  SIMD specializations and decimal tables, assembles playground inputs and
-  drives cross-target tests. The mobile wrapper delegates installation
-  to Run. The optional `src/runtime/run_gdb.py` supports GDB sessions.
+* **Maintenance tools.** Python scripts in `bootstrap/` regenerate the seed.
+  The [ecosystem tools](../../ecosystem/tools/) generate compatibility headers,
+  SIMD specializations and decimal tables and assemble playground inputs.
+  Cross-target tests live in `tests/`. The mobile wrapper delegates installation
+  to Run. The optional [GDB extension](../../ecosystem/tools/run_gdb.py) supports debugging.
   Interactive debugging needs a debugger. Signed publication and
   notarization require the release tools and credentials.
 
@@ -81,12 +82,12 @@ library is needed only for clients that explicitly link it.
 
 ### Inventory outside the runtime
 
-Counts include source, tests and archives in this checkout, excluding
-build directories and local caches.
+These counts reflect the checkout at the time of the audit. They include
+source, tests and archives and exclude build directories and local caches.
 
 | Kind | Files | Role |
 | --- | ---: | --- |
-| Zig | 85 | 32 archived sources, 45 comparison tools, `build.zig`, `build_tools.zig`, four runners in `tests/{debug,e2e,examples,linker}`, `benchmarks/bench.zig` and the isolated `test_list.zig` example |
+| Zig | 85 | 32 archived sources, 45 comparison tools, `build.zig`, `build_tools.zig`, four runners in `tests/{debug,e2e,examples,linker}`, `benchmarks/bench.zig` and one standalone ArrayList example |
 | C translation units | 66 | One generated seed, 19 runtime tests, 15 benchmarks, 30 bootstrap, native code, generation and policy probes under `tests/`, and the generated tree-sitter parser |
 | Headers | 50 | 44 generated runtime headers, one runtime test harness, two benchmark headers and three editor parser headers |
 | C translation fragments | 24 | Generated SDK and bootstrap data |
@@ -295,8 +296,9 @@ cryptographic algorithms. Some library bodies are incomplete. Applications
 can still use individual operations such as OS file access and formatting
 through runtime intrinsics.
 
-`python3 tools/stdlib_audit.py` measures what programs can call. It builds a
-native program that calls every public function of every catalog package. A
+From `run/`, use `python3 ../ecosystem/tools/stdlib_audit.py` to check which
+functions programs can call. The audit builds a native program that calls
+every public function of every catalog package. A
 call to an SDK contract (a plain `packages.txt` line) that is not allowlisted
 in `nativeContractBody` fails with `unsupported external function in native
 code`, even in packages that pass the object gate. The tool also flags stub

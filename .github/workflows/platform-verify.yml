@@ -21,7 +21,7 @@ on:
       - 'run/tests/native_codegen/**'
       - 'run/tests/e2e/test_macho_*.py'
       - 'run/tests/linker/**'
-      - 'run/tools/build_mobile_runtime.py'
+      - 'ecosystem/tools/build_mobile_runtime.py'
 
 permissions:
   contents: read

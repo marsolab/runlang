@@ -119,7 +119,8 @@ This is a great time to get involved — the language design is taking shape, an
 
 | Directory | Contents | Commands from the repository root |
 |---|---|---|
-| [run/](run/) | Language specification, compiler, runtime, standard library and editor tools | `make build`, `make test` |
+| [run/](run/) | Language specification, compiler, runtime, standard library, tests and benchmarks | `make build`, `make test` |
+| [ecosystem/](ecosystem/) | [Editor integrations](ecosystem/editors/) and [tools](ecosystem/tools/) for the playground, SDK and standard library | `make wasm` |
 | [examples/](examples/) | Sample programs | `run run examples/hello` |
 | [packaging/](packaging/) | Linux package definitions for Arch, Debian, RPM and Snap | — |
 | [scripts/](scripts/) | Release, signing and installation tools | — |

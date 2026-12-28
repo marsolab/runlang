@@ -1,0 +1,4 @@
+tools/__pycache__/
+editors/*/node_modules/
+editors/vscode/out/
+editors/vscode/*.vsix

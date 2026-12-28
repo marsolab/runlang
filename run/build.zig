@@ -672,7 +672,7 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&run_bench.step);
 
     const wasm = b.addSystemCommand(&.{"python3"});
-    wasm.addFileArg(b.path("tools/build_playground.py"));
+    wasm.addFileArg(b.path("../ecosystem/tools/build_playground.py"));
     wasm.addArg("--compiler");
     // Use a native emitter even when cross-compiling the distribution.
     wasm.addArtifactArg(seed);
@@ -683,7 +683,7 @@ pub fn build(b: *std.Build) void {
     wasm.addArg("--output");
     const wasm_file = wasm.addOutputFileArg("run-playground.wasm");
     const wasm_inputs = b.addWriteFiles();
-    _ = wasm_inputs.addCopyDirectory(b.path("tools/playground"), "tools/playground", .{});
+    _ = wasm_inputs.addCopyDirectory(b.path("../ecosystem/tools/playground"), "tools/playground", .{});
     wasm.addArg("--project");
     wasm.addDirectoryArg(wasm_inputs.getDirectory());
     const install_wasm = b.addInstallFile(wasm_file, "bin/run-playground.wasm");
@@ -774,7 +774,7 @@ fn runtimeObjects(b: *std.Build, seed: *std.Build.Step.Compile, can_compile_nati
     };
     _ = sdk.addCopyDirectory(b.path("src/library/unsafe/memory"), "share/run/stdlib/unsafe/memory", run_files);
     const specialize = b.addSystemCommand(&.{"python3"});
-    specialize.addFileArg(b.path("tools/specialize_simd.py"));
+    specialize.addFileArg(b.path("../ecosystem/tools/specialize_simd.py"));
     // A directory argument alone tracks its path. Include the contents of
     // the host declarations and every template in the generator cache key.
     const templates = b.addWriteFiles();

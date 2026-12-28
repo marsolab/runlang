@@ -12,7 +12,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "src/runtime"
-sys.path.insert(0, str(ROOT / "tools"))
+TOOLS = ROOT.parent / "ecosystem/tools"
+sys.path.insert(0, str(TOOLS))
 import runtime_headers
 
 
@@ -109,7 +110,7 @@ def verify_installed(build, zig, work):
 
 
 def snapshots(build, work, update):
-    subprocess.run([sys.executable, ROOT / "tools/decimal_powers.py",
+    subprocess.run([sys.executable, TOOLS / "decimal_powers.py",
                     RUNTIME / "system/decimal_powers.run", *([] if update else ["--check"])], check=True)
     generated = runtime_headers.generate(build, RUNTIME, work)
     standalone = sorted(p.stem for p in RUNTIME.glob("*.run") if not p.stem.endswith("_test"))

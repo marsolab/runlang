@@ -243,9 +243,10 @@ The monotonic deadline is independent of this conversion.
   handle child creation on supported targets. WASI and iOS omit child launch.
   `unwind.run`, `elf.run`, `wintrace.run` and `mobile_trace.run` isolate
   platform stack and symbol APIs.
-* The browser build combines the Run frontend with `tools/playground/api.run`,
-  `frontend.run` and `execute.run`. The standard library is embedded as Run
-  data. `native/browser.run` supplies the isolated platform boundary so the
+* The browser build combines the Run frontend with `api.run`, `frontend.run`
+  and `execute.run` from [the playground](../../../ecosystem/tools/playground/).
+  It embeds the standard library as Run data.
+  `native/browser.run` supplies the isolated platform boundary so the
   reactor needs no imports. The separate WASI command uses Preview 1.
 * `headers/cpu_count.run` calls `sysconf(_SC_NPROCESSORS_ONLN)` or reads
   `SYSTEM_INFO.dwNumberOfProcessors` on Windows. The SDK generator exports
@@ -270,8 +271,9 @@ Hosted runtime packages use the raw ABI lowering in `src/compiler/raw_*.run` for
 types, fields, constants, callbacks, TLS, atomics and external calls. The
 compiler reads sizes and offsets from the target's `.abi` file.
 `tests/native_codegen/runtime/probe.py` independently checks those entries
-against a system compiler. `tools/specialize_simd.py` instantiates templates
-and `tools/runtime_headers.py` collects SDK declarations for maintenance.
+against a system compiler. The [ecosystem tools](../../../ecosystem/tools/)
+include `specialize_simd.py` for instantiating templates and `runtime_headers.py`
+for collecting SDK declarations.
 
 An unconditional `abi { cold(handler) }` marks a defined function for
 out-of-line code generation. The compiler rejects a simultaneous `inline`
@@ -280,7 +282,7 @@ the diagnostic stack space. The raw C11 compare-exchange operation uses
 the target's exact expected-value type. On failure it converts the observed
 value back to the Run variable, including when a host typedef is narrower.
 
-Edit the Run sources, then refresh and verify the checked files with Zig 0.16.
+After editing the Run sources, run these commands from `run/` with Zig 0.16.
 
 ```sh
 zig build update-seed

@@ -8,6 +8,8 @@ Work from `run/` for language commands and paths in the compiler sections below.
 
 At the repository root, `examples/` contains sample programs, `packaging/` contains Linux package definitions and `scripts/` contains release and installation tools. Keep design notes and the standard library issue directory in `docs/`. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/`.
 
+The repository's `ecosystem/tools/` directory contains the browser playground sources, SDK generators and standard library audit. From `run/`, use `python3 ../ecosystem/tools/stdlib_audit.py --package encoding/base64` after building the compiler. Editor integrations live in `ecosystem/editors/`. From the repository root, use `cd ecosystem/editors/tree-sitter-run && bun run test` or `cd ecosystem/editors/vscode && bun run compile` after installing the package dependencies.
+
 ```bash
 cd run
 zig build              # Compile the `run` binary
@@ -44,7 +46,7 @@ The compiler is written in Run. Historical Zig compiler passes are preserved in 
 - `src/compiler/native_*.run` lowers checked programs. `raw_*.run` handles runtime ABI declarations and unsafe operations. `machine_*.run` assembles, writes objects and libraries, resolves symbols and builds executable images.
 - `src/compiler/target_c*.run` handles explicit C exports, ABI declarations and seed maintenance. The C compilation and reference linking driver lives in `tests/reference/native_driver.run`.
 - `src/compiler/ir*.run` lowers typed operations for the public IR inspection command.
-- `src/compiler/formatter.run`, `lsp*.run`, `dap*.run` and `editor_*.run` implement formatting and editor protocols. `tools/playground/` uses the Run frontend in a WebAssembly reactor.
+- `src/compiler/formatter.run`, `lsp*.run`, `dap*.run` and `editor_*.run` implement formatting and editor protocols. `../ecosystem/tools/playground/` uses the Run frontend in a WebAssembly reactor.
 - `src/library/` contains the standard library packages and the package manifest `packages.txt`.
 - `src/runtime/` contains the runtime written in Run, its platform bindings and generated C translations. Runtime tests live in `src/runtime/tests/`.
 

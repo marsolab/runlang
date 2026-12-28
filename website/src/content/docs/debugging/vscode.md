@@ -16,7 +16,7 @@ This guide covers setting up debugging for Run programs in Visual Studio Code.
 
 ### Using the Extension (Recommended)
 
-1. Install the Run Debug extension from `run/editors/vscode/` using the [extension README](https://github.com/marsolab/runlang/blob/main/run/editors/vscode/README.md)
+1. Install the Run Debug extension from `ecosystem/editors/vscode/` using the [extension README](https://github.com/marsolab/runlang/blob/main/ecosystem/editors/vscode/README.md)
 2. Open a `.run` file
 3. Press `F5` to start debugging
 

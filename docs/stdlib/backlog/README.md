@@ -14,7 +14,7 @@ probes from the `run/` directory.
 
 ```sh
 zig build
-python3 tools/stdlib_audit.py --package encoding/base64
+python3 ../ecosystem/tools/stdlib_audit.py --package encoding/base64
 ```
 
 The probes check whether calls compile. Run the behavior tests listed in

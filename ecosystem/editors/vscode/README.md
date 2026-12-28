@@ -12,7 +12,7 @@ Debug Run programs directly from VS Code using the built-in DAP (Debug Adapter P
 ### From Source
 
 ```bash
-cd run/editors/vscode
+cd ecosystem/editors/vscode
 bun install
 bun run compile
 ```

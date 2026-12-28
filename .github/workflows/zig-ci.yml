@@ -143,7 +143,7 @@ jobs:
       - name: Build from the C snapshot in a fresh source tree
         run: |
           python3 bootstrap/clean.py "$RUNNER_TEMP/run-clean"
-          cd "$RUNNER_TEMP/run-clean"
+          cd "$RUNNER_TEMP/run-clean/run"
           zig build
           zig build verify-seed wasm
           node "$GITHUB_WORKSPACE/website/tests/wasm.mjs" zig-out/bin/run-playground.wasm
@@ -151,7 +151,7 @@ jobs:
 
       - name: Check production and opt-in generation checks without external tools
         run: |
-          cd "$RUNNER_TEMP/run-clean"
+          cd "$RUNNER_TEMP/run-clean/run"
           flag="$RUNNER_TEMP/unchecked"
           zig build -Dno-gen-checks=true -p "$flag"
           test ! -e "$flag/bin/run-tools"

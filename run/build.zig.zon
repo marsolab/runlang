@@ -32,7 +32,6 @@
         "build.zig.zon",
         "src",
         "bootstrap",
-        "tools",
         "build_tools.zig",
         "tests",
         "benchmarks",

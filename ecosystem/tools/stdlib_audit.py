@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit the standard library for stubs and functions that native code cannot call.
 
-For every package in src/library/packages.txt the script
+For every package in run/src/library/packages.txt the script
 
 1. enumerates public declarations (functions, methods, types, globals) with
    file:line,
@@ -16,16 +16,15 @@ For every package in src/library/packages.txt the script
 
 The probes only need to compile. Nothing is executed. The compiler resolves
 `use` paths against its own installed copy (`<prefix>/share/run/stdlib`), so
-pass the `--run` built from the checkout being audited (`zig build` refreshes
-`zig-out/share/run/stdlib`).
+pass the `--run` built from the checkout being audited (`make build` refreshes
+`run/zig-out/share/run/stdlib`).
 
-Usage:
-    python3 tools/stdlib_audit.py [--run zig-out/bin/run] [--out DIR]
-                                  [--jobs 4] [--package encoding/base64 ...]
-                                  [--no-probe] [--markdown FILE]
+Usage from the repository root:
+    python3 ecosystem/tools/stdlib_audit.py [--run run/zig-out/bin/run] [--out DIR]
+        [--jobs 4] [--package encoding/base64 ...] [--no-probe] [--markdown FILE]
 
 The JSON report is written to DIR/stdlib_audit.json (default
-.zig-cache/stdlib_audit). Per-function statuses:
+run/.zig-cache/stdlib_audit). Per-function statuses:
 
     implemented    probe compiles and no heuristic flag
     stub           body ignores its inputs or returns a constant/empty value
@@ -51,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2] / "run"
 STDLIB = ROOT / "src/library"
 
 
@@ -547,7 +546,7 @@ def main() -> int:
 
     if not args.no_probe:
         if not run.exists():
-            sys.exit(f"{run}: build the compiler first (zig build)")
+            sys.exit(f"{run}: build the compiler first (make build at the repository root)")
         tmp = Path(tempfile.mkdtemp(prefix="stdlib_audit_"))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             jobs = [pool.submit(probe_package, run, tmp, n, d, l, u) for n, (_, d, l, u) in scanned.items()]

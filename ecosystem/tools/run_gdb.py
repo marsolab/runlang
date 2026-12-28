@@ -6,7 +6,7 @@ green thread (G/M/P) scheduler model. This enables deep debugging of
 concurrent Run programs by exposing green thread state and stack frames.
 
 Usage:
-    (gdb) source src/runtime/run_gdb.py
+    (gdb) source ecosystem/tools/run_gdb.py
     (gdb) info run-goroutines
     (gdb) run-goroutine 3
 

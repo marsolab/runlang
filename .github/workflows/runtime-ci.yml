@@ -15,10 +15,10 @@ on:
       - 'run/src/compiler/**'
       - 'run/src/library/unsafe/**'
       - 'run/tests/runtime_policy/**'
-      - 'run/tools/build_mobile_runtime.py'
-      - 'run/tools/decimal_powers.py'
-      - 'run/tools/runtime_headers.py'
-      - 'run/tools/specialize_simd.py'
+      - 'ecosystem/tools/build_mobile_runtime.py'
+      - 'ecosystem/tools/decimal_powers.py'
+      - 'ecosystem/tools/runtime_headers.py'
+      - 'ecosystem/tools/specialize_simd.py'
   pull_request:
     paths:
       - '.github/workflows/runtime-ci.yml'
@@ -32,10 +32,10 @@ on:
       - 'run/src/compiler/**'
       - 'run/src/library/unsafe/**'
       - 'run/tests/runtime_policy/**'
-      - 'run/tools/build_mobile_runtime.py'
-      - 'run/tools/decimal_powers.py'
-      - 'run/tools/runtime_headers.py'
-      - 'run/tools/specialize_simd.py'
+      - 'ecosystem/tools/build_mobile_runtime.py'
+      - 'ecosystem/tools/decimal_powers.py'
+      - 'ecosystem/tools/runtime_headers.py'
+      - 'ecosystem/tools/specialize_simd.py'
 
 permissions:
   contents: read

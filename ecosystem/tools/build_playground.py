@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ECOSYSTEM = Path(__file__).resolve().parents[1]
 
 
 def embed_stdlib(prefix: Path, destination: Path):
@@ -30,8 +30,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--runtime-prefix", required=True, type=Path)
-    parser.add_argument("--project", type=Path, default=ROOT)
-    parser.add_argument("--sources", type=Path, default=ROOT / "src/compiler")
+    parser.add_argument("--project", type=Path, default=ECOSYSTEM)
+    parser.add_argument("--sources", type=Path, default=ECOSYSTEM.parent / "run/src/compiler")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.resolve()
