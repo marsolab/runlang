@@ -65,9 +65,12 @@ def check_elf(path, arch, model):
         assert "TLS" in run(tool, "-lrs", path)
 
 
-def check_pe(path):
+def check_pe(path, arch):
     data = path.read_bytes()
-    opt = struct.unpack_from("<I", data, 60)[0] + 24
+    pe, = struct.unpack_from("<I", data, 60)
+    machine, = struct.unpack_from("<H", data, pe + 4)
+    assert machine == {"aarch64": 0xAA64, "x86_64": 0x8664}[arch], (path, machine)
+    opt = pe + 24
     base = struct.unpack_from("<Q", data, opt + 24)[0]
     directory, size = struct.unpack_from("<II", data, opt + 112 + 9 * 8)
     assert size == 40 and directory
@@ -77,6 +80,27 @@ def check_pe(path):
     assert data[first-base:end-base].endswith(struct.pack("<I", 91))
     early, late, sentinel = struct.unpack_from("<3Q", data, callbacks - base)
     assert base < early < first and base < late < first and early != late and not sentinel
+    # Each callback and each of the four VA fields in IMAGE_TLS_DIRECTORY64
+    # must be rebased once, in a single ordered block per 4 KiB page.
+    pos, length = struct.unpack_from("<II", data, opt + 112 + 5 * 8)
+    limit = pos + length
+    previous = -1
+    locations = []
+    while pos < limit:
+        page, block = struct.unpack_from("<II", data, pos)
+        assert page % 4096 == 0 and page > previous, (path, previous, page)
+        assert 12 <= block <= limit - pos and block % 4 == 0
+        for at in range(pos + 8, pos + block, 2):
+            entry, = struct.unpack_from("<H", data, at)
+            if not entry:
+                assert at == pos + block - 2
+                continue
+            assert entry >> 12 == 10
+            locations.append(page + (entry & 4095))
+        previous = page
+        pos += block
+    expected = [callbacks - base, callbacks - base + 8, *range(directory, directory + 32, 8)]
+    assert locations == sorted(expected), (path, locations, expected)
     tool = shutil.which("llvm-readobj")
     if tool:
         assert "AddressOfIndex" in run(tool, "--coff-tls-directory", path)
@@ -135,7 +159,7 @@ def matrix(args, root, arch, windows, compiler):
         app = "test" + exe
         run(*link, "-o", app, *objects, "main.o", cwd=folder)
         if windows:
-            check_pe(folder / app)
+            check_pe(folder / app, arch)
         else:
             check_elf(folder / app, arch, model)
         if args.reference:
@@ -160,7 +184,7 @@ def matrix(args, root, arch, windows, compiler):
             continue
         assert shared.returncode == 0, shared.stderr
         if windows:
-            check_pe(folder / lib)
+            check_pe(folder / lib, arch)
             run(*link, "-o", "client.exe", "main.o", lib, cwd=folder)
         else:
             check_elf(folder / lib, arch, model)
@@ -191,6 +215,7 @@ def execute(args, root, arch, windows, programs):
     elif (platform.machine().lower() in (arch, {"x86_64": "amd64", "aarch64": "arm64"}[arch])
           and sys.platform == ("win32" if windows else "linux")):
         for d, name in commands:
+            print(f"Running {d}/{name}", flush=True)
             output = subprocess.check_output([root / d / name], cwd=root / d, text=True,
                                              env=dict(os.environ, LD_LIBRARY_PATH="."))
             assert output == ("" if name.startswith("static") else "tls ok\n"), output
