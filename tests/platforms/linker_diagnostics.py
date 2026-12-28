@@ -85,20 +85,20 @@ def comparison_prefix(cache):
     return None
 
 
-def tls_link(compilers, clang, tmp):
+def tls_link(compilers, clang, tmp, target):
     spec = importlib.util.spec_from_file_location("tls_run", ROOT / "tests/linker/tls/run.py")
     tls = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tls)
     # Every TLS model uses the same command and object names in the traceback.
     # Rebuild all clang variants so the failing one is identified by its flags.
-    cases = [("zig", ["zig", "cc", "-target", "aarch64-linux-gnu"], "-fPIE", "local-exec")]
+    cases = [("zig", ["zig", "cc", "-target", target], "-fPIE", "local-exec")]
     if clang:
-        cases.extend(("clang", [clang, "--target=aarch64-linux-gnu"], pic, model)
+        cases.extend(("clang", [clang, f"--target={target}"], pic, model)
                      for model in tls.MODELS for pic in ("-fPIE", "-fPIC"))
     else:
         print("no clang on PATH; skipping the clang objects")
     for name, cc, pic, model in cases:
-        folder = tmp / f"{name}-{pic}-{model}"
+        folder = tmp / f"{target}-{name}-{pic}-{model}"
         folder.mkdir()
         try:
             tls.compile_objects(folder, cc, [pic, "-ftls-model=" + model])
@@ -107,8 +107,8 @@ def tls_link(compilers, clang, tmp):
             continue
         for label, compiler in compilers:
             (folder / "test").unlink(missing_ok=True)
-            show(f"{label} links the {name} {pic} {model} aarch64-linux-gnu objects",
-                 [compiler, "link", "--target", "aarch64-linux-gnu", "-o", "test", "access.o", "data.o", "main.o"],
+            show(f"{label} links the {name} {pic} {model} {target} objects",
+                 [compiler, "link", "--target", target, "-o", "test", "access.o", "data.o", "main.o"],
                  cwd=folder)
 
 
@@ -140,7 +140,9 @@ def main():
         compilers = [("installed run.exe", installed / "bin/run.exe")]
         if built.exists():
             compilers.insert(0, ("zig-built run.exe", built))
-        tls_link(compilers, args.clang, tmp)
+        # Runs 51298092197 and 52231113756 failed on different Linux targets.
+        for target in ("aarch64-linux-gnu", "x86_64-linux-gnu"):
+            tls_link(compilers, args.clang, tmp, target)
     return 0
 
 

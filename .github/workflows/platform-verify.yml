@@ -297,14 +297,10 @@ jobs:
           - name: windows-x86_64
             os: windows-latest
             arch: x86_64
-            experimental: false
             cross_seed: false
           - name: windows-arm64
             os: windows-11-arm
             arch: aarch64
-            # No workflow has ever run Run on Windows Arm64: the comparison
-            # linker suite (zig build test-linker) is informational until seen green.
-            experimental: true
             cross_seed: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -417,11 +413,22 @@ jobs:
           echo "--- one asm operation per program"
           python3 tests/platforms/probe_asm.py --compiler run-out/bin/run.exe --prefix run-out
 
-      - name: Linker tests with installed Run tools (as Runtime CI)
+      - name: Linker tests with installed Run tools
         id: linker
         if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
-        continue-on-error: ${{ matrix.experimental }}
-        run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker -- zig build test-linker
+        run: |
+          if [[ "${{ matrix.cross_seed }}" == "true" ]]; then
+            # The x64 Zig build would install x64 Run tools under emulation.
+            # Exercise both Windows test-linker suites with the native Arm64 SDK.
+            export RUN_COMPILER=run-out/bin/run.exe
+            export RUN_LINKER_TEST_TARGET=aarch64-windows-gnu
+            rc=0
+            python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker-native -- python3 tests/linker/native.py || rc=1
+            python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker-tls -- python3 tests/linker/tls/run.py --compiler "$RUN_COMPILER" --clang clang || rc=1
+            exit "$rc"
+          else
+            python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker -- zig build test-linker
+          fi
 
       # Run 51298092197: on Arm64 the comparison seed exited with code 5 and the
       # zig-built run.exe faulted, both without a message. Reproduce each command

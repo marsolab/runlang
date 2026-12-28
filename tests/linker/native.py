@@ -15,6 +15,9 @@ class NativeLink(unittest.TestCase):
     def test_program_and_archive(self):
         zig = shutil.which("zig")
         self.assertIsNotNone(zig)
+        cc = [zig, "cc"]
+        if target := os.environ.get("RUN_LINKER_TEST_TARGET"):
+            cc.extend(["-target", target])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             app = root / ("application.exe" if WINDOWS else "application")
@@ -28,7 +31,7 @@ class NativeLink(unittest.TestCase):
             for name, code in (("main", "extern int leaf(void); int main(void){return leaf();}"),
                                ("leaf", "int leaf(void){return 42;}")):
                 (root / (name + ".c")).write_text(code)
-                subprocess.run([zig, "cc", "-c", name + ".c", "-o", name + ".o"], cwd=root, check=True)
+                subprocess.run([*cc, "-c", name + ".c", "-o", name + ".o"], cwd=root, check=True)
             subprocess.run([zig, "ar", "rcs", "lib.a", "leaf.o"], cwd=root, check=True)
             link_env = dict(os.environ, PATH=str(root))
             subprocess.run([RUN, "link", "-o", app, "main.o", "lib.a"], cwd=root, env=link_env, check=True)
