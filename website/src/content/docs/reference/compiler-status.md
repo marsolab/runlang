@@ -5,7 +5,7 @@ sidebar:
 ---
 
 :::note[Development preview]
-This page describes the self-hosted compiler in development. The build commands require a checkout with `stage1/` and `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
+This page describes the self-hosted compiler in development. Source paths and Zig build commands are relative to the [`run/` directory](https://github.com/marsolab/runlang/tree/main/run) in the repository. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
 Run builds applications, libraries and its own compiler package using a native backend and linker written in Run. A host C compiler builds the initial executable from `bootstrap/run.c`. Subsequent builds compile the runtime from the installed Run sources. See the [bootstrap procedure](/reference/self-hosting-plan/).
@@ -127,7 +127,7 @@ Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKD
 
 ## Compiler source
 
-| Path | Responsibility |
+| Path under `run/` | Responsibility |
 | --- | --- |
 | `stage1/main.run`, `stage1/command_*.run` | Public commands and argument handling |
 | `stage1/lexer.run`, `stage1/parser*.run` | Tokens, syntax trees and parse errors |

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "blog/**"
+      - "website/blog/**"
   workflow_dispatch:
 
 permissions:
@@ -13,10 +13,31 @@ permissions:
 env:
   RELEASE_NAME: runlang-strapi
   NAMESPACE: blog
-  CHART_PATH: blog/helm
+  CHART_PATH: website/blog/helm
 
 jobs:
+  chart:
+    runs-on: ubuntu-latest
+    outputs:
+      moved: ${{ steps.compare.outputs.moved }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Detect a move of the unchanged chart
+        id: compare
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if old=$(git rev-parse --verify --quiet "$BEFORE:blog/helm") &&
+             [ "$old" = "$(git rev-parse "HEAD:$CHART_PATH")" ]; then
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+          fi
+
   deploy:
+    needs: chart
+    if: needs.chart.outputs.moved != 'true'
     runs-on: ubuntu-latest
     name: Deploy Strapi to Kubernetes
 

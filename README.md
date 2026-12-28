@@ -51,14 +51,16 @@ Run's compiler and runtime are written in Run. Start with a host C compiler on m
 
 ### Build from Source
 
+Run the compiler commands below from the `run/` directory. From the repository root, `make build` and `make test` enter that directory for you.
+
 ```bash
 git clone https://github.com/marsolab/runlang.git
-cd runlang
+cd runlang/run
 python3 bootstrap/native.py --prefix run-out
 export PATH="$PWD/run-out/bin:$PATH"
 ```
 
-The wrapper verifies and compiles `bootstrap/run.c` once. Run builds the installed compiler from source with an empty `PATH`. See [the standalone instructions](bootstrap/README.md) for a build without Python or Zig.
+The wrapper verifies and compiles `bootstrap/run.c` once. Run builds the installed compiler from source with an empty `PATH`. See [the standalone instructions](run/bootstrap/README.md) for a build without Python or Zig.
 
 ### Usage
 
@@ -80,7 +82,7 @@ zig build test
 ## Learn the Language
 
 - **[Language Tour](https://runlang.dev/tour/00-introduction/)** — a 40-part progressive tutorial covering everything from hello world to concurrency and memory management
-- **[Language Specification](SPEC.md)** — complete reference for Run's syntax, type system, memory model, and standard library design
+- **[Language Specification](run/SPEC.md)** — complete reference for Run's syntax, type system, memory model, and standard library design
 
 ## Current Status
 
@@ -95,7 +97,7 @@ zig build test-source-runtime test-source-corpus test-source-wasm test-source-wi
 zig build bootstrap verify-seed test-stage1-parity
 ```
 
-The native bootstrap checks byte-for-byte agreement between generations 2 and 3, each rebuilt in isolation. The C and Zig comparison tools live under `tests/reference/`. See [the migration audit](bootstrap/MIGRATION.md) for the initial dependencies and verification results.
+The native bootstrap checks byte-for-byte agreement between generations 2 and 3, each rebuilt in isolation. The C and Zig comparison tools live under `tests/reference/`. See [the migration audit](run/bootstrap/MIGRATION.md) for the initial dependencies and verification results.
 
 | Component | Status |
 |---|---|
@@ -113,15 +115,14 @@ This is a great time to get involved — the language design is taking shape, an
 
 ## Project Structure
 
-```
-bootstrap/        C snapshot, checksum and reproduction tools
-stage1/           Run compiler, native driver and CLI commands
-src/runtime/      Run runtime, system ABI bindings, generated SDK and tests
-stdlib/           Standard library packages shipped with the compiler
-tests/            Frontend, semantic, native, package and bootstrap tests
-tools/playground/ Browser reactor using the Run frontend
-archive/stage0/   Historical Zig frontend sources
-```
+| Directory | Contents | Commands from the repository root |
+|---|---|---|
+| [run/](run/) | Language specification, compiler, runtime, standard library, editor tools and packaging | `make build`, `make test` |
+| [website/](website/) | Documentation, Playground, blog deployment and design guide | `make website-install`, `make website-dev` |
+
+The [compiler](run/stage1/) starts from a [C snapshot](run/bootstrap/) and builds the
+[runtime](run/src/runtime/) from source. The [standard library](run/stdlib/),
+[examples](run/examples/) and [test suites](run/tests/) use the same toolchain.
 
 ## Contributing
 

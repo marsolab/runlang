@@ -6,36 +6,36 @@ on:
     paths:
       - '.github/workflows/runtime-ci.yml'
       - 'README.md'
-      - 'benchmarks/runtime/**'
-      - 'build.zig'
-      - 'build.zig.zon'
-      - 'bootstrap/**'
-      - 'tests/native_codegen/**'
-      - 'src/runtime/**'
-      - 'stage1/**'
-      - 'stdlib/unsafe/**'
-      - 'tests/runtime_policy/**'
-      - 'tools/build_mobile_runtime.py'
-      - 'tools/decimal_powers.py'
-      - 'tools/runtime_headers.py'
-      - 'tools/specialize_simd.py'
+      - 'run/benchmarks/runtime/**'
+      - 'run/build.zig'
+      - 'run/build.zig.zon'
+      - 'run/bootstrap/**'
+      - 'run/tests/native_codegen/**'
+      - 'run/src/runtime/**'
+      - 'run/stage1/**'
+      - 'run/stdlib/unsafe/**'
+      - 'run/tests/runtime_policy/**'
+      - 'run/tools/build_mobile_runtime.py'
+      - 'run/tools/decimal_powers.py'
+      - 'run/tools/runtime_headers.py'
+      - 'run/tools/specialize_simd.py'
   pull_request:
     paths:
       - '.github/workflows/runtime-ci.yml'
       - 'README.md'
-      - 'benchmarks/runtime/**'
-      - 'build.zig'
-      - 'build.zig.zon'
-      - 'bootstrap/**'
-      - 'tests/native_codegen/**'
-      - 'src/runtime/**'
-      - 'stage1/**'
-      - 'stdlib/unsafe/**'
-      - 'tests/runtime_policy/**'
-      - 'tools/build_mobile_runtime.py'
-      - 'tools/decimal_powers.py'
-      - 'tools/runtime_headers.py'
-      - 'tools/specialize_simd.py'
+      - 'run/benchmarks/runtime/**'
+      - 'run/build.zig'
+      - 'run/build.zig.zon'
+      - 'run/bootstrap/**'
+      - 'run/tests/native_codegen/**'
+      - 'run/src/runtime/**'
+      - 'run/stage1/**'
+      - 'run/stdlib/unsafe/**'
+      - 'run/tests/runtime_policy/**'
+      - 'run/tools/build_mobile_runtime.py'
+      - 'run/tools/decimal_powers.py'
+      - 'run/tools/runtime_headers.py'
+      - 'run/tools/specialize_simd.py'
 
 permissions:
   contents: read
@@ -46,6 +46,7 @@ env:
 defaults:
   run:
     shell: bash
+    working-directory: run
 
 jobs:
   runtime:
@@ -94,6 +95,6 @@ jobs:
         with:
           name: runtime-benchmarks-${{ matrix.artifact }}
           path: |
-            bench-results.json
-            runtime-benchmarks.txt
+            run/bench-results.json
+            run/runtime-benchmarks.txt
           if-no-files-found: error

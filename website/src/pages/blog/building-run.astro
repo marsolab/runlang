@@ -8,8 +8,8 @@ import Article from "../../layouts/Article.astro";
   description="Follow a source build from the C snapshot to a working Run compiler, then compare two generations of output."
 >
   <p>
-    The self-hosted compiler is working in development. The commands below
-    require a checkout containing <code>stage1/</code> and <code>bootstrap/run.c</code>.
+    The self-hosted compiler is working in development. The repository’s
+    <code>run/</code> directory contains <code>stage1/</code> and <code>bootstrap/run.c</code>.
   </p>
   <p>
     The Run files in <code>stage1/</code> implement the compiler that reads
@@ -19,10 +19,11 @@ import Article from "../../layouts/Article.astro";
   <h2>Start with a snapshot</h2>
   <p>
     The repository includes <code>bootstrap/run.c</code>, a C snapshot of the
-    compiler. With Zig 0.16.0 on your path, run these commands from the
-    repository root.
+    compiler. With Zig 0.16.0 on your path, start at the repository root
+    and stay in <code>run/</code> after the first command.
   </p>
-  <pre><code>{`zig build
+  <pre><code>{`cd run
+zig build
 ./zig-out/bin/run check stage1`}</code></pre>
   <p>
     Zig compiles the snapshot once. That first generation reads

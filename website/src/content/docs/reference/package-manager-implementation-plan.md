@@ -6,7 +6,7 @@ sidebar:
 
 This plan breaks down [RFC #218: Package Manager Design](https://github.com/marsolab/runlang/issues/218) into implementation phases for the Run compiler and docs. The package manager uses `run.toml`, `run.lock`, semantic version tags, a local module cache, Minimum Version Selection, `run install` / `run i` for dependency installation, and `run pkg` for package maintenance commands.
 
-The file paths in this proposal refer to the historical Zig frontend. The active CLI dispatch lives in `stage1/main.run`.
+The file paths in this proposal refer to the historical Zig frontend, now in `run/archive/stage0/`. The active CLI dispatch lives in `run/stage1/main.run`. Run Zig commands from `run/`.
 
 ## TLDR
 

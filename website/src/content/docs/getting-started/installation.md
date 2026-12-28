@@ -103,14 +103,14 @@ A source checkout needs a host C compiler once. On macOS or Linux, use Python 3 
 
 ```bash
 git clone https://github.com/marsolab/runlang.git
-cd runlang
+cd runlang/run
 python3 bootstrap/native.py --prefix run-out
 ./run-out/bin/run run examples/hello
 ```
 
 The [direct bootstrap instructions](/reference/self-hosting-plan/) show the same steps using only the shell and a C compiler. The resulting Run compiler builds the runtime and applications itself. Use `./run-out/bin/run install --prefix ~/.local .` to create another installation from the checkout.
 
-Alternatively, `zig build` with Zig 0.16.0 installs the native compiler under `zig-out/`. Keep `bin/run` and `share/run` together when moving an installation. The optional `--sdk` installation also includes C interoperability headers and libraries.
+Alternatively, run `zig build` with Zig 0.16.0 from the same `runlang/run` directory to install the native compiler under `zig-out/`. Keep `bin/run` and `share/run` together when moving an installation. The optional `--sdk` installation also includes C interoperability headers and libraries.
 
 :::note
 Building from source gives you the latest development version, which may include unreleased features and changes.

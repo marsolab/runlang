@@ -4,7 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build & Test Commands
 
+Work from `run/` for language commands and paths in the compiler sections below. Run `make` targets from the repository root. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/` at the repository root.
+
 ```bash
+cd run
 zig build              # Compile the `run` binary
 zig build test         # Run compiler, tool and runtime regression tests
 zig build test-e2e     # Run end-to-end tests
@@ -15,7 +18,7 @@ Use `run --help` for commands including `install`, `build`, `build-runtime`, `li
 
 Pass a package directory to `run check`, `run build`, or `run run` to compile its non-test `.run` files together. For example, `run build -o runc1 stage1` builds the package in `stage1/`. Passing an explicit file selects only that entry file plus its imports. Local import paths are relative to the entry directory. Run `python3 tests/e2e/test_local_packages.py` after building to exercise both modes.
 
-The installed compiler builds, runs and links programs natively by default. Use `run build -o app input.run`, `run run app.run -- source.run` for program arguments, `run build -c -o library.o library/` for a relocatable object and `run link -o app entry.o lib.a` for existing object files. Inspect lowering with `run ir input.run`. Cross-build with `--target <triple>`. For a mobile library add `--shared`. For Linux or Windows object inputs, `run link --shared --target <triple> -o <library> <objects...>` writes an ELF shared library or DLL. See `website/src/content/docs/reference/compiler-status.md` for the target matrix.
+The installed compiler builds, runs and links programs natively by default. Use `run build -o app input.run`, `run run app.run -- source.run` for program arguments, `run build -c -o library.o library/` for a relocatable object and `run link -o app entry.o lib.a` for existing object files. Inspect lowering with `run ir input.run`. Cross-build with `--target <triple>`. For a mobile library add `--shared`. For Linux or Windows object inputs, `run link --shared --target <triple> -o <library> <objects...>` writes an ELF shared library or DLL. See `../website/src/content/docs/reference/compiler-status.md` for the target matrix.
 
 For a source installation, `python3 bootstrap/native.py --prefix run-out` invokes the host C compiler once on the self-contained `bootstrap/run.c` and starts `run-seed install` with an empty PATH. Direct shell instructions are in `bootstrap/README.md`. A working Run compiler can install a new one with `run install --prefix next .`. Keep `bin/run` and `share/run` together. Use `--runtime-prefix` when launching from another directory. Add `--sdk` for interoperability headers and libraries or `--runtime-only` for a target SDK without a compiler.
 
@@ -136,7 +139,7 @@ The `website/` directory contains the landing page and documentation site built 
 **Always use `bun`** (not npm/yarn/pnpm) for all JavaScript/TypeScript projects in this repository.
 
 ```bash
-cd website
+cd website             # From the repository root
 bun install            # Install dependencies
 bun run dev            # Dev server at localhost:4321
 bun run build          # Production build to website/dist/
@@ -149,4 +152,4 @@ The website deploys to **Cloudflare Pages** automatically on push to `main`. Con
 
 ## Blog (Strapi CMS)
 
-The `blog/` directory contains a Helm chart for deploying the Strapi CMS (`blog/helm/`). Chart name: `runlang-strapi`. Deployed to Kubernetes via `.github/workflows/deploy-blog.yml` on pushes to `main` that change `blog/` files. Strapi secrets are passed from GitHub repo secrets via `--set` flags. PostgreSQL runs as a subchart dependency (Bitnami).
+The `website/blog/helm/` chart deploys Strapi as `runlang-strapi`. The `.github/workflows/deploy-blog.yml` workflow runs on changes to `website/blog/` on `main`. Strapi secrets are passed from GitHub repo secrets via `--set` flags. PostgreSQL runs as a subchart dependency (Bitnami).

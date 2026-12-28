@@ -4,11 +4,11 @@ Thanks for your interest in contributing to Run! This document covers how to get
 
 ## Development Setup
 
-1. Install [Zig 0.16](https://ziglang.org/download/) or later
+1. Install [Zig 0.16.0](https://ziglang.org/download/) and Python 3
 2. Clone the repository:
    ```bash
    git clone https://github.com/marsolab/runlang.git
-   cd runlang
+   cd runlang/run
    ```
 3. Build the compiler:
    ```bash
@@ -19,11 +19,14 @@ Thanks for your interest in contributing to Run! This document covers how to get
    zig build test
    ```
 
+From the repository root, `make build` and `make test` run the same commands in `run/`.
+For the website, start in `website/` and use `bun install`, `bun run build` and `bun run test`.
+
 ## Making Changes
 
-1. Fork the repository and create a branch from `master`
+1. Fork the repository and create a branch from `main`
 2. Make your changes
-3. Add tests for new functionality (test blocks in the relevant `.zig` file)
+3. Add a regression test in `run/tests/`, `run/src/runtime/tests/` or the relevant standard library package
 4. Run `zig build test` and make sure all tests pass
 5. Run `zig build` to verify the project compiles cleanly
 
@@ -39,7 +42,7 @@ Thanks for your interest in contributing to Run! This document covers how to get
 ## Submitting a Pull Request
 
 1. Push your branch to your fork
-2. Open a pull request against `master`
+2. Open a pull request against `main`
 3. Describe what your change does and why
 4. Link any related issues
 
@@ -55,7 +58,7 @@ Open an issue on GitHub with:
 
 ## Project Architecture
 
-See the [README](README.md) for an overview of the compiler pipeline and project structure. The [Language Specification](SPEC.md) covers the language design.
+See the [README](README.md) for an overview of the compiler pipeline and project structure. The [Language Specification](run/SPEC.md) covers the language design.
 
 ## License
 

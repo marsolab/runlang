@@ -31,7 +31,7 @@ jobs:
             | jq -e --arg sha "$GITHUB_SHA" '.isPrerelease and .targetCommitish == $sha'
           gh release download "$GITHUB_REF_NAME" --dir dist
       - name: Verify archives, install the SDK and exercise the Linux compiler
-        run: bash scripts/verify-alpha.sh "${GITHUB_REF_NAME#v}" dist
+        run: bash run/scripts/verify-alpha.sh "${GITHUB_REF_NAME#v}" dist
 
   # ---------------------------------------------------------------------------
   # Build matrix: cross-compile for each target and package a tarball.
@@ -63,6 +63,9 @@ jobs:
 
     runs-on: ${{ matrix.runner }}
     name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    defaults:
+      run:
+        working-directory: run
 
     steps:
       - name: Checkout
@@ -131,7 +134,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: run-${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/run-${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          path: run/dist/run-${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -175,8 +178,8 @@ jobs:
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
         run: |
-          chmod +x scripts/codesign-macos.sh
-          ./scripts/codesign-macos.sh import \
+          chmod +x run/scripts/codesign-macos.sh
+          ./run/scripts/codesign-macos.sh import \
             --certificate-base64 "$MACOS_CERTIFICATE_BASE64" \
             --certificate-password "$MACOS_CERTIFICATE_PASSWORD" \
             --keychain-password "$MACOS_KEYCHAIN_PASSWORD"
@@ -193,7 +196,7 @@ jobs:
             lipo "universal/$file" -verify_arch x86_64
           done
           cp -R extracted/arm64/include extracted/arm64/share universal/
-          ./scripts/create-dmg.sh --version "$VERSION" --binary-path universal/bin/run \
+          ./run/scripts/create-dmg.sh --version "$VERSION" --binary-path universal/bin/run \
             --lib-path universal/lib/librunrt.a --include-dir universal/include/run \
             --output-dir dist --sign-identity "$MACOS_SIGNING_IDENTITY"
           mv "dist/Run-$VERSION.dmg" "dist/run-$VERSION-darwin-universal.dmg"
@@ -205,7 +208,7 @@ jobs:
           MACOS_NOTARIZATION_PASSWORD: ${{ secrets.MACOS_NOTARIZATION_PASSWORD }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
-          ./scripts/codesign-macos.sh notarize \
+          ./run/scripts/codesign-macos.sh notarize \
             --apple-id "$MACOS_NOTARIZATION_APPLE_ID" \
             --team-id "$MACOS_NOTARIZATION_TEAM_ID" \
             --password "$MACOS_NOTARIZATION_PASSWORD" \
@@ -213,7 +216,7 @@ jobs:
 
       - name: Clean up keychain
         if: always()
-        run: ./scripts/codesign-macos.sh cleanup
+        run: ./run/scripts/codesign-macos.sh cleanup
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
@@ -293,7 +296,7 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/marsolab/homebrew-tap.git" homebrew-tap
-          ./scripts/update-homebrew-formula.sh --version "$VERSION" --checksums-file checksums.txt --tap-dir homebrew-tap
+          ./run/scripts/update-homebrew-formula.sh --version "$VERSION" --checksums-file checksums.txt --tap-dir homebrew-tap
           cd homebrew-tap
 
           git config user.name "github-actions[bot]"

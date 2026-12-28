@@ -1,45 +1,45 @@
-.PHONY: self-hosted build test test-runtime test-e2e test-examples bench fuzz-lexer fuzz-parser fuzz-pipeline wasm clean
-.PHONY: website website-dev website-build website-preview
+.PHONY: self-hosted build test test-all test-runtime test-e2e test-examples bench fuzz-lexer fuzz-parser fuzz-pipeline wasm clean
+.PHONY: website-install website-dev website-build website-preview
 .PHONY: help
 
 # Compiler
 build:
-	zig build
+	cd run && zig build
 
 self-hosted:
-	python3 bootstrap/native.py
+	cd run && python3 bootstrap/native.py
 
 test:
-	zig build test
+	cd run && zig build test
 
 test-runtime:
-	zig build test-runtime
+	cd run && zig build test-runtime
 
 test-e2e:
-	zig build test-e2e
+	cd run && zig build test-e2e
 
 test-examples:
-	zig build test-examples
+	cd run && zig build test-examples
 
 test-all: test test-runtime test-e2e test-examples
 
 bench:
-	zig build bench
+	cd run && zig build bench
 
 fuzz-lexer:
-	zig build fuzz-lexer
+	cd run && zig build fuzz-lexer
 
 fuzz-parser:
-	zig build fuzz-parser
+	cd run && zig build fuzz-parser
 
 fuzz-pipeline:
-	zig build fuzz-pipeline
+	cd run && zig build fuzz-pipeline
 
 wasm:
-	zig build wasm
+	cd run && zig build wasm
 
 clean:
-	rm -rf zig-out zig-cache .zig-cache
+	cd run && rm -rf zig-out zig-cache .zig-cache
 
 # Website
 website-dev:
@@ -57,9 +57,9 @@ website-install:
 # Help
 help:
 	@echo "Compiler:"
-	@echo "  make build          - Install Run under zig-out using Zig for the seed"
-	@echo "  make self-hosted    - Install Run under run-out from a single host C invocation"
-	@echo "  make test           - Run unit tests (lexer + parser)"
+	@echo "  make build          - Install Run under run/zig-out using Zig for the seed"
+	@echo "  make self-hosted    - Install Run under run/run-out from a single host C invocation"
+	@echo "  make test           - Run compiler and runtime tests"
 	@echo "  make test-runtime   - Run runtime tests"
 	@echo "  make test-e2e       - Run end-to-end compiler tests"
 	@echo "  make test-examples  - Build all example programs"

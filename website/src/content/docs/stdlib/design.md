@@ -14,7 +14,7 @@ instructions.
 
 ### Layer 1 — Runtime
 
-| Component | Run source under `src/runtime/` | Responsibility |
+| Component | Run source under `run/src/runtime/` | Responsibility |
 | --- | --- | --- |
 | Allocator | `system/alloc.run`, `system/ownership.run` | Generations, recycling and ownership transfers |
 | Green threads | `system/scheduler.run`, `system/workers.run`, `system/stacks.run` | Work queues, workers and stack lifetime |
@@ -35,8 +35,8 @@ context switches.
 
 ### Layer 3 — Standard Library (Run)
 
-The `stdlib/` tree contains packages such as `strings`, `bytes`,
-`runtime`, `fmt`, `os` and `time`. The manifest in `stdlib/packages.txt`
+The [`run/stdlib/` tree](https://github.com/marsolab/runlang/tree/main/run/stdlib) contains packages such as `strings`, `bytes`,
+`runtime`, `fmt`, `os` and `time`. The manifest in `run/stdlib/packages.txt`
 identifies packages that the compiler loads directly from source.
 Other packages supply declarations for compiler-recognized functions.
 Some declarations describe APIs still under development.
@@ -69,7 +69,7 @@ The same implementation serves the compiler, hosted applications and SDK clients
 ## Platform boundary
 
 An initial compiler can be built from the self-contained
-`bootstrap/run.c` snapshot. The working compiler builds subsequent
+`run/bootstrap/run.c` snapshot. The working compiler builds subsequent
 generations, applications and the runtime from Run sources. Generated C
 headers and translations support interoperability, snapshot updates and
 comparisons. See the [runtime architecture](/runtime/architecture/).
@@ -86,7 +86,8 @@ Matches the stdlib-designer agent priorities and M4 milestone:
 
 ## Verification
 
-Run `python3 tests/e2e/test_stdlib_checks.py` after a source installation
-under `zig-out`. It checks each shipped source and tests package builds
+From the repository’s `run/` directory, run `zig build` to install the compiler
+under `zig-out/`, then run `python3 tests/e2e/test_stdlib_checks.py`.
+The script checks each shipped source and tests package builds
 both natively and with an explicit C export. The [compiler status](/reference/compiler-status/)
 describes the separate checks for execution and diagnostics.

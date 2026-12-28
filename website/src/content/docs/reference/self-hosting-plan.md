@@ -5,16 +5,17 @@ sidebar:
 ---
 
 :::note[Development preview]
-This page describes the self-hosted compiler in development. The build commands require a checkout with `stage1/` and `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
+This page describes the self-hosted compiler in development. The repository's `run/` directory contains the compiler in `stage1/` and the snapshot in `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
 The compiler and runtime are written in Run. This page records how to reproduce the self-hosting check for [issue #188](https://github.com/marsolab/runlang/issues/188) and preserves the earlier migration plan.
 
 ## Building the self-hosted compiler
 
-In a clean checkout on macOS or Linux, use a C compiler for the initial generation. The snapshot includes its own runtime.
+On macOS or Linux, start at the root of a clean checkout and stay in `run/` after the first command. A C compiler builds the initial generation from a snapshot that includes its own runtime.
 
 ```sh
+cd run
 mkdir -p run-out/bin
 cc -O1 -fno-inline-functions -fno-stack-protector -pthread \
   bootstrap/run.c -ldl -lm -o run-out/bin/run-seed
