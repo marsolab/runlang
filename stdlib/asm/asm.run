@@ -100,6 +100,8 @@ pub fun cacheLineSize() int {
 }
 
 // flushCacheLine flushes the cache line containing the given address.
+// On Windows Arm64 this issues only a full memory fence. It does not
+// guarantee writeback or eviction, since dc civac faults in user mode.
 pub fun flushCacheLine(addr &byte) {
     __builtin_cache_line_flush(addr)
 }
