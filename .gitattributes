@@ -1,3 +1,9 @@
 # bootstrap/native.py compares this file with the SHA-256 in bootstrap/SHA256SUMS.
 # Keep its bytes identical on every checkout, including Windows with core.autocrlf.
 bootstrap/run.c -text
+
+# Preserve the line-oriented inputs read by the native compiler on Windows.
+*.run text eol=lf
+*.abi text eol=lf
+bootstrap/native-abi text eol=lf
+stdlib/packages.txt text eol=lf
