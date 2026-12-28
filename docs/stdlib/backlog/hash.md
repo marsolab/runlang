@@ -4,16 +4,15 @@
 
 ## Goal and scope
 
-Finish and bind the `hash` package. FNV-32/64 are already natively callable
-through `nativeContractBody`; `and32` and XXH64 are not. **XXH64 is in
-progress on `hardening/stdlib-placeholders`** (commit 5e08d62 implements
-seeded streaming XXH64; the branch also promotes `hash` to `+hash`).
+Native code can now call the shipped hash implementations through the
+SDK contract. Keep the public names `hash.Hash32` and `hash.Hash64`
+stable when changing the implementation or the catalog.
 
 - Package path: `hash`; catalog entry in `stdlib/packages.txt`: `hash` (plain line: SDK contract).
 - Files: `stdlib/hash/hash.run`.
 - Types and globals: `Hash32` (type, `stdlib/hash/hash.run:4`), `Hash64` (type, `stdlib/hash/hash.run:22`), `Fnv32` (type, `stdlib/hash/hash.run:146`), `Fnv64` (type, `stdlib/hash/hash.run:204`), `Xxhash64` (type, `stdlib/hash/hash.run:269`).
 
-## Current state
+## Original audit at `9281866`
 
 Audit counts (functions and methods): contract-only 5, implemented 10, stub 6.
 
@@ -34,18 +33,18 @@ Audit counts (functions and methods): contract-only 5, implemented 10, stub 6.
 | `(&Fnv64).reset` | `stdlib/hash/hash.run:247` | implemented (—) | callable | **implemented** | OK; natively callable. |
 | `(@Fnv64).size` | `stdlib/hash/hash.run:252` | stub (constant-return, ignores-all-inputs) | callable | **implemented** | Correct constant for a fixed-size hash (heuristic false positive). |
 | `(@Fnv64).blockSize` | `stdlib/hash/hash.run:257` | stub (constant-return, ignores-all-inputs) | callable | **implemented** | Correct constant for a fixed-size hash (heuristic false positive). |
-| `xxhash64` | `stdlib/hash/hash.run:280` | implemented (—) | contract-only | **partial** | In progress, owner branch `hardening/stdlib-placeholders` (5e08d62). At 9281866 the doc says "simplified"; not natively callable. |
-| `(&Xxhash64).write` | `stdlib/hash/hash.run:286` | implemented (doc-marker:simplified) | contract-only | **partial** | In progress, owner branch `hardening/stdlib-placeholders` (streaming XXH64). |
-| `(@Xxhash64).sum64` | `stdlib/hash/hash.run:300` | implemented (—) | contract-only | **partial** | In progress, owner branch `hardening/stdlib-placeholders`. |
-| `(&Xxhash64).reset` | `stdlib/hash/hash.run:311` | implemented (—) | contract-only | **partial** | In progress, owner branch `hardening/stdlib-placeholders`. |
+| `xxhash64` | `stdlib/hash/hash.run:280` | implemented (—) | contract-only | **partial** | Integrated from `hardening/stdlib-placeholders` (5e08d62). At 9281866 the doc says "simplified"; not natively callable. |
+| `(&Xxhash64).write` | `stdlib/hash/hash.run:286` | implemented (doc-marker:simplified) | contract-only | **partial** | Integrated from `hardening/stdlib-placeholders` (streaming XXH64). |
+| `(@Xxhash64).sum64` | `stdlib/hash/hash.run:300` | implemented (—) | contract-only | **partial** | Integrated from `hardening/stdlib-placeholders`. |
+| `(&Xxhash64).reset` | `stdlib/hash/hash.run:311` | implemented (—) | contract-only | **partial** | Integrated from `hardening/stdlib-placeholders`. |
 | `(@Xxhash64).size` | `stdlib/hash/hash.run:317` | stub (constant-return, ignores-all-inputs) | contract-only | **contract-only** | Correct constant (8); not natively callable until the branch's promotion lands. |
 | `(@Xxhash64).blockSize` | `stdlib/hash/hash.run:322` | stub (constant-return, ignores-all-inputs) | contract-only | **contract-only** | Correct constant (32); not natively callable until the branch's promotion lands. |
 
 ## What to implement
 
-- Integrate `hardening/stdlib-placeholders` (XXH64 + `+hash`), and
-  `hardening/stdlib-no-dce`'s `xor64` fix (unsigned division for the FNV
-  offset basis). Then re-run the audit: all rows must be natively callable.
+- Re-run the audit to verify that all rows are natively callable.
+- Run `python3 tests/e2e/test_sdk_interfaces.py` to check interface names,
+  method signatures and projection to `io.Writer`.
 - XXH64 must match the xxHash specification (XXH64, seeded) for lengths
   0..64 and streaming splits; `and32` needs no change beyond binding.
 - Keep `Hash32`/`Hash64` contract types (owner constraint).
@@ -61,7 +60,7 @@ Audit counts (functions and methods): contract-only 5, implemented 10, stub 6.
 
 ## Acceptance criteria
 
-- [ ] Both owner branches integrated.
+- [x] Both owner branches integrated.
 - [ ] `python3 tools/stdlib_audit.py --package hash` reports every function `implemented` and natively callable.
 - [ ] Fixture(s) under `tests/e2e/stdlib/` registered in `tests/e2e/test_stdlib_checks.py`, expected output produced by the named oracle.
 - [ ] Required gates pass (stdlib checks, `zig build test`, `test-e2e`, `test-native-corpus`; seed and `bootstrap-native` when `stage1/` or `src/runtime/` changed).

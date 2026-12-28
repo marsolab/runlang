@@ -4,10 +4,9 @@
 
 ## Goal and scope
 
-**In progress — owner branch `hardening/stdlib-no-dce` (worktree `~/.cache/run-hardening/stdlib`, head b0c962d).** Do not start this package
-from the 9281866 sources; integrate the owner branch first. This document
-records what the branch delivers, as measured by the audit tool against the
-branch's own compiler, and specifies only what it leaves open.
+**Integrated from `hardening/stdlib-no-dce`.** The table records the original audit at
+`9281866`. Start with the residual work below and check the current SDK
+before changing any implementation.
 
 Governing specification: RFC 7519 JWT with RFC 7515 JWS compact serialization and RFC 7518 algorithms.
 
@@ -43,8 +42,7 @@ functions natively callable from an importing program. Its
 
 The branch signs and verifies HS256/HS384/HS512 (byte keys) and EdDSA
 (typed keys). `rs256`, `rs384`, `rs512`, `es256` and `es384` return
-`JwtError.unsupportedAlgorithm` in `signWithKey`/`parseWithKey`. Once
-`hardening/crypto-nist-rsa` is integrated, implement them:
+`JwtError.unsupportedAlgorithm` in `signWithKey`/`parseWithKey`. Implement these methods using the integrated RSA and ECDSA packages.
 
 - RS256/384/512: RSASSA-PKCS1-v1_5 with SHA-256/384/512 (RFC 7518 §3.3),
   keys `rsa.PrivateKey`/`rsa.PublicKey` behind `crypto.PrivateKey`/`PublicKey`;
@@ -60,20 +58,14 @@ The branch signs and verifies HS256/HS384/HS512 (byte keys) and EdDSA
   Python `cryptography`/PyJWT-generated tokens if available offline;
   negative cases: tampered payload, wrong key type, wrong curve, `alg` swap.
 
-### Integration notes
+### Verification
 
-- Both crypto branches started from 91fce27 and share early commits
-  (SHA-2, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt, HMAC). Integrate
-  `hardening/stdlib-no-dce` first, then rebase `hardening/crypto-nist-rsa`;
-  resolve `stage1/native_calls.run:nativeContractBody` and
-  `tests/e2e/test_stdlib_checks.py` conflicts by taking the union.
-- After integration, re-run the audit for this package on the integrated
+- Re-run the audit for this package on the integrated
   tree; every row must be `implemented` and natively callable (private
   receivers excepted, which must be covered by fixtures).
 
 ## Dependencies
 
-- Owner branch `hardening/stdlib-no-dce` (worktree `~/.cache/run-hardening/stdlib`, head b0c962d).
 - `crypto/subtle` (constant-time helpers), `crypto/rand` (keys, nonces), the hash
   packages it composes with, and for public-key packages the internal
   `crypto/internal/bigmod`, `crypto/internal/nistec` or `crypto/internal/field25519`
@@ -91,7 +83,7 @@ The branch signs and verifies HS256/HS384/HS512 (byte keys) and EdDSA
 
 ## Acceptance criteria
 
-- [ ] Owner branch integrated; its vector gate passes on the integrated tree.
+- [ ] The vector gate passes on the current tree.
 - [ ] Audit reports every function `implemented` and natively callable (private receivers covered by fixtures).
 - [ ] Residual items above done or explicitly deferred by the owner.
 - [ ] Package listed in `NATIVE_PACKAGES` in `tests/e2e/test_stdlib_checks.py`.

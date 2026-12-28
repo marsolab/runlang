@@ -4,10 +4,9 @@
 
 ## Goal and scope
 
-**In progress — owner branch `hardening/crypto-nist-rsa` (worktree `~/.cache/run-hardening/nist`, head 540329d, round 4 in progress).** Do not start this package
-from the 9281866 sources; integrate the owner branch first. This document
-records what the branch delivers, as measured by the audit tool against the
-branch's own compiler, and specifies only what it leaves open.
+**Integrated from `hardening/crypto-nist-rsa`.** The table records the original audit at
+`9281866`. Start with the residual work below and check the current SDK
+before changing any implementation.
 
 Governing specification: FIPS 180-4 SHA-1 (compatibility only).
 
@@ -43,20 +42,14 @@ functions natively callable from an importing program. Its
 
 None found by the audit beyond integration and the gates below.
 
-### Integration notes
+### Verification
 
-- Both crypto branches started from 91fce27 and share early commits
-  (SHA-2, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt, HMAC). Integrate
-  `hardening/stdlib-no-dce` first, then rebase `hardening/crypto-nist-rsa`;
-  resolve `stage1/native_calls.run:nativeContractBody` and
-  `tests/e2e/test_stdlib_checks.py` conflicts by taking the union.
-- After integration, re-run the audit for this package on the integrated
+- Re-run the audit for this package on the integrated
   tree; every row must be `implemented` and natively callable (private
   receivers excepted, which must be covered by fixtures).
 
 ## Dependencies
 
-- Owner branch `hardening/crypto-nist-rsa` (worktree `~/.cache/run-hardening/nist`, head 540329d, round 4 in progress).
 - `crypto/subtle` (constant-time helpers), `crypto/rand` (keys, nonces), the hash
   packages it composes with, and for public-key packages the internal
   `crypto/internal/bigmod`, `crypto/internal/nistec` or `crypto/internal/field25519`
@@ -74,7 +67,7 @@ None found by the audit beyond integration and the gates below.
 
 ## Acceptance criteria
 
-- [ ] Owner branch integrated; its vector gate passes on the integrated tree.
+- [ ] The vector gate passes on the current tree.
 - [ ] Audit reports every function `implemented` and natively callable (private receivers covered by fixtures).
 - [ ] Residual items above done or explicitly deferred by the owner.
 - [ ] Package listed in `NATIVE_PACKAGES` in `tests/e2e/test_stdlib_checks.py`.
