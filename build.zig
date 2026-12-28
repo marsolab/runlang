@@ -484,6 +484,21 @@ pub fn build(b: *std.Build) void {
 
         // Both variants use exactly the same C clients. The normal benchmark
         // links the archive produced by Run with all external tools off PATH.
+        // Link the client's main before librunrt.a. Otherwise ELF startup
+        // can pull in the archive's Run entry point ahead of Zig's C inputs.
+        const bench_main = b.addObject(.{
+            .name = "bench_main",
+            .root_module = b.createModule(.{
+                .target = target,
+                .optimize = .ReleaseFast,
+                .link_libc = true,
+            }),
+        });
+        bench_main.root_module.addIncludePath(b.path("src/runtime"));
+        bench_main.root_module.addCSourceFile(.{
+            .file = b.path("benchmarks/runtime/bench_main.c"),
+            .flags = &.{"-D_GNU_SOURCE"},
+        });
         for ([_]bool{ false, true }) |reference_bench| {
             const runtime_bench_exe = b.addExecutable(.{
                 .name = "runtime-bench",
@@ -493,8 +508,8 @@ pub fn build(b: *std.Build) void {
                     .link_libc = true,
                 }),
             });
+            runtime_bench_exe.root_module.addObject(bench_main);
             const runtime_bench_sources = .{
-                "benchmarks/runtime/bench_main.c",
                 "benchmarks/runtime/bench_memory.c",
                 "benchmarks/runtime/bench_spawn.c",
                 "benchmarks/runtime/bench_context_switch.c",
