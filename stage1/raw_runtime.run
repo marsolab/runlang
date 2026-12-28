@@ -229,10 +229,6 @@ fun rawCompilePackage(rt &RawTarget, path string, prefix string, bare bool) stri
         driverJoin(driverDir(path), "native/syscalls.run"),
         driverJoin(driverDir(path), if rt.wasm :: "native/wasi_tcp.run" else "native/tcp.run"),
         driverJoin(driverDir(path), "native/processor.run")})
-        if rt.unit == "adapters" {
-            graph.files[graph.fileCount] = PackageFile{path: "<native exports>", source: rt.adapters, packageId: 0}
-            graph.fileCount = graph.fileCount + 1
-        }
     }
     if rt.wasm and rt.unit == "system" and graph.diagnostic == "" {
         // Reuse the runtime's number renderer for the Wasm variadic ABI.
@@ -253,6 +249,14 @@ fun rawCompilePackage(rt &RawTarget, path string, prefix string, bare bool) stri
     collision := driverValidateOutputs(paths, rt.generated, rt.output)
     if collision != "" {
         return collision
+    }
+    // The adapter lives in memory. Its diagnostic name is not a filesystem
+    // input and contains invalid Windows path characters.
+    if rt.unit == "adapters" {
+        adapter := PackageFile{path: "<native exports>", source: rt.adapters, packageId: 0}
+        graph.files[graph.fileCount] = adapter
+        graph.fileCount = graph.fileCount + 1
+        paths = append(paths, adapter.path)
     }
     graph.nativeTarget = rt.image.target
     graph.freestanding = bare
