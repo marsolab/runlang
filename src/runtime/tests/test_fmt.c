@@ -108,7 +108,11 @@ static void test_integer_formats_match_libc(void) {
                 snprintf(input, sizeof(input), "%%%s%c", flags[f], "ddxo"[k]);
                 snprintf(spec, sizeof(spec), "%%%s%s", flags[f], suffix[k]);
                 run_any_t arg = k ? run_any_uint(cases[i]) : run_any_int((int64_t)cases[i]);
-                if (k) {
+                // Windows CRTs disagree on suppressed octal zero. C11 7.21.6.1
+                // requires one digit for the alternate form, even at precision 0.
+                if (cases[i] == 0 && strcmp(input, "% #.0o") == 0) {
+                    strcpy(expected, "0");
+                } else if (k) {
                     snprintf(expected, sizeof(expected), spec, cases[i]);
                 } else {
                     snprintf(expected, sizeof(expected), spec, (int64_t)cases[i]);
@@ -120,7 +124,7 @@ static void test_integer_formats_match_libc(void) {
                     if (++mismatches <= 40) {
                         fprintf(stderr,
                                 "\n    format mismatch: input \"%s\" value %" PRIu64
-                                " libc \"%s\" run \"%.*s\"",
+                                " expected \"%s\" run \"%.*s\"",
                                 input, cases[i], expected, (int)out.len, out.ptr);
                     }
                 }
