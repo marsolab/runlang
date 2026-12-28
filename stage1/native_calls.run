@@ -93,17 +93,9 @@ fun nativeContractBody(b &Backend,fid int) bool {
     if pkg == b.targets["flag"] {
         return fid == b.functions[packageSymbol(pkg,"new")] or fid == b.methods[packageSymbol(pkg,"FlagSet")+".args"]
     }
-    if pkg == b.targets["hash"] {
-        // Keep Hash32 and Hash64 as SDK contracts, including at the C boundary.
-        recv := receiverId(b,fid)
-        if recv != 0 {
-            ty := pointee(backendType(b,b.nodes[recv].lhs))
-            return ty == packageSymbol(pkg,"Fnv32") or ty == packageSymbol(pkg,"Fnv64")
-        }
-        switch backendText(b,b.nodes[fid].mainToken+1) {
-            "fnv32","fnv32a","fnv64","fnv64a","xor32","xor64","mask32" :: { return true }
-        }
-    }
+    // Use the shipped hash implementations without changing the SDK
+    // identities of hash.Hash32 and hash.Hash64 in IR and C exports.
+    if pkg == b.targets["hash"] { return true }
     if pkg == b.targets["io"] {
         return fid == b.functions[packageSymbol(pkg,"writeString")] or fid == b.functions[packageSymbol(pkg,"toStringWriter")]
     }
