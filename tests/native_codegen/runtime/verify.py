@@ -32,10 +32,11 @@ def verify(compiler, prefix, cc, tmp, zig=None):
         # The runtime's TCP support imports Winsock directly.
         libs.append("-lws2_32")
     sources = sorted((RUNTIME / "tests").glob("test_*.c"))
-    # Zig compiles for the host CPU by default. The test fixes expectations
-    # (for instance run_simd_width) from the compiler's own feature macros, so
-    # it must see the same baseline CPU that Run's runtime was built for.
+    # Match the Run runtime's baseline when the C client derives its SIMD
+    # expectations from compiler macros. Some Linux toolchains default to AVX.
     driver = [zig, "cc", "-fno-sanitize=undefined", "-mcpu=baseline"] if zig else [cc]
+    if not zig and platform.system() == "Linux" and platform.machine().lower() in ("x86_64", "amd64"):
+        driver.append("-march=x86-64")
     if zig and os.name == "nt":
         # An x86-64 Zig emulated on Windows Arm64 would otherwise default to x86-64.
         arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
