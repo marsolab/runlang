@@ -301,7 +301,7 @@ in `nativeContractBody` fails with `unsupported external function in native
 code`, even in packages that pass the object gate. The tool also flags stub
 bodies. The [standard library tracker](https://github.com/marsolab/runlang/issues/473)
 links the remaining assignments and their acceptance criteria. Use the
-[package directory](../docs/stdlib/backlog/README.md) to find an issue by package.
+[package directory](../../docs/stdlib/backlog/README.md) to find an issue by package.
 
 ## Local performance sample
 

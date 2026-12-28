@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build & Test Commands
 
-Work from `run/` for language commands and paths in the compiler sections below. Run `make` targets from the repository root. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/` at the repository root.
+Work from `run/` for language commands and paths in the compiler sections below. Run `make` targets from the repository root. Keep design notes and the standard library issue directory in the top-level `docs/` directory. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/` at the repository root.
 
 ```bash
 cd run

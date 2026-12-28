@@ -4,7 +4,7 @@
 Start with `CLAUDE.md` for architecture, Zig 0.16 conventions, and current workflow rules. Keep shared instructions in `AGENTS.md` and `CLAUDE.md` synchronized in the same PR whenever commands, branch targets, or contributor process changes.
 
 ## Project Structure & Module Organization
-Work from `run/` for language commands and paths in the compiler sections below. Run `make` targets from the repository root. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/` at the repository root.
+Work from `run/` for language commands and paths in the compiler sections below. Run `make` targets from the repository root. Keep design notes and the standard library issue directory in the top-level `docs/` directory. The website, blog chart and design guide live in `website/`, `website/blog/helm/` and `website/taste/` at the repository root.
 
 `stage1/` contains the Run compiler and CLI. `bootstrap/run.c` supplies the host compiler for a source build. The editor and debugger frontends are in `stage1/`. The Zig encoder and linker oracles live under `tests/reference/`. The retired Zig frontend is preserved under `archive/stage0/`. `src/runtime/` contains the runtime written in Run, its platform bindings and generated C translations. Runtime tests live in `src/runtime/tests/`. `stdlib/` stores standard library `.run` packages, `examples/` has sample programs, and `tests/` contains Zig debug/e2e runners plus fuzz corpus inputs. `editors/` contains VS Code and tree-sitter tooling.
 

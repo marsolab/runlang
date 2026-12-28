@@ -2,6 +2,7 @@
 
 Status: **decided (2026-12-23)**. §0 records the decision and the
 implementation. §1–§8 are the original analysis that led to it.
+Source paths below are relative to [`run/`](../../run/).
 
 ## 0. Decision (ADR)
 
@@ -57,13 +58,13 @@ semantics. The memory model forbids GC and reference counting.
 - `SPEC.md` (Functions) says only: "Full closures supported:
   `fun(x int) int { return x + 1 }`" and (Concurrency) `run fun() { do_work() }`.
   It does not say how captured variables behave.
-- The tour page [on closures](../../../website/src/content/docs/tour/23-closures.md) shows a
+- The tour page [on closures](../../website/src/content/docs/tour/23-closures.md) shows a
   `make_counter` example in which the closure assigns a captured `var count`
   and the state persists across calls, with "each call to `make_counter`
   creates a new independent counter". This example is satisfied by both
   by-reference and by-value-with-mutable-copy semantics (§3), so it does not
   settle the question.
-- [The compiler reference](../../../website/src/content/docs/reference/compiler-status.md) states that closures
+- [The compiler reference](../../website/src/content/docs/reference/compiler-status.md) states that closures
   that capture local variables are unsupported.
 - The compiler rejects every capture with "closures that capture outer
   variables are unsupported": `stage1/check_expr.run:150`,

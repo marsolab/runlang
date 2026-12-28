@@ -118,6 +118,7 @@ This is a great time to get involved — the language design is taking shape, an
 | Directory | Contents | Commands from the repository root |
 |---|---|---|
 | [run/](run/) | Language specification, compiler, runtime, standard library, editor tools and packaging | `make build`, `make test` |
+| [docs/](docs/) | [Language design notes](docs/design/closures.md) and the [standard library issue directory](docs/stdlib/backlog/README.md) | — |
 | [website/](website/) | Documentation, Playground, blog deployment and design guide | `make website-install`, `make website-dev` |
 
 The [compiler](run/stage1/) starts from a [C snapshot](run/bootstrap/) and builds the
