@@ -2,24 +2,13 @@ package ecdh
 
 use "fmt"
 
-fun hexDigit(ch byte) int {
-    if ch <= 57 { return ch - 48 }
-    return ch - 87
-}
-
-fun hexBytes(s string) []byte {
-    var data = alloc([]byte, len(s) / 2)
-    for i in 0..len(s) / 2 { data = append(data, hexDigit(s[i * 2]) * 16 + hexDigit(s[i * 2 + 1])) }
-    return data
-}
-
 // RFC 7748 section 6.1: Alice's public key and the shared secret with Bob,
 // through crypto/ecdh's delegation to crypto/x25519.
 pub fun main() {
-    switch newPrivateKey(Curve.x25519, hexBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")) {
+    switch newPrivateKey(Curve.x25519, unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")) {
         .ok(alice) :: {
             show(alice.publicKey.bytes())
-            bob := PublicKey{ curve: Curve.x25519, data: hexBytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f") }
+            bob := PublicKey{ curve: Curve.x25519, data: unhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f") }
             switch alice.ecdh(@bob) {
                 .ok(z) :: { show(z) },
                 .err(e) :: { fmt.println(e) },
