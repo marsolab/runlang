@@ -207,6 +207,54 @@ fun peImports(image &MachineImage, out &MachineBytes, intel bool, addresses []in
     }
 }
 
+// Input order can differ from address order after sorting .CRT and .tls
+// contributions by suffix. Sort final RVAs before grouping them by page.
+fun peSortRelocations(sites []int, work []int, lo int, hi int) {
+    if hi - lo <= 1 {
+        return
+    }
+    mid := (lo + hi) / 2
+    peSortRelocations(sites, work, lo, mid)
+    peSortRelocations(sites, work, mid, hi)
+    if sites[mid - 1] <= sites[mid] {
+        return
+    }
+    left := lo
+    right := mid
+    for i in lo..hi {
+        if right == hi or (left < mid and sites[left] <= sites[right]) {
+            work[i] = sites[left]
+            left = left + 1
+        } else {
+            work[i] = sites[right]
+            right = right + 1
+        }
+    }
+    for i in lo..hi {
+        sites[i] = work[i]
+    }
+}
+
+// IMAGE_BASE_RELOCATION has one header per 4 KiB page. A zero
+// IMAGE_REL_BASED_ABSOLUTE entry aligns odd-sized lists to four bytes.
+fun peBaseRelocations(out &MachineBytes, sites []int, work []int) {
+    peSortRelocations(sites, work, 0, len(sites))
+    i := 0
+    for i < len(sites) {
+        page := sites[i] - sites[i] % 4096
+        block := out.used
+        machineWord(out, page)
+        machineWord(out, 0)
+        for i < len(sites) and sites[i] < page + 4096 {
+            slot := machineReserve(out, 2)
+            machinePut16(out, slot, 0xa000 + sites[i] - page)
+            i = i + 1
+        }
+        machinePad(out, 4)
+        machinePut32(out, block + 4, out.used - block)
+    }
+}
+
 fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string) string {
     base := if shared :: 0x180000000 else 0x140000000
     intel := image.target[..6] == "x86_64"
@@ -350,14 +398,16 @@ fun peLink(image &MachineImage, out &MachineBytes, shared bool, filename string)
     if len(image.objects.pointers) != 0 {
         machinePad(out, 4096)
         start := out.used
+        sites := alloc([]int, len(image.objects.pointers))
+        work := alloc([]int, len(image.objects.pointers))
         for ref in image.objects.pointers {
             at := (if ref.section == 5 :: tls.base else data) + ref.offset
             dest := if ref.got :: got[ref.symbol] else addresses[ref.symbol]
             machinePut64(out, at, base + dest + ref.addend)
-            machineWord(out, at - at % 4096)
-            machineWord(out, 12)
-            machineWord(out, 0xa000 + at % 4096)
+            sites = append(sites, at)
+            work = append(work, 0)
         }
+        peBaseRelocations(out, sites, work)
         peDirectory(out, 5, start, out.used - start)
         peSection(out, sections, ".reloc", start, out.used - start, 0x42000040)
         sections = sections + 1
