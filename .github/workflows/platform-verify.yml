@@ -420,9 +420,18 @@ jobs:
           python3 tests/platforms/probe_asm.py --compiler run-out/bin/run.exe --prefix run-out
 
       - name: Linker tests with installed Run tools (as Runtime CI)
+        id: linker
         if: ${{ !cancelled() && (steps.boot.outcome == 'success' || steps.boot_cross.outcome == 'success') }}
         continue-on-error: ${{ matrix.experimental }}
         run: python3 tests/platforms/step.py --log receipts/steps.jsonl --name test-linker -- zig build test-linker
+
+      # Run 51298092197: on Arm64 the comparison seed exited with code 5 and the
+      # zig-built run.exe faulted, both without a message. Reproduce each command
+      # under a debugger next to a control, and print the image architectures.
+      - name: Linker failure diagnostics (informational)
+        if: ${{ always() && steps.linker.outcome == 'failure' }}
+        continue-on-error: true
+        run: python3 tests/platforms/linker_diagnostics.py --cache .zig-cache --out-bin zig-out/bin --installed run-out
 
       - name: Receipt
         if: always()
