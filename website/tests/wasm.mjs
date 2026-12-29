@@ -60,6 +60,18 @@ assert.equal(diagnostic.col, 13);
 assert.match(diagnostic.message, /undefined reference to 'missing'/);
 assert.equal(call("run", invalid).error, diagnostic.message);
 assert.equal(call("check", program('let n int = "wrong"')).ok, false);
+for (const [line, token, message] of [
+  ["m := alloc(map[bool]int)", "bool", /unsupported map key type/],
+  ["m := alloc(map[int]&int)", "&int", /unsupported map value type/],
+  ['c := alloc(chan[int], allocator: "bad")', '"bad"', /unsupported allocator/],
+]) {
+  const issue = call("check", program(line)).errors[0];
+  assert.equal(issue.line, 3);
+  assert.equal(issue.col, line.indexOf(token) + 5);
+  assert.match(issue.message, message);
+}
+assert.equal(call("check", program("m := alloc(map[string]int)")).ok, true);
+assert.match(call("check", 'package main\ntest "named" (t) {}').errors[0].message, /named test blocks/);
 assert.deepEqual(call("run", program('print("a", 2)')), {ok: true, output: "a 2"});
 for (const op of ["/", "%"]) {
   const constant = program('println("before")\n    println(1 ' + op + ' 0)');

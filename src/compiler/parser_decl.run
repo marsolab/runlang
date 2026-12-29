@@ -51,6 +51,17 @@ fun parsePackageDecl(parser &Parser) int {
 }
 
 fun parseTopLevel(parser &Parser) int {
+    // Keep test available as an identifier. Consume the unsupported block
+    // so its body is not reported as a series of invalid declarations.
+    if peekTag(parser) == "identifier" and peekTagAt(parser, 1) == "string_literal" and tokenText(parser, parser.pos) == "test" {
+        report(parser, "unsupported_test_block", "")
+        for not isAtEnd(parser) and peekTag(parser) != "newline" and peekTag(parser) != "l_brace" {
+            advance(parser)
+        }
+        skipNewlines(parser)
+        if peekTag(parser) == "l_brace" { skipBracedBlock(parser) }
+        return 0
+    }
     // Contextual only at file scope. The name abi remains usable in programs.
     if peekTag(parser) == "identifier" and peekTagAt(parser, 1) == "l_brace" and tokenText(parser, parser.pos) == "abi" {
         tok := parser.pos

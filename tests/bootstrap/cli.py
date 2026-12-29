@@ -218,6 +218,31 @@ pub fun main() {
 ''')
         self.assertEqual(self.invoke("run", "--runtime-prefix", PREFIX, source).stdout, "captured bytes\n")
 
+    def test_named_test_block_diagnostics(self):
+        source = self.work / "sample_test.run"
+        source.write_text('package main\nuse "testing"\n\n'
+                          '  test "addition works" (t) { t.expect(1 + 2, t.eq(3)) }\n')
+        for command in ("check", "build", "test"):
+            with self.subTest(command=command):
+                result = self.invoke(command, "--runtime-prefix", PREFIX, source, status=1)
+                self.assertIn("sample_test.run:4:3", result.stderr)
+                self.assertIn("named test blocks are not supported", result.stderr)
+                self.assertIn("fun test_name()", result.stderr)
+
+        source.write_text('package main\ntest "nested" (t) { if true { t.log("}") } }\n'
+                          'pub fun main() {}\ntest "second" (t) {}\n')
+        lines = self.invoke("tool-snapshot", source).stdout.splitlines()
+        self.assertEqual([line.split()[1] for line in lines if line.startswith("E ")],
+                         ["unsupported_test_block", "unsupported_test_block"])
+        self.assertEqual(sum(line.startswith("N fn_decl ") for line in lines), 1)
+
+        source.write_text("package main\nfun test() {}\npub fun main() { test() }\n"
+                          "fun test_addition() {}\n")
+        self.invoke("check", "--runtime-prefix", PREFIX, source)
+        result = self.invoke("test", "--runtime-prefix", PREFIX, "--verbose", source)
+        self.assertIn("::test_addition", result.stdout)
+        self.assertIn("1 passed, 0 failed, 1 total", result.stdout)
+
     def test_recursive_discovery_and_validation(self):
         nested = self.work / "suite" / "nested"
         nested.mkdir(parents=True)

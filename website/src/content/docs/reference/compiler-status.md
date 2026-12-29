@@ -102,14 +102,18 @@ The ELF32 Android targets, legacy AArch64 TLSGD/TLSLD instruction sequences and 
 
 | Area | Verification |
 | --- | --- |
-| Frontend | The lexer and parser match 387 token and 536 AST expectations. |
-| Semantic checker | Regression cases cover declarations, types, method access and ownership. The standard library check exercises every shipped source file. |
+| Frontend | The lexer matches 405 token snapshots and the parser matches 558 syntax tree snapshots. |
+| Semantic checker | Regression cases cover declarations, types, map keys and values, allocation arguments, SDK calls and ownership. |
 | Native compilation | The host and WASI corpus checks compare output, exit status and diagnostics. Runtime tests link independent clients to Run-built libraries. |
 | C export | The compatibility suite compares generated source and checks the reviewed seed and SDK snapshots. |
 | Self-compilation | Each generation uses a fresh source-only directory with an empty `PATH`. Generations 2 and 3 must have identical bytes. |
-| Tooling | The Run CLI handles formatting, language-server requests and debugger control. The browser playground shares the Run frontend. |
+| Tooling | The Run CLI handles formatting, language-server requests and debugger control. [`run test`](/tour/35-testing/) discovers and checks `test_*` functions without executing them. |
 
-Type checking covers more constructs than native execution. Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. [Closures](/tour/23-closures/) capture variables by reference in native builds for every target and in `run ir`. The C export path (`--emit-c`, `--emit-c-only`), `--unsafe-c-abi` sources and freestanding objects reject capturing closures with a diagnostic. Passing a capturing closure to a C function-pointer parameter stops the program with a runtime error. The rules for captured variables, including the programs that stop at run time, are in the [closure design notes](https://github.com/marsolab/runlang/blob/main/docs/design/closures.md). Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+For `package main`, `run check` verifies that direct SDK function and method calls
+have native implementations, including calls in locally imported packages.
+Standalone libraries can type-check against SDK declarations alone.
+
+Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. [Closures](/tour/23-closures/) capture variables by reference in native builds for every target and in `run ir`. The C export path (`--emit-c`, `--emit-c-only`), `--unsafe-c-abi` sources and freestanding objects reject capturing closures with a diagnostic. Passing a capturing closure to a C function-pointer parameter stops the program with a runtime error. The rules for captured variables, including the programs that stop at run time, are in the [closure design notes](https://github.com/marsolab/runlang/blob/main/docs/design/closures.md). Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
 The native compiler can emit **96 of 96 standard library packages** as independent objects with `run build -c --no-dce` and an empty `PATH`, including four internal crypto helpers. Of these, 58 also support an explicit C export. Native TCP supports IPv4, IPv6 and hostnames. The TLS record layer remains unimplemented and handshakes return an error. Object emission alone does not establish API or cryptographic correctness. The [standard library tracker](https://github.com/marsolab/runlang/issues/473) lists the remaining work by priority.
 
@@ -117,6 +121,8 @@ Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKD
 
 ## Behavior at the limits
 
+- [Maps](/tour/15-maps/) require `int`, `string` or `any` keys. Their values cannot be direct references (`&T` or `@T`), including through a named type.
+- [Allocations](/tour/34-allocators/) use the default allocator. `run check` rejects explicit `allocator:` arguments and capacity arguments for fixed arrays.
 - `run run` and the `run file.run` shorthand use a temporary executable. Passing `-o` keeps the named executable after it exits. The compiler checks for aliases of input and SDK files before writing outputs.
 - Deeply nested syntax and long operator chains produce a source diagnostic. The parser limits recursive nesting to 128 levels and expression tree depth to 256. `run fmt` reports parse failures and leaves the failing file untouched.
 - The native backend loads `cmp`, `math/bits`, `mime`, `regex` and `url` from the installed standard library sources. Regex matching uses byte offsets. Group nesting is limited to 64 levels.

@@ -20,7 +20,7 @@ borrow checker or garbage collector.
 - Non-owning references store a **remembered generation**
 - On dereference, a runtime generation check verifies the object is still alive
 - Owning references auto-free when they go out of scope (deterministic destruction)
-- Default global allocator; collection allocations can optionally specify a custom allocator
+- Collections use the default global allocator.
 - No borrow checker, no GC, no reference counting
 
 ### Pointer Types
@@ -30,7 +30,7 @@ borrow checker or garbage collector.
 
 ### Allocation Expressions
 
-Run provides a built-in `alloc` expression for collection and channel allocation:
+Use `alloc` to create a slice, map, channel or fixed array.
 
 ```go
 s := alloc([]int, 64)
@@ -38,26 +38,19 @@ m := alloc(map[string]string, 32)
 c := alloc(chan[int])
 ```
 
-Valid allocation targets are:
+The allocation type determines the result and the meaning of the optional integer argument.
 
-- slices (`[]T`)
-- maps (`map[K]V`)
-- channels (`chan T` or `chan[T]`)
+- A slice (`[]T`) starts empty. Its initial capacity defaults to zero.
+- A map (`map[K]V`) accepts a capacity hint. With no hint, the runtime chooses the default bucket count.
+- A channel (`chan T` or `chan[T]`) is unbuffered unless you specify a positive buffer size.
+- A fixed array (`[N]T`) returns a reference to a zero-initialized array. Its length is part of the type, so a capacity argument is invalid.
 
-`alloc` arguments:
+Map keys must be `int`, `string` or `any`. Map values cannot be direct
+`&T` or `@T` references, including through named types. The checker enforces
+these rules in declarations, nested types and calls to `alloc`.
 
-- `alloc(type)` — use type defaults
-- `alloc(type, capacity)` — set initial capacity/buffer
-- `alloc(type, capacity, allocator: expr)` — custom allocator
-- `alloc(type, allocator: expr)` — custom allocator with default capacity
-
-Default behavior when capacity is omitted:
-
-- slice: empty slice with capacity 0 (grows on append)
-- map: map with runtime default buckets
-- channel: unbuffered channel
-
-Custom allocators in `alloc` are **named** via `allocator:` for readability and to avoid positional ambiguity.
+The syntax `allocator: expr` is reserved for [custom allocators](/tour/34-allocators/).
+Both `run check` and `run build` reject it with or without a capacity argument.
 
 ## Variables
 
@@ -192,6 +185,10 @@ try save("output.txt")
 - Error sets are **inferred by the compiler**
 - No generics needed — `!T` is a built-in language construct
 - Bare `!` is equivalent to an error union with a void success type
+
+In a native application, use `errors.new("message")` where the compiler
+expects an error union, such as a return from a function returning `!int`.
+It can also supply the payload in `.err(errors.new("message"))`.
 
 A failable function can construct the result explicitly with `.ok(value)` or
 `.err(message)`. A sum whose variants carry no payload can serve as an error
@@ -406,16 +403,18 @@ a file's imports is the signal that dangerous operations are in use.
 ```
 use "unsafe"
 
-var p unsafe.Pointer = unsafe.ptr(&x)     // raw pointer
-var n int = unsafe.sizeof(MyStruct)       // type size in bytes
-var off int = unsafe.offsetof(MyStruct, "field")  // field byte offset
+var alignment int = unsafe.alignof(v4f32)  // 16 bytes
 ```
+
+Native applications can call `unsafe.alignof(T)` for SIMD types. For
+supported pointer operations, see [Raw memory operations](/stdlib/packages/#raw-memory-operations).
+The following general pointer and layout operations are proposed.
 
 - `unsafe.Pointer` — raw pointer type, convertible to/from any `&T` or `@T`
 - `unsafe.ptr(p)` — convert a typed pointer to `unsafe.Pointer`
 - `unsafe.cast(&T, p)` — convert `unsafe.Pointer` back to a typed pointer
 - `unsafe.sizeof(T)` — size of type `T` in bytes
-- `unsafe.alignof(T)` — alignment of type `T`
+- `unsafe.alignof(T)` — alignment for additional types
 - `unsafe.offsetof(T, field)` — byte offset of a field within a struct
 - `unsafe.slice(p, len)` — create a slice from a raw pointer and length
 
@@ -663,6 +662,11 @@ use "math"
 v := math.Vec3{ x: 1.0, y: 2.0, z: 3.0 }
 ```
 
+For an application (`package main`), `run check` verifies that direct calls
+to SDK functions and methods have native implementations. This includes
+calls in locally imported packages. A standalone library can type-check
+against SDK declarations alone.
+
 ## No Generics
 
 Deliberate choice for simplicity. Built-in types (slices, channels, maps) have
@@ -675,7 +679,16 @@ generator and linker. Its only initial build input outside the source
 packages and target ABI data is the C seed. See [Compiler Status](/reference/compiler-status/)
 for the target matrix and supported features.
 
-## Standard Library (Go-level comprehensive)
+## Testing
+
+`run test` discovers functions named `test_*` and checks their source files
+without executing the test bodies. Named `test` blocks and `bench` blocks
+are [proposed syntax](/stdlib/testing-rfc/). For a working example, see
+[Testing](/tour/35-testing/).
+
+## Standard Library
+
+The [package catalog](/stdlib/packages/) describes implemented and planned APIs.
 
 - `io` — readers, writers, buffered I/O
 - `os` — file system, processes, environment
@@ -689,6 +702,6 @@ for the target matrix and supported features.
 - `math` — math functions
 - `sync` — mutexes, atomics, wait groups
 - `unsafe` — raw pointers, type layout, pointer arithmetic
-- `testing` — test framework
+- `testing` — test context and assertion operators
 - `time` — time, duration, timers
 - `log` — structured logging

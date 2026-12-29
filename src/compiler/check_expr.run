@@ -158,7 +158,7 @@ fun checkExprValue(b &Backend,id int,expected string) string {
             return checkSymbolValue(b,id,backendSymbol(b,id,name))
         }
         "field_access" :: { return checkField(b,id) }
-        "call" :: { return checkCall(b,id) }
+        "call" :: { return checkCall(b,id,expected) }
         "addr_of","addr_of_const" :: {
             v := checkExpr(b,n.lhs,"")
             if not checkAddressable(b,n.lhs) { return checkFail(b,id,"taking an address requires addressable storage") }
@@ -189,9 +189,18 @@ fun checkExprValue(b &Backend,id int,expected string) string {
             return v[1..]
         }
         "alloc_expr" :: {
-            if b.extra[n.rhs] != 0 { checkInteger(b, b.extra[n.rhs], "allocation capacity must be an integer") }
-            if b.extra[n.rhs+1] != 0 { checkExpr(b,b.extra[n.rhs+1],"") }
             t := backendType(b,n.lhs)
+            capacity := b.extra[n.rhs]
+            allocator := b.extra[n.rhs+1]
+            if capacity != 0 {
+                checkInteger(b,capacity,"allocation capacity must be an integer")
+                if isFixedArray(t) { backendError(b,capacity,"fixed array allocation has a declared length") }
+            }
+            if allocator != 0 {
+                actual := checkExpr(b,allocator,"")
+                checkReportToken(b,b.nodes[allocator].mainToken,"unsupported allocator of type '" + packageTypeName(b,actual) + "'",
+                    "custom allocators are not supported", "help", "omit 'allocator:' to use the default allocator")
+            }
             if isFixedArray(t) { return "&" + t }
             return t
         }
@@ -277,7 +286,11 @@ fun checkExprValue(b &Backend,id int,expected string) string {
                 if n.lhs == 0 and (name != "ok" or ty != "void") { return checkFail(b,id,"variant ." + name + " requires data") }
                 if name == "ok" and ty == "void" and n.lhs != 0 { return checkFail(b,id,"variant .ok does not carry data") }
                 if name == "ok" { checkExpected(b,n.lhs,ty) }
-                else { e := checkExpr(b,n.lhs,"")
+                else {
+                    // A direct errors.new payload gets its result context
+                    // from .err itself. Other payloads infer their own type.
+                    context := if nativeErrorConstructor(b,n.lhs) :: expected else ""
+                    e := checkExpr(b,n.lhs,context)
                     if not checkErrorType(b,e) { return checkFail(b,id,"invalid error payload " + e) } }
                 return expected
             }

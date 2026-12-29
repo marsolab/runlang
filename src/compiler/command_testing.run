@@ -35,7 +35,8 @@ fun cliTestFile(state &CliTestState, path string) {
         nodeCount: 0, extraCount: 0, errorCount: 0, allowStructLiterals: true}
     parseFile(&parser)
     if parser.errorCount != 0 {
-        fmt.eprintln("error: could not discover tests in '" + path + "': ParseFailed")
+        issue := parser.errors[0]
+        fmt.eprintln("error: could not discover tests (ParseFailed): " + parseFileDiagnostic(path, source, issue.offset, issue))
         state.errors = state.errors + 1
         return
     }

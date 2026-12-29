@@ -91,6 +91,57 @@ pub fun main() {
                     self.assertEqual(result.stdout, b"")
                     self.assertFalse(output.exists())
 
+    def test_collection_diagnostics_before_lowering(self):
+        source = self.work / "collections.run"
+        for statement, token, reason in [
+            ("m := alloc(map[bool]int)", "bool", "unsupported map key type 'bool'"),
+            ("var m map[string]map[f64]int", "f64", "unsupported map key type 'f64'"),
+            ("m := alloc(map[int]&int)", "&int", "unsupported map value type '&int'"),
+            ("var m []map[any]@int", "@int", "unsupported map value type '@int'"),
+            ("m := alloc(map[int]int, allocator: \"hello\")", '"hello"', "unsupported allocator"),
+            ("c := alloc(chan[int], 2, allocator: 123)", "123", "unsupported allocator"),
+            ("s := alloc([]byte, allocator: false)", "false", "unsupported allocator"),
+            ("a := alloc([3]int, allocator: 7)", "7", "unsupported allocator"),
+            ("a := alloc([3]int, 8)", "8", "fixed array allocation has a declared length"),
+        ]:
+            source.write_text(f"package main\npub fun main() {{\n    {statement}\n}}\n")
+            with self.subTest(statement=statement):
+                result = self.cli("check", "--no-color", source, code=1)
+                self.assertIn(reason.encode(), result.stderr)
+                self.assertIn(f"collections.run:3:{5 + statement.index(token)}\n".encode(), result.stderr)
+                self.assertEqual(result.stdout, b"")
+                result = self.cli("build", "-c", "-o", "invalid.o", source, code=1)
+                self.assertIn(reason.encode(), result.stderr)
+                self.assertFalse((self.work / "invalid.o").exists())
+
+    def test_map_declarations_and_allocation_arguments(self):
+        source = self.work / "types.run"
+        for declaration, reason in [
+            ("type Item struct { table map[bool]int }", "unsupported map key type 'bool'"),
+            ("fun read(m map[int]@int) {}", "unsupported map value type '@int'"),
+            ("type Ref &int\ntype Link Ref\nvar m map[int]Link", "unsupported map value type 'Link'"),
+            ("var m = alloc(map[Missing]int)", "undefined type 'Missing'"),
+            ("var s = alloc([]byte, allocator: absent)", "undefined reference to 'absent'"),
+            ('var c = alloc(chan[int], "oops")', "allocation capacity must be an integer"),
+        ]:
+            source.write_text(f"package main\n{declaration}\npub fun main() {{}}\n")
+            with self.subTest(declaration=declaration):
+                result = self.cli("check", "--no-color", source, code=1)
+                self.assertIn(reason.encode(), result.stderr)
+
+        source.write_text("""package main
+pub fun main() {
+    counts := alloc(map[string]int, 4)
+    counts["key"] = 42
+    nested := alloc(map[int]map[any][]int)
+    buffer := alloc([3]int)
+    queue := alloc(chan[int], 2)
+}
+""")
+        self.cli("check", "--no-color", source)
+        self.cli("build", "-c", "-o", "valid.o", source)
+        self.assertTrue((self.work / "valid.o").is_file())
+
     def test_format_dispatch_round_trip(self):
         src = self.work / "operations.run"
         src.write_text("""package main

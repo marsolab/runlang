@@ -5,7 +5,10 @@ sidebar:
 ---
 
 
-This document defines the complete set of standard library packages for Run, their purpose, key types/functions, dependencies, and implementation priority.
+This catalog describes implemented and planned standard library APIs. To check
+whether an SDK function or method has a native implementation, call it directly
+from an application (`package main`) and use `run check`. A standalone library
+can type-check against declarations alone.
 
 ## Design Principles
 
@@ -155,7 +158,11 @@ user_home_dir() !string        — user home directory
 
 **Purpose:** Create, wrap, and inspect error chains. Run has `!T` error unions but needs a standard way to build and traverse error values.
 
-**Key types and functions:**
+Native applications can use `errors.new("message")` where an error union
+is expected, including as the payload of `.err(...)`. A declaration such
+as `e := errors.new("message")` lacks that context and fails `run check`.
+
+**Planned API**
 ```
 Error             interface    — message() string
 Wrapper           interface    — unwrap() Error?
@@ -324,11 +331,15 @@ choice(s []any) any            — random element
 
 ### `testing` — Test Framework
 
-**Purpose:** Test context, composable assertion operators, table-driven tests, fuzzing, and benchmarking.
-Uses the `test` and `bench` language keywords — tests are first-class language constructs.
-Assertion operators inspired by [go-testdeep](https://github.com/maxatome/go-testdeep).
+Today, [`run test`](/tour/35-testing/) discovers functions named `test_*` and
+type-checks their files without running the functions. The compiler reports
+named `test` blocks as unsupported.
 
-**Language constructs:**
+The [testing proposal](/stdlib/testing-rfc/) describes the blocks and context
+API below, including table-driven tests, fuzzing, benchmarks and assertion
+operators inspired by [go-testdeep](https://github.com/maxatome/go-testdeep).
+
+**Proposed syntax**
 ```
 test "name" (t) { body }                              — unit test block
 for test "name" in ["case" :: {}, ...] (t) { body }   — table-driven test
@@ -343,7 +354,7 @@ test beforeEach { }                                — per-test setup
 test afterEach { }                                 — per-test teardown
 ```
 
-**Key types and functions:**
+**Proposed types and functions**
 ```
 Operator          struct       — comparison operator for t.expect
 
@@ -573,6 +584,9 @@ object from C, pass `run_slice_borrow(s)` to retain ownership of the input slice
 ### `maps` — Map Utilities
 
 **Purpose:** Common operations on maps: key/value extraction, comparison, copying.
+
+Built-in [maps](/tour/15-maps/) accept `int`, `string` or `any` keys.
+Direct reference values (`&T` and `@T`) are unsupported, even through a named type.
 
 **Key types and functions:**
 ```
@@ -1266,7 +1280,7 @@ Pointer           struct       — raw untyped pointer
 ptr(ref &any) Pointer          — convert typed ref to raw pointer
 cast(type, p Pointer) &type    — convert raw pointer to typed ref
 sizeof(type) int               — size of type in bytes
-alignof(type) int              — alignment of type in bytes
+alignof(type) int              — alignment in bytes, currently limited to SIMD types
 offsetof(type, field) int      — field offset in bytes
 slice(ptr Pointer, len int) []byte  — create slice from raw pointer
 ```

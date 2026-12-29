@@ -182,6 +182,7 @@ fun listCount(b &Backend, start int) int {
 
 fun isSlice(ty string) bool { return len(ty) > 2 and ty[0..2] == "[]" }
 fun isMap(ty string) bool { return len(ty) > 4 and ty[0..4] == "map[" }
+fun mapKeySupported(ty string) bool { return ty == "int" or ty == "string" or ty == "any" }
 fun isRef(ty string) bool { return len(ty) > 1 and (ty[0] == '&' or ty[0] == '@') }
 fun isNumber(ty string) bool { return scalarCType(ty) != "" }
 
@@ -203,6 +204,23 @@ fun mapSplit(ty string) int {
     var i = 4
     for i < len(ty) and ty[i] != ']' { i = i + 1 }
     return i
+}
+
+// Follow only named types. Descending into a container here would revisit
+// the map itself for recursive declarations such as type Tree map[int]Tree.
+fun mapValueIsReference(b &Backend, ty string) bool {
+    if isRef(ty) { return true }
+    var decl = b.calls.aliases[ty]
+    var remaining = len(b.calls.aliases)
+    for decl != 0 and remaining > 0 {
+        inner := b.nodes[decl].lhs
+        tag := b.nodes[inner].tag
+        if tag == "type_ptr" or tag == "type_const_ptr" { return true }
+        if tag != "type_name" and tag != "field_access" { return false }
+        decl = b.calls.aliases[backendType(b,inner)]
+        remaining = remaining - 1
+    }
+    return false
 }
 
 fun backendType(b &Backend, id int) string {
@@ -270,10 +288,16 @@ fun backendType(b &Backend, id int) string {
         return "&" + inner
     }
     if n.tag == "type_map" {
-        k := backendType(b, b.extra[n.lhs])
-        if not b.checking and k != "int" and k != "string" and k != "any" { backendError(b, id, "expected int or string map key") }
-        v := backendType(b, b.extra[n.lhs + 1])
-        if v == "void" or (not b.checking and isRef(v)) { backendError(b, id, "unsupported map value type " + v) }
+        key := b.extra[n.lhs]
+        value := b.extra[n.lhs + 1]
+        k := backendType(b,key)
+        if not mapKeySupported(k) {
+            backendError(b,key,"unsupported map key type '" + packageTypeName(b,k) + "' (expected int, string or any)")
+        }
+        v := backendType(b,value)
+        if v == "void" or mapValueIsReference(b,v) {
+            backendError(b,value,"unsupported map value type '" + packageTypeName(b,v) + "'")
+        }
         return "map[" + k + "]" + v
     }
     if b.checking {
@@ -811,7 +835,7 @@ fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, n
         root := parseFileRoot(&parser)
         if parser.errorCount != 0 {
             issue := parser.errors[0]
-            return BackendResult{code: "", diagnostic: fmt.sprintf("%s: parse error at byte %d: %s", paths[i], issue.offset - starts[i], parseDiagnostic(graph.files[i].source, issue.offset - starts[i], issue))}
+            return BackendResult{code: "", diagnostic: parseFileDiagnostic(paths[i], graph.files[i].source, issue.offset - starts[i], issue)}
         }
         var hasPackage = false
         for j in 0..root.rhs {
