@@ -4,12 +4,18 @@ use "fmt"
 
 // A packed block has no branches or calls. Evaluate leaf expressions into
 // ordinary slots in source order, then issue the vector instructions together.
-// Registers 0..3 are volatile on both targets. The SSE2 pack uses xmm4.
+// Four registers suffice for a tree. Deeper right subtrees spill to slots.
+type PackedStep struct {
+    op string
+    reg int
+    address int
+}
+
 type PackedBlock struct {
     ty string
     lanes int
     borrow bool
-    code []string
+    code []PackedStep
 }
 
 fun packedBinary(b &Backend, id int, ty string) bool {
@@ -63,7 +69,7 @@ fun packedTree(b &Backend, m &NativeLower, p &PackedBlock, id int, reg int) {
         packedTree(b, m, p, n.lhs, reg)
         packedTree(b, m, p, n.rhs, reg+1)
         op := irOpcode(backendText(b, n.mainToken))
-        p.code = append(p.code, fmt.sprintf("v%s %s %d", op, p.ty, reg))
+        p.code = append(p.code, PackedStep{op: "v"+op, reg: reg, address: -1})
         return
     }
     var data = -1
@@ -73,21 +79,47 @@ fun packedTree(b &Backend, m &NativeLower, p &PackedBlock, id int, reg int) {
         value := nativeExpr(b, m, id)
         data = nativeInvoke(b, m, "run_native_simd_data", true, []int{value, p.lanes})
     }
-    p.code = append(p.code, fmt.sprintf("vload %s %d %d", p.ty, reg, data))
+    op := if simdElement(nativeValueType(b,id)) == "bool" :: "vload_mask" else "vload"
+    p.code = append(p.code, PackedStep{op: op, reg: reg, address: data})
+}
+
+// Replay only the register operations and memory accesses for the upper
+// half. Calls and bounds checks have already run exactly once.
+fun packedFinish(b &Backend, m &NativeLower, p &PackedBlock, dst int, mask bool) int {
+    var result = -1
+    var data = -1
+    if dst != 0 { data = packedSliceData(b, m, dst, p.lanes, 1) }
+    else {
+        result = nativeObjectNew(b, m, simdLanes(p.ty))
+        data = nativeInvoke(b, m, "run_native_simd_data", true, []int{result, p.lanes})
+    }
+    store := if mask :: "vstore_mask" else "vstore"
+    var offset = 0
+    for offset < simdLanes(p.ty) {
+        for step in p.code {
+            var line = fmt.sprintf("%s %s %d", step.op, p.ty, step.reg)
+            if step.address >= 0 { line = line + fmt.sprintf(" %d %d", step.address, offset) }
+            backendLine(b, line)
+        }
+        backendLine(b, fmt.sprintf("%s %s 0 %d %d", store, p.ty, data, offset))
+        offset = offset + simdPartLanes(p.ty)
+    }
+    return result
 }
 
 fun nativePackedExpr(b &Backend, m &NativeLower, id int, ty string, dst int) int {
     lanes := nativeConst(b, m, simdLanes(ty))
-    block := PackedBlock{ty: ty, lanes: lanes, borrow: dst != 0, code: alloc([]string, 8)}
+    block := PackedBlock{ty: ty, lanes: lanes, borrow: dst != 0, code: alloc([]PackedStep, 8)}
     packedTree(b, m, &block, id, 0)
-    var result = -1
-    var data = -1
-    if dst != 0 { data = packedSliceData(b, m, dst, lanes, 1) }
-    else {
-        result = nativeObjectNew(b, m, simdLanes(ty))
-        data = nativeInvoke(b, m, "run_native_simd_data", true, []int{result, lanes})
-    }
-    for line in block.code { backendLine(b, line) }
-    backendLine(b, fmt.sprintf("vstore %s 0 %d", ty, data))
-    return result
+    return packedFinish(b, m, &block, dst, simdElement(nativeValueType(b,id)) == "bool")
+}
+
+fun nativePackedSelect(b &Backend, m &NativeLower, id int) int {
+    ty := nativeValueType(b,id)
+    lanes := nativeConst(b, m, simdLanes(ty))
+    block := PackedBlock{ty: ty, lanes: lanes, borrow: false, code: alloc([]PackedStep, 8)}
+    args := b.nodes[id].rhs
+    for i in 0..3 { packedTree(b, m, &block, b.extra[args+i], i) }
+    block.code = append(block.code, PackedStep{op: "vselect", reg: 0, address: -1})
+    return packedFinish(b, m, &block, 0, false)
 }

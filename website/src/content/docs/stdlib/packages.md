@@ -2346,9 +2346,11 @@ min(a, b) vector
 max(a, b) vector
 select(mask, a, b) vector              — mask lane count must match vector lane count
 load(ptr) vector                       — aligned load from @Vector or &Vector
-load_unaligned(ptr) vector             — unaligned load from @Vector or &Vector
+loadUnaligned(ptr) vector              — unaligned load from @Vector or &Vector
 store(ptr, v)                          — aligned store through &Vector
-width() int                            — 256 with AVX, 128 with SSE/NEON, otherwise 0
+loadPartial(T, src) vector             — load one vector from a slice, zero-fill missing lanes
+storePartial(dst, v) int               — write lanes that fit and return their count
+width() int                            — fast-path width in bits, or 0 when unavailable
 sqrt(v) vector                         — element-wise square root (float vectors only)
 abs(v) vector                          — element-wise absolute value (float vectors only)
 floor(v) vector                        — element-wise floor (float vectors only)
@@ -2357,8 +2359,8 @@ round(v) vector                        — element-wise round to nearest (float 
 fma(a, b, c) vector                    — fused multiply-add a*b+c (float vectors only)
 clamp(v, lo, hi) vector                — element-wise clamp to [lo, hi]
 broadcast(T, scalar) vector            — fill all lanes of vector type T with scalar
-i32_to_f32(v) vector                   — convert v4i32/v8i32 to v4f32/v8f32
-f32_to_i32(v) vector                   — convert v4f32/v8f32 to v4i32/v8i32
+i32ToF32(v) vector                     — convert v4i32/v8i32 to v4f32/v8f32
+f32ToI32(v) vector                     — convert v4f32/v8f32 to v4i32/v8i32
 ```
 
 **Notes:**

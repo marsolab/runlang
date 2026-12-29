@@ -97,16 +97,75 @@ Throughput on physical x86-64 hardware remains unmeasured.
 
 ## P1 · Coverage and portability
 
-- [ ] Extend packed lowering to the remaining numeric types, comparisons,
-  masks and selection. Support WebAssembly SIMD128 and a scalar build for
-  engines without SIMD. Record which operations each target accelerates.
-- [ ] Add partial slice loads and stores alongside the pointer API. Zero-fill
-  missing input lanes and write only valid output lanes. Test empty slices,
-  every short length, exact multiples and a final partial vector.
-- [ ] Extend the [SIMD execution tests](../../tests/native_codegen/simd/run.py)
-  with independent expected results. Cover integer overflow, NaNs, signed
-  zero, rounding, reduction order, alignment, bounds and stale references.
-  Retain the C export as a compatibility check.
+**Goal.** Run the same numeric vector program on ARM64, x86-64 and
+WebAssembly with identical lane values and memory safety checks. Keep
+existing programs portable to WebAssembly engines without SIMD128.
+
+- [x] Cover all ten numeric types with packed addition, subtraction,
+  multiplication, all six comparisons and selection. Preserve signed
+  narrowing. Keep floating-point division packed and integer division
+  scalar. A zero integer divisor in any lane reports `division by zero`.
+- [x] Emit NEON, SSE2 and optional WebAssembly SIMD128. Split 256-bit
+  values into two 128-bit parts without reevaluating either operand.
+  Keep the default WASI build scalar. See the
+  [operation table](../../SPEC.md#platform-mapping).
+- [x] Add `simd.loadPartial(T, src)` and `simd.storePartial(dst, v)` for
+  slices of the lane type. Zero-fill missing input lanes, write only
+  valid output lanes and return the count written.
+- [x] Check overflow, NaNs, signed zero, rounding, reduction order,
+  alignment, bounds and stale references. Test all lengths from zero
+  through two full vectors plus one with sentinels at both ends.
+  Execute the C export against the same expected results.
+
+### Reproducing P1
+
+Run the P0 checks above and then the following commands. The comparison
+SDK supplies the headers and libraries for the exported C programs. Node
+runs the WASI modules.
+
+```sh
+zig build comparison-sdk
+python3 tests/bootstrap/simd_coverage.py --comparison-prefix zig-out/comparison
+python3 tests/bootstrap/simd_partial.py --comparison-prefix zig-out/comparison
+python3 tests/bootstrap/simd_wasm.py
+python3 benchmarks/simd/run.py zig-out/bin/run --element i32 --rounds 11 --revision "$(git rev-parse HEAD)"
+```
+
+The [numeric tests](../../tests/bootstrap/simd_coverage.py) compare
+every lane with a Python calculation and inspect 20 ARM64 and x86-64
+objects. Each function computes `simd.select(a > b, a + b, a * b)`.
+The [WASI tests](../../tests/bootstrap/simd_wasm.py) check instructions,
+local types and output with the default flags, `--scalar-simd` and
+`--wasm-simd`. ARM64 ran on hardware and Linux x86-64 under emulation.
+
+### P1 measurements
+
+Median milliseconds over 11 runs of the same prepacked slice benchmark on
+an Apple M5 Pro, macOS ARM64, `--backend=native`. Each row processes
+65,536 elements. The compiler before P1 is `eff1782`. The P1 compiler
+binary has SHA-256 prefix `52a4447d306c`. The scalar loop uses P1 and
+one scalar per slice element. The last column gives P1 throughput in
+millions of elements per second.
+
+| Type | Expression | Elements × repeats | Scalar loop | Before P1 | P1 | M elements/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `v4i32` | `a + b` | 64 × 1,024 | 7.169 | 14.429 | 1.199 | 54.66 |
+| `v4i32` | `(a + b) * b` | 64 × 1,024 | 8.686 | 22.710 | 1.663 | 39.41 |
+| `v4i32` | `a + b` | 65,536 × 1 | 7.169 | 14.793 | 1.371 | 47.80 |
+| `v4i32` | `(a + b) * b` | 65,536 × 1 | 8.586 | 22.930 | 1.779 | 36.84 |
+| `v4f32` | `a + b` | 64 × 1,024 | 6.971 | 1.213 | 1.129 | 58.05 |
+| `v4f32` | `(a + b) * b` | 64 × 1,024 | 8.861 | 1.617 | 1.664 | 39.38 |
+| `v4f32` | `a + b` | 65,536 × 1 | 7.130 | 1.303 | 1.304 | 50.26 |
+| `v4f32` | `(a + b) * b` | 65,536 × 1 | 8.924 | 1.631 | 1.672 | 39.20 |
+
+On large inputs, the two integer kernels ran 5.23× and 4.83× as fast
+as the scalar loops. With `--scalar-simd`, the same integer vector source
+took 14.915 and 23.395 ms. These differences include avoided copies and
+shared bounds checks. The floating-point transform took 0.047 ms longer
+on short inputs and 0.041 ms longer on large ones in this run. Both
+compilers emitted byte-identical AArch64 Linux objects for the floating
+point benchmark. Other builds were running during these measurements.
+Physical x86-64 and WebAssembly throughput remain unmeasured.
 
 ## P2 · Automatic width selection
 

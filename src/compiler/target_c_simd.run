@@ -46,6 +46,10 @@ fun simdLane(b &Backend, id int, base CValue, index CValue) CValue {
 
 fun simdIntrinsic(b &Backend, id int, name string, start int, count int) CValue {
     if name == "width" and count == 0 { return tempValue(b, "int", "run_simd_width()") }
+    if name == "loadPartial" or name == "storePartial" {
+        if count != 2 { return badValue(b, id, "wrong argument count for simd." + name) }
+        return simdPartial(b, id, name, start)
+    }
     if count == 0 { return badValue(b, id, "invalid simd." + name + " argument count") }
     if name == "broadcast" {
         arg := b.nodes[b.extra[start]]
@@ -124,4 +128,35 @@ fun simdIntrinsic(b &Backend, id int, name string, start int, count int) CValue 
         }
     }
     return tempValue(b, result, "run_simd_" + ty + "_" + op + "(" + args + ")")
+}
+
+fun simdPartial(b &Backend, id int, name string, start int) CValue {
+    store := name == "storePartial"
+    first := b.extra[start]
+    second := b.extra[start + 1]
+    source := if store :: first else second
+    slice := backendExpr(b, source)
+    view := freshName(b)
+    backendLine(b, "run_slice_t " + view + " = " + slice.code + ";")
+    var vector = CValue{ty: "", code: ""}
+    if store {
+        if readOnlyPath(b, source) { return badValue(b, source, "cannot store into a read-only slice") }
+        vector = backendExpr(b, second)
+    } else if b.nodes[first].tag == "ident" {
+        vector.ty = backendText(b, b.nodes[first].mainToken)
+    }
+    elem := simdElement(vector.ty)
+    if elem == "" or elem == "bool" { return badValue(b, id, "simd." + name + " expects a numeric vector" + (if store :: "" else " type")) }
+    if slice.ty != "[]" + elem { return badValue(b, source, "simd." + name + " expects []" + elem) }
+    if not store { vector = tempValue(b, vector.ty, "{0}") }
+    count := tempValue(b, "int", "0")
+    i := count.code
+    backendLine(b, fmt.sprintf("for (; %s < %d && %s < %s.len; ++%s) {", i, simdLanes(vector.ty), i, view, i))
+    lane := vector.code + ".lanes[" + i + "]"
+    get := if store :: "run_slice_get_mut" else "run_slice_get"
+    item := "*(" + backendCType(elem) + " *)" + get + "(&" + view + ", " + i + ")"
+    if store { backendLine(b, item + " = " + lane + ";") }
+    else { backendLine(b, lane + " = " + item + ";") }
+    backendLine(b, "}")
+    return if store :: count else vector
 }

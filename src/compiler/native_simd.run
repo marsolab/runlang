@@ -82,7 +82,12 @@ fun nativeSimdBuiltin(name string) string {
 }
 
 fun nativeSimdCall(b &Backend,m &NativeLower,id int,name string) int {
-    if name == "width" { return nativeInvoke(b,m,"run_simd_width",true,[]int{}) }
+    if name == "width" {
+        if m.target == "wasm32-wasi" and b.sdk.simdCells { return nativeConst(b,m,128) }
+        return nativeInvoke(b,m,"run_simd_width",true,[]int{})
+    }
+    if name == "select" and b.sdk.simdCells and simdElement(nativeValueType(b,id)) != "bool" { return nativePackedSelect(b,m,id) }
+    if name == "loadPartial" or name == "storePartial" { return nativeSimdPartial(b,m,id,name == "storePartial") }
     args := b.nodes[id].rhs
     first := b.extra[args]
     ty := nativeValueType(b,first)
@@ -123,4 +128,36 @@ fun nativeSimdCall(b &Backend,m &NativeLower,id int,name string) int {
     if count >= 2 { second = nativeExpectedValue(b,m,b.extra[args+1],ty) }
     if count >= 3 { third = nativeExpectedValue(b,m,b.extra[args+2],ty) }
     return nativeSimdLoop(b,m,id,name,ty,a,second,third)
+}
+
+// Keep a borrowed destination header while evaluating the vector operand.
+// Each transferred lane uses the ordinary generation and mutability checks.
+fun nativeSimdPartial(b &Backend,m &NativeLower,id int,store bool) int {
+    args := b.nodes[id].rhs
+    second := b.extra[args+1]
+    slice := if store :: b.extra[args] else second
+    src := nativeExpr(b,m,slice)
+    ty := nativeValueType(b,if store :: second else id)
+    var vector = -1
+    if store {
+        src = nativeSliceBorrow(b,m,src,m.sliceDepth)
+        vector = nativeExpr(b,m,second)
+    } else { vector = nativeObjectNew(b,m,simdLanes(ty)) }
+    length := nativeInvoke(b,m,"run_native_slice_len",true,[]int{src})
+    width := nativeConst(b,m,simdLanes(ty))
+    limit := nativeSimdChoose(b,m,nativeBinary(b,m,"lt",length,width),length,width)
+    index := nativeConst(b,m,0)
+    start := nativeHere(b,m)
+    done := nativeJump(b,nativeBinary(b,m,"lt",index,limit))
+    if store {
+        value := nativeInvoke(b,m,"run_native_object_get",true,[]int{vector,index})
+        nativeInvoke(b,m,"run_native_slice_set",false,[]int{src,index,value})
+    } else {
+        value := nativeInvoke(b,m,"run_native_slice_get",true,[]int{src,index})
+        nativeInvoke(b,m,"run_native_object_set",false,[]int{vector,index,nativeConst(b,m,0),value})
+    }
+    nativeCopy(b,index,nativeBinary(b,m,"add",index,nativeConst(b,m,1)))
+    nativeTarget(b,nativeJump(b,-1),start)
+    nativeTarget(b,done,nativeHere(b,m))
+    return if store :: limit else vector
 }

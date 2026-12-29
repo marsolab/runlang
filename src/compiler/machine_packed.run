@@ -1,96 +1,82 @@
 package main
 
-// simd-cells-v1 supplies the address of the first word. Lane words have
-// a 16-byte stride. Leave the intervening kind fields untouched and zero
-// the high half of each stored f32, as scalar operations do.
+// simd-cells-v1 addresses the first word, with 16 bytes between words.
+// Never load or replace the kind fields between adjacent lanes.
+fun armPackedMemory(out &MachineBytes, ins MachineInstruction, base int, lanes int, size int) {
+    reg := ins.value
+    elem := simdElement(ins.name)
+    bytes := 16 / lanes
+    armLoad(out, 0, base + ins.lhs)
+    if ins.first != 0 { machineWord(out, 0x91000000 + ins.first * 16 * 1024) } // add x0, x0, #offset
+    if ins.op == "vload" or ins.op == "vload_mask" {
+        armImmediate(out, 1, 16)
+        // ld1 {vN.T}[lane], [x0], x1. Q selects the upper 64 bits.
+        var code = 0x0dc10000
+        if size == 1 { code = 0x0dc14000 }
+        if size == 2 { code = 0x0dc18000 }
+        if size == 3 { code = 0x0dc18400 }
+        for lane in 0..lanes {
+            q := if lane >= lanes/2 :: 0x40000000 else 0
+            machineWord(out, code + q + (lane % (lanes/2)) * bytes * 1024 + reg)
+        }
+        if ins.op == "vload_mask" {
+            // neg expands the stored boolean 0/1 into a full-lane mask.
+            machineWord(out, 0x6e20b800 + size * 0x400000 + reg * 33)
+        }
+        return
+    }
+    var move = 0x4e002c01 // smov x1, vN.T[lane]
+    if elem == "f32" { move = 0x0e003c01 } // umov w1, vN.s[lane]
+    if elem == "f64" { move = 0x4e003c01 } // umov x1, vN.d[lane]
+    for lane in 0..lanes {
+        machineWord(out, move + (2*lane+1) * bytes * 65536 + reg * 32)
+        if ins.op == "vstore_mask" { machineWord(out, 0x92400021) } // and x1, x1, #1
+        machineWord(out, 0xf9000001 + lane * 2048) // str x1, [x0, #16*lane]
+    }
+}
+
 fun armPacked(out &MachineBytes, ins MachineInstruction, base int) {
     reg := ins.value
-    single := ins.name == "v4f32"
-    if ins.op == "vload" or ins.op == "vstore" {
-        armLoad(out, 0, base + ins.lhs)
-        if single and ins.op == "vstore" {
-            for lane in 0..4 {
-                machineWord(out, 0x0e043c01 + lane * 0x80000 + reg * 32) // umov w1, vN.s[lane]
-                machineWord(out, 0xf9000001 + lane * 2048) // str x1, [x0, #16*lane]
-            }
+    lanes := simdPartLanes(ins.name)
+    size := if lanes == 16 :: 0 else (if lanes == 8 :: 1 else (if lanes == 4 :: 2 else 3))
+    switch ins.op {
+        "vload", "vstore", "vload_mask", "vstore_mask" :: {
+            armPackedMemory(out, ins, base, lanes, size)
             return
         }
-        armImmediate(out, 1, 16)
-        // LD1/ST1 single lane with a post-index stride in x1.
-        if single {
-            machineWord(out, 0x0dc18000 + reg)
-            machineWord(out, 0x0dc19000 + reg)
-            machineWord(out, 0x4dc18000 + reg)
-            machineWord(out, 0x4dc19000 + reg)
-        } else {
-            code := if ins.op == "vload" :: 0x0dc18400 else 0x0d818400
-            machineWord(out, code + reg)
-            machineWord(out, code + 0x40000000 + reg)
+        "vselect" :: {
+            machineWord(out, 0x6e601c00 + (reg+2) * 65536 + (reg+1) * 32 + reg) // bsl
+            return
         }
-        return
     }
     var code = 0
-    switch ins.op {
-        "vadd" :: { code = 0x4e20d400 }
-        "vsub" :: { code = 0x4ea0d400 }
-        "vmul" :: { code = 0x6e20dc00 }
-        "vdiv" :: { code = 0x6e20fc00 }
-    }
-    if not single { code = code + 0x400000 }
-    machineWord(out, code + (reg + 1) * 65536 + reg * 32 + reg)
-}
-
-// SSE2 is part of the x86-64 baseline. No AVX state or optional SSE4
-// instructions are needed. Gather two lane words into one XMM register.
-fun x64PackedPair(out &MachineBytes, reg int, offset int) {
-    machineHex(out, "f30f7e") // movq xmm, [rax + offset]
-    x64Operand(out, reg, 0, offset)
-    machineHex(out, "0f16") // movhps xmm, [rax + offset + 16]
-    x64Operand(out, reg, 0, offset + 16)
-}
-
-fun x64Packed(out &MachineBytes, ins MachineInstruction, base int) {
-    reg := ins.value
-    single := ins.name == "v4f32"
-    if ins.op == "vload" {
-        x64Load(out, 0, base + ins.lhs)
-        x64PackedPair(out, reg, 0)
-        if single {
-            x64PackedPair(out, 4, 32)
-            machineHex(out, "0fc6") // shufps xmmN, xmm4, 0x88
-            machineByte(out, 0xc4 + reg * 8)
-            machineByte(out, 0x88)
+    if isFloat(simdElement(ins.name)) {
+        switch ins.op {
+            "vadd" :: { code = 0x4e20d400 }
+            "vsub" :: { code = 0x4ea0d400 }
+            "vmul" :: { code = 0x6e20dc00 }
+            "vdiv" :: { code = 0x6e20fc00 }
+            "veq", "vne" :: { code = 0x4e20e400 }
+            "vgt", "vlt" :: { code = 0x6ea0e400 }
+            "vge", "vle" :: { code = 0x6e20e400 }
         }
-        return
-    }
-    if ins.op == "vstore" {
-        x64Load(out, 1, base + ins.lhs)
-        if single {
-            for lane in 0..4 {
-                machineHex(out, "660f7e") // movd eax, xmmN
-                machineByte(out, 0xc0 + reg * 8)
-                x64Memory(out, false, 0, 1, lane * 16, 8, false)
-                if lane < 3 {
-                    machineHex(out, "660f73") // psrldq xmmN, 4
-                    machineByte(out, 0xd8 + reg)
-                    machineByte(out, 4)
-                }
-            }
-        } else {
-            machineHex(out, "0f13") // movlps [rcx], xmmN
-            x64Operand(out, reg, 1, 0)
-            machineHex(out, "0f17") // movhps [rcx + 16], xmmN
-            x64Operand(out, reg, 1, 16)
+        if lanes == 2 { code = code + 0x400000 }
+    } else {
+        switch ins.op {
+            "vadd" :: { code = 0x4e208400 }
+            "vsub" :: { code = 0x6e208400 }
+            "vmul" :: { code = 0x4e209c00 }
+            "veq", "vne" :: { code = 0x6e208c00 }
+            "vgt", "vlt" :: { code = 0x4e203400 }
+            "vge", "vle" :: { code = 0x4e203c00 }
         }
-        return
+        code = code + size * 0x400000
     }
-    if not single { machineByte(out, 0x66) }
-    machineByte(out, 0x0f)
-    switch ins.op {
-        "vadd" :: { machineByte(out, 0x58) }
-        "vsub" :: { machineByte(out, 0x5c) }
-        "vmul" :: { machineByte(out, 0x59) }
-        "vdiv" :: { machineByte(out, 0x5e) }
+    // Reverse operands for ordered < and <= so that NaNs compare false.
+    if ins.op == "vlt" or ins.op == "vle" {
+        machineWord(out, code + reg * 65536 + (reg+1) * 32 + reg)
+    } else {
+        machineWord(out, code + (reg+1) * 65536 + reg * 32 + reg)
     }
-    machineByte(out, 0xc0 + reg * 8 + reg + 1)
+    if ins.op == "vne" { machineWord(out, 0x6e205800 + reg * 33) } // not
 }

@@ -22,6 +22,18 @@ fun simdLanes(ty string) int {
     return lanes
 }
 
+// Number of lanes in one 128-bit operation, independent of the public
+// vector width. The 256-bit types use two parts on all baseline targets.
+fun simdPartLanes(ty string) int {
+    switch simdElement(ty) {
+        "i8" :: { return 16 }
+        "i16" :: { return 8 }
+        "i32", "f32" :: { return 4 }
+        "f64" :: { return 2 }
+    }
+    return 0
+}
+
 fun simdMask(ty string) string {
     return ty[0..len(ty)-len(simdElement(ty))] + "bool"
 }
@@ -42,11 +54,12 @@ fun simdRule(op string, ty string) SimdRule {
     switch op {
         "+", "-", "*", "/" :: {
             rule.arity = 2
-            rule.packed = ty == "v4f32" or ty == "v2f64"
+            rule.packed = op != "/" or isFloat(elem)
         }
         "==", "!=", "<", ">", "<=", ">=" :: {
             rule.arity = 2
             rule.result = simdMask(ty)
+            rule.packed = true
         }
         "%", "and", "or" :: {
             rule.arity = 2
@@ -73,6 +86,9 @@ fun simdRule(op string, ty string) SimdRule {
             return rule
         }
     }
-    if elem == "" or elem == "bool" { rule.diagnostic = "expected a numeric SIMD vector" }
+    if elem == "" or elem == "bool" {
+        rule.packed = false
+        rule.diagnostic = "expected a numeric SIMD vector"
+    }
     return rule
 }

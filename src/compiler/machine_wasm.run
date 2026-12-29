@@ -31,6 +31,7 @@ type WasmBody struct {
     resumeTest int
     params int
     locals int
+    vectors int
     result bool
 }
 
@@ -54,6 +55,7 @@ fun wasmStart(part &WasmBody, params int, locals int, result bool) {
     part.resumeTest = -1
     part.params = params
     part.locals = locals
+    part.vectors = 0
     part.result = result
 }
 
@@ -219,11 +221,17 @@ fun wasmFinish(image &MachineImage, part &WasmBody) {
         targets[k] = dest
     }
     var body MachineBytes
-    dispatch := part.params + part.locals
-    machineUleb(&body, (if part.locals > 0 :: 1 else 0) + (if loop :: 1 else 0))
+    dispatch := part.params + part.locals + part.vectors
+    groups := if part.locals > 0 :: 1 else 0
+    if part.vectors > 0 { groups = groups + 1 }
+    machineUleb(&body, groups + (if loop :: 1 else 0))
     if part.locals > 0 {
         machineUleb(&body, part.locals)
         machineByte(&body, 0x7e)
+    }
+    if part.vectors > 0 {
+        machineUleb(&body, part.vectors)
+        machineByte(&body, 0x7b) // v128
     }
     if loop {
         machineHex(&body, "017f0340")
