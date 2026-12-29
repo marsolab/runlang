@@ -82,6 +82,8 @@ fun nativeSimdBuiltin(name string) string {
 }
 
 fun nativeSimdCall(b &Backend,m &NativeLower,id int,name string) int {
+    if name == "preferredWidth" { return nativeSimdPreferredWidth(b,m) }
+    if name == "map2" { return nativeSimdMap(b,m,id) }
     if name == "width" {
         if m.target == "wasm32-wasi" and b.sdk.simdCells { return nativeConst(b,m,128) }
         return nativeInvoke(b,m,"run_simd_width",true,[]int{})

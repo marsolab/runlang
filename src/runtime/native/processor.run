@@ -124,3 +124,18 @@ pub fun runNativeCacheLineFlush(value int) {
     }
     unsafe.atomicFence(seqCst)
 }
+
+// Cache the OS-qualified CPUID result across invocations of portable kernels.
+// Concurrent first callers may perform the same probe. No other state is
+// published with the answer, so relaxed access suffices.
+var simdAvx2 CAtomic32
+
+pub fun runNativeSimdAvx2() int {
+    state := unsafe.atomicLoad(&simdAvx2, relaxed)
+    if state == 0 {
+        enabled := cpuFeature(CString("avx2"))
+        unsafe.atomicStore(&simdAvx2, u32(enabled+1), relaxed)
+        return enabled
+    }
+    return int(state)-1
+}

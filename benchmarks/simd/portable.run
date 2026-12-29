@@ -1,0 +1,78 @@
+package main
+
+use "fmt"
+use "os"
+use "time"
+
+fun add(x f32, y f32) f32 { return x + y }
+fun transform(x f32, y f32) f32 { return (x + y) * y }
+
+fun scalar(dst []f32, a []f32, b []f32, multiply bool) {
+    if multiply {
+        for i in 0..len(dst) { dst[i] = (a[i] + b[i]) * b[i] }
+    } else {
+        for i in 0..len(dst) { dst[i] = a[i] + b[i] }
+    }
+}
+
+fun portable(dst []f32, a []f32, b []f32, multiply bool) {
+    if multiply { simd.map2(dst, a, b, transform) }
+    else { simd.map2(dst, a, b, add) }
+}
+
+fun verify(dst []f32, out []f32, multiply bool, seed int) {
+    for i in 0..len(dst) {
+        x := (i + seed) % 127 - 63
+        y := (i + seed) % 17 + 2
+        want := if multiply :: (x + y) * y else x + y
+        if dst[i] != f32(want) or out[i] != f32(want) {
+            fmt.println("mismatch", i, want, dst[i], out[i])
+            os.exit(1)
+        }
+    }
+}
+
+fun measure(n int, seed int) {
+    var a = alloc([]f32, n)
+    var b = alloc([]f32, n)
+    var dst = alloc([]f32, n)
+    var out = alloc([]f32, n)
+    for i in 0..n {
+        a = append(a, f32((i + seed) % 127 - 63))
+        b = append(b, f32((i + seed) % 17 + 2))
+        dst = append(dst, f32(0))
+        out = append(out, f32(0))
+    }
+    repeats := 65536 / n
+    for multiply in []bool{false, true} {
+        scalar(dst, a, b, multiply)
+        portable(out, a, b, multiply)
+        verify(dst, out, multiply, seed)
+        for i in 0..n {
+            dst[i] = f32(9999)
+            out[i] = f32(9999)
+        }
+        var nsScalar = 0
+        var nsVector = 0
+        for mode in 0..2 {
+            if (mode + seed) % 2 == 0 {
+                start := time.monotonicNanos()
+                for i in 0..repeats { scalar(dst, a, b, multiply) }
+                nsScalar = time.monotonicNanos() - start
+            } else {
+                start := time.monotonicNanos()
+                for i in 0..repeats { portable(out, a, b, multiply) }
+                nsVector = time.monotonicNanos() - start
+            }
+        }
+        verify(dst, out, multiply, seed)
+        fmt.println(if multiply :: "transform" else "add", n, repeats, nsScalar, nsVector)
+    }
+}
+
+pub fun main() {
+    fmt.println("width", simd.preferredWidth())
+    seed := len(os.args())
+    measure(64, seed)
+    measure(65536, seed)
+}

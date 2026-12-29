@@ -3,6 +3,7 @@ package main
 // Each group operates on 128 bits. Wasm pointers are i32, but the
 // simd-cells-v1 ABI still uses a pair of i64 words per lane.
 fun wasmPackedLoad(out &MachineBytes, ins MachineInstruction, reg int, lanes int) {
+    stride := if ins.op == "vload_words" :: 8 else 16
     var code = 0x54 // v128.load8_lane
     var nonzero = 0x24 // i8x16.ne
     switch lanes {
@@ -26,7 +27,7 @@ fun wasmPackedLoad(out &MachineBytes, ins MachineInstruction, reg int, lanes int
     for i in 0..lanes {
         wasmIndex(out, 0xfd, code)
         machineByte(out, 0)
-        machineUleb(out, (ins.first + i) * 16)
+        machineUleb(out, (ins.first + i) * stride)
         machineByte(out, i)
     }
     if ins.op == "vload_mask" {
@@ -38,6 +39,7 @@ fun wasmPackedLoad(out &MachineBytes, ins MachineInstruction, reg int, lanes int
 }
 
 fun wasmPackedStore(out &MachineBytes, ins MachineInstruction, reg int, lanes int) {
+    stride := if ins.op == "vstore_words" :: 8 else 16
     var extract = 0x15 // i8x16.extract_lane_s
     switch lanes {
         8 :: { extract = 0x18 } // i16x8.extract_lane_s
@@ -54,7 +56,7 @@ fun wasmPackedStore(out &MachineBytes, ins MachineInstruction, reg int, lanes in
         // raw floating-point bits. Mask cells hold 0 or 1.
         if lanes != 2 { machineByte(out, if single :: 0xad else 0xac) }
         if ins.op == "vstore_mask" { machineHex(out, "420183") } // i64.and 1
-        wasmMemoryOp(out, false, 8, false, (ins.first + i) * 16)
+        wasmMemoryOp(out, false, 8, false, (ins.first + i) * stride)
     }
 }
 
@@ -98,11 +100,11 @@ fun wasmPacked(out &MachineBytes, ins MachineInstruction, first int) {
     reg := first + ins.value
     elem := simdElement(ins.name)
     switch ins.op {
-        "vload", "vload_mask" :: {
+        "vload_words", "vload", "vload_mask" :: {
             wasmPackedLoad(out, ins, reg, simdPartLanes(ins.name))
             return
         }
-        "vstore", "vstore_mask" :: {
+        "vstore_words", "vstore", "vstore_mask" :: {
             wasmPackedStore(out, ins, reg, simdPartLanes(ins.name))
             return
         }

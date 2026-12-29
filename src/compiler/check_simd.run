@@ -3,9 +3,21 @@ package main
 fun checkSimd(b &Backend,id int,name string) string {
     n := b.nodes[id]
     count := listCount(b,n.rhs)
-    if name == "width" {
-        if count != 0 { return checkFail(b,id,"wrong argument count for simd.width") }
+    if name == "width" or name == "preferredWidth" {
+        if count != 0 { return checkFail(b,id,"wrong argument count for simd." + name) }
         return "int"
+    }
+    if name == "map2" {
+        if count != 4 { return checkFail(b,id,"wrong argument count for simd.map2") }
+        var ty = ""
+        for i in 0..3 {
+            arg := b.extra[n.rhs+i]
+            got := checkExpr(b,arg,"")
+            if not simdMapSlice(b,arg,got,ty) { return "invalid" }
+            ty = got
+        }
+        kernel := simdKernelFor(b,id,ty[2..])
+        return if kernel.elem == "" :: "invalid" else "int"
     }
     if name == "loadPartial" or name == "storePartial" {
         if count != 2 { return checkFail(b,id,"wrong argument count for simd." + name) }

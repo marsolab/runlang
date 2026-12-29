@@ -35,6 +35,13 @@ for (const [name, output] of [["hello", "Hi there! 👋\n"], ["simple_fun", "Hi 
   assert.deepEqual(call("run", source), {ok: true, output});
 }
 
+// The playground checker covers the full compiler even where the
+// playground interpreter cannot execute slice operations.
+const portable = readFileSync(new URL("examples/simd/main.run", root), "utf8");
+assert.equal(call("check", portable).ok, true);
+const invalidKernel = portable.replace("(x + y) * y", "x + 1");
+assert.match(call("check", invalidKernel).errors[0].message, /unsupported simd\.map2 kernel expression/);
+
 const tokens = call("tokenize", initial);
 assert.deepEqual(tokens[0], {tag: "kw_package", text: "package", line: 1, col: 1});
 assert.equal(tokens.at(-1).tag, "eof");

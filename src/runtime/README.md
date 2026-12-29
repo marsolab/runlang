@@ -171,6 +171,14 @@ missing entry selects the older lowering for that operation.
   packed store. Native targets fall back to scalar operations when the
   capability is missing or `--scalar-simd` is set. WASI uses scalar
   operations by default and requires this capability for `--wasm-simd`.
+* `simd-map-v1` adds `run_native_simd_words` for `simd.map2`. Numeric
+  slices use one eight-byte word per element. The compiler bounds each
+  block by all three lengths, polls at most 1,024 elements apart and
+  renews the checked borrows after every poll. A forward dependency
+  within a vector group sends the remaining elements to the scalar loop.
+  Source-built x86-64 runtimes cache the CPU and OS capability check
+  for AVX2. The compiler queries it once before entering either loop.
+  An older SDK without this extension uses scalar code for the same API.
 * `unsigned-conditions-v1` permits direct unsigned comparisons, including
   the range check before a byte load. The failed check uses the runtime
   diagnostic with the original index and length.

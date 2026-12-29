@@ -26,6 +26,7 @@ type CliBuild struct {
     noDce bool
     scalarSimd bool
     wasmSimd bool
+    simdLimit int
     nativeCode bool
     freestanding bool
     unsafeAbi bool
@@ -115,6 +116,13 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
         }
         if arg == "--linker=run" { opts.runLinker = true
             continue }
+        if len(arg) >= 13 and arg[..13] == "--simd-width=" {
+            if opts.simdLimit != 0 { return "duplicate option --simd-width" }
+            if arg[13..] == "128" { opts.simdLimit = 128 }
+            else if arg[13..] == "256" { opts.simdLimit = 256 }
+            else { return "--simd-width must be 128 or 256" }
+            continue
+        }
         if arg == "--wasm-simd" { opts.wasmSimd = true
             continue }
         if arg == "--scalar-simd" { opts.scalarSimd = true
@@ -185,6 +193,7 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
     }
     if opts.runtimeSource != "" { opts.nativeCode = true
         opts.runLinker = true }
+    if opts.simdLimit != 0 and opts.scalarSimd { return "--simd-width and --scalar-simd are mutually exclusive" }
     if opts.wasmSimd {
         if opts.scalarSimd { return "--wasm-simd and --scalar-simd are mutually exclusive" }
         if opts.target != "wasm32-wasi" or not opts.nativeCode or opts.freestanding or opts.unsafeAbi {
@@ -342,6 +351,8 @@ type SdkFeatures struct {
     armAtomics bool
     unsignedConditions bool
     simdCells bool
+    simdMap bool
+    simdAvx2 bool
 }
 
 fun sdkFeatures(prefix string) SdkFeatures {
@@ -361,6 +372,7 @@ fun sdkFeatures(prefix string) SdkFeatures {
                     "loop-poll-v2" :: { features.loopPollV2 = true }
                     "arm-atomic-dispatch-v1" :: { features.armAtomics = true }
                     "simd-cells-v1" :: { features.simdCells = true }
+                    "simd-map-v1" :: { features.simdMap = true }
                     "unsigned-conditions-v1" :: { features.unsignedConditions = true }
                 }
                 start = i + 1
@@ -454,8 +466,11 @@ fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
             if not features.simdCells { fmt.eprintln("--wasm-simd requires an SDK with simd-cells-v1")
                 return 1 }
             graph.sdk.simdCells = true
+            graph.sdk.simdMap = features.simdMap
         }
         if opts.scalarSimd { graph.sdk.simdCells = false }
+        // Only source-built runtimes include the CPUID/XGETBV query.
+        graph.sdk.simdAvx2 = opts.simdLimit != 128 and (opts.runtimeSource != "" or driverSourceRoot(prefix) != "")
         graph.freestanding = opts.freestanding
         graph.nativeTarget = if opts.target == "" :: "native" else opts.target
         if opts.target == "" and opts.runtimeSource != "" { graph.nativeTarget = os.hostTarget() }

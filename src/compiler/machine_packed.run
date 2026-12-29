@@ -1,15 +1,40 @@
 package main
 
-// simd-cells-v1 addresses the first word, with 16 bytes between words.
-// Never load or replace the kind fields between adjacent lanes.
+// Fixed vectors use alternate words of a CCell array. Portable kernels
+// borrow adjacent numeric slice words, which can use full-register loads.
+// v4..v7 are scratch registers outside the expression tree.
 fun armPackedMemory(out &MachineBytes, ins MachineInstruction, base int, lanes int, size int) {
     reg := ins.value
     elem := simdElement(ins.name)
     bytes := 16 / lanes
+    words := ins.op == "vload_words" or ins.op == "vstore_words"
+    stride := if words :: 8 else 16
     armLoad(out, 0, base + ins.lhs)
+    if words and lanes == 2 {
+        machineWord(out, (if ins.op == "vload_words" :: 0x3dc00000 else 0x3d800000) + reg) // ldr/str qN
+        return
+    }
+    if words and lanes == 4 {
+        if ins.op == "vload_words" {
+            machineWord(out, 0xad401404) // ldp q4, q5, [x0]
+            machineWord(out, 0x4e851880 + reg) // uzp1 vN.4s, v4.4s, v5.4s
+        } else {
+            // Sign-extend i32 lanes, zero-extend the bit patterns of f32.
+            extend := if elem == "i32" :: 0x0f20a400 else 0x2f20a400
+            machineWord(out, extend + reg * 32 + 4) // sshll/ushll v4.2d, vN.2s, #0
+            machineWord(out, extend + 0x40000000 + reg * 32 + 5)
+            machineWord(out, 0xad001404) // stp q4, q5, [x0]
+        }
+        return
+    }
+    if lanes == 8 and ins.op == "vload_words" {
+        machineWord(out, 0x4c400404) // ld4 {v4.8h-v7.8h}, [x0]
+        machineWord(out, 0x4ea41c80 + reg) // mov vN.16b, v4.16b
+        return
+    }
     if ins.first != 0 { machineWord(out, 0x91000000 + ins.first * 16 * 1024) } // add x0, x0, #offset
-    if ins.op == "vload" or ins.op == "vload_mask" {
-        armImmediate(out, 1, 16)
+    if ins.op == "vload" or ins.op == "vload_mask" or ins.op == "vload_words" {
+        armImmediate(out, 1, stride)
         // ld1 {vN.T}[lane], [x0], x1. Q selects the upper 64 bits.
         var code = 0x0dc10000
         if size == 1 { code = 0x0dc14000 }
@@ -31,7 +56,7 @@ fun armPackedMemory(out &MachineBytes, ins MachineInstruction, base int, lanes i
     for lane in 0..lanes {
         machineWord(out, move + (2*lane+1) * bytes * 65536 + reg * 32)
         if ins.op == "vstore_mask" { machineWord(out, 0x92400021) } // and x1, x1, #1
-        machineWord(out, 0xf9000001 + lane * 2048) // str x1, [x0, #16*lane]
+        machineWord(out, 0xf9000001 + lane * stride * 128) // str x1, [x0, #offset]
     }
 }
 
@@ -40,7 +65,7 @@ fun armPacked(out &MachineBytes, ins MachineInstruction, base int) {
     lanes := simdPartLanes(ins.name)
     size := if lanes == 16 :: 0 else (if lanes == 8 :: 1 else (if lanes == 4 :: 2 else 3))
     switch ins.op {
-        "vload", "vstore", "vload_mask", "vstore_mask" :: {
+        "vload_words", "vstore_words", "vload", "vstore", "vload_mask", "vstore_mask" :: {
             armPackedMemory(out, ins, base, lanes, size)
             return
         }

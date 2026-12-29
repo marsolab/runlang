@@ -1,0 +1,154 @@
+package main
+
+// The native slice ABI uses one 64-bit word per numeric element. Unaligned
+// transfers also handle ranges starting at an odd element. The kernel loop
+// has already checked that a whole group of lanes fits.
+fun x64SliceLoad(out &MachineBytes, reg int, width int) {
+    if width < 2 {
+        x64PackedWords(out, reg, 0, 8)
+        if width == 0 {
+            x64PackedWords(out, 4, 64, 8)
+            x64PackedOp(out, 0x63, reg, 4) // packsswb
+        }
+        return
+    }
+    machineHex(out, "f30f6f") // movdqu
+    x64Operand(out, reg, 0, 0)
+    if width == 2 {
+        machineHex(out, "f30f6f60100fc6")
+        machineByte(out, 0xc4 + reg * 8)
+        machineByte(out, 0x88) // shufps, keep the low dwords
+    }
+}
+
+fun x64SliceStore(out &MachineBytes, reg int, elem string, lanes int) {
+    if lanes > 4 {
+        x64PackedStore(out, reg, 0, elem, lanes, false, 8)
+        return
+    }
+    if lanes == 4 {
+        // Expand four dwords to four words. Integer upper halves contain
+        // the sign bit replicated, floating-point upper halves contain zero.
+        x64PackedOp(out, 0xef, 5, 5) // pxor
+        if elem == "i32" { x64PackedOp(out, 0x66, 5, reg) } // pcmpgtd
+        x64PackedOp(out, 0x6f, 4, reg) // movdqa
+        x64PackedOp(out, 0x62, reg, 5) // punpckldq
+        x64PackedOp(out, 0x6a, 4, 5) // punpckhdq
+        machineHex(out, "f30f7f6110") // movdqu [rcx+16], xmm4
+    }
+    machineHex(out, "f30f7f") // movdqu [rcx], xmmN
+    x64Operand(out, reg, 1, 0)
+}
+
+// AVX2 paths use only volatile ymm0..5. The dispatcher checks AVX2 and
+// OS vector state once, before entering the loop. VEX.vvvv encodes the
+// first source in one's complement (the destination for immediate shifts).
+fun x64WideOp(out &MachineBytes, op int, dst int, src int, single bool) {
+    var vex = if single :: 0xfc else 0xfd
+    if op == 0x40 {
+        machineHex(out, "c4e2") // vpmulld uses the 0F38 map
+        vex = 0x7d
+    } else { machineByte(out, 0xc5) }
+    machineByte(out, vex - dst * 8)
+    machineByte(out, op)
+    machineByte(out, 0xc0 + dst * 8 + src)
+}
+
+// VSHUFPS and VPACKSS* operate independently on each 128-bit half.
+// VPERMQ restores consecutive lane order by swapping the middle qwords.
+fun x64WideOrder(out &MachineBytes, reg int) {
+    machineHex(out, "c4e3fd00")
+    machineByte(out, 0xc0 + reg * 9)
+    machineByte(out, 0xd8)
+}
+
+fun x64WideLoad(out &MachineBytes, reg int, offset int, width int) {
+    if width >= 2 {
+        machineHex(out, "c5fe6f") // vmovdqu
+        x64Operand(out, reg, 0, offset)
+        if width == 3 { return }
+        machineByte(out, 0xc5)
+        machineByte(out, 0xfc - reg * 8)
+        machineByte(out, 0xc6) // vshufps
+        x64Operand(out, reg, 0, offset + 32)
+        machineByte(out, 0x88)
+    } else {
+        // The source words are sign-extended, so narrowing packs are exact.
+        // Byte loads use ymm4 for the second half and ymm5 for each quarter.
+        scratch := 4 + width
+        x64WideLoad(out, reg, offset, width + 1)
+        x64WideLoad(out, scratch, offset + (if width == 0 :: 128 else 64), width + 1)
+        x64WideOp(out, if width == 0 :: 0x63 else 0x6b, reg, scratch, false)
+    }
+    x64WideOrder(out, reg)
+}
+
+fun x64WideStore(out &MachineBytes, reg int, elem string, half int) {
+    if elem == "f64" {
+        machineHex(out, "c5fe7f")
+        x64Operand(out, reg, 1, 0)
+        return
+    }
+    // Widen groups of four lanes back to 64-bit words.
+    var op = 0x35 // vpmovzxdq, preserve the raw f32 bits
+    if elem == "i32" { op = 0x25 }
+    if elem == "i16" { op = 0x24 }
+    if elem == "i8" { op = 0x22 }
+    var src = reg
+    for group in 0..(half / 2) {
+        if group == half / 4 {
+            machineHex(out, "c4e37d39") // vextracti128 xmm5, ymmN, 1
+            machineByte(out, 0xc5 + reg * 8)
+            machineByte(out, 1)
+            src = 5
+        } else if group != 0 {
+            machineHex(out, "c5d173") // vpsrldq xmm5, xmmSrc, 4 * laneBytes
+            machineByte(out, 0xd8 + src)
+            machineByte(out, 64 / half)
+            src = 5
+        }
+        machineHex(out, "c4e27d")
+        machineByte(out, op)
+        machineByte(out, 0xe0 + src)
+        machineHex(out, "c5fe7f") // vmovdqu [rcx+offset], ymm4
+        x64Operand(out, 4, 1, group * 32)
+    }
+}
+
+fun x64WideShift(out &MachineBytes, left bool, dst int, src int) {
+    machineByte(out, 0xc5)
+    machineByte(out, 0xfd - dst * 8)
+    machineByte(out, 0x71)
+    machineByte(out, (if left :: 0xf0 else 0xd0) + src)
+    machineByte(out, 8)
+}
+
+fun x64WideArithmetic(out &MachineBytes, op string, reg int, elem string, width int) {
+    var code = 0
+    if isFloat(elem) {
+        switch op {
+            "wadd" :: { code = 0x58 }
+            "wsub" :: { code = 0x5c }
+            "wmul" :: { code = 0x59 }
+            "wdiv" :: { code = 0x5e }
+        }
+    } else if op == "wadd" { code = 0xfc + width }
+    else if op == "wsub" { code = 0xf8 + width }
+    else if op == "wmul" {
+        if width == 0 {
+            // Compute odd and even byte products separately modulo 256.
+            x64WideShift(out, false, 4, reg)
+            x64WideShift(out, false, 5, reg + 1)
+            x64WideOp(out, 0xd5, 4, 5, false)
+            x64WideShift(out, true, 4, 4)
+            x64WideOp(out, 0xd5, reg, reg + 1, false)
+            x64WideShift(out, true, reg, reg)
+            x64WideShift(out, false, reg, reg)
+            x64WideOp(out, 0xeb, reg, 4, false)
+            return
+        }
+        code = if width == 1 :: 0xd5 else 0x40
+    }
+    if code == 0 { machineFatal("invalid AVX2 operation " + op) }
+    x64WideOp(out, code, reg, reg + 1, elem == "f32")
+}

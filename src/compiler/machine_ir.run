@@ -135,19 +135,25 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
             }
             ins.value = machineNumber(r)
         }
+        "wend" :: {} // End an AVX2 group before a call or a scalar tail.
         // Packed arithmetic combines register r and r+1 into r. Memory
         // operands are checked lane addresses in ordinary scalar slots.
-        "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv", "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
+        "vload_words", "vstore_words",
+            "wload_words", "wstore_words", "wadd", "wsub", "wmul", "wdiv",
+            "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv",
+            "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
             ins.name = machineToken(r)
             ins.value = machineNumber(r)
             lanes := simdPartLanes(ins.name)
             if lanes == 0 { machineFatal("invalid native vector type") }
-            memory := op == "vload" or op == "vstore" or op == "vload_mask" or op == "vstore_mask"
+            words := op == "vload_words" or op == "vstore_words" or op == "wload_words" or op == "wstore_words"
+            if op[0] == 'w' and simdLanes(ins.name) != lanes*2 { machineFatal("invalid wide vector type") }
+            memory := words or op == "vload" or op == "vstore" or op == "vload_mask" or op == "vstore_mask"
             last := if memory :: 3 else (if op == "vselect" :: 1 else 2)
             if ins.value < 0 or ins.value > last { machineFatal("invalid native vector register") }
             if memory {
                 ins.lhs = machineSlot(r, slots)
-                ins.first = machineNumber(r)
+                if not words { ins.first = machineNumber(r) }
                 if ins.first != 0 and (ins.first != lanes or simdLanes(ins.name) != lanes * 2) {
                     machineFatal("invalid native vector offset")
                 }

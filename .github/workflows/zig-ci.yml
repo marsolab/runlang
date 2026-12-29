@@ -34,6 +34,15 @@ jobs:
         run: |
           python3 tests/bootstrap/simd_coverage.py --comparison-prefix zig-out/comparison
           python3 tests/bootstrap/simd_partial.py --comparison-prefix zig-out/comparison
+          python3 tests/bootstrap/simd_dispatch.py --comparison-prefix zig-out/comparison --wasm
+
+      - name: Measure native portable SIMD kernels
+        if: github.event_name == 'push'
+        run: |
+          for element in f32 i32; do
+            python3 benchmarks/simd/run.py zig-out/bin/run --portable --element "$element" \
+              --rounds 11 --builds 3 --revision "$GITHUB_SHA"
+          done
 
       - name: Verify direct machine code and native compiler self-hosting
         run: zig build -Doptimize=ReleaseFast -p .zig-cache/native-ci bootstrap-native bootstrap-sdk test-native-corpus
@@ -115,7 +124,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y llvm llvm-dev
+          sudo apt-get install -y llvm llvm-dev qemu-user
+          python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
           export PATH="$(llvm-config --bindir):$PATH"
           python3 tests/e2e/test_elf_link.py
           python3 tests/linker/pe.py

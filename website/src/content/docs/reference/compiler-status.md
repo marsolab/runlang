@@ -31,6 +31,12 @@ floating-point division. The compiler splits 256-bit vectors into two
 WASI defaults to scalar operations. Pass `--target wasm32-wasi --wasm-simd`
 to enable SIMD128. See the [SIMD operation table](/reference/specification/#platform-mapping).
 
+For ordinary numeric slices, [`simd.map2`](/reference/specification/#portable-slice-kernels)
+selects a loop before processing the input. On x86-64 a single executable
+can use AVX2 when both CPU and OS support it, falling back to SSE2.
+Use `--simd-width=128` to omit the AVX2 loop. ARM64 uses NEON and
+WASI supports the same opt-in SIMD128 mode as fixed-width vectors.
+
 Use `--freestanding -c` to generate a native object without Run runtime calls. It implies `--backend=native` and exports `run_<package>__<function>` symbols. For example, `pub fun twice(n int) int` in `package mathbox` exports `int64_t run_mathbox__twice(int64_t)`. The caller supplies the stack. These functions have no scheduler polls, so keep their stack use and execution time bounded. Calls outside the module fail with `FreestandingExternalCall`. Managed strings and collections require runtime helpers.
 
 Freestanding integer division and remainder use native instructions on x86-64, AArch64 and WebAssembly. On 32-bit Android they use a 64-step division loop. Signed division truncates toward zero. Dividing the minimum signed integer by −1 wraps to that same integer with remainder zero. A constant zero divisor fails compilation. A dynamic zero divisor traps without a runtime diagnostic.
