@@ -100,7 +100,7 @@ def verify(compiler, prefix, zig, target, out):
         print(f"{target}: checking {name}", flush=True)
         obj = out / (name + ".obj")
         cc = [zig, "cc", "-target", target, "-O1", "-fno-sanitize=undefined"]
-        zig_command(out, *cc, "-I", runtime, "-c", source, "-o", obj)
+        zig_command(out, *cc, "-I", ROOT / "stage0/runtime", "-c", source, "-o", obj)
         dynamic = library == "runrt-link.lib"
         for suffix, provider in [("", None), ("-run", library)] + ([("-dll", DLL)] if dynamic else []):
             binary = out / (name + suffix + ".exe")
