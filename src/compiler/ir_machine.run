@@ -35,6 +35,8 @@ fun irSimd(b &Backend, m &IrModule, id int, name string) int {
     n := b.nodes[id]
     count := listCount(b, n.rhs)
     ty := irExprType(b, id)
+    if name == "preferredWidth" { return irConstant(m, "const_int", 0) }
+    if name == "map2" { return irSimdMap(b, m, id) }
     if name == "width" { return irCall(m, "call", "run_simd_width", "int64_t", "", false, 0, 0) }
     if name == "loadPartial" or name == "storePartial" { return irSimdPartial(b, m, id, name == "storePartial") }
     var operandTy = ty
@@ -100,4 +102,55 @@ fun irSimdPartial(b &Backend, m &IrModule, id int, store bool) int {
     irBranch(m, cond)
     m.block = end
     return irGet(m, if store :: index else vector)
+}
+
+// Public IR describes the scalar implementation, independent of target ISA.
+fun irSimdMap(b &Backend, m &IrModule, id int) int {
+    k := simdKernel(b, id)
+    elem := irType(b, k.elem)
+    laneType := irTypeId(m, elem)
+    views := alloc([]int, 3)
+    lengths := alloc([]int, 3)
+    for i in 0..3 {
+        src := irExpr(b, m, b.extra[b.nodes[id].rhs+i])
+        view := irTempAddress(m, "_slice", "run_slice_t", src)
+        views = append(views, view)
+        lengths = append(lengths, irCall(m, "call", "run_slice_len", "int64_t", irArg(view), false, 0, 0))
+    }
+    // Retain the named function operand for IR reachability. Its expression
+    // is specialized below instead of calling through a pointer per element.
+    irExpr(b, m, b.extra[b.nodes[id].rhs+3])
+    index := irTempSlot(m, "_lane", "int64_t")
+    irSet(m, index, irConstant(m, "const_int", 0))
+    cond := irBlock(m)
+    body := irBlock(m)
+    end := irBlock(m)
+    irBranch(m, cond)
+    m.block = cond
+    i := irGet(m, index)
+    var more = irValue(m, "lt", i, lengths[0])
+    for j in 1..3 { more = irValue(m, "log_and", more, irValue(m, "lt", i, lengths[j])) }
+    irChoose(m, more, body, end)
+    m.block = body
+    left := irCall(m, "call", "run_slice_get", "void*", irArg(views[1]) + irArg(i), false, 0, 0)
+    x := irValue(m, "ptr_load_value", left, laneType)
+    right := irCall(m, "call", "run_slice_get", "void*", irArg(views[2]) + irArg(i), false, 0, 0)
+    y := irValue(m, "ptr_load_value", right, laneType)
+    regs := []int{0,0,0,0}
+    for step in k.steps {
+        r := step.reg
+        if step.op == "x" { regs[r] = x }
+        else if step.op == "y" { regs[r] = y }
+        else {
+            slot := irTempSlot(m, "_element", elem)
+            irSet(m, slot, irValue(m, step.op, regs[r], regs[r+1]))
+            regs[r] = irGet(m, slot)
+        }
+    }
+    out := irCall(m, "call", "run_slice_get_mut", "void*", irArg(views[0]) + irArg(i), false, 0, 0)
+    irEmit(m, "ptr_store_value", regs[0], out, laneType)
+    irSet(m, index, irValue(m, "add", i, irConstant(m, "const_int", 1)))
+    irBranch(m, cond)
+    m.block = end
+    return irGet(m, index)
 }

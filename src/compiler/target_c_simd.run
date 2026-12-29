@@ -45,6 +45,14 @@ fun simdLane(b &Backend, id int, base CValue, index CValue) CValue {
 }
 
 fun simdIntrinsic(b &Backend, id int, name string, start int, count int) CValue {
+    if name == "preferredWidth" {
+        if count != 0 { return badValue(b, id, "wrong argument count for simd.preferredWidth") }
+        return tempValue(b, "int", "0")
+    }
+    if name == "map2" {
+        if count != 4 { return badValue(b, id, "wrong argument count for simd.map2") }
+        return simdMapC(b, id, start)
+    }
     if name == "width" and count == 0 { return tempValue(b, "int", "run_simd_width()") }
     if name == "loadPartial" or name == "storePartial" {
         if count != 2 { return badValue(b, id, "wrong argument count for simd." + name) }
@@ -159,4 +167,47 @@ fun simdPartial(b &Backend, id int, name string, start int) CValue {
     else { backendLine(b, lane + " = " + item + ";") }
     backendLine(b, "}")
     return if store :: count else vector
+}
+
+fun simdMapC(b &Backend, id int, start int) CValue {
+    // Snapshot each header before evaluating the next argument. If a later
+    // argument reallocates the storage, run_slice_get detects the stale view.
+    views := alloc([]string, 3)
+    var ty = ""
+    for i in 0..3 {
+        arg := b.extra[start+i]
+        src := backendExpr(b, arg)
+        if not simdMapSlice(b, arg, src.ty, ty) { return CValue{ty: "invalid", code: "0"} }
+        ty = src.ty
+        view := freshName(b)
+        backendLine(b, "run_slice_t " + view + " = " + src.code + ";")
+        views = append(views, view)
+    }
+    k := simdKernelFor(b, id, ty[2..])
+    if k.elem == "" { return CValue{ty: "invalid", code: "0"} }
+    elem := backendCType(k.elem)
+    count := tempValue(b, "int", "0")
+    i := count.code
+    backendLine(b, fmt.sprintf("for (; %s < %s.len && %s < %s.len && %s < %s.len; ++%s) {", i, views[0], i, views[1], i, views[2], i))
+    backendLoopPoll(b)
+    x := tempValue(b, k.elem, "*(" + elem + " *)run_slice_get(&" + views[1] + ", " + i + ")")
+    y := tempValue(b, k.elem, "*(" + elem + " *)run_slice_get(&" + views[2] + ", " + i + ")")
+    regs := []string{"","","",""}
+    for step in k.steps {
+        r := step.reg
+        if step.op == "x" { regs[r] = x.code }
+        else if step.op == "y" { regs[r] = y.code }
+        else {
+            op := backendText(b, b.nodes[step.expr].mainToken)
+            // Cast before arithmetic to avoid signed C overflow. A typed
+            // temporary also keeps f32 operations at the lane precision.
+            cast := if isFloat(k.elem) :: "" else "(uint64_t)"
+            expr := cast + regs[r] + " " + op + " " + cast + regs[r+1]
+            result := tempValue(b, k.elem, "(" + elem + ")(" + expr + ")")
+            regs[r] = result.code
+        }
+    }
+    backendLine(b, "*(" + elem + " *)run_slice_get_mut(&" + views[0] + ", " + i + ") = " + regs[0] + ";")
+    backendLine(b, "}")
+    return count
 }

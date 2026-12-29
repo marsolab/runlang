@@ -1,0 +1,139 @@
+package main
+
+use "fmt"
+
+// Only hosted SDKs advertising word-slice borrows can run packed kernels.
+// The ceiling controls code generation. The actual choice belongs to the
+// target machine, even when the compiler runs on a different architecture.
+fun nativeSimdCeiling(b &Backend, m &NativeLower) int {
+    if not b.sdk.simdCells or not b.sdk.simdMap { return 0 }
+    if b.sdk.simdAvx2 and nativeArchMatches(m, "__builtin_is_x86_64") { return 256 }
+    return 128
+}
+
+fun nativeSimdPreferredWidth(b &Backend, m &NativeLower) int {
+    limit := nativeSimdCeiling(b,m)
+    if limit != 256 { return nativeConst(b,m,limit) }
+    available := nativeInvoke(b,m,"run_native_simd_avx2",true,[]int{})
+    return nativeSimdChoose(b,m,available,nativeConst(b,m,256),nativeConst(b,m,128))
+}
+
+type SimdMapLoop struct {
+    kernel SimdKernel
+    dst int
+    x int
+    y int
+    count int
+    index int
+}
+
+fun nativeMapMin(b &Backend, m &NativeLower, x int, y int) int {
+    return nativeSimdChoose(b,m,nativeBinary(b,m,"lt",x,y),x,y)
+}
+
+fun nativeSimdMap(b &Backend, m &NativeLower, id int) int {
+    if m.freestanding { backendError(b,id,"simd.map2 requires a runtime")
+        return -1 }
+    k := simdKernel(b,id)
+    if k.elem == "" { return -1 }
+    // Snapshot headers before the next operand can change or invalidate
+    // them. A borrow retains the generation and the read-only flag.
+    args := b.nodes[id].rhs
+    dst := nativeSliceBorrow(b,m,nativeExpr(b,m,b.extra[args]),m.sliceDepth)
+    x := nativeSliceBorrow(b,m,nativeExpr(b,m,b.extra[args+1]),m.sliceDepth)
+    y := nativeExpr(b,m,b.extra[args+2])
+    nd := nativeInvoke(b,m,"run_native_slice_len",true,[]int{dst})
+    nx := nativeInvoke(b,m,"run_native_slice_len",true,[]int{x})
+    ny := nativeInvoke(b,m,"run_native_slice_len",true,[]int{y})
+    count := nativeMapMin(b,m,nd,nativeMapMin(b,m,nx,ny))
+    loop := SimdMapLoop{kernel: k, dst: dst, x: x, y: y, count: count, index: nativeConst(b,m,0)}
+    limit := nativeSimdCeiling(b,m)
+    if limit == 256 {
+        fallback := nativeJump(b,nativeInvoke(b,m,"run_native_simd_avx2",true,[]int{}))
+        nativeMapPacked(b,m,&loop,256)
+        tail := nativeJump(b,-1)
+        nativeTarget(b,fallback,nativeHere(b,m))
+        nativeMapPacked(b,m,&loop,128)
+        nativeTarget(b,tail,nativeHere(b,m))
+    } else if limit == 128 { nativeMapPacked(b,m,&loop,128) }
+    nativeMapScalar(b,m,&loop)
+    return count
+}
+
+// The scalar path also handles a short final group. Evaluate the same
+// expression tree at lane precision, including f32 intermediate results.
+fun nativeMapScalar(b &Backend, m &NativeLower, loop &SimdMapLoop) {
+    one := nativeConst(b,m,1)
+    start := nativeHere(b,m)
+    done := nativeJump(b,nativeBinary(b,m,"lt",loop.index,loop.count))
+    nativeLoopPoll(b,m)
+    x := nativeInvoke(b,m,"run_native_slice_get",true,[]int{loop.x,loop.index})
+    y := nativeInvoke(b,m,"run_native_slice_get",true,[]int{loop.y,loop.index})
+    slots := []int{0,0,0,0}
+    for step in loop.kernel.steps {
+        r := step.reg
+        if step.op == "x" { slots[r] = x }
+        else if step.op == "y" { slots[r] = y }
+        else { slots[r] = nativeSimdOp(b,m,loop.kernel.elem,step.op,slots[r],slots[r+1]) }
+    }
+    nativeInvoke(b,m,"run_native_slice_set",false,[]int{loop.dst,loop.index,slots[0]})
+    nativeCopy(b,loop.index,nativeBinary(b,m,"add",loop.index,one))
+    nativeTarget(b,nativeJump(b,-1),start)
+    nativeTarget(b,done,nativeHere(b,m))
+}
+
+// A forward store that overlaps a later lane in this group must be
+// visible to that lane. Equal starts and backward overlaps are safe.
+fun nativeMapIndependent(b &Backend, m &NativeLower, dst int, src int, stride int) int {
+    gap := nativeBinary(b,m,"sub",dst,src)
+    before := nativeBinary(b,m,"le",gap,nativeConst(b,m,0))
+    apart := nativeBinary(b,m,"ge",gap,stride)
+    return nativeBinary(b,m,"bit_or",before,apart)
+}
+
+fun nativeMapPacked(b &Backend, m &NativeLower, loop &SimdMapLoop, width int) {
+    elem := loop.kernel.elem
+    var bits = 32
+    if elem == "i8" { bits = 8 }
+    if elem == "i16" { bits = 16 }
+    if elem == "f64" { bits = 64 }
+    n := width / bits
+    ty := fmt.sprintf("v%d%s",n,elem)
+    prefix := if width == 256 :: "w" else "v"
+    lanes := nativeConst(b,m,n)
+    stride := nativeConst(b,m,n*8)
+    last := nativeBinary(b,m,"sub",loop.count,lanes)
+    chunk := nativeConst(b,m,1024-n)
+    read := nativeConst(b,m,0)
+    write := nativeConst(b,m,1)
+
+    // Poll between bounded blocks. No call or safepoint may intervene
+    // between borrowing the addresses and the final store in a block.
+    outer := nativeHere(b,m)
+    done := nativeJump(b,nativeBinary(b,m,"le",loop.index,last))
+    nativeLoopPoll(b,m)
+    stop := nativeMapMin(b,m,last,nativeBinary(b,m,"add",loop.index,chunk))
+    x := nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.x,loop.index,read})
+    y := nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.y,loop.index,read})
+    dst := nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.dst,loop.index,write})
+    aliasX := nativeJump(b,nativeMapIndependent(b,m,dst,x,stride))
+    aliasY := nativeJump(b,nativeMapIndependent(b,m,dst,y,stride))
+
+    start := nativeHere(b,m)
+    for step in loop.kernel.steps {
+        if step.op == "x" or step.op == "y" {
+            addr := if step.op == "x" :: x else y
+            backendLine(b,fmt.sprintf("%sload_words %s %d %d",prefix,ty,step.reg,addr))
+        } else { backendLine(b,fmt.sprintf("%s%s %s %d",prefix,step.op,ty,step.reg)) }
+    }
+    backendLine(b,fmt.sprintf("%sstore_words %s 0 %d",prefix,ty,dst))
+    for slot in []int{x,y,dst} { nativeCopy(b,slot,nativeBinary(b,m,"add",slot,stride)) }
+    nativeCopy(b,loop.index,nativeBinary(b,m,"add",loop.index,lanes))
+    nativeTarget(b,nativeJump(b,nativeBinary(b,m,"gt",loop.index,stop)),start)
+    if width == 256 { backendLine(b,"wend") }
+    nativeTarget(b,nativeJump(b,-1),outer)
+    end := nativeHere(b,m)
+    nativeTarget(b,aliasX,end)
+    nativeTarget(b,aliasY,end)
+    nativeTarget(b,done,end)
+}

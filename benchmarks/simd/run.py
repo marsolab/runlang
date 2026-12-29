@@ -1,4 +1,4 @@
-"""Measure scalar and four-lane Run slice kernels. Run on an idle host.
+"""Measure scalar and fixed-width or portable Run slice kernels. Run on an idle host.
 
 python3 benchmarks/simd/run.py zig-out/bin/run --revision "$(git rev-parse HEAD)"
 """
@@ -10,6 +10,7 @@ import platform
 from statistics import median
 import subprocess
 import tempfile
+import time
 
 
 def cpu():
@@ -27,32 +28,54 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--revision", required=True, help="source revision of this installed compiler")
     parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--builds", type=int, default=1, help="linked builds to time")
+    parser.add_argument("--portable", action="store_true", help="use simd.map2 on scalar slices")
+    parser.add_argument("--simd-width", type=int, choices=(128, 256), help="limit portable kernel width")
     parser.add_argument("--element", choices=("f32", "i32"), default="f32")
     parser.add_argument("--scalar-simd", action="store_true", help="force scalar vector lowering")
     args = parser.parse_args()
+    if args.simd_width and (not args.portable or args.scalar_simd):
+        parser.error("--simd-width requires --portable and excludes --scalar-simd")
+    if args.builds < 1:
+        parser.error("expected at least one build")
     if args.rounds < 1:
         parser.error("expected at least one round")
     flags = ["--backend=native"]
     if args.scalar_simd:
         flags.append("--scalar-simd")
+    if args.simd_width:
+        flags.append(f"--simd-width={args.simd_width}")
     results = {}
+    build_ns = []
+    width = None
     with tempfile.TemporaryDirectory() as tmp:
         app = Path(tmp) / "kernels"
-        source = Path(__file__).with_name("kernels.run")
+        source = Path(__file__).with_name("portable.run" if args.portable else "kernels.run")
         if args.element == "i32":
             # The same exact integer inputs fit both types. Change the
             # scalar and vector declarations together, keeping both loops.
             integer = Path(tmp) / "integer.run"
             integer.write_text(source.read_text().replace("f32", "i32"))
             source = integer
-        subprocess.run([args.compiler, "build", *flags, "-o", app, source], check=True,
-                       stdout=subprocess.DEVNULL)
+        for _ in range(args.builds):
+            app.unlink(missing_ok=True)
+            start = time.perf_counter_ns()
+            subprocess.run([args.compiler, "build", *flags, "-o", app, source], check=True,
+                           stdout=subprocess.DEVNULL)
+            build_ns.append(time.perf_counter_ns() - start)
+        binary_bytes = app.stat().st_size
         for i in range(args.rounds):
             # Vary argc to alternate which kernel runs first.
             run = subprocess.run([app] + ["reverse"] * (i % 2), stdout=subprocess.PIPE, text=True)
             if run.returncode:
                 raise SystemExit(f"benchmark failed ({run.returncode}) {run.stdout}")
-            for line in run.stdout.splitlines():
+            lines = run.stdout.splitlines()
+            if args.portable:
+                tag, current = lines.pop(0).split()
+                if tag != "width" or int(current) not in (0, 128, 256) or width not in (None, int(current)):
+                    raise ValueError("invalid or unstable kernel width")
+                width = int(current)
+            for line in lines:
                 op, n, repeats, scalar, vector = line.split()
                 row = results.setdefault(f"{op}/{n}", dict(elements=int(n), repeats=int(repeats),
                                                            scalar_ns=[], vector_ns=[]))
@@ -70,7 +93,9 @@ def main():
         row["speedup"] = median(row["scalar_ns"]) / median(row["vector_ns"])
     print(json.dumps(dict(cpu=cpu(), host=platform.platform(), revision=args.revision,
                           compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest(),
-                          flags=flags, element=args.element, results=results), indent=2))
+                          flags=flags, element=args.element, portable=args.portable,
+                          selected_width=width, binary_bytes=binary_bytes, build_ns=build_ns,
+                          median_build_ms=median(build_ns) / 1e6, results=results), indent=2))
 
 
 if __name__ == "__main__":

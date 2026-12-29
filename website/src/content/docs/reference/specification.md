@@ -578,6 +578,8 @@ The compiler recognizes these `simd.*` builtins:
 - `simd.load(ptr)` — aligned load from a pointer-to-vector
 - `simd.loadUnaligned(ptr)` — unaligned load from a pointer-to-vector
 - `simd.store(ptr, v)` — aligned store through a mutable pointer-to-vector
+- `simd.map2(dst, a, b, kernel)` — apply a [portable slice kernel](#portable-slice-kernels) and return the count written
+- `simd.preferredWidth()` — preferred width for portable slice kernels in bits, or zero for scalar execution
 - `simd.loadPartial(T, src)` — load up to one numeric vector of type `T` from a slice and zero-fill missing lanes
 - `simd.storePartial(dst, v)` — write the lanes that fit in the destination slice and return the number written as an `int`
 - `simd.width()` — available fast-path width in bits, or `0` if unavailable
@@ -647,6 +649,54 @@ on ARM64, with scalar helpers where needed.
 
 SIMD types do **not** require the `unsafe` package — they are safe, first-class types.
 For operations not covered by the built-in functions, use inline assembly (see Assembly Language).
+
+### Portable Slice Kernels
+
+`simd.map2(dst, a, b, kernel)` applies a binary expression to matching
+elements of two slices and returns the number written as an `int`. It
+stops at the shortest of the three slices. An empty slice gives zero.
+Any remaining elements of `dst` keep their values.
+
+```go
+fun transform(x f32, y f32) f32 { return (x + y) * y }
+
+fun apply(values []f32, weights []f32) int {
+    return simd.map2(values, values, weights, transform)
+}
+```
+
+All three slices must have the same element type, one of `f32`, `f64`,
+`i8`, `i16` or `i32`. The destination must be writable. The arguments
+are evaluated once in source order. Overlapping slices behave as if the
+loop read both inputs and wrote the result at each index in increasing
+order. In-place updates are allowed.
+
+The compiler uses the named function as a template. Define it in the
+same package with two parameters and a result of the element type.
+Its body must be a single return expression using only the parameters,
+parentheses, `+`, `-`, `*` and floating-point `/`. The compiler rejects
+constants, calls, captures and expressions requiring more than four
+simultaneous registers in left-to-right evaluation. Each operation
+wraps or rounds at the element width, including intermediate `f32`
+results. Scalar execution follows the same rules.
+
+`simd.preferredWidth()` returns the preferred width in bits for these
+kernels. The compiler selects the loop before processing the slice.
+Short tails and overlaps that require sequential execution can still
+use the scalar path.
+
+| Target or mode | Preferred width |
+| --- | --- |
+| ARM64 with NEON | 128 |
+| x86-64 with runtime AVX2 and OS support for YMM registers | 256 |
+| Other x86-64 with SSE2 | 128 |
+| WASI with `--wasm-simd` | 128 |
+| Default WASI, C export, `--scalar-simd` or an SDK without portable kernels | 0 |
+
+`run build --simd-width=128` omits the wider loop. The default ceiling
+of `--simd-width=256` allows AVX2 where supported. A ceiling cannot be
+combined with `--scalar-simd`. These ceilings leave fixed-width vector
+types, their ABI and `simd.width()` unchanged.
 
 ### Standard Library: `simd` Package
 

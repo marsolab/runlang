@@ -356,6 +356,7 @@ fun wasmProcedure(image &MachineImage, f &MachineFunction) {
                     }
                 }
             }
+            "vload_words", "vstore_words",
             "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv",
             "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
                 // Packed blocks are call-free. No v128 value is live across

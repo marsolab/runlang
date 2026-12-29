@@ -2348,6 +2348,8 @@ select(mask, a, b) vector              — mask lane count must match vector lan
 load(ptr) vector                       — aligned load from @Vector or &Vector
 loadUnaligned(ptr) vector              — unaligned load from @Vector or &Vector
 store(ptr, v)                          — aligned store through &Vector
+map2(dst, a, b, kernel) int            — process matching slice elements and return the count written
+preferredWidth() int                   — preferred map2 width in bits (0, 128 or 256)
 loadPartial(T, src) vector             — load one vector from a slice, zero-fill missing lanes
 storePartial(dst, v) int               — write lanes that fit and return their count
 width() int                            — fast-path width in bits, or 0 when unavailable

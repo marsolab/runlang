@@ -26,4 +26,8 @@ int64_t run_native_simd_fma_f32(int64_t p_x, int64_t p_y, int64_t p_z);
 int64_t run_native_simd_fma_f64(int64_t p_x, int64_t p_y, int64_t p_z);
 int64_t run_native_simd_f32_to_i32(int64_t p_x, int64_t p_lanes);
 
+/// Borrow a checked address for a bounded SIMD loop. Numeric slices store
+/// one word per element. The caller must renew the borrow after every poll.
+int64_t run_native_simd_words(int64_t p_src, int64_t p_start, int64_t p_write);
+
 #endif

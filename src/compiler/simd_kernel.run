@@ -1,0 +1,94 @@
+package main
+
+// The callback is a template. Each operation consumes register r and r+1,
+// then replaces r. All paths round or narrow at the declared lane width.
+type SimdKernelStep struct {
+    op string
+    reg int
+    expr int
+}
+
+type SimdKernel struct {
+    elem string
+    steps []SimdKernelStep
+}
+
+fun simdMapSlice(b &Backend, id int, ty string, expected string) bool {
+    if expected != "" {
+        if ty == expected { return true }
+        backendError(b, id, "simd.map2 expects " + expected)
+        return false
+    }
+    switch ty {
+        "[]f32", "[]f64", "[]i32", "[]i16", "[]i8" :: {}
+        _ :: {
+            backendError(b, id, "simd.map2 expects numeric slices of f32, f64, i32, i16 or i8")
+            return false
+        }
+    }
+    if readOnlyPath(b, id) {
+        backendError(b, id, "cannot store into a read-only slice")
+        return false
+    }
+    return true
+}
+
+fun simdKernelExpr(b &Backend, k &SimdKernel, id int, x string, y string, reg int) bool {
+    n := b.nodes[id]
+    name := backendText(b, n.mainToken)
+    var op = ""
+    if n.tag == "ident" and name != "_" {
+        if name == x { op = "x" }
+        else if name == y { op = "y" }
+    } else if n.tag == "binary_op" {
+        if name == "+" or name == "-" or name == "*" or (name == "/" and isFloat(k.elem)) {
+            if reg == 3 {
+                backendError(b, id, "simd.map2 kernel expression needs more than four registers")
+                return false
+            }
+            if not simdKernelExpr(b, k, n.lhs, x, y, reg) { return false }
+            if not simdKernelExpr(b, k, n.rhs, x, y, reg+1) { return false }
+            op = irOpcode(name)
+        }
+    }
+    if op == "" {
+        backendError(b, id, "unsupported simd.map2 kernel expression: use only parameters, +, -, * and floating-point /")
+        return false
+    }
+    k.steps = append(k.steps, SimdKernelStep{op: op, reg: reg, expr: id})
+    return true
+}
+
+fun simdKernelFor(b &Backend, id int, elem string) SimdKernel {
+    var invalid SimdKernel
+    arg := b.extra[b.nodes[id].rhs + 3]
+    callee := b.nodes[arg]
+    name := backendText(b, callee.mainToken)
+    fid := b.functions[backendSymbol(b, arg, name)]
+    if callee.tag != "ident" or lookupLocal(b, name) >= 0 or hiddenCapture(b, name) or fid == 0 or b.nodes[fid].rhs == 0 {
+        backendError(b, arg, "simd.map2 requires a named function with a body in the current package")
+        return invalid
+    }
+    f := b.nodes[fid]
+    params := f.lhs
+    if listCount(b, params) != 2 or parameterType(b, b.extra[params], 0, 2) != elem or parameterType(b, b.extra[params+1], 1, 2) != elem or functionResult(b, fid) != elem {
+        backendError(b, arg, "simd.map2 kernel signature must be fun(" + elem + ", " + elem + ") " + elem)
+        return invalid
+    }
+    body := b.nodes[f.rhs]
+    if body.rhs != 1 or b.nodes[b.extra[body.lhs]].tag != "return_stmt" or b.nodes[b.extra[body.lhs]].lhs == 0 {
+        backendError(b, arg, "simd.map2 kernel must have a single return expression")
+        return invalid
+    }
+    x := backendText(b, b.nodes[b.extra[params]].mainToken)
+    y := backendText(b, b.nodes[b.extra[params+1]].mainToken)
+    k := SimdKernel{elem: elem, steps: alloc([]SimdKernelStep, 8)}
+    if not simdKernelExpr(b, &k, b.nodes[b.extra[body.lhs]].lhs, x, y, 0) { return invalid }
+    return k
+}
+
+// Native and IR lowering run after the operand types have been recorded.
+fun simdKernel(b &Backend, id int) SimdKernel {
+    ty := irExprType(b, b.extra[b.nodes[id].rhs])
+    return simdKernelFor(b, id, ty[2..])
+}

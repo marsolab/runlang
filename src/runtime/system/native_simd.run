@@ -69,3 +69,12 @@ pub fun runSimdWidth() int {
     if abiVector128() { return 128 }
     return 0
 }
+
+/// Borrow a checked address for a bounded SIMD loop. Numeric slices store
+/// one word per element. The caller must renew the borrow after every poll.
+pub fun runNativeSimdWords(src int, start int, write int) int {
+    item := box(src)
+    if item.kind != wordElement { failRuntime(CString("expected a numeric slice")) }
+    if write != 0 { return int(runSliceGetMut(&item.slice, elementIndex(start))) }
+    return int(runSliceGet(&item.slice, elementIndex(start)))
+}

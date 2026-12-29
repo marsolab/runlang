@@ -1,0 +1,14 @@
+package main
+
+use "fmt"
+
+fun transform(x f32, y f32) f32 { return (x + y) * y }
+
+pub fun main() {
+    values := []f32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    weights := []f32{2, 2, 2, 2, 3, 3, 3, 3, 4}
+    // Update the common prefix in place. The last value stays unchanged.
+    n := simd.map2(values, values, weights, transform)
+    fmt.println("preferred width", simd.preferredWidth())
+    fmt.println("updated", n, "first", values[0], "last", values[9])
+}

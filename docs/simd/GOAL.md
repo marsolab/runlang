@@ -169,12 +169,93 @@ Physical x86-64 and WebAssembly throughput remain unmeasured.
 
 ## P2 · Automatic width selection
 
-- [ ] Offer an opt-in API for portable kernels. Specialize functions for
-  supported widths and scalar execution. Select the implementation before
-  entering the loop. Keep fixed-width types and their ABI stable.
-- [ ] Force each supported variant in tests and compare results. Report
-  binary size and compile time alongside throughput. Use [Go's SIMD
-  experiment](https://go.dev/blog/simd-experiment) as a design reference.
+- [x] Offer an opt-in API for portable kernels. Specialize for each
+  supported width and scalar execution, then select the implementation
+  before the loop. Keep fixed-width types and their ABI stable.
+- [x] Exercise each variant and compare results. Report binary size
+  and compile time alongside throughput.
+
+The [portable slice API](../../SPEC.md#portable-slice-kernels) takes
+a width-independent expression, following the idea of specialization
+in [Go's SIMD experiment](https://go.dev/blog/simd-experiment).
+In Run, the caller passes ordinary numeric slices. The compiler emits
+inline loops for the selected target. This [example](../../examples/simd/main.run)
+uses the same slice as input and output.
+
+```run
+fun transform(x f32, y f32) f32 { return (x + y) * y }
+
+fun apply(dst []f32, a []f32, b []f32) int {
+    return simd.map2(dst, a, b, transform)
+}
+```
+
+### Reproducing P2
+
+```sh
+zig build
+zig build test
+zig-out/bin/run run examples/simd
+python3 tests/bootstrap/simd_dispatch.py --comparison-prefix zig-out/comparison --wasm
+python3 tests/bootstrap/simd_dispatch_codegen.py
+# On Linux with qemu-user and x86-64 glibc
+python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
+for t in f32 i32; do
+    python3 benchmarks/simd/run.py zig-out/bin/run --portable --element "$t" --rounds 11 --builds 3 --revision "$(git rev-parse HEAD)"
+    python3 benchmarks/simd/run.py zig-out/bin/run --portable --element "$t" --rounds 11 --builds 3 --revision "$(git rev-parse HEAD)" --scalar-simd
+done
+```
+
+The tests exercise five element types, overlapping inputs, partial groups,
+slice traps, intermediate rounding, previous SDKs, exported C, scalar WASI
+and SIMD128. They reject 19 invalid programs during both checking and
+building. Under QEMU, the same x86-64 Linux executable selected 256 bits
+on `max` and 128 on `Nehalem`, `max,-avx2` and `max,-xsave`. The object
+test checks which instructions are present and where CPU selection occurs.
+
+### P2 measurements
+
+Apple M5 Pro, macOS ARM64, native compiler SHA-256 prefix `4defda3b3f1b`,
+`--backend=native`. Each time is the median of 11 runs in milliseconds.
+The scalar loop and the NEON loop use the same scalar slice layout.
+The fallback column uses the same `simd.map2` source with `--scalar-simd`.
+The repeat column shows a second series of 11 NEON runs. Throughput
+is in millions of elements per second for the first NEON series.
+
+| Type | Expression | Elements × repeats | Scalar loop | Fallback | NEON | Repeat | M elements/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `f32` | `a + b` | 64 × 1,024 | 7.028 | 6.024 | 0.273 | 0.296 | 240.1 |
+| `f32` | `(a + b) * b` | 64 × 1,024 | 9.240 | 6.158 | 0.273 | 0.276 | 240.1 |
+| `f32` | `a + b` | 65,536 × 1 | 7.618 | 5.999 | 0.058 | 0.061 | 1,129.9 |
+| `f32` | `(a + b) * b` | 65,536 × 1 | 9.436 | 6.030 | 0.062 | 0.065 | 1,057.0 |
+| `i32` | `a + b` | 64 × 1,024 | 5.873 | 6.841 | 0.221 | 0.267 | 296.5 |
+| `i32` | `(a + b) * b` | 64 × 1,024 | 7.184 | 7.237 | 0.219 | 0.273 | 299.3 |
+| `i32` | `a + b` | 65,536 × 1 | 5.894 | 6.519 | 0.047 | 0.057 | 1,394.4 |
+| `i32` | `(a + b) * b` | 65,536 × 1 | 7.199 | 6.966 | 0.050 | 0.062 | 1,310.7 |
+
+These are whole-loop measurements. The packed path checks three slices
+and polls once per block of up to 1,024 elements. It avoids per-element
+runtime calls and keeps the expression in registers. The timing difference
+includes all these effects. The linked Mach-O files occupied 1,359,147
+bytes in both modes. Median compile and link times over three builds were
+4.547 s for NEON and 3.827 s for scalar `f32`, and 3.732 s and 3.688 s
+respectively for `i32`. Concurrent builds affected wall-clock measurements.
+
+The `apply` probe above shows the code size cost more directly. These are
+bytes of function code in Linux objects, excluding the runtime and headers.
+
+| Target | Scalar | 128-bit ceiling | Automatic |
+| --- | ---: | ---: | ---: |
+| AArch64 | 524 | 1,116 | 1,116 |
+| x86-64 | 722 | 1,709 | 2,745 |
+
+The earlier fixed-width benchmark produced byte-identical AArch64 Linux
+objects for both element types with P1 (`1b3e0db`) and P2. In separate
+runs the short `v4f32` transform took 1.560 and 1.758 ms respectively,
+while its scalar loop also rose from 8.365 to 9.270 ms. These runs do
+not isolate a change in fixed-width performance. Physical x86-64 and
+WebAssembly throughput remain unmeasured. The Linux and macOS CI jobs
+record native timings on pushes to `main`.
 
 ## Performance evidence
 

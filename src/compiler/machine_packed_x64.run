@@ -20,10 +20,10 @@ fun x64PackedPair(out &MachineBytes, reg int, offset int) {
     x64Operand(out, reg, 0, offset + 16)
 }
 
-fun x64PackedWords(out &MachineBytes, reg int, offset int) {
+fun x64PackedWords(out &MachineBytes, reg int, offset int, stride int) {
     for i in 0..8 {
         machineHex(out, "660fc4") // pinsrw
-        x64Operand(out, reg, 0, offset + i * 16)
+        x64Operand(out, reg, 0, offset + i * stride)
         machineByte(out, i)
     }
 }
@@ -39,10 +39,10 @@ fun x64PackedLoad(out &MachineBytes, reg int, offset int, width int, mask bool) 
             machineByte(out, 0x88)
         }
     } else {
-        x64PackedWords(out, reg, offset)
+        x64PackedWords(out, reg, offset, 16)
         if width == 0 {
             // A stored i8 occupies a sign-extended word, so PACKSSWB is exact.
-            x64PackedWords(out, 4, offset + 128)
+            x64PackedWords(out, 4, offset + 128, 16)
             x64PackedOp(out, 0x63, reg, 4)
         }
     }
@@ -54,12 +54,12 @@ fun x64PackedLoad(out &MachineBytes, reg int, offset int, width int, mask bool) 
     }
 }
 
-fun x64PackedStore(out &MachineBytes, reg int, offset int, elem string, lanes int, mask bool) {
+fun x64PackedStore(out &MachineBytes, reg int, offset int, elem string, lanes int, mask bool, stride int) {
     if elem == "f64" and not mask {
         machineHex(out, "0f13") // movlps
         x64Operand(out, reg, 1, offset)
         machineHex(out, "0f17") // movhps
-        x64Operand(out, reg, 1, offset + 16)
+        x64Operand(out, reg, 1, offset + stride)
         return
     }
     for i in 0..lanes {
@@ -68,7 +68,7 @@ fun x64PackedStore(out &MachineBytes, reg int, offset int, elem string, lanes in
         else if elem == "i8" { machineHex(out, "480fbec0") }
         else if elem == "i16" { machineHex(out, "480fbfc0") }
         else if elem == "i32" { machineHex(out, "4863c0") }
-        x64Memory(out, false, 0, 1, offset + i * 16, 8, false)
+        x64Memory(out, false, 0, 1, offset + i * stride, 8, false)
         if i + 1 < lanes { x64PackedImm(out, 0x73, 3, reg, 16 / lanes) } // psrldq
     }
 }
@@ -152,13 +152,25 @@ fun x64Packed(out &MachineBytes, ins MachineInstruction, base int) {
     lanes := simdPartLanes(ins.name)
     width := if lanes == 16 :: 0 else if lanes == 8 :: 1 else if lanes == 4 :: 2 else 3
     switch ins.op {
+        "vload_words", "wload_words" :: {
+            x64Load(out, 0, base + ins.lhs)
+            if ins.op == "wload_words" { x64WideLoad(out, reg, 0, width) }
+            else { x64SliceLoad(out, reg, width) }
+        }
+        "vstore_words", "wstore_words" :: {
+            x64Load(out, 1, base + ins.lhs)
+            if ins.op == "wstore_words" { x64WideStore(out, reg, elem, lanes) }
+            else { x64SliceStore(out, reg, elem, lanes) }
+        }
+        "wadd", "wsub", "wmul", "wdiv" :: { x64WideArithmetic(out, ins.op, reg, elem, width) }
+        "wend" :: { machineHex(out, "c5f877") } // vzeroupper
         "vload", "vload_mask" :: {
             x64Load(out, 0, base + ins.lhs)
             x64PackedLoad(out, reg, ins.first * 16, width, ins.op == "vload_mask")
         }
         "vstore", "vstore_mask" :: {
             x64Load(out, 1, base + ins.lhs)
-            x64PackedStore(out, reg, ins.first * 16, elem, lanes, ins.op == "vstore_mask")
+            x64PackedStore(out, reg, ins.first * 16, elem, lanes, ins.op == "vstore_mask", 16)
         }
         "vselect" :: {
             x64PackedOp(out, 0xdb, reg + 1, reg) // yes & mask
