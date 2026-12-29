@@ -31209,134 +31209,158 @@ f_runYield();
 
 int64_t run_native_div(int64_t p0, int64_t p1) {
 {
-int64_t t15496 = p0;
-int64_t t15497 = p1;
-int64_t t15498 = (int64_t)(t15497);
-if (t15498 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15499 = (t15498 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t15496))) : (int64_t)((int64_t)(t15496) / t15498));
-return t15499;
+int64_t t15496 = p1;
+bool t15497 = t15496 == INT64_C(0);
+if (t15497)
+{
+f_runCheckDivisor(((uint64_t)INT64_C(0)));
+}
+int64_t t15498 = p0;
+int64_t t15499 = p1;
+int64_t t15500 = (int64_t)(t15499);
+if (t15500 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15501 = (t15500 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t15498))) : (int64_t)((int64_t)(t15498) / t15500));
+return t15501;
 }
 }
 
 int64_t run_native_rem(int64_t p0, int64_t p1) {
 {
-int64_t t15500 = p0;
-int64_t t15501 = p1;
-int64_t t15502 = (int64_t)(t15501);
-if (t15502 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15503 = (t15502 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t15500) % t15502));
-return t15503;
+int64_t t15502 = p1;
+bool t15503 = t15502 == INT64_C(0);
+if (t15503)
+{
+f_runCheckDivisor(((uint64_t)INT64_C(0)));
+}
+int64_t t15504 = p0;
+int64_t t15505 = p1;
+int64_t t15506 = (int64_t)(t15505);
+if (t15506 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15507 = (t15506 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t15504) % t15506));
+return t15507;
 }
 }
 
 int64_t run_native_udiv(int64_t p0, int64_t p1) {
 {
-int64_t t15504 = p0;
-uint64_t t15505 = (uint64_t)(t15504);
-int64_t t15506 = p1;
-uint64_t t15507 = (uint64_t)(t15506);
-uint64_t t15508 = (uint64_t)(t15507);
-if (t15508 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15509 = (int64_t)((uint64_t)(t15505) / t15508);
-return t15509;
-}
-}
-
-int64_t run_native_urem(int64_t p0, int64_t p1) {
+int64_t t15508 = p1;
+bool t15509 = t15508 == INT64_C(0);
+if (t15509)
 {
+f_runCheckDivisor(((uint64_t)INT64_C(0)));
+}
 int64_t t15510 = p0;
 uint64_t t15511 = (uint64_t)(t15510);
 int64_t t15512 = p1;
 uint64_t t15513 = (uint64_t)(t15512);
 uint64_t t15514 = (uint64_t)(t15513);
 if (t15514 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15515 = (int64_t)((uint64_t)(t15511) % t15514);
+int64_t t15515 = (int64_t)((uint64_t)(t15511) / t15514);
 return t15515;
+}
+}
+
+int64_t run_native_urem(int64_t p0, int64_t p1) {
+{
+int64_t t15516 = p1;
+bool t15517 = t15516 == INT64_C(0);
+if (t15517)
+{
+f_runCheckDivisor(((uint64_t)INT64_C(0)));
+}
+int64_t t15518 = p0;
+uint64_t t15519 = (uint64_t)(t15518);
+int64_t t15520 = p1;
+uint64_t t15521 = (uint64_t)(t15520);
+uint64_t t15522 = (uint64_t)(t15521);
+if (t15522 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15523 = (int64_t)((uint64_t)(t15519) % t15522);
+return t15523;
 }
 }
 
 static void f_userTask(s_CPtr p0) {
 {
-s_CPtr t15516 = p0;
-int64_t t15517 = (int64_t)(uintptr_t)(t15516);
-s_CEntry t15518 = (s_CEntry)(uintptr_t)(t15517);
-s_CEntry t15519 = t15518;
-s_CEntry t15520 = t15519;
-(t15520)();
+s_CPtr t15524 = p0;
+int64_t t15525 = (int64_t)(uintptr_t)(t15524);
+s_CEntry t15526 = (s_CEntry)(uintptr_t)(t15525);
+s_CEntry t15527 = t15526;
+s_CEntry t15528 = t15527;
+(t15528)();
 f_runOsExit(INT64_C(0));
 }
 }
 
 s_CPtr run_boot_thread(s_CPtr p0) {
 {
-s_CPtr t15521 = p0;
-int64_t t15522 = (int64_t)(uintptr_t)(t15521);
-s_CMachine * t15523 = (s_CMachine *)(uintptr_t)(t15522);
-s_CMachine * t15524 = t15523;
-s_CMachine * t15525 = t15524;
-f_runHostBind(t15525);
-s_CPtr t15526 = {0};
+s_CPtr t15529 = p0;
+int64_t t15530 = (int64_t)(uintptr_t)(t15529);
+s_CMachine * t15531 = (s_CMachine *)(uintptr_t)(t15530);
+s_CMachine * t15532 = t15531;
+s_CMachine * t15533 = t15532;
+f_runHostBind(t15533);
+s_CPtr t15534 = {0};
 #if defined(RUN_POSIX_SIGNALS)
 {
-s_CPtr t15527 = f_runHostSignalStack();
-t15526 = t15527;
+s_CPtr t15535 = f_runHostSignalStack();
+t15534 = t15535;
 }
 #endif
-s_CMachine * t15528 = t15524;
-s_CProcessor * t15529 = ((*t15528)).current_p;
-int64_t t15530 = (int64_t)(uintptr_t)(t15529);
-bool t15531 = t15530 != INT64_C(0);
-if (t15531)
+s_CMachine * t15536 = t15532;
+s_CProcessor * t15537 = ((*t15536)).current_p;
+int64_t t15538 = (int64_t)(uintptr_t)(t15537);
+bool t15539 = t15538 != INT64_C(0);
+if (t15539)
 {
-s_CMachine * t15532 = t15524;
-s_CProcessor * t15533 = ((*t15532)).current_p;
-uint32_t t15534 = ((*t15533)).numa_node;
-int32_t t15535 = f_runNumaBindThread(t15534);
-(void)(t15535);
+s_CMachine * t15540 = t15532;
+s_CProcessor * t15541 = ((*t15540)).current_p;
+uint32_t t15542 = ((*t15541)).numa_node;
+int32_t t15543 = f_runNumaBindThread(t15542);
+(void)(t15543);
 }
 f_runSchedulerRun();
 #if defined(RUN_POSIX_SIGNALS)
 {
-s_CPtr t15536 = t15526;
-f_runHostReleaseStack(t15536);
+s_CPtr t15544 = t15534;
+f_runHostReleaseStack(t15544);
 }
 #endif
-s_CMachine * t15537 = f_noMachine();
-f_runHostBind(t15537);
-s_CPtr t15538 = (s_CPtr)(uintptr_t)(INT64_C(0));
-return t15538;
+s_CMachine * t15545 = f_noMachine();
+f_runHostBind(t15545);
+s_CPtr t15546 = (s_CPtr)(uintptr_t)(INT64_C(0));
+return t15546;
 }
 }
 
 int32_t run_start(s_CEntry p0) {
 {
 f_runSchedulerInit();
-s_CEntry t15539 = p0;
-int64_t t15540 = (int64_t)(uintptr_t)(t15539);
-s_CPtr t15541 = (s_CPtr)(uintptr_t)(t15540);
-f_runSpawn((s_CTask)((stage1_fn)f_userTask), t15541);
+s_CEntry t15547 = p0;
+int64_t t15548 = (int64_t)(uintptr_t)(t15547);
+s_CPtr t15549 = (s_CPtr)(uintptr_t)(t15548);
+f_runSpawn((s_CTask)((stage1_fn)f_userTask), t15549);
 #if defined(__ANDROID__)
 {
-s_CMachine * t15542 = f_runCurrentM();
-s_CMachine * t15543 = t15542;
-s_CMachine * t15544 = f_noMachine();
-f_runHostBind(t15544);
-s_CMachine * t15545 = t15543;
-int64_t t15546 = (int64_t)(uintptr_t)(t15545);
-s_CPtr t15547 = (s_CPtr)(uintptr_t)(t15546);
-bool t15548 = f_runHostJoinBoot(t15547);
-if (t15548)
+s_CMachine * t15550 = f_runCurrentM();
+s_CMachine * t15551 = t15550;
+s_CMachine * t15552 = f_noMachine();
+f_runHostBind(t15552);
+s_CMachine * t15553 = t15551;
+int64_t t15554 = (int64_t)(uintptr_t)(t15553);
+s_CPtr t15555 = (s_CPtr)(uintptr_t)(t15554);
+bool t15556 = f_runHostJoinBoot(t15555);
+if (t15556)
 {
-int32_t t15549 = (int32_t)(INT64_C(0));
-return t15549;
+int32_t t15557 = (int32_t)(INT64_C(0));
+return t15557;
 }
-s_CMachine * t15550 = t15543;
-f_runHostBind(t15550);
+s_CMachine * t15558 = t15551;
+f_runHostBind(t15558);
 }
 #endif
 f_runSchedulerRun();
-int32_t t15551 = (int32_t)(INT64_C(0));
-return t15551;
+int32_t t15559 = (int32_t)(INT64_C(0));
+return t15559;
 }
 }
 
@@ -31344,22 +31368,22 @@ static int64_t f_abiWideCount(void) {
 {
 #if defined(_WIN32)
 {
-int64_t t15552 = (int64_t)(_crt_argv_unexpanded_arguments);
-int32_t t15553 = f___configure_wide_argv(t15552);
-bool t15554 = t15553 != INT64_C(0);
-if (t15554)
+int64_t t15560 = (int64_t)(_crt_argv_unexpanded_arguments);
+int32_t t15561 = f___configure_wide_argv(t15560);
+bool t15562 = t15561 != INT64_C(0);
+if (t15562)
 {
 return INT64_C(0);
 }
-s_CWideArgv t15555 = (__wargv);
-int64_t t15556 = (int64_t)(uintptr_t)(t15555);
-bool t15557 = t15556 == INT64_C(0);
-if (t15557)
+s_CWideArgv t15563 = (__wargv);
+int64_t t15564 = (int64_t)(uintptr_t)(t15563);
+bool t15565 = t15564 == INT64_C(0);
+if (t15565)
 {
 return INT64_C(0);
 }
-int64_t t15558 = (__argc);
-return t15558;
+int64_t t15566 = (__argc);
+return t15566;
 }
 #endif
 return INT64_C(0);
@@ -31370,27 +31394,27 @@ static int64_t f_abiUtf8Arg(int64_t p0, s_CBuffer p1, int64_t p2) {
 {
 #if defined(_WIN32)
 {
-s_CWideArgv t15559 = (__wargv);
-int64_t t15560 = (int64_t)(uintptr_t)(t15559);
-s_CWide * t15561 = (s_CWide *)(uintptr_t)(t15560);
-s_CWide * t15562 = t15561;
-s_CWide * t15563 = t15562;
-int64_t t15564 = p0;
-s_CWide * t15565 = ((t15563) + (t15564));
-s_CWide * t15566 = t15565;
-s_CWide t15567 = (*t15566);
-s_CWide t15568 = t15567;
-int64_t t15569 = (int64_t)(CP_UTF8);
-s_CWide t15570 = t15568;
-int32_t t15571 = (int32_t)(INT64_C(-1));
-s_CBuffer t15572 = p1;
-int64_t t15573 = p2;
-int32_t t15574 = (int32_t)(t15573);
-s_CPtr t15575 = (s_CPtr)(uintptr_t)(INT64_C(0));
-s_CPtr t15576 = (s_CPtr)(uintptr_t)(INT64_C(0));
-int32_t t15577 = f__WideCharToMultiByte(t15569, (int32_t)(INT64_C(0)), t15570, t15571, t15572, t15574, t15575, t15576);
-int64_t t15578 = (int64_t)(t15577);
-return t15578;
+s_CWideArgv t15567 = (__wargv);
+int64_t t15568 = (int64_t)(uintptr_t)(t15567);
+s_CWide * t15569 = (s_CWide *)(uintptr_t)(t15568);
+s_CWide * t15570 = t15569;
+s_CWide * t15571 = t15570;
+int64_t t15572 = p0;
+s_CWide * t15573 = ((t15571) + (t15572));
+s_CWide * t15574 = t15573;
+s_CWide t15575 = (*t15574);
+s_CWide t15576 = t15575;
+int64_t t15577 = (int64_t)(CP_UTF8);
+s_CWide t15578 = t15576;
+int32_t t15579 = (int32_t)(INT64_C(-1));
+s_CBuffer t15580 = p1;
+int64_t t15581 = p2;
+int32_t t15582 = (int32_t)(t15581);
+s_CPtr t15583 = (s_CPtr)(uintptr_t)(INT64_C(0));
+s_CPtr t15584 = (s_CPtr)(uintptr_t)(INT64_C(0));
+int32_t t15585 = f__WideCharToMultiByte(t15577, (int32_t)(INT64_C(0)), t15578, t15579, t15580, t15582, t15583, t15584);
+int64_t t15586 = (int64_t)(t15585);
+return t15586;
 }
 #endif
 return INT64_C(0);
@@ -31399,167 +31423,167 @@ return INT64_C(0);
 
 static bool f_initWindowsArgs(void) {
 {
-int64_t t15579 = f_abiWideCount();
-int64_t t15580 = t15579;
-int64_t t15581 = t15580;
-bool t15582 = t15581 <= INT64_C(0);
-if (t15582)
-{
-return false;
-}
-int64_t t15583 = INT64_C(0);
-int64_t t15585 = t15580;
-for (int64_t t15584 = INT64_C(0); t15584 < t15585; ++t15584) {
-{
-int64_t t15586 = t15584;
-s_CBuffer t15587 = (s_CBuffer)(uintptr_t)(INT64_C(0));
-int64_t t15588 = f_abiUtf8Arg(t15586, t15587, INT64_C(0));
+int64_t t15587 = f_abiWideCount();
+int64_t t15588 = t15587;
 int64_t t15589 = t15588;
-int64_t t15590 = t15589;
-bool t15591 = t15590 <= INT64_C(0);
-bool t15592 = t15591;
-if (!t15592) {
-int64_t t15593 = t15589;
-int64_t t15594 = t15583;
-int64_t t15595 = (int64_t)((uint64_t)(INT64_C(2147483647)) - (uint64_t)(t15594));
-bool t15596 = t15593 > t15595;
-t15592 = t15596; }
-if (t15592)
+bool t15590 = t15589 <= INT64_C(0);
+if (t15590)
 {
 return false;
 }
-int64_t t15597 = t15583;
-int64_t t15598 = t15589;
-int64_t t15599 = (int64_t)((uint64_t)(t15597) + (uint64_t)(t15598));
-t15583 = t15599;
-}
-}
-int64_t t15600 = t15580;
-int64_t t15601 = (int64_t)((uint64_t)(t15600) + (uint64_t)(INT64_C(1)));
-int64_t t15602 = t15601;
-int64_t t15603 = sizeof(s_CBuffer);
-int64_t t15604 = t15603;
-int64_t t15605 = t15602;
-int64_t t15606 = f_abiLimit();
-int64_t t15607 = t15583;
-int64_t t15608 = (int64_t)((uint64_t)(t15606) - (uint64_t)(t15607));
-int64_t t15609 = t15604;
-int64_t t15610 = (int64_t)(t15609);
-if (t15610 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15611 = (t15610 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t15608))) : (int64_t)((int64_t)(t15608) / t15610));
-bool t15612 = t15605 > t15611;
-if (t15612)
+int64_t t15591 = INT64_C(0);
+int64_t t15593 = t15588;
+for (int64_t t15592 = INT64_C(0); t15592 < t15593; ++t15592) {
+{
+int64_t t15594 = t15592;
+s_CBuffer t15595 = (s_CBuffer)(uintptr_t)(INT64_C(0));
+int64_t t15596 = f_abiUtf8Arg(t15594, t15595, INT64_C(0));
+int64_t t15597 = t15596;
+int64_t t15598 = t15597;
+bool t15599 = t15598 <= INT64_C(0);
+bool t15600 = t15599;
+if (!t15600) {
+int64_t t15601 = t15597;
+int64_t t15602 = t15591;
+int64_t t15603 = (int64_t)((uint64_t)(INT64_C(2147483647)) - (uint64_t)(t15602));
+bool t15604 = t15601 > t15603;
+t15600 = t15604; }
+if (t15600)
 {
 return false;
 }
-int64_t t15613 = t15602;
-int64_t t15614 = t15604;
-int64_t t15615 = (int64_t)((uint64_t)(t15613) * (uint64_t)(t15614));
-int64_t t15616 = t15583;
-int64_t t15617 = (int64_t)((uint64_t)(t15615) + (uint64_t)(t15616));
-s_CSize t15618 = (s_CSize)(uintptr_t)(t15617);
-s_CPtr t15619 = f_malloc(t15618);
-int64_t t15620 = (int64_t)(uintptr_t)(t15619);
-int64_t t15621 = t15620;
-int64_t t15622 = t15621;
-bool t15623 = t15622 == INT64_C(0);
-if (t15623)
+int64_t t15605 = t15591;
+int64_t t15606 = t15597;
+int64_t t15607 = (int64_t)((uint64_t)(t15605) + (uint64_t)(t15606));
+t15591 = t15607;
+}
+}
+int64_t t15608 = t15588;
+int64_t t15609 = (int64_t)((uint64_t)(t15608) + (uint64_t)(INT64_C(1)));
+int64_t t15610 = t15609;
+int64_t t15611 = sizeof(s_CBuffer);
+int64_t t15612 = t15611;
+int64_t t15613 = t15610;
+int64_t t15614 = f_abiLimit();
+int64_t t15615 = t15591;
+int64_t t15616 = (int64_t)((uint64_t)(t15614) - (uint64_t)(t15615));
+int64_t t15617 = t15612;
+int64_t t15618 = (int64_t)(t15617);
+if (t15618 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15619 = (t15618 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t15616))) : (int64_t)((int64_t)(t15616) / t15618));
+bool t15620 = t15613 > t15619;
+if (t15620)
 {
 return false;
 }
-int64_t t15624 = t15621;
-s_CArgv t15625 = (s_CArgv)(uintptr_t)(t15624);
-s_CArgv t15626 = t15625;
-int64_t t15627 = t15621;
-int64_t t15628 = t15602;
-int64_t t15629 = t15604;
-int64_t t15630 = (int64_t)((uint64_t)(t15628) * (uint64_t)(t15629));
-int64_t t15631 = (int64_t)((uint64_t)(t15627) + (uint64_t)(t15630));
-int64_t t15632 = t15631;
-int64_t t15634 = t15580;
-for (int64_t t15633 = INT64_C(0); t15633 < t15634; ++t15633) {
+int64_t t15621 = t15610;
+int64_t t15622 = t15612;
+int64_t t15623 = (int64_t)((uint64_t)(t15621) * (uint64_t)(t15622));
+int64_t t15624 = t15591;
+int64_t t15625 = (int64_t)((uint64_t)(t15623) + (uint64_t)(t15624));
+s_CSize t15626 = (s_CSize)(uintptr_t)(t15625);
+s_CPtr t15627 = f_malloc(t15626);
+int64_t t15628 = (int64_t)(uintptr_t)(t15627);
+int64_t t15629 = t15628;
+int64_t t15630 = t15629;
+bool t15631 = t15630 == INT64_C(0);
+if (t15631)
 {
-int64_t t15635 = t15633;
-int64_t t15636 = t15632;
-s_CBuffer t15637 = (s_CBuffer)(uintptr_t)(t15636);
-int64_t t15638 = t15583;
-int64_t t15639 = f_abiUtf8Arg(t15635, t15637, t15638);
+return false;
+}
+int64_t t15632 = t15629;
+s_CArgv t15633 = (s_CArgv)(uintptr_t)(t15632);
+s_CArgv t15634 = t15633;
+int64_t t15635 = t15629;
+int64_t t15636 = t15610;
+int64_t t15637 = t15612;
+int64_t t15638 = (int64_t)((uint64_t)(t15636) * (uint64_t)(t15637));
+int64_t t15639 = (int64_t)((uint64_t)(t15635) + (uint64_t)(t15638));
 int64_t t15640 = t15639;
-int64_t t15641 = t15640;
-bool t15642 = t15641 <= INT64_C(0);
-if (t15642)
+int64_t t15642 = t15588;
+for (int64_t t15641 = INT64_C(0); t15641 < t15642; ++t15641) {
 {
-int64_t t15643 = t15621;
-s_CPtr t15644 = (s_CPtr)(uintptr_t)(t15643);
-f_free(t15644);
+int64_t t15643 = t15641;
+int64_t t15644 = t15640;
+s_CBuffer t15645 = (s_CBuffer)(uintptr_t)(t15644);
+int64_t t15646 = t15591;
+int64_t t15647 = f_abiUtf8Arg(t15643, t15645, t15646);
+int64_t t15648 = t15647;
+int64_t t15649 = t15648;
+bool t15650 = t15649 <= INT64_C(0);
+if (t15650)
+{
+int64_t t15651 = t15629;
+s_CPtr t15652 = (s_CPtr)(uintptr_t)(t15651);
+f_free(t15652);
 return false;
 }
-s_CArgv t15645 = t15626;
-int64_t t15646 = t15633;
-s_CBuffer * t15647 = f_argumentSlot(t15645, t15646);
-s_CBuffer * t15648 = t15647;
-int64_t t15649 = t15632;
-s_CBuffer t15650 = (s_CBuffer)(uintptr_t)(t15649);
-(*t15648) = t15650;
-int64_t t15651 = t15632;
-int64_t t15652 = t15640;
-int64_t t15653 = (int64_t)((uint64_t)(t15651) + (uint64_t)(t15652));
-t15632 = t15653;
-int64_t t15654 = t15583;
-int64_t t15655 = t15640;
-int64_t t15656 = (int64_t)((uint64_t)(t15654) - (uint64_t)(t15655));
-t15583 = t15656;
+s_CArgv t15653 = t15634;
+int64_t t15654 = t15641;
+s_CBuffer * t15655 = f_argumentSlot(t15653, t15654);
+s_CBuffer * t15656 = t15655;
+int64_t t15657 = t15640;
+s_CBuffer t15658 = (s_CBuffer)(uintptr_t)(t15657);
+(*t15656) = t15658;
+int64_t t15659 = t15640;
+int64_t t15660 = t15648;
+int64_t t15661 = (int64_t)((uint64_t)(t15659) + (uint64_t)(t15660));
+t15640 = t15661;
+int64_t t15662 = t15591;
+int64_t t15663 = t15648;
+int64_t t15664 = (int64_t)((uint64_t)(t15662) - (uint64_t)(t15663));
+t15591 = t15664;
 }
 }
-s_CArgv t15657 = t15626;
-int64_t t15658 = t15580;
-s_CBuffer * t15659 = f_argumentSlot(t15657, t15658);
-s_CBuffer * t15660 = t15659;
-s_CBuffer t15661 = (s_CBuffer)(uintptr_t)(INT64_C(0));
-(*t15660) = t15661;
-int64_t t15662 = t15580;
-int32_t t15663 = (int32_t)(t15662);
-s_CArgv t15664 = t15626;
-f_runOsInitArgs(t15663, t15664);
+s_CArgv t15665 = t15634;
+int64_t t15666 = t15588;
+s_CBuffer * t15667 = f_argumentSlot(t15665, t15666);
+s_CBuffer * t15668 = t15667;
+s_CBuffer t15669 = (s_CBuffer)(uintptr_t)(INT64_C(0));
+(*t15668) = t15669;
+int64_t t15670 = t15588;
+int32_t t15671 = (int32_t)(t15670);
+s_CArgv t15672 = t15634;
+f_runOsInitArgs(t15671, t15672);
 return true;
 }
 }
 
 int32_t run_start_program(int32_t p0, s_CArgv p1, s_CEntry p2) {
 {
-bool t15665 = f_abiWindows();
-if (t15665)
+bool t15673 = f_abiWindows();
+if (t15673)
 {
-bool t15666 = f_initWindowsArgs();
-bool t15667 = !(t15666);
-if (t15667)
+bool t15674 = f_initWindowsArgs();
+bool t15675 = !(t15674);
+if (t15675)
 {
-s_CString t15668 = ((s_CString){.ptr="run: cannot initialize UTF-8 process arguments\012", .len=47});
-s_CChars t15669 = (t15668).ptr;
-int64_t t15670 = (t15668).len;
-f_abiWrite(INT64_C(1), t15669, t15670);
-int32_t t15671 = (int32_t)(INT64_C(1));
-return t15671;
+s_CString t15676 = ((s_CString){.ptr="run: cannot initialize UTF-8 process arguments\012", .len=47});
+s_CChars t15677 = (t15676).ptr;
+int64_t t15678 = (t15676).len;
+f_abiWrite(INT64_C(1), t15677, t15678);
+int32_t t15679 = (int32_t)(INT64_C(1));
+return t15679;
 }
 }
 else {
 {
-int32_t t15672 = p0;
-s_CArgv t15673 = p1;
-f_runOsInitArgs(t15672, t15673);
+int32_t t15680 = p0;
+s_CArgv t15681 = p1;
+f_runOsInitArgs(t15680, t15681);
 }
 }
-s_CEntry t15674 = p2;
-int32_t t15675 = f_runStart(t15674);
-return t15675;
+s_CEntry t15682 = p2;
+int32_t t15683 = f_runStart(t15682);
+return t15683;
 }
 }
 
 void run_require_present(bool p0) {
 {
-bool t15676 = p0;
-bool t15677 = !(t15676);
-if (t15677)
+bool t15684 = p0;
+bool t15685 = !(t15684);
+if (t15685)
 {
 f_failRuntime(((s_CString){.ptr="cannot unwrap null", .len=18}));
 }
@@ -31568,9 +31592,9 @@ f_failRuntime(((s_CString){.ptr="cannot unwrap null", .len=18}));
 
 void run_check_divisor(uint64_t p0) {
 {
-uint64_t t15678 = p0;
-bool t15679 = t15678 == INT64_C(0);
-if (t15679)
+uint64_t t15686 = p0;
+bool t15687 = t15686 == INT64_C(0);
+if (t15687)
 {
 f_failRuntime(((s_CString){.ptr="division by zero", .len=16}));
 }
@@ -31579,215 +31603,197 @@ f_failRuntime(((s_CString){.ptr="division by zero", .len=16}));
 
 int64_t run_int_div(int64_t p0, int64_t p1) {
 {
-int64_t t15680 = p0;
-int64_t t15681 = p1;
-int64_t t15682 = (int64_t)(t15681);
-if (t15682 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15683 = (t15682 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t15680))) : (int64_t)((int64_t)(t15680) / t15682));
-return t15683;
+int64_t t15688 = p0;
+int64_t t15689 = p1;
+int64_t t15690 = (int64_t)(t15689);
+if (t15690 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15691 = (t15690 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t15688))) : (int64_t)((int64_t)(t15688) / t15690));
+return t15691;
 }
 }
 
 int64_t run_int_rem(int64_t p0, int64_t p1) {
 {
-int64_t t15684 = p0;
-int64_t t15685 = p1;
-int64_t t15686 = (int64_t)(t15685);
-if (t15686 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15687 = (t15686 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t15684) % t15686));
-return t15687;
+int64_t t15692 = p0;
+int64_t t15693 = p1;
+int64_t t15694 = (int64_t)(t15693);
+if (t15694 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15695 = (t15694 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t15692) % t15694));
+return t15695;
 }
 }
 
 uint64_t run_uint_div(uint64_t p0, uint64_t p1) {
 {
-uint64_t t15688 = p0;
-uint64_t t15689 = p1;
-uint64_t t15690 = (uint64_t)(t15689);
-if (t15690 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15691 = (int64_t)((uint64_t)(t15688) / t15690);
-uint64_t t15692 = (uint64_t)(t15691);
-return t15692;
+uint64_t t15696 = p0;
+uint64_t t15697 = p1;
+uint64_t t15698 = (uint64_t)(t15697);
+if (t15698 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15699 = (int64_t)((uint64_t)(t15696) / t15698);
+uint64_t t15700 = (uint64_t)(t15699);
+return t15700;
 }
 }
 
 uint64_t run_uint_rem(uint64_t p0, uint64_t p1) {
 {
-uint64_t t15693 = p0;
-uint64_t t15694 = p1;
-uint64_t t15695 = (uint64_t)(t15694);
-if (t15695 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15696 = (int64_t)((uint64_t)(t15693) % t15695);
-uint64_t t15697 = (uint64_t)(t15696);
-return t15697;
+uint64_t t15701 = p0;
+uint64_t t15702 = p1;
+uint64_t t15703 = (uint64_t)(t15702);
+if (t15703 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15704 = (int64_t)((uint64_t)(t15701) % t15703);
+uint64_t t15705 = (uint64_t)(t15704);
+return t15705;
 }
 }
 
 static int64_t f_stealStart(void) {
 {
-uint32_t t15698 = g_stealSeed;
-uint32_t t15699 = t15698;
-uint32_t t15700 = t15699;
-bool t15701 = t15700 == INT64_C(0);
-if (t15701)
+uint32_t t15706 = g_stealSeed;
+uint32_t t15707 = t15706;
+uint32_t t15708 = t15707;
+bool t15709 = t15708 == INT64_C(0);
+if (t15709)
 {
-int64_t t15702 = f_runThreadSeed();
-int64_t t15703 = (int64_t)((uint64_t)(t15702) ^ (uint64_t)(INT64_C(3735928559)));
-uint32_t t15704 = (uint32_t)(t15703);
-t15699 = t15704;
+int64_t t15710 = f_runThreadSeed();
+int64_t t15711 = (int64_t)((uint64_t)(t15710) ^ (uint64_t)(INT64_C(3735928559)));
+uint32_t t15712 = (uint32_t)(t15711);
+t15707 = t15712;
 }
-uint32_t t15705 = t15699;
-int64_t t15706 = (int64_t)(t15705);
-uint32_t t15707 = t15699;
-int64_t t15708 = (int64_t)(t15707);
-int64_t t15709 = (int64_t)((uint64_t)(t15708) << ((uint64_t)(INT64_C(13)) & 63));
-int64_t t15710 = (int64_t)((uint64_t)(t15706) ^ (uint64_t)(t15709));
-uint32_t t15711 = (uint32_t)(t15710);
-t15699 = t15711;
-uint32_t t15712 = t15699;
-int64_t t15713 = (int64_t)(t15712);
-uint32_t t15714 = t15699;
-int64_t t15715 = (int64_t)(t15714);
-int64_t t15716 = (int64_t)((uint64_t)(t15715) >> ((uint64_t)(INT64_C(17)) & 63));
-int64_t t15717 = (int64_t)((uint64_t)(t15713) ^ (uint64_t)(t15716));
-uint32_t t15718 = (uint32_t)(t15717);
-t15699 = t15718;
-uint32_t t15719 = t15699;
-int64_t t15720 = (int64_t)(t15719);
-uint32_t t15721 = t15699;
-int64_t t15722 = (int64_t)(t15721);
-int64_t t15723 = (int64_t)((uint64_t)(t15722) << ((uint64_t)(INT64_C(5)) & 63));
-int64_t t15724 = (int64_t)((uint64_t)(t15720) ^ (uint64_t)(t15723));
-uint32_t t15725 = (uint32_t)(t15724);
-t15699 = t15725;
-uint32_t t15726 = t15699;
-g_stealSeed = t15726;
-uint32_t t15727 = t15699;
+uint32_t t15713 = t15707;
+int64_t t15714 = (int64_t)(t15713);
+uint32_t t15715 = t15707;
+int64_t t15716 = (int64_t)(t15715);
+int64_t t15717 = (int64_t)((uint64_t)(t15716) << ((uint64_t)(INT64_C(13)) & 63));
+int64_t t15718 = (int64_t)((uint64_t)(t15714) ^ (uint64_t)(t15717));
+uint32_t t15719 = (uint32_t)(t15718);
+t15707 = t15719;
+uint32_t t15720 = t15707;
+int64_t t15721 = (int64_t)(t15720);
+uint32_t t15722 = t15707;
+int64_t t15723 = (int64_t)(t15722);
+int64_t t15724 = (int64_t)((uint64_t)(t15723) >> ((uint64_t)(INT64_C(17)) & 63));
+int64_t t15725 = (int64_t)((uint64_t)(t15721) ^ (uint64_t)(t15724));
+uint32_t t15726 = (uint32_t)(t15725);
+t15707 = t15726;
+uint32_t t15727 = t15707;
 int64_t t15728 = (int64_t)(t15727);
-int64_t t15729 = g_processorsCount;
+uint32_t t15729 = t15707;
 int64_t t15730 = (int64_t)(t15729);
-if (t15730 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t15731 = (t15730 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t15728) % t15730));
-return t15731;
+int64_t t15731 = (int64_t)((uint64_t)(t15730) << ((uint64_t)(INT64_C(5)) & 63));
+int64_t t15732 = (int64_t)((uint64_t)(t15728) ^ (uint64_t)(t15731));
+uint32_t t15733 = (uint32_t)(t15732);
+t15707 = t15733;
+uint32_t t15734 = t15707;
+g_stealSeed = t15734;
+uint32_t t15735 = t15707;
+int64_t t15736 = (int64_t)(t15735);
+int64_t t15737 = g_processorsCount;
+int64_t t15738 = (int64_t)(t15737);
+if (t15738 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t15739 = (t15738 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t15736) % t15738));
+return t15739;
 }
 }
 
 static s_CGoroutine * f_trySteal(s_CProcessor * p0) {
 {
-int64_t t15732 = g_processorsCount;
-bool t15733 = t15732 <= INT64_C(1);
-if (t15733)
+int64_t t15740 = g_processorsCount;
+bool t15741 = t15740 <= INT64_C(1);
+if (t15741)
 {
-s_CGoroutine * t15734 = f_noTask();
-return t15734;
+s_CGoroutine * t15742 = f_noTask();
+return t15742;
 }
-uint32_t t15735 = f_runNumaNodeCount();
-bool t15736 = t15735 > INT64_C(1);
-int64_t t15737 = {0};
-if (t15736) {
-t15737 = INT64_C(2); } else {
-t15737 = INT64_C(1); }
-int64_t t15738 = t15737;
-int64_t t15740 = t15738;
-for (int64_t t15739 = INT64_C(0); t15739 < t15740; ++t15739) {
+uint32_t t15743 = f_runNumaNodeCount();
+bool t15744 = t15743 > INT64_C(1);
+int64_t t15745 = {0};
+if (t15744) {
+t15745 = INT64_C(2); } else {
+t15745 = INT64_C(1); }
+int64_t t15746 = t15745;
+int64_t t15748 = t15746;
+for (int64_t t15747 = INT64_C(0); t15747 < t15748; ++t15747) {
 {
-int64_t t15741 = f_stealStart();
-int64_t t15742 = t15741;
-int64_t t15744 = g_processorsCount;
-for (int64_t t15743 = INT64_C(0); t15743 < t15744; ++t15743) {
-{
-s_CProcessor * t15745 = g_processors;
-int64_t t15746 = t15742;
-s_CProcessor * t15747 = ((t15745) + (t15746));
-s_CProcessor * t15748 = t15747;
-int64_t t15749 = t15742;
-int64_t t15750 = (int64_t)((uint64_t)(t15749) + (uint64_t)(INT64_C(1)));
-t15742 = t15750;
-int64_t t15751 = t15742;
+int64_t t15749 = f_stealStart();
+int64_t t15750 = t15749;
 int64_t t15752 = g_processorsCount;
-bool t15753 = t15751 == t15752;
-if (t15753)
+for (int64_t t15751 = INT64_C(0); t15751 < t15752; ++t15751) {
 {
-t15742 = INT64_C(0);
+s_CProcessor * t15753 = g_processors;
+int64_t t15754 = t15750;
+s_CProcessor * t15755 = ((t15753) + (t15754));
+s_CProcessor * t15756 = t15755;
+int64_t t15757 = t15750;
+int64_t t15758 = (int64_t)((uint64_t)(t15757) + (uint64_t)(INT64_C(1)));
+t15750 = t15758;
+int64_t t15759 = t15750;
+int64_t t15760 = g_processorsCount;
+bool t15761 = t15759 == t15760;
+if (t15761)
+{
+t15750 = INT64_C(0);
 }
-s_CProcessor * t15754 = t15748;
-uint32_t t15755 = ((*t15754)).id;
-s_CProcessor * t15756 = p0;
-uint32_t t15757 = ((*t15756)).id;
-bool t15758 = t15755 == t15757;
-bool t15759 = t15758;
-if (!t15759) {
-s_CProcessor * t15760 = t15748;
-uint32_t t15761 = ((*t15760)).numa_node;
-s_CProcessor * t15762 = p0;
-uint32_t t15763 = ((*t15762)).numa_node;
-bool t15764 = t15761 == t15763;
-int64_t t15765 = t15739;
-bool t15766 = t15765 == INT64_C(0);
-bool t15767 = t15764 != t15766;
-t15759 = t15767; }
-if (t15759)
+s_CProcessor * t15762 = t15756;
+uint32_t t15763 = ((*t15762)).id;
+s_CProcessor * t15764 = p0;
+uint32_t t15765 = ((*t15764)).id;
+bool t15766 = t15763 == t15765;
+bool t15767 = t15766;
+if (!t15767) {
+s_CProcessor * t15768 = t15756;
+uint32_t t15769 = ((*t15768)).numa_node;
+s_CProcessor * t15770 = p0;
+uint32_t t15771 = ((*t15770)).numa_node;
+bool t15772 = t15769 == t15771;
+int64_t t15773 = t15747;
+bool t15774 = t15773 == INT64_C(0);
+bool t15775 = t15772 != t15774;
+t15767 = t15775; }
+if (t15767)
 {
 continue;
 }
-s_CProcessor * t15768 = t15748;
-s_CDeque * t15769 = &(((*t15768)).local_queue);
-s_CProcessor * t15770 = p0;
-s_CDeque * t15771 = &(((*t15770)).local_queue);
-s_CGoroutine * t15772 = f_runLocalQueueSteal(t15769, t15771);
-s_CGoroutine * t15773 = t15772;
-s_CGoroutine * t15774 = t15773;
-int64_t t15775 = (int64_t)(uintptr_t)(t15774);
-bool t15776 = t15775 != INT64_C(0);
-if (t15776)
+s_CProcessor * t15776 = t15756;
+s_CDeque * t15777 = &(((*t15776)).local_queue);
+s_CProcessor * t15778 = p0;
+s_CDeque * t15779 = &(((*t15778)).local_queue);
+s_CGoroutine * t15780 = f_runLocalQueueSteal(t15777, t15779);
+s_CGoroutine * t15781 = t15780;
+s_CGoroutine * t15782 = t15781;
+int64_t t15783 = (int64_t)(uintptr_t)(t15782);
+bool t15784 = t15783 != INT64_C(0);
+if (t15784)
 {
-s_CAtomicCounter * t15777 = &(g_stolen);
-int64_t t15778 = atomic_fetch_add_explicit(t15777, INT64_C(1), memory_order_relaxed);
-(void)(t15778);
-bool t15779 = g_traceEnabled;
-if (t15779)
+s_CAtomicCounter * t15785 = &(g_stolen);
+int64_t t15786 = atomic_fetch_add_explicit(t15785, INT64_C(1), memory_order_relaxed);
+(void)(t15786);
+bool t15787 = g_traceEnabled;
+if (t15787)
 {
-s_CProcessor * t15780 = t15748;
-uint32_t t15781 = ((*t15780)).id;
-s_CProcessor * t15782 = p0;
-uint32_t t15783 = ((*t15782)).id;
-f_traceSteal(t15781, t15783);
+s_CProcessor * t15788 = t15756;
+uint32_t t15789 = ((*t15788)).id;
+s_CProcessor * t15790 = p0;
+uint32_t t15791 = ((*t15790)).id;
+f_traceSteal(t15789, t15791);
 }
-s_CGoroutine * t15784 = t15773;
-return t15784;
-}
-}
+s_CGoroutine * t15792 = t15781;
+return t15792;
 }
 }
 }
-s_CGoroutine * t15785 = f_noTask();
-return t15785;
+}
+}
+s_CGoroutine * t15793 = f_noTask();
+return t15793;
 }
 }
 
 static s_CGoroutine * f_queued(s_CProcessor * p0) {
 {
-s_CProcessor * t15786 = p0;
-s_CDeque * t15787 = &(((*t15786)).local_queue);
-s_CGoroutine * t15788 = f_runLocalQueuePop(t15787);
-s_CGoroutine * t15789 = t15788;
-s_CGoroutine * t15790 = t15789;
-int64_t t15791 = (int64_t)(uintptr_t)(t15790);
-bool t15792 = t15791 != INT64_C(0);
-if (t15792)
-{
-s_CGoroutine * t15793 = t15789;
-return t15793;
-}
-s_CGoroutine * t15794 = f_runGlobalQueuePop();
-return t15794;
-}
-}
-
-static s_CGoroutine * f_findRunnable(s_CProcessor * p0) {
-{
-s_CProcessor * t15795 = p0;
-s_CGoroutine * t15796 = f_queued(t15795);
+s_CProcessor * t15794 = p0;
+s_CDeque * t15795 = &(((*t15794)).local_queue);
+s_CGoroutine * t15796 = f_runLocalQueuePop(t15795);
 s_CGoroutine * t15797 = t15796;
 s_CGoroutine * t15798 = t15797;
 int64_t t15799 = (int64_t)(uintptr_t)(t15798);
@@ -31797,66 +31803,71 @@ if (t15800)
 s_CGoroutine * t15801 = t15797;
 return t15801;
 }
-s_CAtomicCounter * t15802 = &(g_polls);
-int64_t t15803 = atomic_fetch_add_explicit(t15802, INT64_C(1), memory_order_relaxed);
-(void)(t15803);
-bool t15804 = g_traceEnabled;
-if (t15804)
-{
-s_CProcessor * t15805 = p0;
-uint32_t t15806 = ((*t15805)).id;
-int64_t t15807 = (int64_t)(t15806);
-f_traceQueues(INT64_C(2), t15807, INT64_C(0));
-}
-int32_t t15808 = f_runPollerPoll();
-bool t15809 = t15808 > INT64_C(0);
-if (t15809)
-{
-s_CProcessor * t15810 = p0;
-s_CGoroutine * t15811 = f_queued(t15810);
-t15797 = t15811;
-s_CGoroutine * t15812 = t15797;
-int64_t t15813 = (int64_t)(uintptr_t)(t15812);
-bool t15814 = t15813 != INT64_C(0);
-if (t15814)
-{
-s_CGoroutine * t15815 = t15797;
-return t15815;
+s_CGoroutine * t15802 = f_runGlobalQueuePop();
+return t15802;
 }
 }
-s_CProcessor * t15816 = p0;
-s_CGoroutine * t15817 = f_trySteal(t15816);
-return t15817;
+
+static s_CGoroutine * f_findRunnable(s_CProcessor * p0) {
+{
+s_CProcessor * t15803 = p0;
+s_CGoroutine * t15804 = f_queued(t15803);
+s_CGoroutine * t15805 = t15804;
+s_CGoroutine * t15806 = t15805;
+int64_t t15807 = (int64_t)(uintptr_t)(t15806);
+bool t15808 = t15807 != INT64_C(0);
+if (t15808)
+{
+s_CGoroutine * t15809 = t15805;
+return t15809;
+}
+s_CAtomicCounter * t15810 = &(g_polls);
+int64_t t15811 = atomic_fetch_add_explicit(t15810, INT64_C(1), memory_order_relaxed);
+(void)(t15811);
+bool t15812 = g_traceEnabled;
+if (t15812)
+{
+s_CProcessor * t15813 = p0;
+uint32_t t15814 = ((*t15813)).id;
+int64_t t15815 = (int64_t)(t15814);
+f_traceQueues(INT64_C(2), t15815, INT64_C(0));
+}
+int32_t t15816 = f_runPollerPoll();
+bool t15817 = t15816 > INT64_C(0);
+if (t15817)
+{
+s_CProcessor * t15818 = p0;
+s_CGoroutine * t15819 = f_queued(t15818);
+t15805 = t15819;
+s_CGoroutine * t15820 = t15805;
+int64_t t15821 = (int64_t)(uintptr_t)(t15820);
+bool t15822 = t15821 != INT64_C(0);
+if (t15822)
+{
+s_CGoroutine * t15823 = t15805;
+return t15823;
+}
+}
+s_CProcessor * t15824 = p0;
+s_CGoroutine * t15825 = f_trySteal(t15824);
+return t15825;
 }
 }
 
 static s_CGoroutine * f_yieldPeer(s_CProcessor * p0, int64_t p1) {
 {
-int64_t t15818 = p1;
-int64_t t15819 = (int64_t)((uint64_t)(t15818) & (uint64_t)(INT64_C(63)));
-bool t15820 = t15819 == INT64_C(0);
-if (t15820)
+int64_t t15826 = p1;
+int64_t t15827 = (int64_t)((uint64_t)(t15826) & (uint64_t)(INT64_C(63)));
+bool t15828 = t15827 == INT64_C(0);
+if (t15828)
 {
-bool t15821 = f_runPollerHasWaiters();
-if (t15821)
+bool t15829 = f_runPollerHasWaiters();
+if (t15829)
 {
-int32_t t15822 = f_runPollerPoll();
-(void)(t15822);
+int32_t t15830 = f_runPollerPoll();
+(void)(t15830);
 }
-s_CGoroutine * t15823 = f_runGlobalQueuePop();
-s_CGoroutine * t15824 = t15823;
-s_CGoroutine * t15825 = t15824;
-int64_t t15826 = (int64_t)(uintptr_t)(t15825);
-bool t15827 = t15826 != INT64_C(0);
-if (t15827)
-{
-s_CGoroutine * t15828 = t15824;
-return t15828;
-}
-}
-s_CProcessor * t15829 = p0;
-s_CDeque * t15830 = &(((*t15829)).local_queue);
-s_CGoroutine * t15831 = f_takeFirst(t15830);
+s_CGoroutine * t15831 = f_runGlobalQueuePop();
 s_CGoroutine * t15832 = t15831;
 s_CGoroutine * t15833 = t15832;
 int64_t t15834 = (int64_t)(uintptr_t)(t15833);
@@ -31866,425 +31877,438 @@ if (t15835)
 s_CGoroutine * t15836 = t15832;
 return t15836;
 }
-s_CGoroutine * t15837 = f_runGlobalQueuePop();
-return t15837;
+}
+s_CProcessor * t15837 = p0;
+s_CDeque * t15838 = &(((*t15837)).local_queue);
+s_CGoroutine * t15839 = f_takeFirst(t15838);
+s_CGoroutine * t15840 = t15839;
+s_CGoroutine * t15841 = t15840;
+int64_t t15842 = (int64_t)(uintptr_t)(t15841);
+bool t15843 = t15842 != INT64_C(0);
+if (t15843)
+{
+s_CGoroutine * t15844 = t15840;
+return t15844;
+}
+s_CGoroutine * t15845 = f_runGlobalQueuePop();
+return t15845;
 }
 }
 
 static bool f_dispatch(s_CMachine * p0, s_CProcessor * p1, s_CGoroutine * p2) {
 {
-s_CGoroutine * t15838 = p2;
-int32_t t15839 = f_loadStatus(t15838);
-int32_t t15840 = g_preempted;
-bool t15841 = t15839 == t15840;
-bool t15842 = t15841;
+s_CGoroutine * t15846 = p2;
+int32_t t15847 = f_loadStatus(t15846);
+int32_t t15848 = g_preempted;
+bool t15849 = t15847 == t15848;
+bool t15850 = t15849;
 #if defined(RUN_POSIX_SIGNALS)
 {
-bool t15843 = t15842;
-if (t15843)
+bool t15851 = t15850;
+if (t15851)
 {
 f_runHostMask(true);
 }
 }
 #endif
-s_CGoroutine * t15844 = p2;
-s_CGoroutine * t15845 = t15844;
-int64_t t15846 = INT64_C(0);
+s_CGoroutine * t15852 = p2;
+s_CGoroutine * t15853 = t15852;
+int64_t t15854 = INT64_C(0);
 for (;;) {
 if (!(true)) break;
 {
-s_CGoroutine * t15847 = t15845;
-int32_t t15848 = g_running;
-f_storeStatus(t15847, t15848);
-s_CGoroutine * t15849 = t15845;
-s_CProcessor * t15850 = p1;
-((*t15849)).last_p = t15850;
-s_CMachine * t15851 = p0;
-s_CGoroutine * t15852 = t15845;
-((*t15851)).current_g = t15852;
-s_CAtomicCounter * t15853 = &(g_switches);
-int64_t t15854 = atomic_fetch_add_explicit(t15853, INT64_C(1), memory_order_relaxed);
-(void)(t15854);
-bool t15855 = g_traceEnabled;
-if (t15855)
+s_CGoroutine * t15855 = t15853;
+int32_t t15856 = g_running;
+f_storeStatus(t15855, t15856);
+s_CGoroutine * t15857 = t15853;
+s_CProcessor * t15858 = p1;
+((*t15857)).last_p = t15858;
+s_CMachine * t15859 = p0;
+s_CGoroutine * t15860 = t15853;
+((*t15859)).current_g = t15860;
+s_CAtomicCounter * t15861 = &(g_switches);
+int64_t t15862 = atomic_fetch_add_explicit(t15861, INT64_C(1), memory_order_relaxed);
+(void)(t15862);
+bool t15863 = g_traceEnabled;
+if (t15863)
 {
-s_CGoroutine * t15856 = t15845;
-uint64_t t15857 = ((*t15856)).id;
-int64_t t15858 = (int64_t)(t15857);
-s_CProcessor * t15859 = p1;
-uint32_t t15860 = ((*t15859)).id;
-int64_t t15861 = (int64_t)(t15860);
-f_traceQueues(INT64_C(3), t15858, t15861);
+s_CGoroutine * t15864 = t15853;
+uint64_t t15865 = ((*t15864)).id;
+int64_t t15866 = (int64_t)(t15865);
+s_CProcessor * t15867 = p1;
+uint32_t t15868 = ((*t15867)).id;
+int64_t t15869 = (int64_t)(t15868);
+f_traceQueues(INT64_C(3), t15866, t15869);
 }
-s_CMachine * t15862 = p0;
-s_CAtomicBool * t15863 = &(((*t15862)).preempt_requested);
-atomic_store_explicit(t15863, false, memory_order_relaxed);
+s_CMachine * t15870 = p0;
+s_CAtomicBool * t15871 = &(((*t15870)).preempt_requested);
+atomic_store_explicit(t15871, false, memory_order_relaxed);
 #if !defined(__wasi__)
 {
-s_CMachine * t15864 = p0;
-s_CGoroutine * t15865 = ((*t15864)).g0;
-s_CContext * t15866 = &(((*t15865)).context);
-s_CGoroutine * t15867 = t15845;
-s_CContext * t15868 = &(((*t15867)).context);
-f_runContextSwitch(t15866, t15868);
+s_CMachine * t15872 = p0;
+s_CGoroutine * t15873 = ((*t15872)).g0;
+s_CContext * t15874 = &(((*t15873)).context);
+s_CGoroutine * t15875 = t15853;
+s_CContext * t15876 = &(((*t15875)).context);
+f_runContextSwitch(t15874, t15876);
 }
 #endif
-s_CMachine * t15869 = p0;
-s_CGoroutine * t15870 = f_noTask();
-((*t15869)).current_g = t15870;
-s_CGoroutine * t15871 = t15845;
-s_CGoroutine * t15872 = t15845;
-s_CContext const * t15873 = &(((*t15872)).context);
-int64_t t15874 = f_savedStackPointer(t15873);
-int64_t t15875 = f_recordStack(t15871, t15874);
-int64_t t15876 = t15875;
-s_CGoroutine * t15877 = t15845;
-int32_t t15878 = f_loadStatus(t15877);
-int32_t t15879 = t15878;
-int32_t t15880 = t15879;
-int32_t t15881 = g_dead;
-bool t15882 = t15880 == t15881;
-if (t15882)
+s_CMachine * t15877 = p0;
+s_CGoroutine * t15878 = f_noTask();
+((*t15877)).current_g = t15878;
+s_CGoroutine * t15879 = t15853;
+s_CGoroutine * t15880 = t15853;
+s_CContext const * t15881 = &(((*t15880)).context);
+int64_t t15882 = f_savedStackPointer(t15881);
+int64_t t15883 = f_recordStack(t15879, t15882);
+int64_t t15884 = t15883;
+s_CGoroutine * t15885 = t15853;
+int32_t t15886 = f_loadStatus(t15885);
+int32_t t15887 = t15886;
+int32_t t15888 = t15887;
+int32_t t15889 = g_dead;
+bool t15890 = t15888 == t15889;
+if (t15890)
 {
-s_CGoroutine * t15883 = t15845;
-f_finishTask(t15883);
+s_CGoroutine * t15891 = t15853;
+f_finishTask(t15891);
 break;
 }
-s_CGoroutine * t15884 = t15845;
-int64_t t15885 = ((*t15884)).stack_committed;
-int64_t t15886 = g_initialCommit;
-bool t15887 = t15885 > t15886;
-if (t15887)
+s_CGoroutine * t15892 = t15853;
+int64_t t15893 = ((*t15892)).stack_committed;
+int64_t t15894 = g_initialCommit;
+bool t15895 = t15893 > t15894;
+if (t15895)
 {
-s_CGoroutine * t15888 = t15845;
-int64_t t15889 = ((*t15888)).stack_committed;
-int64_t t15890 = g_pageSize;
-bool t15891 = t15889 <= t15890;
-if (t15891)
+s_CGoroutine * t15896 = t15853;
+int64_t t15897 = ((*t15896)).stack_committed;
+int64_t t15898 = g_pageSize;
+bool t15899 = t15897 <= t15898;
+if (t15899)
 {
-s_CGoroutine * t15892 = t15845;
-int64_t t15893 = t15876;
-((*t15892)).stack_watermark = t15893;
+s_CGoroutine * t15900 = t15853;
+int64_t t15901 = t15884;
+((*t15900)).stack_watermark = t15901;
 }
 else {
 {
-s_CGoroutine * t15894 = t15845;
-int64_t t15895 = t15876;
-f_trimStack(t15894, t15895);
+s_CGoroutine * t15902 = t15853;
+int64_t t15903 = t15884;
+f_trimStack(t15902, t15903);
 }
 }
 }
-int32_t t15896 = t15879;
-int32_t t15897 = g_yielding;
-bool t15898 = t15896 == t15897;
-if (t15898)
+int32_t t15904 = t15887;
+int32_t t15905 = g_yielding;
+bool t15906 = t15904 == t15905;
+if (t15906)
 {
-s_CGoroutine * t15899 = t15845;
-bool t15900 = ((*t15899)).preempt;
-bool t15901 = t15900;
-if (!t15901) {
-s_CMachine * t15902 = p0;
-uint32_t t15903 = (((*t15902)).interrupted).len;
-bool t15904 = t15903 != INT64_C(0);
-t15901 = t15904; }
-bool t15905 = t15901;
-if (!t15905) {
-s_CMachine * t15906 = p0;
-s_CProcessor * t15907 = ((*t15906)).current_p;
-int64_t t15908 = (int64_t)(uintptr_t)(t15907);
-s_CProcessor * t15909 = p1;
-int64_t t15910 = (int64_t)(uintptr_t)(t15909);
-bool t15911 = t15908 != t15910;
-t15905 = t15911; }
-if (t15905)
+s_CGoroutine * t15907 = t15853;
+bool t15908 = ((*t15907)).preempt;
+bool t15909 = t15908;
+if (!t15909) {
+s_CMachine * t15910 = p0;
+uint32_t t15911 = (((*t15910)).interrupted).len;
+bool t15912 = t15911 != INT64_C(0);
+t15909 = t15912; }
+bool t15913 = t15909;
+if (!t15913) {
+s_CMachine * t15914 = p0;
+s_CProcessor * t15915 = ((*t15914)).current_p;
+int64_t t15916 = (int64_t)(uintptr_t)(t15915);
+s_CProcessor * t15917 = p1;
+int64_t t15918 = (int64_t)(uintptr_t)(t15917);
+bool t15919 = t15916 != t15918;
+t15913 = t15919; }
+if (t15913)
 {
-s_CGoroutine * t15912 = t15845;
-int32_t t15913 = g_runnable;
-f_storeStatus(t15912, t15913);
-s_CGoroutine * t15914 = t15845;
-((*t15914)).preempt = false;
-s_CGoroutine * t15915 = t15845;
-f_runGlobalQueuePush(t15915);
+s_CGoroutine * t15920 = t15853;
+int32_t t15921 = g_runnable;
+f_storeStatus(t15920, t15921);
+s_CGoroutine * t15922 = t15853;
+((*t15922)).preempt = false;
+s_CGoroutine * t15923 = t15853;
+f_runGlobalQueuePush(t15923);
 break;
 }
-s_CAtomicCounter * t15916 = &(g_liveCount);
-int64_t t15917 = atomic_load_explicit(t15916, memory_order_relaxed);
-bool t15918 = t15917 == INT64_C(1);
-if (t15918)
+s_CAtomicCounter * t15924 = &(g_liveCount);
+int64_t t15925 = atomic_load_explicit(t15924, memory_order_relaxed);
+bool t15926 = t15925 == INT64_C(1);
+if (t15926)
 {
 continue;
 }
-int64_t t15919 = t15846;
-int64_t t15920 = (int64_t)((uint64_t)(t15919) + (uint64_t)(INT64_C(1)));
-t15846 = t15920;
-int64_t t15921 = g_processorsCount;
-bool t15922 = t15921 == INT64_C(1);
-bool t15923 = t15922;
-if (t15923) {
-int64_t t15924 = t15846;
-int64_t t15925 = (int64_t)((uint64_t)(t15924) & (uint64_t)(INT64_C(63)));
-bool t15926 = t15925 != INT64_C(0);
-t15923 = t15926; }
-if (t15923)
+int64_t t15927 = t15854;
+int64_t t15928 = (int64_t)((uint64_t)(t15927) + (uint64_t)(INT64_C(1)));
+t15854 = t15928;
+int64_t t15929 = g_processorsCount;
+bool t15930 = t15929 == INT64_C(1);
+bool t15931 = t15930;
+if (t15931) {
+int64_t t15932 = t15854;
+int64_t t15933 = (int64_t)((uint64_t)(t15932) & (uint64_t)(INT64_C(63)));
+bool t15934 = t15933 != INT64_C(0);
+t15931 = t15934; }
+if (t15931)
 {
-s_CProcessor * t15927 = p1;
-s_CDeque * t15928 = &(((*t15927)).local_queue);
-s_CDeque * t15929 = t15928;
-s_CDeque * t15930 = t15929;
-s_CAtomic32 * t15931 = &(((*t15930)).head);
-uint32_t t15932 = atomic_load_explicit(t15931, memory_order_acquire);
-uint32_t t15933 = t15932;
-s_CDeque * t15934 = t15929;
-s_CAtomic32 * t15935 = &(((*t15934)).tail);
-uint32_t t15936 = atomic_load_explicit(t15935, memory_order_relaxed);
-uint32_t t15937 = t15936;
-uint32_t t15938 = t15937;
-uint32_t t15939 = t15933;
-int64_t t15940 = (int64_t)((uint64_t)(t15938) - (uint64_t)(t15939));
-uint32_t t15941 = (uint32_t)(t15940);
-bool t15942 = t15941 == INT64_C(1);
-if (t15942)
+s_CProcessor * t15935 = p1;
+s_CDeque * t15936 = &(((*t15935)).local_queue);
+s_CDeque * t15937 = t15936;
+s_CDeque * t15938 = t15937;
+s_CAtomic32 * t15939 = &(((*t15938)).head);
+uint32_t t15940 = atomic_load_explicit(t15939, memory_order_acquire);
+uint32_t t15941 = t15940;
+s_CDeque * t15942 = t15937;
+s_CAtomic32 * t15943 = &(((*t15942)).tail);
+uint32_t t15944 = atomic_load_explicit(t15943, memory_order_relaxed);
+uint32_t t15945 = t15944;
+uint32_t t15946 = t15945;
+uint32_t t15947 = t15941;
+int64_t t15948 = (int64_t)((uint64_t)(t15946) - (uint64_t)(t15947));
+uint32_t t15949 = (uint32_t)(t15948);
+bool t15950 = t15949 == INT64_C(1);
+if (t15950)
 {
-s_CDeque * t15943 = t15929;
-uint32_t t15944 = t15933;
-s_CAtomicTask * t15945 = f_queueSlot(t15943, t15944);
-s_CAtomicTask * t15946 = t15945;
-s_CAtomicTask * t15947 = t15946;
-s_CGoroutine * t15948 = atomic_load_explicit(t15947, memory_order_relaxed);
-s_CGoroutine * t15949 = t15948;
-s_CGoroutine * t15950 = t15845;
-int32_t t15951 = g_runnable;
-f_storeStatus(t15950, t15951);
-s_CAtomicTask * t15952 = t15946;
-s_CGoroutine * t15953 = t15845;
-atomic_store_explicit(t15952, t15953, memory_order_release);
-s_CGoroutine * t15954 = t15949;
-t15845 = t15954;
+s_CDeque * t15951 = t15937;
+uint32_t t15952 = t15941;
+s_CAtomicTask * t15953 = f_queueSlot(t15951, t15952);
+s_CAtomicTask * t15954 = t15953;
+s_CAtomicTask * t15955 = t15954;
+s_CGoroutine * t15956 = atomic_load_explicit(t15955, memory_order_relaxed);
+s_CGoroutine * t15957 = t15956;
+s_CGoroutine * t15958 = t15853;
+int32_t t15959 = g_runnable;
+f_storeStatus(t15958, t15959);
+s_CAtomicTask * t15960 = t15954;
+s_CGoroutine * t15961 = t15853;
+atomic_store_explicit(t15960, t15961, memory_order_release);
+s_CGoroutine * t15962 = t15957;
+t15853 = t15962;
 continue;
 }
 }
-s_CProcessor * t15955 = p1;
-int64_t t15956 = t15846;
-s_CGoroutine * t15957 = f_yieldPeer(t15955, t15956);
-s_CGoroutine * t15958 = t15957;
-s_CGoroutine * t15959 = t15958;
-int64_t t15960 = (int64_t)(uintptr_t)(t15959);
-bool t15961 = t15960 == INT64_C(0);
-if (t15961)
-{
-continue;
-}
-s_CGoroutine * t15962 = t15845;
-int32_t t15963 = g_runnable;
-f_storeStatus(t15962, t15963);
-s_CProcessor * t15964 = p1;
-s_CGoroutine * t15965 = t15845;
-f_pushLocal(t15964, t15965);
-s_CGoroutine * t15966 = t15958;
-t15845 = t15966;
-continue;
-}
-int32_t t15967 = t15879;
-int32_t t15968 = g_preempted;
-bool t15969 = t15967 == t15968;
+s_CProcessor * t15963 = p1;
+int64_t t15964 = t15854;
+s_CGoroutine * t15965 = f_yieldPeer(t15963, t15964);
+s_CGoroutine * t15966 = t15965;
+s_CGoroutine * t15967 = t15966;
+int64_t t15968 = (int64_t)(uintptr_t)(t15967);
+bool t15969 = t15968 == INT64_C(0);
 if (t15969)
+{
+continue;
+}
+s_CGoroutine * t15970 = t15853;
+int32_t t15971 = g_runnable;
+f_storeStatus(t15970, t15971);
+s_CProcessor * t15972 = p1;
+s_CGoroutine * t15973 = t15853;
+f_pushLocal(t15972, t15973);
+s_CGoroutine * t15974 = t15966;
+t15853 = t15974;
+continue;
+}
+int32_t t15975 = t15887;
+int32_t t15976 = g_preempted;
+bool t15977 = t15975 == t15976;
+if (t15977)
 {
 #if defined(RUN_POSIX_SIGNALS)
 {
 f_runHostMask(false);
 }
 #endif
-s_CMachine * t15970 = p0;
-uint32_t t15971 = (((*t15970)).interrupted).len;
-bool t15972 = t15971 != INT64_C(0);
-bool t15973 = t15972;
-s_CMachine * t15974 = p0;
-s_CQueue * t15975 = &(((*t15974)).interrupted);
-s_CGoroutine * t15976 = t15845;
-f_runGQueuePush(t15975, t15976);
-s_CMachine * t15977 = p0;
-s_CAtomicBool * t15978 = &(((*t15977)).has_interrupted);
-atomic_store_explicit(t15978, true, memory_order_seq_cst);
-bool t15979 = t15842;
-bool t15980 = !(t15979);
+s_CMachine * t15978 = p0;
+uint32_t t15979 = (((*t15978)).interrupted).len;
+bool t15980 = t15979 != INT64_C(0);
 bool t15981 = t15980;
-if (t15981) {
-bool t15982 = t15973;
-t15981 = t15982; }
-return t15981;
+s_CMachine * t15982 = p0;
+s_CQueue * t15983 = &(((*t15982)).interrupted);
+s_CGoroutine * t15984 = t15853;
+f_runGQueuePush(t15983, t15984);
+s_CMachine * t15985 = p0;
+s_CAtomicBool * t15986 = &(((*t15985)).has_interrupted);
+atomic_store_explicit(t15986, true, memory_order_seq_cst);
+bool t15987 = t15850;
+bool t15988 = !(t15987);
+bool t15989 = t15988;
+if (t15989) {
+bool t15990 = t15981;
+t15989 = t15990; }
+return t15989;
 }
-s_CAtomicCounter * t15983 = &(g_parkedCount);
-int64_t t15984 = atomic_fetch_add_explicit(t15983, INT64_C(1), memory_order_seq_cst);
-(void)(t15984);
-s_CGoroutine * t15985 = t15845;
-int32_t t15986 = g_waiting;
-int32_t t15987 = g_parked;
-bool t15988 = f_transition(t15985, t15986, t15987);
-bool t15989 = !(t15988);
-if (t15989)
+s_CAtomicCounter * t15991 = &(g_parkedCount);
+int64_t t15992 = atomic_fetch_add_explicit(t15991, INT64_C(1), memory_order_seq_cst);
+(void)(t15992);
+s_CGoroutine * t15993 = t15853;
+int32_t t15994 = g_waiting;
+int32_t t15995 = g_parked;
+bool t15996 = f_transition(t15993, t15994, t15995);
+bool t15997 = !(t15996);
+if (t15997)
 {
-s_CAtomicCounter * t15990 = &(g_parkedCount);
-int64_t t15991 = atomic_fetch_add_explicit(t15990, INT64_C(-1), memory_order_seq_cst);
-(void)(t15991);
-s_CProcessor * t15992 = p1;
-s_CGoroutine * t15993 = t15845;
-f_pushLocal(t15992, t15993);
+s_CAtomicCounter * t15998 = &(g_parkedCount);
+int64_t t15999 = atomic_fetch_add_explicit(t15998, INT64_C(-1), memory_order_seq_cst);
+(void)(t15999);
+s_CProcessor * t16000 = p1;
+s_CGoroutine * t16001 = t15853;
+f_pushLocal(t16000, t16001);
 }
 break;
 }
 }
-bool t15994 = t15842;
-bool t15995 = !(t15994);
-bool t15996 = t15995;
-if (t15996) {
-s_CMachine * t15997 = p0;
-uint32_t t15998 = (((*t15997)).interrupted).len;
-bool t15999 = t15998 != INT64_C(0);
-t15996 = t15999; }
-return t15996;
+bool t16002 = t15850;
+bool t16003 = !(t16002);
+bool t16004 = t16003;
+if (t16004) {
+s_CMachine * t16005 = p0;
+uint32_t t16006 = (((*t16005)).interrupted).len;
+bool t16007 = t16006 != INT64_C(0);
+t16004 = t16007; }
+return t16004;
 }
 }
 
 static void f_scheduleLoop(s_CMachine * p0) {
 {
-bool t16000 = false;
+bool t16008 = false;
 for (;;) {
 if (!(true)) break;
 {
-s_CMachine * t16001 = p0;
-s_CProcessor * t16002 = ((*t16001)).current_p;
-s_CProcessor * t16003 = t16002;
-s_CProcessor * t16004 = t16003;
-int64_t t16005 = (int64_t)(uintptr_t)(t16004);
-bool t16006 = t16005 == INT64_C(0);
-if (t16006)
+s_CMachine * t16009 = p0;
+s_CProcessor * t16010 = ((*t16009)).current_p;
+s_CProcessor * t16011 = t16010;
+s_CProcessor * t16012 = t16011;
+int64_t t16013 = (int64_t)(uintptr_t)(t16012);
+bool t16014 = t16013 == INT64_C(0);
+if (t16014)
 {
-s_CProcessor * t16007 = f_acquireProcessor();
-t16003 = t16007;
-s_CProcessor * t16008 = t16003;
-int64_t t16009 = (int64_t)(uintptr_t)(t16008);
-bool t16010 = t16009 == INT64_C(0);
-if (t16010)
-{
-int64_t t16011 = f_runSchedulerGoroutineCount();
-bool t16012 = t16011 <= INT64_C(0);
-if (t16012)
-{
-return;
-}
-s_CMachine * t16013 = p0;
-f_parkWorker(t16013);
-continue;
-}
-s_CMachine * t16014 = p0;
-s_CProcessor * t16015 = t16003;
-f_bindProcessor(t16014, t16015);
-}
-s_CGoroutine * t16016 = f_noTask();
-s_CGoroutine * t16017 = t16016;
-bool t16018 = t16000;
+s_CProcessor * t16015 = f_acquireProcessor();
+t16011 = t16015;
+s_CProcessor * t16016 = t16011;
+int64_t t16017 = (int64_t)(uintptr_t)(t16016);
+bool t16018 = t16017 == INT64_C(0);
 if (t16018)
 {
-s_CMachine * t16019 = p0;
-s_CQueue * t16020 = &(((*t16019)).interrupted);
-s_CGoroutine * t16021 = f_runGQueuePop(t16020);
-t16017 = t16021;
-}
-s_CGoroutine * t16022 = t16017;
-int64_t t16023 = (int64_t)(uintptr_t)(t16022);
-bool t16024 = t16023 == INT64_C(0);
-if (t16024)
+int64_t t16019 = f_runSchedulerGoroutineCount();
+bool t16020 = t16019 <= INT64_C(0);
+if (t16020)
 {
-s_CProcessor * t16025 = t16003;
-s_CGoroutine * t16026 = f_findRunnable(t16025);
-t16017 = t16026;
-}
-s_CGoroutine * t16027 = t16017;
-int64_t t16028 = (int64_t)(uintptr_t)(t16027);
-bool t16029 = t16028 == INT64_C(0);
-if (t16029)
-{
-s_CMachine * t16030 = p0;
-s_CQueue * t16031 = &(((*t16030)).interrupted);
-s_CGoroutine * t16032 = f_runGQueuePop(t16031);
-t16017 = t16032;
-}
-s_CMachine * t16033 = p0;
-s_CAtomicBool * t16034 = &(((*t16033)).has_interrupted);
-s_CMachine * t16035 = p0;
-uint32_t t16036 = (((*t16035)).interrupted).len;
-bool t16037 = t16036 != INT64_C(0);
-atomic_store_explicit(t16034, t16037, memory_order_seq_cst);
-s_CGoroutine * t16038 = t16017;
-int64_t t16039 = (int64_t)(uintptr_t)(t16038);
-bool t16040 = t16039 != INT64_C(0);
-if (t16040)
-{
-s_CMachine * t16041 = p0;
-s_CProcessor * t16042 = t16003;
-s_CGoroutine * t16043 = t16017;
-bool t16044 = f_dispatch(t16041, t16042, t16043);
-t16000 = t16044;
-continue;
-}
-int64_t t16045 = f_runSchedulerGoroutineCount();
-bool t16046 = t16045 <= INT64_C(0);
-if (t16046)
-{
-s_CProcessor * t16047 = t16003;
-int32_t t16048 = g_idleProcessor;
-f_releaseProcessor(t16047, t16048);
-s_CMachine * t16049 = p0;
-s_CProcessor * t16050 = f_noProcessor();
-((*t16049)).current_p = t16050;
 return;
 }
-bool t16051 = f_runPollerHasWaiters();
-bool t16052 = t16051;
-if (t16052) {
-bool t16053 = f_runSchedulerCanBlockInPoll();
-t16052 = t16053; }
-bool t16054 = t16052;
-if (t16054) {
-s_CAtomic32 * t16055 = &(g_polling);
-uint32_t t16056 = (uint32_t)(INT64_C(1));
-uint32_t t16057 = atomic_exchange_explicit(t16055, t16056, memory_order_seq_cst);
-bool t16058 = t16057 == INT64_C(0);
-t16054 = t16058; }
-if (t16054)
-{
-int32_t t16059 = f_runPollerPollBlocking(INT64_C(-1));
-(void)(t16059);
-s_CAtomic32 * t16060 = &(g_polling);
-uint32_t t16061 = (uint32_t)(INT64_C(0));
-atomic_store_explicit(t16060, t16061, memory_order_seq_cst);
+s_CMachine * t16021 = p0;
+f_parkWorker(t16021);
 continue;
 }
-int64_t t16062 = g_processorsCount;
-bool t16063 = t16062 == INT64_C(1);
-bool t16064 = t16063;
-if (t16064) {
-bool t16065 = f_hasSignalWaiters();
-bool t16066 = !(t16065);
-t16064 = t16066; }
-if (t16064)
+s_CMachine * t16022 = p0;
+s_CProcessor * t16023 = t16011;
+f_bindProcessor(t16022, t16023);
+}
+s_CGoroutine * t16024 = f_noTask();
+s_CGoroutine * t16025 = t16024;
+bool t16026 = t16008;
+if (t16026)
 {
-uint32_t t16067 = f_runGlobalQueueLen();
-bool t16068 = t16067 != INT64_C(0);
-if (t16068)
+s_CMachine * t16027 = p0;
+s_CQueue * t16028 = &(((*t16027)).interrupted);
+s_CGoroutine * t16029 = f_runGQueuePop(t16028);
+t16025 = t16029;
+}
+s_CGoroutine * t16030 = t16025;
+int64_t t16031 = (int64_t)(uintptr_t)(t16030);
+bool t16032 = t16031 == INT64_C(0);
+if (t16032)
+{
+s_CProcessor * t16033 = t16011;
+s_CGoroutine * t16034 = f_findRunnable(t16033);
+t16025 = t16034;
+}
+s_CGoroutine * t16035 = t16025;
+int64_t t16036 = (int64_t)(uintptr_t)(t16035);
+bool t16037 = t16036 == INT64_C(0);
+if (t16037)
+{
+s_CMachine * t16038 = p0;
+s_CQueue * t16039 = &(((*t16038)).interrupted);
+s_CGoroutine * t16040 = f_runGQueuePop(t16039);
+t16025 = t16040;
+}
+s_CMachine * t16041 = p0;
+s_CAtomicBool * t16042 = &(((*t16041)).has_interrupted);
+s_CMachine * t16043 = p0;
+uint32_t t16044 = (((*t16043)).interrupted).len;
+bool t16045 = t16044 != INT64_C(0);
+atomic_store_explicit(t16042, t16045, memory_order_seq_cst);
+s_CGoroutine * t16046 = t16025;
+int64_t t16047 = (int64_t)(uintptr_t)(t16046);
+bool t16048 = t16047 != INT64_C(0);
+if (t16048)
+{
+s_CMachine * t16049 = p0;
+s_CProcessor * t16050 = t16011;
+s_CGoroutine * t16051 = t16025;
+bool t16052 = f_dispatch(t16049, t16050, t16051);
+t16008 = t16052;
+continue;
+}
+int64_t t16053 = f_runSchedulerGoroutineCount();
+bool t16054 = t16053 <= INT64_C(0);
+if (t16054)
+{
+s_CProcessor * t16055 = t16011;
+int32_t t16056 = g_idleProcessor;
+f_releaseProcessor(t16055, t16056);
+s_CMachine * t16057 = p0;
+s_CProcessor * t16058 = f_noProcessor();
+((*t16057)).current_p = t16058;
+return;
+}
+bool t16059 = f_runPollerHasWaiters();
+bool t16060 = t16059;
+if (t16060) {
+bool t16061 = f_runSchedulerCanBlockInPoll();
+t16060 = t16061; }
+bool t16062 = t16060;
+if (t16062) {
+s_CAtomic32 * t16063 = &(g_polling);
+uint32_t t16064 = (uint32_t)(INT64_C(1));
+uint32_t t16065 = atomic_exchange_explicit(t16063, t16064, memory_order_seq_cst);
+bool t16066 = t16065 == INT64_C(0);
+t16062 = t16066; }
+if (t16062)
+{
+int32_t t16067 = f_runPollerPollBlocking(INT64_C(-1));
+(void)(t16067);
+s_CAtomic32 * t16068 = &(g_polling);
+uint32_t t16069 = (uint32_t)(INT64_C(0));
+atomic_store_explicit(t16068, t16069, memory_order_seq_cst);
+continue;
+}
+int64_t t16070 = g_processorsCount;
+bool t16071 = t16070 == INT64_C(1);
+bool t16072 = t16071;
+if (t16072) {
+bool t16073 = f_hasSignalWaiters();
+bool t16074 = !(t16073);
+t16072 = t16074; }
+if (t16072)
+{
+uint32_t t16075 = f_runGlobalQueueLen();
+bool t16076 = t16075 != INT64_C(0);
+if (t16076)
 {
 continue;
 }
 f_failRuntime(((s_CString){.ptr="all green threads are deadlocked", .len=32}));
 }
-s_CProcessor * t16069 = t16003;
-int32_t t16070 = g_idleProcessor;
-f_releaseProcessor(t16069, t16070);
-s_CMachine * t16071 = p0;
-s_CProcessor * t16072 = f_noProcessor();
-((*t16071)).current_p = t16072;
-s_CMachine * t16073 = p0;
-f_parkWorker(t16073);
+s_CProcessor * t16077 = t16011;
+int32_t t16078 = g_idleProcessor;
+f_releaseProcessor(t16077, t16078);
+s_CMachine * t16079 = p0;
+s_CProcessor * t16080 = f_noProcessor();
+((*t16079)).current_p = t16080;
+s_CMachine * t16081 = p0;
+f_parkWorker(t16081);
 }
 }
 }
@@ -32292,61 +32316,61 @@ f_parkWorker(t16073);
 
 static void f_registeredLoop(s_CMachine * p0) {
 {
-s_CMutex * t16074 = &(g_machineLock);
-s_CMutex * t16075 = t16074;
-s_CMutex * t16076 = t16075;
-f_runMutexLock(t16076);
-s_CMachine * t16077 = p0;
-((*t16077)).preempt_registered = true;
-s_CMutex * t16078 = t16075;
-f_runMutexUnlock(t16078);
-s_CMachine * t16079 = p0;
-f_scheduleLoop(t16079);
-s_CMutex * t16080 = t16075;
-f_runMutexLock(t16080);
-s_CMachine * t16081 = p0;
-((*t16081)).preempt_registered = false;
-s_CMutex * t16082 = t16075;
-f_runMutexUnlock(t16082);
+s_CMutex * t16082 = &(g_machineLock);
+s_CMutex * t16083 = t16082;
+s_CMutex * t16084 = t16083;
+f_runMutexLock(t16084);
+s_CMachine * t16085 = p0;
+((*t16085)).preempt_registered = true;
+s_CMutex * t16086 = t16083;
+f_runMutexUnlock(t16086);
+s_CMachine * t16087 = p0;
+f_scheduleLoop(t16087);
+s_CMutex * t16088 = t16083;
+f_runMutexLock(t16088);
+s_CMachine * t16089 = p0;
+((*t16089)).preempt_registered = false;
+s_CMutex * t16090 = t16083;
+f_runMutexUnlock(t16090);
 }
 }
 
 static bool f_wasiRunOne(s_CMachine * p0) {
 {
-s_CQueue * t16083 = &(g_globalQueue);
-s_CGoroutine * t16084 = f_runGQueuePop(t16083);
-s_CGoroutine * t16085 = t16084;
-s_CGoroutine * t16086 = t16085;
-int64_t t16087 = (int64_t)(uintptr_t)(t16086);
-bool t16088 = t16087 == INT64_C(0);
-if (t16088)
+s_CQueue * t16091 = &(g_globalQueue);
+s_CGoroutine * t16092 = f_runGQueuePop(t16091);
+s_CGoroutine * t16093 = t16092;
+s_CGoroutine * t16094 = t16093;
+int64_t t16095 = (int64_t)(uintptr_t)(t16094);
+bool t16096 = t16095 == INT64_C(0);
+if (t16096)
 {
 return false;
 }
-s_CMachine * t16089 = p0;
-s_CGoroutine * t16090 = ((*t16089)).current_g;
-s_CGoroutine * t16091 = t16090;
-s_CMachine * t16092 = p0;
-s_CGoroutine * t16093 = t16085;
-((*t16092)).current_g = t16093;
-s_CGoroutine * t16094 = t16085;
-int32_t t16095 = g_running;
-f_storeStatus(t16094, t16095);
-s_CAtomicCounter * t16096 = &(g_switches);
-int64_t t16097 = atomic_fetch_add_explicit(t16096, INT64_C(1), memory_order_relaxed);
-(void)(t16097);
-s_CTask t16098 = ((*t16085)).entry_fn;
-s_CGoroutine * t16099 = t16085;
-s_CPtr t16100 = ((*t16099)).entry_arg;
-(t16098)(t16100);
-s_CMachine * t16101 = p0;
-s_CGoroutine * t16102 = t16091;
-((*t16101)).current_g = t16102;
-s_CGoroutine * t16103 = t16085;
-int32_t t16104 = g_dead;
-f_storeStatus(t16103, t16104);
-s_CGoroutine * t16105 = t16085;
-f_finishTask(t16105);
+s_CMachine * t16097 = p0;
+s_CGoroutine * t16098 = ((*t16097)).current_g;
+s_CGoroutine * t16099 = t16098;
+s_CMachine * t16100 = p0;
+s_CGoroutine * t16101 = t16093;
+((*t16100)).current_g = t16101;
+s_CGoroutine * t16102 = t16093;
+int32_t t16103 = g_running;
+f_storeStatus(t16102, t16103);
+s_CAtomicCounter * t16104 = &(g_switches);
+int64_t t16105 = atomic_fetch_add_explicit(t16104, INT64_C(1), memory_order_relaxed);
+(void)(t16105);
+s_CTask t16106 = ((*t16093)).entry_fn;
+s_CGoroutine * t16107 = t16093;
+s_CPtr t16108 = ((*t16107)).entry_arg;
+(t16106)(t16108);
+s_CMachine * t16109 = p0;
+s_CGoroutine * t16110 = t16099;
+((*t16109)).current_g = t16110;
+s_CGoroutine * t16111 = t16093;
+int32_t t16112 = g_dead;
+f_storeStatus(t16111, t16112);
+s_CGoroutine * t16113 = t16093;
+f_finishTask(t16113);
 return true;
 }
 }
@@ -32354,118 +32378,118 @@ return true;
 static void f_wasiWait(s_CMachine * p0, s_CGoroutine * p1) {
 {
 for (;;) {
-s_CGoroutine * t16106 = p1;
-int32_t t16107 = f_loadStatus(t16106);
-int32_t t16108 = g_waiting;
-bool t16109 = t16107 == t16108;
-if (!(t16109)) break;
+s_CGoroutine * t16114 = p1;
+int32_t t16115 = f_loadStatus(t16114);
+int32_t t16116 = g_waiting;
+bool t16117 = t16115 == t16116;
+if (!(t16117)) break;
 {
-s_CMachine * t16110 = p0;
-bool t16111 = f_wasiRunOne(t16110);
-if (t16111)
+s_CMachine * t16118 = p0;
+bool t16119 = f_wasiRunOne(t16118);
+if (t16119)
 {
 continue;
 }
-bool t16112 = f_runPollerHasWaiters();
-bool t16113 = !(t16112);
-if (t16113)
+bool t16120 = f_runPollerHasWaiters();
+bool t16121 = !(t16120);
+if (t16121)
 {
 f_failRuntime(((s_CString){.ptr="no runnable task on the WASI cooperative stack", .len=46}));
 }
-int32_t t16114 = f_runPollerPollBlocking(INT64_C(-1));
-bool t16115 = t16114 < INT64_C(0);
-if (t16115)
+int32_t t16122 = f_runPollerPollBlocking(INT64_C(-1));
+bool t16123 = t16122 < INT64_C(0);
+if (t16123)
 {
 f_failRuntime(((s_CString){.ptr="WASI poll failed or no active I/O request", .len=41}));
 }
 }
 }
-s_CGoroutine * t16116 = p1;
-int32_t t16117 = g_running;
-f_storeStatus(t16116, t16117);
+s_CGoroutine * t16124 = p1;
+int32_t t16125 = g_running;
+f_storeStatus(t16124, t16125);
 }
 }
 
 static int64_t f_requestedProcessors(s_CChars p0) {
 {
-s_CChars t16118 = p0;
-int64_t t16119 = (int64_t)(uintptr_t)(t16118);
-int64_t t16120 = t16119;
-int64_t t16121 = t16120;
-bool t16122 = t16121 == INT64_C(0);
-if (t16122)
+s_CChars t16126 = p0;
+int64_t t16127 = (int64_t)(uintptr_t)(t16126);
+int64_t t16128 = t16127;
+int64_t t16129 = t16128;
+bool t16130 = t16129 == INT64_C(0);
+if (t16130)
 {
 return INT64_C(0);
 }
-int64_t t16123 = t16120;
-int64_t t16124 = *(const uint8_t *)(void *)(uintptr_t)(t16123);
-int64_t t16125 = t16124;
+int64_t t16131 = t16128;
+int64_t t16132 = *(const uint8_t *)(void *)(uintptr_t)(t16131);
+int64_t t16133 = t16132;
 for (;;) {
-int64_t t16126 = t16125;
-bool t16127 = t16126 == INT64_C(32);
-bool t16128 = t16127;
-if (!t16128) {
-int64_t t16129 = t16125;
-bool t16130 = t16129 >= INT64_C(9);
-bool t16131 = t16130;
-if (t16131) {
-int64_t t16132 = t16125;
-bool t16133 = t16132 <= INT64_C(13);
-t16131 = t16133; }
-t16128 = t16131; }
-if (!(t16128)) break;
+int64_t t16134 = t16133;
+bool t16135 = t16134 == INT64_C(32);
+bool t16136 = t16135;
+if (!t16136) {
+int64_t t16137 = t16133;
+bool t16138 = t16137 >= INT64_C(9);
+bool t16139 = t16138;
+if (t16139) {
+int64_t t16140 = t16133;
+bool t16141 = t16140 <= INT64_C(13);
+t16139 = t16141; }
+t16136 = t16139; }
+if (!(t16136)) break;
 {
-int64_t t16134 = t16120;
-int64_t t16135 = (int64_t)((uint64_t)(t16134) + (uint64_t)(INT64_C(1)));
-t16120 = t16135;
-int64_t t16136 = t16120;
-int64_t t16137 = *(const uint8_t *)(void *)(uintptr_t)(t16136);
-t16125 = t16137;
+int64_t t16142 = t16128;
+int64_t t16143 = (int64_t)((uint64_t)(t16142) + (uint64_t)(INT64_C(1)));
+t16128 = t16143;
+int64_t t16144 = t16128;
+int64_t t16145 = *(const uint8_t *)(void *)(uintptr_t)(t16144);
+t16133 = t16145;
 }
 }
-int64_t t16138 = t16125;
-bool t16139 = t16138 == INT64_C(43);
-if (t16139)
+int64_t t16146 = t16133;
+bool t16147 = t16146 == INT64_C(43);
+if (t16147)
 {
-int64_t t16140 = t16120;
-int64_t t16141 = (int64_t)((uint64_t)(t16140) + (uint64_t)(INT64_C(1)));
-t16120 = t16141;
+int64_t t16148 = t16128;
+int64_t t16149 = (int64_t)((uint64_t)(t16148) + (uint64_t)(INT64_C(1)));
+t16128 = t16149;
 }
-int64_t t16142 = INT64_C(0);
+int64_t t16150 = INT64_C(0);
 for (;;) {
 if (!(true)) break;
 {
-int64_t t16143 = t16120;
-int64_t t16144 = *(const uint8_t *)(void *)(uintptr_t)(t16143);
-int64_t t16145 = (int64_t)((uint64_t)(t16144) - (uint64_t)(INT64_C(48)));
-int64_t t16146 = t16145;
-int64_t t16147 = t16146;
-bool t16148 = t16147 < INT64_C(0);
-bool t16149 = t16148;
-if (!t16149) {
-int64_t t16150 = t16146;
-bool t16151 = t16150 > INT64_C(9);
-t16149 = t16151; }
-if (t16149)
+int64_t t16151 = t16128;
+int64_t t16152 = *(const uint8_t *)(void *)(uintptr_t)(t16151);
+int64_t t16153 = (int64_t)((uint64_t)(t16152) - (uint64_t)(INT64_C(48)));
+int64_t t16154 = t16153;
+int64_t t16155 = t16154;
+bool t16156 = t16155 < INT64_C(0);
+bool t16157 = t16156;
+if (!t16157) {
+int64_t t16158 = t16154;
+bool t16159 = t16158 > INT64_C(9);
+t16157 = t16159; }
+if (t16157)
 {
-int64_t t16152 = t16142;
-return t16152;
+int64_t t16160 = t16150;
+return t16160;
 }
-int64_t t16153 = t16142;
-int64_t t16154 = (int64_t)((uint64_t)(t16153) * (uint64_t)(INT64_C(10)));
-int64_t t16155 = t16146;
-int64_t t16156 = (int64_t)((uint64_t)(t16154) + (uint64_t)(t16155));
-t16142 = t16156;
-int64_t t16157 = t16142;
-int64_t t16158 = g_maxProcessors;
-bool t16159 = t16157 > t16158;
-if (t16159)
+int64_t t16161 = t16150;
+int64_t t16162 = (int64_t)((uint64_t)(t16161) * (uint64_t)(INT64_C(10)));
+int64_t t16163 = t16154;
+int64_t t16164 = (int64_t)((uint64_t)(t16162) + (uint64_t)(t16163));
+t16150 = t16164;
+int64_t t16165 = t16150;
+int64_t t16166 = g_maxProcessors;
+bool t16167 = t16165 > t16166;
+if (t16167)
 {
 return INT64_C(0);
 }
-int64_t t16160 = t16120;
-int64_t t16161 = (int64_t)((uint64_t)(t16160) + (uint64_t)(INT64_C(1)));
-t16120 = t16161;
+int64_t t16168 = t16128;
+int64_t t16169 = (int64_t)((uint64_t)(t16168) + (uint64_t)(INT64_C(1)));
+t16128 = t16169;
 }
 }
 return INT64_C(0);
@@ -32474,157 +32498,157 @@ return INT64_C(0);
 
 static int64_t f_processorLimit(void) {
 {
-bool t16162 = f_abiWasi();
-if (t16162)
+bool t16170 = f_abiWasi();
+if (t16170)
 {
 return INT64_C(1);
 }
-s_CChars t16163 = (((s_CString){.ptr="RUN_MAXPROCS", .len=12})).ptr;
-s_CChars t16164 = f_getenv(t16163);
-int64_t t16165 = f_requestedProcessors(t16164);
-int64_t t16166 = t16165;
-int64_t t16167 = t16166;
-bool t16168 = t16167 > INT64_C(0);
-if (t16168)
-{
-int64_t t16169 = t16166;
-return t16169;
-}
-int64_t t16170 = g_processorsCount;
-bool t16171 = t16170 > INT64_C(0);
-if (t16171)
-{
-int64_t t16172 = g_processorsCount;
-return t16172;
-}
-int64_t t16173 = f_runCpuCount();
+s_CChars t16171 = (((s_CString){.ptr="RUN_MAXPROCS", .len=12})).ptr;
+s_CChars t16172 = f_getenv(t16171);
+int64_t t16173 = f_requestedProcessors(t16172);
 int64_t t16174 = t16173;
 int64_t t16175 = t16174;
-bool t16176 = t16175 <= INT64_C(0);
-bool t16177 = t16176;
-if (!t16177) {
-int64_t t16178 = t16174;
-int64_t t16179 = g_maxProcessors;
-bool t16180 = t16178 > t16179;
-t16177 = t16180; }
-if (t16177)
+bool t16176 = t16175 > INT64_C(0);
+if (t16176)
 {
-t16174 = INT64_C(1);
+int64_t t16177 = t16174;
+return t16177;
 }
-int64_t t16181 = t16174;
-return t16181;
+int64_t t16178 = g_processorsCount;
+bool t16179 = t16178 > INT64_C(0);
+if (t16179)
+{
+int64_t t16180 = g_processorsCount;
+return t16180;
+}
+int64_t t16181 = f_runCpuCount();
+int64_t t16182 = t16181;
+int64_t t16183 = t16182;
+bool t16184 = t16183 <= INT64_C(0);
+bool t16185 = t16184;
+if (!t16185) {
+int64_t t16186 = t16182;
+int64_t t16187 = g_maxProcessors;
+bool t16188 = t16186 > t16187;
+t16185 = t16188; }
+if (t16185)
+{
+t16182 = INT64_C(1);
+}
+int64_t t16189 = t16182;
+return t16189;
 }
 }
 
 void run_scheduler_init(void) {
 {
-bool t16182 = g_initialized;
-if (t16182)
+bool t16190 = g_initialized;
+if (t16190)
 {
 return;
 }
 f_initAtomics();
 f_runNumaInit();
-int64_t t16183 = f_processorLimit();
-g_processorsCount = t16183;
-uint32_t t16184 = f_runNumaNodeCount();
-int64_t t16185 = (int64_t)(t16184);
-int64_t t16186 = t16185;
-int64_t t16188 = g_processorsCount;
-for (int64_t t16187 = INT64_C(0); t16187 < t16188; ++t16187) {
+int64_t t16191 = f_processorLimit();
+g_processorsCount = t16191;
+uint32_t t16192 = f_runNumaNodeCount();
+int64_t t16193 = (int64_t)(t16192);
+int64_t t16194 = t16193;
+int64_t t16196 = g_processorsCount;
+for (int64_t t16195 = INT64_C(0); t16195 < t16196; ++t16195) {
 {
-s_CProcessor * t16189 = g_processors;
-int64_t t16190 = t16187;
-s_CProcessor * t16191 = ((t16189) + (t16190));
-s_CProcessor * t16192 = t16191;
-s_CProcessor * t16193 = t16192;
-int64_t t16194 = t16187;
-uint32_t t16195 = (uint32_t)(t16194);
-((*t16193)).id = t16195;
-s_CProcessor * t16196 = t16192;
-int32_t t16197 = g_idleProcessor;
-((*t16196)).status = t16197;
-s_CProcessor * t16198 = t16192;
-s_CDeque * t16199 = &(((*t16198)).local_queue);
-f_runLocalQueueInit(t16199);
-s_CProcessor * t16200 = t16192;
-s_CMachine * t16201 = f_noMachine();
-((*t16200)).bound_m = t16201;
-s_CProcessor * t16202 = t16192;
-int64_t t16203 = t16187;
-int64_t t16204 = t16186;
-int64_t t16205 = (int64_t)(t16204);
-if (t16205 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t16206 = (t16205 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t16203) % t16205));
-uint32_t t16207 = (uint32_t)(t16206);
-((*t16202)).numa_node = t16207;
-int64_t t16208 = t16187;
-bool t16209 = t16208 != INT64_C(0);
-if (t16209)
-{
-uint32_t * t16210 = g_idleIndices;
-int64_t t16211 = g_idleProcessors;
-uint32_t * t16212 = ((t16210) + (t16211));
-uint32_t * t16213 = t16212;
-int64_t t16214 = t16187;
+s_CProcessor * t16197 = g_processors;
+int64_t t16198 = t16195;
+s_CProcessor * t16199 = ((t16197) + (t16198));
+s_CProcessor * t16200 = t16199;
+s_CProcessor * t16201 = t16200;
+int64_t t16202 = t16195;
+uint32_t t16203 = (uint32_t)(t16202);
+((*t16201)).id = t16203;
+s_CProcessor * t16204 = t16200;
+int32_t t16205 = g_idleProcessor;
+((*t16204)).status = t16205;
+s_CProcessor * t16206 = t16200;
+s_CDeque * t16207 = &(((*t16206)).local_queue);
+f_runLocalQueueInit(t16207);
+s_CProcessor * t16208 = t16200;
+s_CMachine * t16209 = f_noMachine();
+((*t16208)).bound_m = t16209;
+s_CProcessor * t16210 = t16200;
+int64_t t16211 = t16195;
+int64_t t16212 = t16194;
+int64_t t16213 = (int64_t)(t16212);
+if (t16213 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t16214 = (t16213 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t16211) % t16213));
 uint32_t t16215 = (uint32_t)(t16214);
-(*t16213) = t16215;
-int64_t t16216 = g_idleProcessors;
-int64_t t16217 = (int64_t)((uint64_t)(t16216) + (uint64_t)(INT64_C(1)));
-g_idleProcessors = t16217;
-}
-}
-}
-s_CQueue * t16218 = &(g_globalQueue);
-f_runGQueueInit(t16218);
-s_CMachine * t16219 = f_newWorker();
-s_CMachine * t16220 = t16219;
-s_CProcessor * t16221 = g_processors;
-s_CProcessor * t16222 = ((t16221) + (INT64_C(0)));
-s_CProcessor * t16223 = t16222;
-s_CProcessor * t16224 = t16223;
-int32_t t16225 = g_runningProcessor;
-((*t16224)).status = t16225;
-s_CMachine * t16226 = t16220;
-s_CProcessor * t16227 = t16223;
-f_bindProcessor(t16226, t16227);
-s_CMachine * t16228 = t16220;
-f_runHostBind(t16228);
-s_CProcessor * t16229 = t16223;
-uint32_t t16230 = ((*t16229)).numa_node;
-int32_t t16231 = f_runNumaBindThread(t16230);
-(void)(t16231);
-f_runPollerInit();
-bool t16232 = f_abiWasi();
-bool t16233 = !(t16232);
-if (t16233)
+((*t16210)).numa_node = t16215;
+int64_t t16216 = t16195;
+bool t16217 = t16216 != INT64_C(0);
+if (t16217)
 {
-s_CSize t16234 = f_runVmemPageSize();
-int64_t t16235 = (int64_t)(uintptr_t)(t16234);
-g_pageSize = t16235;
-s_CSize t16236 = f_runStackMaxSize();
-(void)(t16236);
+uint32_t * t16218 = g_idleIndices;
+int64_t t16219 = g_idleProcessors;
+uint32_t * t16220 = ((t16218) + (t16219));
+uint32_t * t16221 = t16220;
+int64_t t16222 = t16195;
+uint32_t t16223 = (uint32_t)(t16222);
+(*t16221) = t16223;
+int64_t t16224 = g_idleProcessors;
+int64_t t16225 = (int64_t)((uint64_t)(t16224) + (uint64_t)(INT64_C(1)));
+g_idleProcessors = t16225;
+}
+}
+}
+s_CQueue * t16226 = &(g_globalQueue);
+f_runGQueueInit(t16226);
+s_CMachine * t16227 = f_newWorker();
+s_CMachine * t16228 = t16227;
+s_CProcessor * t16229 = g_processors;
+s_CProcessor * t16230 = ((t16229) + (INT64_C(0)));
+s_CProcessor * t16231 = t16230;
+s_CProcessor * t16232 = t16231;
+int32_t t16233 = g_runningProcessor;
+((*t16232)).status = t16233;
+s_CMachine * t16234 = t16228;
+s_CProcessor * t16235 = t16231;
+f_bindProcessor(t16234, t16235);
+s_CMachine * t16236 = t16228;
+f_runHostBind(t16236);
+s_CProcessor * t16237 = t16231;
+uint32_t t16238 = ((*t16237)).numa_node;
+int32_t t16239 = f_runNumaBindThread(t16238);
+(void)(t16239);
+f_runPollerInit();
+bool t16240 = f_abiWasi();
+bool t16241 = !(t16240);
+if (t16241)
+{
+s_CSize t16242 = f_runVmemPageSize();
+int64_t t16243 = (int64_t)(uintptr_t)(t16242);
+g_pageSize = t16243;
+s_CSize t16244 = f_runStackMaxSize();
+(void)(t16244);
 f_runStackGrowthInit();
 }
-s_CChars t16237 = (((s_CString){.ptr="RUN_TRACE", .len=9})).ptr;
-s_CChars t16238 = f_getenv(t16237);
-s_CChars t16239 = t16238;
-s_CChars t16240 = t16239;
-int64_t t16241 = (int64_t)(uintptr_t)(t16240);
-bool t16242 = t16241 != INT64_C(0);
-bool t16243 = t16242;
-if (t16243) {
-s_CChars t16244 = t16239;
-int64_t t16245 = (int64_t)(uintptr_t)(t16244);
-int64_t t16246 = *(const uint8_t *)(void *)(uintptr_t)(t16245);
-bool t16247 = t16246 == INT64_C(49);
-t16243 = t16247; }
-g_traceEnabled = t16243;
-bool t16248 = g_traceEnabled;
-if (t16248)
+s_CChars t16245 = (((s_CString){.ptr="RUN_TRACE", .len=9})).ptr;
+s_CChars t16246 = f_getenv(t16245);
+s_CChars t16247 = t16246;
+s_CChars t16248 = t16247;
+int64_t t16249 = (int64_t)(uintptr_t)(t16248);
+bool t16250 = t16249 != INT64_C(0);
+bool t16251 = t16250;
+if (t16251) {
+s_CChars t16252 = t16247;
+int64_t t16253 = (int64_t)(uintptr_t)(t16252);
+int64_t t16254 = *(const uint8_t *)(void *)(uintptr_t)(t16253);
+bool t16255 = t16254 == INT64_C(49);
+t16251 = t16255; }
+g_traceEnabled = t16251;
+bool t16256 = g_traceEnabled;
+if (t16256)
 {
-int64_t t16249 = g_processorsCount;
-f_traceStart(t16249);
+int64_t t16257 = g_processorsCount;
+f_traceStart(t16257);
 }
 g_initialized = true;
 }
@@ -32632,23 +32656,23 @@ g_initialized = true;
 
 void run_scheduler_run(void) {
 {
-bool t16250 = f_abiWasi();
-if (t16250)
+bool t16258 = f_abiWasi();
+if (t16258)
 {
 f_runSchedulerInit();
-s_CMachine * t16251 = f_runCurrentM();
-s_CMachine * t16252 = t16251;
+s_CMachine * t16259 = f_runCurrentM();
+s_CMachine * t16260 = t16259;
 #if defined(RUN_WASM_CONTINUATIONS)
 {
-s_CMachine * t16253 = t16252;
-f_runWasmScheduler(t16253);
+s_CMachine * t16261 = t16260;
+f_runWasmScheduler(t16261);
 }
 #else
 {
 for (;;) {
-s_CMachine * t16254 = t16252;
-bool t16255 = f_wasiRunOne(t16254);
-if (!(t16255)) break;
+s_CMachine * t16262 = t16260;
+bool t16263 = f_wasiRunOne(t16262);
+if (!(t16263)) break;
 {
 }
 }
@@ -32656,43 +32680,43 @@ if (!(t16255)) break;
 #endif
 return;
 }
-s_CMachine * t16256 = f_runCurrentM();
-s_CMachine * t16257 = t16256;
-s_CMachine * t16258 = t16257;
-int64_t t16259 = (int64_t)(uintptr_t)(t16258);
-bool t16260 = t16259 == INT64_C(0);
-if (t16260)
+s_CMachine * t16264 = f_runCurrentM();
+s_CMachine * t16265 = t16264;
+s_CMachine * t16266 = t16265;
+int64_t t16267 = (int64_t)(uintptr_t)(t16266);
+bool t16268 = t16267 == INT64_C(0);
+if (t16268)
 {
 return;
 }
-bool t16261 = true;
-bool t16262 = f_abiWindows();
-if (t16262)
+bool t16269 = true;
+bool t16270 = f_abiWindows();
+if (t16270)
 {
-s_CChars t16263 = (((s_CString){.ptr="RUN_PREEMPT", .len=11})).ptr;
-s_CChars t16264 = f_getenv(t16263);
-s_CChars t16265 = t16264;
-s_CChars t16266 = t16265;
-int64_t t16267 = (int64_t)(uintptr_t)(t16266);
-bool t16268 = t16267 != INT64_C(0);
-bool t16269 = t16268;
-if (t16269) {
-s_CChars t16270 = t16265;
-int64_t t16271 = (int64_t)(uintptr_t)(t16270);
-int64_t t16272 = *(const uint8_t *)(void *)(uintptr_t)(t16271);
-bool t16273 = t16272 == INT64_C(49);
-t16269 = t16273; }
-t16261 = t16269;
+s_CChars t16271 = (((s_CString){.ptr="RUN_PREEMPT", .len=11})).ptr;
+s_CChars t16272 = f_getenv(t16271);
+s_CChars t16273 = t16272;
+s_CChars t16274 = t16273;
+int64_t t16275 = (int64_t)(uintptr_t)(t16274);
+bool t16276 = t16275 != INT64_C(0);
+bool t16277 = t16276;
+if (t16277) {
+s_CChars t16278 = t16273;
+int64_t t16279 = (int64_t)(uintptr_t)(t16278);
+int64_t t16280 = *(const uint8_t *)(void *)(uintptr_t)(t16279);
+bool t16281 = t16280 == INT64_C(49);
+t16277 = t16281; }
+t16269 = t16277;
 }
-bool t16274 = t16261;
-if (t16274)
+bool t16282 = t16269;
+if (t16282)
 {
 f_runPreemptionStart();
 }
-s_CMachine * t16275 = t16257;
-f_registeredLoop(t16275);
-bool t16276 = t16261;
-if (t16276)
+s_CMachine * t16283 = t16265;
+f_registeredLoop(t16283);
+bool t16284 = t16269;
+if (t16284)
 {
 f_runPreemptionStop();
 }
@@ -32701,43 +32725,43 @@ f_runPreemptionStop();
 
 static inline __attribute__((always_inline)) int32_t f_loadStatus(s_CGoroutine * p0) {
 {
-s_CGoroutine * t16277 = p0;
-s_CAtomicStatus * t16278 = &(((*t16277)).status);
-s_CStatus t16279 = atomic_load_explicit(t16278, memory_order_seq_cst);
-int64_t t16280 = (int64_t)(uintptr_t)(t16279);
-int32_t t16281 = (int32_t)(t16280);
-return t16281;
+s_CGoroutine * t16285 = p0;
+s_CAtomicStatus * t16286 = &(((*t16285)).status);
+s_CStatus t16287 = atomic_load_explicit(t16286, memory_order_seq_cst);
+int64_t t16288 = (int64_t)(uintptr_t)(t16287);
+int32_t t16289 = (int32_t)(t16288);
+return t16289;
 }
 }
 
 static inline __attribute__((always_inline)) void f_storeStatus(s_CGoroutine * p0, int32_t p1) {
 {
-s_CGoroutine * t16282 = p0;
-s_CAtomicStatus * t16283 = &(((*t16282)).status);
-int32_t t16284 = p1;
-int64_t t16285 = (int64_t)(t16284);
-s_CStatus t16286 = (s_CStatus)(uintptr_t)(t16285);
-atomic_store_explicit(t16283, t16286, memory_order_seq_cst);
+s_CGoroutine * t16290 = p0;
+s_CAtomicStatus * t16291 = &(((*t16290)).status);
+int32_t t16292 = p1;
+int64_t t16293 = (int64_t)(t16292);
+s_CStatus t16294 = (s_CStatus)(uintptr_t)(t16293);
+atomic_store_explicit(t16291, t16294, memory_order_seq_cst);
 }
 }
 
 static bool f_transition(s_CGoroutine * p0, int32_t p1, int32_t p2) {
 {
-int32_t t16287 = p1;
-int64_t t16288 = (int64_t)(t16287);
-s_CStatus t16289 = (s_CStatus)(uintptr_t)(t16288);
-s_CStatus t16290 = t16289;
-s_CGoroutine * t16291 = p0;
-s_CAtomicStatus * t16292 = &(((*t16291)).status);
-s_CStatus * t16293 = &(t16290);
-__typeof__(t16293) t16294 = t16293;
-int32_t t16296 = p2;
-int64_t t16297 = (int64_t)(t16296);
-s_CStatus t16298 = (s_CStatus)(uintptr_t)(t16297);
-__typeof__(atomic_load_explicit(t16292, memory_order_relaxed)) t16295 = *t16294;
-bool t16299 = atomic_compare_exchange_strong_explicit(t16292, &t16295, t16298, memory_order_seq_cst, memory_order_seq_cst);
-if (!t16299) *t16294 = t16295;
-return t16299;
+int32_t t16295 = p1;
+int64_t t16296 = (int64_t)(t16295);
+s_CStatus t16297 = (s_CStatus)(uintptr_t)(t16296);
+s_CStatus t16298 = t16297;
+s_CGoroutine * t16299 = p0;
+s_CAtomicStatus * t16300 = &(((*t16299)).status);
+s_CStatus * t16301 = &(t16298);
+__typeof__(t16301) t16302 = t16301;
+int32_t t16304 = p2;
+int64_t t16305 = (int64_t)(t16304);
+s_CStatus t16306 = (s_CStatus)(uintptr_t)(t16305);
+__typeof__(atomic_load_explicit(t16300, memory_order_relaxed)) t16303 = *t16302;
+bool t16307 = atomic_compare_exchange_strong_explicit(t16300, &t16303, t16306, memory_order_seq_cst, memory_order_seq_cst);
+if (!t16307) *t16302 = t16303;
+return t16307;
 }
 }
 
@@ -32750,25 +32774,25 @@ return INT64_C(0);
 #else
 #if ((defined(__aarch64__) || defined(__arm64__)) || defined(__arm__))
 {
-s_CContext const * t16300 = p0;
-s_CPtr t16301 = ((*t16300)).sp;
-int64_t t16302 = (int64_t)(uintptr_t)(t16301);
-return t16302;
+s_CContext const * t16308 = p0;
+s_CPtr t16309 = ((*t16308)).sp;
+int64_t t16310 = (int64_t)(uintptr_t)(t16309);
+return t16310;
 }
 #else
 #if defined(__i386__)
 {
-s_CContext const * t16303 = p0;
-s_CPtr t16304 = ((*t16303)).esp;
-int64_t t16305 = (int64_t)(uintptr_t)(t16304);
-return t16305;
+s_CContext const * t16311 = p0;
+s_CPtr t16312 = ((*t16311)).esp;
+int64_t t16313 = (int64_t)(uintptr_t)(t16312);
+return t16313;
 }
 #else
 {
-s_CContext const * t16306 = p0;
-s_CPtr t16307 = ((*t16306)).rsp;
-int64_t t16308 = (int64_t)(uintptr_t)(t16307);
-return t16308;
+s_CContext const * t16314 = p0;
+s_CPtr t16315 = ((*t16314)).rsp;
+int64_t t16316 = (int64_t)(uintptr_t)(t16315);
+return t16316;
 }
 #endif
 #endif
@@ -32778,371 +32802,371 @@ return t16308;
 
 static s_CMachine * f_noMachine(void) {
 {
-s_CMachine * t16309 = (s_CMachine *)(uintptr_t)(INT64_C(0));
-return t16309;
+s_CMachine * t16317 = (s_CMachine *)(uintptr_t)(INT64_C(0));
+return t16317;
 }
 }
 
 static s_CProcessor * f_noProcessor(void) {
 {
-s_CProcessor * t16310 = (s_CProcessor *)(uintptr_t)(INT64_C(0));
-return t16310;
+s_CProcessor * t16318 = (s_CProcessor *)(uintptr_t)(INT64_C(0));
+return t16318;
 }
 }
 
 s_CGoroutine * run_current_g(void) {
 {
-s_CMachine * t16311 = f_runCurrentM();
-s_CMachine * t16312 = t16311;
-s_CMachine * t16313 = t16312;
-int64_t t16314 = (int64_t)(uintptr_t)(t16313);
-bool t16315 = t16314 == INT64_C(0);
-if (t16315)
+s_CMachine * t16319 = f_runCurrentM();
+s_CMachine * t16320 = t16319;
+s_CMachine * t16321 = t16320;
+int64_t t16322 = (int64_t)(uintptr_t)(t16321);
+bool t16323 = t16322 == INT64_C(0);
+if (t16323)
 {
-s_CGoroutine * t16316 = f_noTask();
-return t16316;
+s_CGoroutine * t16324 = f_noTask();
+return t16324;
 }
-s_CMachine * t16317 = t16312;
-s_CGoroutine * t16318 = ((*t16317)).current_g;
-return t16318;
+s_CMachine * t16325 = t16320;
+s_CGoroutine * t16326 = ((*t16325)).current_g;
+return t16326;
 }
 }
 
 int64_t run_scheduler_goroutine_count(void) {
 {
-s_CAtomicCounter * t16319 = &(g_liveCount);
-int64_t t16320 = atomic_load_explicit(t16319, memory_order_seq_cst);
-return t16320;
+s_CAtomicCounter * t16327 = &(g_liveCount);
+int64_t t16328 = atomic_load_explicit(t16327, memory_order_seq_cst);
+return t16328;
 }
 }
 
 bool run_scheduler_can_block_in_poll(void) {
 {
-bool t16321 = f_abiWasi();
-if (t16321)
+bool t16329 = f_abiWasi();
+if (t16329)
 {
 return true;
 }
-int64_t t16322 = f_runSchedulerGoroutineCount();
-int64_t t16323 = t16322;
-int64_t t16324 = t16323;
-bool t16325 = t16324 > INT64_C(0);
-bool t16326 = t16325;
-if (t16326) {
-s_CAtomicCounter * t16327 = &(g_parkedCount);
-int64_t t16328 = atomic_load_explicit(t16327, memory_order_seq_cst);
-int64_t t16329 = t16323;
-bool t16330 = t16328 == t16329;
-t16326 = t16330; }
-return t16326;
+int64_t t16330 = f_runSchedulerGoroutineCount();
+int64_t t16331 = t16330;
+int64_t t16332 = t16331;
+bool t16333 = t16332 > INT64_C(0);
+bool t16334 = t16333;
+if (t16334) {
+s_CAtomicCounter * t16335 = &(g_parkedCount);
+int64_t t16336 = atomic_load_explicit(t16335, memory_order_seq_cst);
+int64_t t16337 = t16331;
+bool t16338 = t16336 == t16337;
+t16334 = t16338; }
+return t16334;
 }
 }
 
 uint32_t run_scheduler_get_maxprocs(void) {
 {
-int64_t t16331 = g_processorsCount;
-bool t16332 = t16331 == INT64_C(0);
-if (t16332)
+int64_t t16339 = g_processorsCount;
+bool t16340 = t16339 == INT64_C(0);
+if (t16340)
 {
-uint32_t t16333 = (uint32_t)(INT64_C(1));
-return t16333;
+uint32_t t16341 = (uint32_t)(INT64_C(1));
+return t16341;
 }
-int64_t t16334 = g_processorsCount;
-uint32_t t16335 = (uint32_t)(t16334);
-return t16335;
+int64_t t16342 = g_processorsCount;
+uint32_t t16343 = (uint32_t)(t16342);
+return t16343;
 }
 }
 
 uint32_t run_scheduler_set_maxprocs(uint32_t p0) {
 {
-uint32_t t16336 = f_runSchedulerGetMaxprocs();
-uint32_t t16337 = t16336;
-bool t16338 = g_initialized;
-bool t16339 = !(t16338);
-bool t16340 = t16339;
-if (t16340) {
-bool t16341 = f_abiWasi();
-bool t16342 = !(t16341);
-t16340 = t16342; }
-bool t16343 = t16340;
-if (t16343) {
-uint32_t t16344 = p0;
-bool t16345 = t16344 >= INT64_C(1);
-t16343 = t16345; }
-bool t16346 = t16343;
-if (t16346) {
-uint32_t t16347 = p0;
-int64_t t16348 = g_maxProcessors;
-bool t16349 = t16347 <= t16348;
-t16346 = t16349; }
-if (t16346)
+uint32_t t16344 = f_runSchedulerGetMaxprocs();
+uint32_t t16345 = t16344;
+bool t16346 = g_initialized;
+bool t16347 = !(t16346);
+bool t16348 = t16347;
+if (t16348) {
+bool t16349 = f_abiWasi();
+bool t16350 = !(t16349);
+t16348 = t16350; }
+bool t16351 = t16348;
+if (t16351) {
+uint32_t t16352 = p0;
+bool t16353 = t16352 >= INT64_C(1);
+t16351 = t16353; }
+bool t16354 = t16351;
+if (t16354) {
+uint32_t t16355 = p0;
+int64_t t16356 = g_maxProcessors;
+bool t16357 = t16355 <= t16356;
+t16354 = t16357; }
+if (t16354)
 {
-uint32_t t16350 = p0;
-int64_t t16351 = (int64_t)(t16350);
-g_processorsCount = t16351;
+uint32_t t16358 = p0;
+int64_t t16359 = (int64_t)(t16358);
+g_processorsCount = t16359;
 }
-uint32_t t16352 = t16337;
-return t16352;
+uint32_t t16360 = t16345;
+return t16360;
 }
 }
 
 static int64_t f_localQueueCount(void) {
 {
-int64_t t16353 = INT64_C(0);
-int64_t t16355 = g_processorsCount;
-for (int64_t t16354 = INT64_C(0); t16354 < t16355; ++t16354) {
+int64_t t16361 = INT64_C(0);
+int64_t t16363 = g_processorsCount;
+for (int64_t t16362 = INT64_C(0); t16362 < t16363; ++t16362) {
 {
-s_CProcessor * t16356 = g_processors;
-int64_t t16357 = t16354;
-s_CProcessor * t16358 = ((t16356) + (t16357));
-s_CProcessor * t16359 = t16358;
-int64_t t16360 = t16353;
-s_CProcessor * t16361 = t16359;
-s_CDeque * t16362 = &(((*t16361)).local_queue);
-uint32_t t16363 = f_runLocalQueueLen(t16362);
-int64_t t16364 = (int64_t)(t16363);
-int64_t t16365 = (int64_t)((uint64_t)(t16360) + (uint64_t)(t16364));
-t16353 = t16365;
+s_CProcessor * t16364 = g_processors;
+int64_t t16365 = t16362;
+s_CProcessor * t16366 = ((t16364) + (t16365));
+s_CProcessor * t16367 = t16366;
+int64_t t16368 = t16361;
+s_CProcessor * t16369 = t16367;
+s_CDeque * t16370 = &(((*t16369)).local_queue);
+uint32_t t16371 = f_runLocalQueueLen(t16370);
+int64_t t16372 = (int64_t)(t16371);
+int64_t t16373 = (int64_t)((uint64_t)(t16368) + (uint64_t)(t16372));
+t16361 = t16373;
 }
 }
-int64_t t16366 = t16353;
-return t16366;
+int64_t t16374 = t16361;
+return t16374;
 }
 }
 
 s_CMetrics run_runtime_metrics(void) {
 {
-s_CMetrics t16367 = {0};
-s_CAtomicCounter * t16368 = &((t16367).spawn_count);
-s_CAtomicCounter * t16369 = &(g_spawned);
-int64_t t16370 = atomic_load_explicit(t16369, memory_order_relaxed);
-atomic_store_explicit(t16368, t16370, memory_order_relaxed);
-s_CAtomicCounter * t16371 = &((t16367).complete_count);
-s_CAtomicCounter * t16372 = &(g_completed);
-int64_t t16373 = atomic_load_explicit(t16372, memory_order_relaxed);
-atomic_store_explicit(t16371, t16373, memory_order_relaxed);
-s_CAtomicCounter * t16374 = &((t16367).steal_count);
-s_CAtomicCounter * t16375 = &(g_stolen);
-int64_t t16376 = atomic_load_explicit(t16375, memory_order_relaxed);
-atomic_store_explicit(t16374, t16376, memory_order_relaxed);
-s_CAtomicCounter * t16377 = &((t16367).context_switches);
-s_CAtomicCounter * t16378 = &(g_switches);
-int64_t t16379 = atomic_load_explicit(t16378, memory_order_relaxed);
-atomic_store_explicit(t16377, t16379, memory_order_relaxed);
-s_CAtomicCounter * t16380 = &((t16367).park_count);
-s_CAtomicCounter * t16381 = &(g_parks);
-int64_t t16382 = atomic_load_explicit(t16381, memory_order_relaxed);
-atomic_store_explicit(t16380, t16382, memory_order_relaxed);
-s_CAtomicCounter * t16383 = &((t16367).unpark_count);
-s_CAtomicCounter * t16384 = &(g_unparks);
-int64_t t16385 = atomic_load_explicit(t16384, memory_order_relaxed);
-atomic_store_explicit(t16383, t16385, memory_order_relaxed);
-s_CAtomicCounter * t16386 = &((t16367).poll_count);
-s_CAtomicCounter * t16387 = &(g_polls);
-int64_t t16388 = atomic_load_explicit(t16387, memory_order_relaxed);
-atomic_store_explicit(t16386, t16388, memory_order_relaxed);
-bool t16389 = f_abiWasi();
-bool t16390 = !(t16389);
-if (t16390)
-{
-s_CAtomicCounter * t16391 = &((t16367).global_queue_len);
-uint32_t t16392 = f_runGlobalQueueLen();
-int64_t t16393 = (int64_t)(t16392);
+s_CMetrics t16375 = {0};
+s_CAtomicCounter * t16376 = &((t16375).spawn_count);
+s_CAtomicCounter * t16377 = &(g_spawned);
+int64_t t16378 = atomic_load_explicit(t16377, memory_order_relaxed);
+atomic_store_explicit(t16376, t16378, memory_order_relaxed);
+s_CAtomicCounter * t16379 = &((t16375).complete_count);
+s_CAtomicCounter * t16380 = &(g_completed);
+int64_t t16381 = atomic_load_explicit(t16380, memory_order_relaxed);
+atomic_store_explicit(t16379, t16381, memory_order_relaxed);
+s_CAtomicCounter * t16382 = &((t16375).steal_count);
+s_CAtomicCounter * t16383 = &(g_stolen);
+int64_t t16384 = atomic_load_explicit(t16383, memory_order_relaxed);
+atomic_store_explicit(t16382, t16384, memory_order_relaxed);
+s_CAtomicCounter * t16385 = &((t16375).context_switches);
+s_CAtomicCounter * t16386 = &(g_switches);
+int64_t t16387 = atomic_load_explicit(t16386, memory_order_relaxed);
+atomic_store_explicit(t16385, t16387, memory_order_relaxed);
+s_CAtomicCounter * t16388 = &((t16375).park_count);
+s_CAtomicCounter * t16389 = &(g_parks);
+int64_t t16390 = atomic_load_explicit(t16389, memory_order_relaxed);
+atomic_store_explicit(t16388, t16390, memory_order_relaxed);
+s_CAtomicCounter * t16391 = &((t16375).unpark_count);
+s_CAtomicCounter * t16392 = &(g_unparks);
+int64_t t16393 = atomic_load_explicit(t16392, memory_order_relaxed);
 atomic_store_explicit(t16391, t16393, memory_order_relaxed);
-s_CAtomicCounter * t16394 = &((t16367).local_queue_len);
-int64_t t16395 = f_localQueueCount();
-atomic_store_explicit(t16394, t16395, memory_order_relaxed);
-s_CAtomicCounter * t16396 = &((t16367).live_g_count);
-s_CAtomicCounter * t16397 = &(g_liveCount);
-int64_t t16398 = atomic_load_explicit(t16397, memory_order_relaxed);
-atomic_store_explicit(t16396, t16398, memory_order_relaxed);
-s_CAtomicCounter * t16399 = &((t16367).poll_waiter_count);
-bool t16400 = g_initialized;
-bool t16401 = t16400;
-if (t16401) {
-bool t16402 = f_runPollerHasWaiters();
-t16401 = t16402; }
-int64_t t16403 = f_flag(t16401);
-atomic_store_explicit(t16399, t16403, memory_order_relaxed);
+s_CAtomicCounter * t16394 = &((t16375).poll_count);
+s_CAtomicCounter * t16395 = &(g_polls);
+int64_t t16396 = atomic_load_explicit(t16395, memory_order_relaxed);
+atomic_store_explicit(t16394, t16396, memory_order_relaxed);
+bool t16397 = f_abiWasi();
+bool t16398 = !(t16397);
+if (t16398)
+{
+s_CAtomicCounter * t16399 = &((t16375).global_queue_len);
+uint32_t t16400 = f_runGlobalQueueLen();
+int64_t t16401 = (int64_t)(t16400);
+atomic_store_explicit(t16399, t16401, memory_order_relaxed);
+s_CAtomicCounter * t16402 = &((t16375).local_queue_len);
+int64_t t16403 = f_localQueueCount();
+atomic_store_explicit(t16402, t16403, memory_order_relaxed);
+s_CAtomicCounter * t16404 = &((t16375).live_g_count);
+s_CAtomicCounter * t16405 = &(g_liveCount);
+int64_t t16406 = atomic_load_explicit(t16405, memory_order_relaxed);
+atomic_store_explicit(t16404, t16406, memory_order_relaxed);
+s_CAtomicCounter * t16407 = &((t16375).poll_waiter_count);
+bool t16408 = g_initialized;
+bool t16409 = t16408;
+if (t16409) {
+bool t16410 = f_runPollerHasWaiters();
+t16409 = t16410; }
+int64_t t16411 = f_flag(t16409);
+atomic_store_explicit(t16407, t16411, memory_order_relaxed);
 }
-s_CMetrics t16404 = t16367;
-return t16404;
+s_CMetrics t16412 = t16375;
+return t16412;
 }
 }
 
 static void f_traceField(s_FormatBuffer * p0, s_CString p1, int64_t p2) {
 {
-s_FormatBuffer * t16405 = p0;
-s_CString t16406 = p1;
-f_appendView(t16405, t16406);
-s_FormatBuffer * t16407 = p0;
-int64_t t16408 = p2;
-uint64_t t16409 = (uint64_t)(t16408);
-f_appendInteger(t16407, t16409, true, INT64_C(100), INT64_C(0), INT64_C(0));
+s_FormatBuffer * t16413 = p0;
+s_CString t16414 = p1;
+f_appendView(t16413, t16414);
+s_FormatBuffer * t16415 = p0;
+int64_t t16416 = p2;
+uint64_t t16417 = (uint64_t)(t16416);
+f_appendInteger(t16415, t16417, true, INT64_C(100), INT64_C(0), INT64_C(0));
 }
 }
 
 static void f_traceEnd(s_FormatBuffer * p0) {
 {
-s_FormatBuffer * t16410 = p0;
-f_appendView(t16410, ((s_CString){.ptr="}\012", .len=2}));
-s_FormatBuffer * t16411 = p0;
-f_flushText(t16411, INT64_C(1));
+s_FormatBuffer * t16418 = p0;
+f_appendView(t16418, ((s_CString){.ptr="}\012", .len=2}));
+s_FormatBuffer * t16419 = p0;
+f_flushText(t16419, INT64_C(1));
 }
 }
 
 static void f_traceStart(int64_t p0) {
 {
-s_FormatBuffer t16412 = {0};
-s_FormatBuffer * t16413 = &(t16412);
-int64_t t16414 = p0;
-f_traceField(t16413, ((s_CString){.ptr="{\042event\042:\042scheduler_init\042,\042num_ps\042:", .len=35}), t16414);
-s_FormatBuffer * t16415 = &(t16412);
-f_traceEnd(t16415);
+s_FormatBuffer t16420 = {0};
+s_FormatBuffer * t16421 = &(t16420);
+int64_t t16422 = p0;
+f_traceField(t16421, ((s_CString){.ptr="{\042event\042:\042scheduler_init\042,\042num_ps\042:", .len=35}), t16422);
+s_FormatBuffer * t16423 = &(t16420);
+f_traceEnd(t16423);
 }
 }
 
 static void f_traceSteal(uint32_t p0, uint32_t p1) {
 {
-s_FormatBuffer t16416 = {0};
-s_FormatBuffer * t16417 = &(t16416);
-uint32_t t16418 = p0;
-int64_t t16419 = (int64_t)(t16418);
-f_traceField(t16417, ((s_CString){.ptr="{\042event\042:\042steal\042,\042from_p\042:", .len=26}), t16419);
-s_FormatBuffer * t16420 = &(t16416);
-uint32_t t16421 = p1;
-int64_t t16422 = (int64_t)(t16421);
-f_traceField(t16420, ((s_CString){.ptr=",\042to_p\042:", .len=8}), t16422);
-s_FormatBuffer * t16423 = &(t16416);
-f_traceEnd(t16423);
+s_FormatBuffer t16424 = {0};
+s_FormatBuffer * t16425 = &(t16424);
+uint32_t t16426 = p0;
+int64_t t16427 = (int64_t)(t16426);
+f_traceField(t16425, ((s_CString){.ptr="{\042event\042:\042steal\042,\042from_p\042:", .len=26}), t16427);
+s_FormatBuffer * t16428 = &(t16424);
+uint32_t t16429 = p1;
+int64_t t16430 = (int64_t)(t16429);
+f_traceField(t16428, ((s_CString){.ptr=",\042to_p\042:", .len=8}), t16430);
+s_FormatBuffer * t16431 = &(t16424);
+f_traceEnd(t16431);
 }
 }
 
 static void f_traceComplete(int64_t p0, int64_t p1) {
 {
-s_FormatBuffer t16424 = {0};
-s_FormatBuffer * t16425 = &(t16424);
-int64_t t16426 = p0;
-f_traceField(t16425, ((s_CString){.ptr="{\042event\042:\042complete\042,\042g_id\042:", .len=27}), t16426);
-s_FormatBuffer * t16427 = &(t16424);
-int64_t t16428 = p1;
-f_traceField(t16427, ((s_CString){.ptr=",\042live_g\042:", .len=10}), t16428);
-s_FormatBuffer * t16429 = &(t16424);
-f_traceEnd(t16429);
+s_FormatBuffer t16432 = {0};
+s_FormatBuffer * t16433 = &(t16432);
+int64_t t16434 = p0;
+f_traceField(t16433, ((s_CString){.ptr="{\042event\042:\042complete\042,\042g_id\042:", .len=27}), t16434);
+s_FormatBuffer * t16435 = &(t16432);
+int64_t t16436 = p1;
+f_traceField(t16435, ((s_CString){.ptr=",\042live_g\042:", .len=10}), t16436);
+s_FormatBuffer * t16437 = &(t16432);
+f_traceEnd(t16437);
 }
 }
 
 static void f_traceQueues(int64_t p0, int64_t p1, int64_t p2) {
 {
-s_FormatBuffer t16430 = {0};
-int64_t t16431 = p0;
-if (t16431 == INT64_C(0)) {
+s_FormatBuffer t16438 = {0};
+int64_t t16439 = p0;
+if (t16439 == INT64_C(0)) {
 {
-s_FormatBuffer * t16432 = &(t16430);
-int64_t t16433 = p1;
-f_traceField(t16432, ((s_CString){.ptr="{\042event\042:\042park\042,\042m_id\042:", .len=23}), t16433);
+s_FormatBuffer * t16440 = &(t16438);
+int64_t t16441 = p1;
+f_traceField(t16440, ((s_CString){.ptr="{\042event\042:\042park\042,\042m_id\042:", .len=23}), t16441);
 }
 }
-else if (t16431 == INT64_C(1)) {
+else if (t16439 == INT64_C(1)) {
 {
-s_FormatBuffer * t16434 = &(t16430);
-int64_t t16435 = p1;
-f_traceField(t16434, ((s_CString){.ptr="{\042event\042:\042unpark\042,\042m_id\042:", .len=25}), t16435);
-}
-}
-else if (t16431 == INT64_C(2)) {
-{
-s_FormatBuffer * t16436 = &(t16430);
-int64_t t16437 = p1;
-f_traceField(t16436, ((s_CString){.ptr="{\042event\042:\042poll\042,\042p_id\042:", .len=23}), t16437);
-}
-}
-else if (t16431 == INT64_C(3)) {
-{
-s_FormatBuffer * t16438 = &(t16430);
-int64_t t16439 = p1;
-f_traceField(t16438, ((s_CString){.ptr="{\042event\042:\042context_switch\042,\042g_id\042:", .len=33}), t16439);
-s_FormatBuffer * t16440 = &(t16430);
-int64_t t16441 = p2;
-f_traceField(t16440, ((s_CString){.ptr=",\042p_id\042:", .len=8}), t16441);
-}
-}
-else if (t16431 == INT64_C(4)) {
-{
-s_FormatBuffer * t16442 = &(t16430);
+s_FormatBuffer * t16442 = &(t16438);
 int64_t t16443 = p1;
-f_traceField(t16442, ((s_CString){.ptr="{\042event\042:\042spawn\042,\042g_id\042:", .len=24}), t16443);
+f_traceField(t16442, ((s_CString){.ptr="{\042event\042:\042unpark\042,\042m_id\042:", .len=25}), t16443);
 }
 }
-else if (t16431 == INT64_C(5)) {
+else if (t16439 == INT64_C(2)) {
 {
-s_FormatBuffer * t16444 = &(t16430);
+s_FormatBuffer * t16444 = &(t16438);
 int64_t t16445 = p1;
-f_traceField(t16444, ((s_CString){.ptr="{\042event\042:\042spawn_on_node\042,\042g_id\042:", .len=32}), t16445);
-s_FormatBuffer * t16446 = &(t16430);
-int64_t t16447 = p2;
-f_traceField(t16446, ((s_CString){.ptr=",\042node_id\042:", .len=11}), t16447);
+f_traceField(t16444, ((s_CString){.ptr="{\042event\042:\042poll\042,\042p_id\042:", .len=23}), t16445);
 }
 }
-int64_t t16448 = p0;
-bool t16449 = t16448 == INT64_C(0);
-bool t16450 = t16449;
-if (!t16450) {
-int64_t t16451 = p0;
-bool t16452 = t16451 >= INT64_C(4);
-t16450 = t16452; }
-if (t16450)
+else if (t16439 == INT64_C(3)) {
 {
-s_FormatBuffer * t16453 = &(t16430);
-s_CAtomicCounter * t16454 = &(g_liveCount);
-int64_t t16455 = atomic_load_explicit(t16454, memory_order_relaxed);
-f_traceField(t16453, ((s_CString){.ptr=",\042live_g\042:", .len=10}), t16455);
+s_FormatBuffer * t16446 = &(t16438);
+int64_t t16447 = p1;
+f_traceField(t16446, ((s_CString){.ptr="{\042event\042:\042context_switch\042,\042g_id\042:", .len=33}), t16447);
+s_FormatBuffer * t16448 = &(t16438);
+int64_t t16449 = p2;
+f_traceField(t16448, ((s_CString){.ptr=",\042p_id\042:", .len=8}), t16449);
 }
-s_FormatBuffer * t16456 = &(t16430);
-uint32_t t16457 = f_runGlobalQueueLen();
-int64_t t16458 = (int64_t)(t16457);
-f_traceField(t16456, ((s_CString){.ptr=",\042global_queue\042:", .len=16}), t16458);
-s_FormatBuffer * t16459 = &(t16430);
-int64_t t16460 = f_localQueueCount();
-f_traceField(t16459, ((s_CString){.ptr=",\042local_queue\042:", .len=15}), t16460);
-int64_t t16461 = p0;
-bool t16462 = t16461 <= INT64_C(2);
-if (t16462)
+}
+else if (t16439 == INT64_C(4)) {
 {
-s_FormatBuffer * t16463 = &(t16430);
-bool t16464 = f_runPollerHasWaiters();
-int64_t t16465 = f_flag(t16464);
-f_traceField(t16463, ((s_CString){.ptr=",\042poll_waiters\042:", .len=16}), t16465);
+s_FormatBuffer * t16450 = &(t16438);
+int64_t t16451 = p1;
+f_traceField(t16450, ((s_CString){.ptr="{\042event\042:\042spawn\042,\042g_id\042:", .len=24}), t16451);
 }
-s_FormatBuffer * t16466 = &(t16430);
-f_traceEnd(t16466);
+}
+else if (t16439 == INT64_C(5)) {
+{
+s_FormatBuffer * t16452 = &(t16438);
+int64_t t16453 = p1;
+f_traceField(t16452, ((s_CString){.ptr="{\042event\042:\042spawn_on_node\042,\042g_id\042:", .len=32}), t16453);
+s_FormatBuffer * t16454 = &(t16438);
+int64_t t16455 = p2;
+f_traceField(t16454, ((s_CString){.ptr=",\042node_id\042:", .len=11}), t16455);
+}
+}
+int64_t t16456 = p0;
+bool t16457 = t16456 == INT64_C(0);
+bool t16458 = t16457;
+if (!t16458) {
+int64_t t16459 = p0;
+bool t16460 = t16459 >= INT64_C(4);
+t16458 = t16460; }
+if (t16458)
+{
+s_FormatBuffer * t16461 = &(t16438);
+s_CAtomicCounter * t16462 = &(g_liveCount);
+int64_t t16463 = atomic_load_explicit(t16462, memory_order_relaxed);
+f_traceField(t16461, ((s_CString){.ptr=",\042live_g\042:", .len=10}), t16463);
+}
+s_FormatBuffer * t16464 = &(t16438);
+uint32_t t16465 = f_runGlobalQueueLen();
+int64_t t16466 = (int64_t)(t16465);
+f_traceField(t16464, ((s_CString){.ptr=",\042global_queue\042:", .len=16}), t16466);
+s_FormatBuffer * t16467 = &(t16438);
+int64_t t16468 = f_localQueueCount();
+f_traceField(t16467, ((s_CString){.ptr=",\042local_queue\042:", .len=15}), t16468);
+int64_t t16469 = p0;
+bool t16470 = t16469 <= INT64_C(2);
+if (t16470)
+{
+s_FormatBuffer * t16471 = &(t16438);
+bool t16472 = f_runPollerHasWaiters();
+int64_t t16473 = f_flag(t16472);
+f_traceField(t16471, ((s_CString){.ptr=",\042poll_waiters\042:", .len=16}), t16473);
+}
+s_FormatBuffer * t16474 = &(t16438);
+f_traceEnd(t16474);
 }
 }
 
 static s_CString f_taskStatus(int32_t p0) {
 {
-int32_t t16467 = p0;
-if (t16467 == INT64_C(0)) {
+int32_t t16475 = p0;
+if (t16475 == INT64_C(0)) {
 {
 return ((s_CString){.ptr="idle", .len=4});
 }
 }
-else if (t16467 == INT64_C(1) || t16467 == INT64_C(6) || t16467 == INT64_C(7)) {
+else if (t16475 == INT64_C(1) || t16475 == INT64_C(6) || t16475 == INT64_C(7)) {
 {
 return ((s_CString){.ptr="runnable", .len=8});
 }
 }
-else if (t16467 == INT64_C(2)) {
+else if (t16475 == INT64_C(2)) {
 {
 return ((s_CString){.ptr="running", .len=7});
 }
 }
-else if (t16467 == INT64_C(3) || t16467 == INT64_C(5)) {
+else if (t16475 == INT64_C(3) || t16475 == INT64_C(5)) {
 {
 return ((s_CString){.ptr="waiting", .len=7});
 }
 }
-else if (t16467 == INT64_C(4)) {
+else if (t16475 == INT64_C(4)) {
 {
 return ((s_CString){.ptr="dead", .len=4});
 }
@@ -33153,192 +33177,192 @@ return ((s_CString){.ptr="unknown", .len=7});
 
 static void f_dumpTask(s_FormatBuffer * p0, s_CGoroutine * p1) {
 {
-s_CGoroutine * t16468 = p1;
-int64_t t16469 = (int64_t)(uintptr_t)(t16468);
-bool t16470 = t16469 == INT64_C(0);
-bool t16471 = t16470;
-if (!t16471) {
-s_FormatBuffer * t16472 = p0;
-int64_t t16473 = ((*t16472)).cap;
-s_FormatBuffer * t16474 = p0;
-int64_t t16475 = ((*t16474)).len;
-int64_t t16476 = (int64_t)((uint64_t)(t16473) - (uint64_t)(t16475));
-bool t16477 = t16476 < INT64_C(130);
-t16471 = t16477; }
-if (t16471)
+s_CGoroutine * t16476 = p1;
+int64_t t16477 = (int64_t)(uintptr_t)(t16476);
+bool t16478 = t16477 == INT64_C(0);
+bool t16479 = t16478;
+if (!t16479) {
+s_FormatBuffer * t16480 = p0;
+int64_t t16481 = ((*t16480)).cap;
+s_FormatBuffer * t16482 = p0;
+int64_t t16483 = ((*t16482)).len;
+int64_t t16484 = (int64_t)((uint64_t)(t16481) - (uint64_t)(t16483));
+bool t16485 = t16484 < INT64_C(130);
+t16479 = t16485; }
+if (t16479)
 {
 return;
 }
-s_FormatBuffer * t16478 = p0;
-int64_t t16479 = ((*t16478)).len;
-bool t16480 = t16479 > INT64_C(1);
-if (t16480)
-{
-s_FormatBuffer * t16481 = p0;
-f_appendChar(t16481, INT64_C(44));
-}
-s_FormatBuffer * t16482 = p0;
-s_CGoroutine * t16483 = p1;
-uint64_t t16484 = ((*t16483)).id;
-int64_t t16485 = (int64_t)(t16484);
-f_traceField(t16482, ((s_CString){.ptr="{\042id\042:", .len=6}), t16485);
 s_FormatBuffer * t16486 = p0;
-f_appendView(t16486, ((s_CString){.ptr=",\042status\042:\042", .len=11}));
-s_FormatBuffer * t16487 = p0;
-s_CGoroutine * t16488 = p1;
-int32_t t16489 = f_loadStatus(t16488);
-s_CString t16490 = f_taskStatus(t16489);
-f_appendView(t16487, t16490);
-s_FormatBuffer * t16491 = p0;
-f_appendView(t16491, ((s_CString){.ptr="\042,\042stack_base\042:\0420x", .len=18}));
-s_FormatBuffer * t16492 = p0;
-s_CGoroutine * t16493 = p1;
-s_CPtr t16494 = ((*t16493)).stack_base;
-int64_t t16495 = (int64_t)(uintptr_t)(t16494);
-uint64_t t16496 = (uint64_t)(t16495);
-f_appendInteger(t16492, t16496, false, INT64_C(120), INT64_C(0), INT64_C(0));
-s_FormatBuffer * t16497 = p0;
-f_appendView(t16497, ((s_CString){.ptr="\042,\042in_syscall\042:", .len=15}));
-s_FormatBuffer * t16498 = p0;
-s_CGoroutine * t16499 = p1;
-bool t16500 = ((*t16499)).in_syscall;
-s_CString t16501 = f_truth(t16500);
-f_appendView(t16498, t16501);
-s_FormatBuffer * t16502 = p0;
-f_appendChar(t16502, INT64_C(125));
+int64_t t16487 = ((*t16486)).len;
+bool t16488 = t16487 > INT64_C(1);
+if (t16488)
+{
+s_FormatBuffer * t16489 = p0;
+f_appendChar(t16489, INT64_C(44));
+}
+s_FormatBuffer * t16490 = p0;
+s_CGoroutine * t16491 = p1;
+uint64_t t16492 = ((*t16491)).id;
+int64_t t16493 = (int64_t)(t16492);
+f_traceField(t16490, ((s_CString){.ptr="{\042id\042:", .len=6}), t16493);
+s_FormatBuffer * t16494 = p0;
+f_appendView(t16494, ((s_CString){.ptr=",\042status\042:\042", .len=11}));
+s_FormatBuffer * t16495 = p0;
+s_CGoroutine * t16496 = p1;
+int32_t t16497 = f_loadStatus(t16496);
+s_CString t16498 = f_taskStatus(t16497);
+f_appendView(t16495, t16498);
+s_FormatBuffer * t16499 = p0;
+f_appendView(t16499, ((s_CString){.ptr="\042,\042stack_base\042:\0420x", .len=18}));
+s_FormatBuffer * t16500 = p0;
+s_CGoroutine * t16501 = p1;
+s_CPtr t16502 = ((*t16501)).stack_base;
+int64_t t16503 = (int64_t)(uintptr_t)(t16502);
+uint64_t t16504 = (uint64_t)(t16503);
+f_appendInteger(t16500, t16504, false, INT64_C(120), INT64_C(0), INT64_C(0));
+s_FormatBuffer * t16505 = p0;
+f_appendView(t16505, ((s_CString){.ptr="\042,\042in_syscall\042:", .len=15}));
+s_FormatBuffer * t16506 = p0;
+s_CGoroutine * t16507 = p1;
+bool t16508 = ((*t16507)).in_syscall;
+s_CString t16509 = f_truth(t16508);
+f_appendView(t16506, t16509);
+s_FormatBuffer * t16510 = p0;
+f_appendChar(t16510, INT64_C(125));
 }
 }
 
 void run_debug_dump_goroutines(s_CBuffer p0, s_CSize p1) {
 {
-s_CBuffer t16503 = p0;
-int64_t t16504 = (int64_t)(uintptr_t)(t16503);
-bool t16505 = t16504 == INT64_C(0);
-bool t16506 = t16505;
-if (!t16506) {
-s_CSize t16507 = p1;
-int64_t t16508 = (int64_t)(uintptr_t)(t16507);
-bool t16509 = t16508 < INT64_C(3);
-t16506 = t16509; }
-if (t16506)
+s_CBuffer t16511 = p0;
+int64_t t16512 = (int64_t)(uintptr_t)(t16511);
+bool t16513 = t16512 == INT64_C(0);
+bool t16514 = t16513;
+if (!t16514) {
+s_CSize t16515 = p1;
+int64_t t16516 = (int64_t)(uintptr_t)(t16515);
+bool t16517 = t16516 < INT64_C(3);
+t16514 = t16517; }
+if (t16514)
 {
 return;
 }
-s_FormatBuffer t16510 = {0};
-s_CBuffer t16511 = p0;
-int64_t t16512 = (int64_t)(uintptr_t)(t16511);
-t16510.data = t16512;
-t16510.len = INT64_C(0);
-s_CSize t16513 = p1;
-int64_t t16514 = (int64_t)(uintptr_t)(t16513);
-t16510.cap = t16514;
-s_FormatBuffer t16515 = t16510;
-bool t16516 = f_abiWasi();
-if (t16516)
+s_FormatBuffer t16518 = {0};
+s_CBuffer t16519 = p0;
+int64_t t16520 = (int64_t)(uintptr_t)(t16519);
+t16518.data = t16520;
+t16518.len = INT64_C(0);
+s_CSize t16521 = p1;
+int64_t t16522 = (int64_t)(uintptr_t)(t16521);
+t16518.cap = t16522;
+s_FormatBuffer t16523 = t16518;
+bool t16524 = f_abiWasi();
+if (t16524)
 {
-s_FormatBuffer t16517 = {0};
-s_FormatBuffer * t16518 = &(t16517);
-s_CAtomicCounter * t16519 = &(g_liveCount);
-int64_t t16520 = atomic_load_explicit(t16519, memory_order_relaxed);
-f_traceField(t16518, ((s_CString){.ptr="wasi scheduler: ", .len=16}), t16520);
-s_FormatBuffer * t16521 = &(t16517);
-f_appendView(t16521, ((s_CString){.ptr=" live goroutine(s)\012", .len=19}));
-s_FormatBuffer * t16522 = &(t16515);
-int64_t t16523 = (t16517).data;
-int64_t t16524 = (t16517).len;
-int64_t t16525 = (t16515).cap;
-bool t16526 = t16524 < t16525;
-int64_t t16528 = {0};
-if (t16526) {
-int64_t t16527 = (t16517).len;
-t16528 = t16527; } else {
-int64_t t16529 = (t16515).cap;
-int64_t t16530 = (int64_t)((uint64_t)(t16529) - (uint64_t)(INT64_C(1)));
-t16528 = t16530; }
-f_appendText(t16522, t16523, t16528);
-int64_t t16531 = (t16517).data;
-s_CPtr t16532 = (s_CPtr)(uintptr_t)(t16531);
-f_free(t16532);
+s_FormatBuffer t16525 = {0};
+s_FormatBuffer * t16526 = &(t16525);
+s_CAtomicCounter * t16527 = &(g_liveCount);
+int64_t t16528 = atomic_load_explicit(t16527, memory_order_relaxed);
+f_traceField(t16526, ((s_CString){.ptr="wasi scheduler: ", .len=16}), t16528);
+s_FormatBuffer * t16529 = &(t16525);
+f_appendView(t16529, ((s_CString){.ptr=" live goroutine(s)\012", .len=19}));
+s_FormatBuffer * t16530 = &(t16523);
+int64_t t16531 = (t16525).data;
+int64_t t16532 = (t16525).len;
+int64_t t16533 = (t16523).cap;
+bool t16534 = t16532 < t16533;
+int64_t t16536 = {0};
+if (t16534) {
+int64_t t16535 = (t16525).len;
+t16536 = t16535; } else {
+int64_t t16537 = (t16523).cap;
+int64_t t16538 = (int64_t)((uint64_t)(t16537) - (uint64_t)(INT64_C(1)));
+t16536 = t16538; }
+f_appendText(t16530, t16531, t16536);
+int64_t t16539 = (t16525).data;
+s_CPtr t16540 = (s_CPtr)(uintptr_t)(t16539);
+f_free(t16540);
 }
 else {
 {
-s_FormatBuffer * t16533 = &(t16515);
-f_appendChar(t16533, INT64_C(91));
-int64_t t16535 = g_processorsCount;
-for (int64_t t16534 = INT64_C(0); t16534 < t16535; ++t16534) {
+s_FormatBuffer * t16541 = &(t16523);
+f_appendChar(t16541, INT64_C(91));
+int64_t t16543 = g_processorsCount;
+for (int64_t t16542 = INT64_C(0); t16542 < t16543; ++t16542) {
 {
-s_CProcessor * t16536 = g_processors;
-int64_t t16537 = t16534;
-s_CProcessor * t16538 = ((t16536) + (t16537));
-s_CProcessor * t16539 = t16538;
-s_CProcessor * t16540 = t16539;
-s_CDeque * t16541 = &(((*t16540)).local_queue);
-s_CDeque * t16542 = t16541;
-s_CDeque * t16543 = t16542;
-s_CAtomic32 * t16544 = &(((*t16543)).head);
-uint32_t t16545 = atomic_load_explicit(t16544, memory_order_relaxed);
-uint32_t t16546 = t16545;
-s_CDeque * t16547 = t16542;
-uint32_t t16548 = f_runLocalQueueLen(t16547);
-uint32_t t16549 = t16548;
-uint32_t t16551 = t16549;
-int64_t t16552 = (int64_t)(t16551);
-for (int64_t t16550 = INT64_C(0); t16550 < t16552; ++t16550) {
+s_CProcessor * t16544 = g_processors;
+int64_t t16545 = t16542;
+s_CProcessor * t16546 = ((t16544) + (t16545));
+s_CProcessor * t16547 = t16546;
+s_CProcessor * t16548 = t16547;
+s_CDeque * t16549 = &(((*t16548)).local_queue);
+s_CDeque * t16550 = t16549;
+s_CDeque * t16551 = t16550;
+s_CAtomic32 * t16552 = &(((*t16551)).head);
+uint32_t t16553 = atomic_load_explicit(t16552, memory_order_relaxed);
+uint32_t t16554 = t16553;
+s_CDeque * t16555 = t16550;
+uint32_t t16556 = f_runLocalQueueLen(t16555);
+uint32_t t16557 = t16556;
+uint32_t t16559 = t16557;
+int64_t t16560 = (int64_t)(t16559);
+for (int64_t t16558 = INT64_C(0); t16558 < t16560; ++t16558) {
 {
-s_FormatBuffer * t16553 = &(t16515);
-s_CDeque * t16554 = t16542;
-uint32_t t16555 = t16546;
-int64_t t16556 = t16550;
-int64_t t16557 = (int64_t)((uint64_t)(t16555) + (uint64_t)(t16556));
-uint32_t t16558 = (uint32_t)(t16557);
-s_CGoroutine * t16559 = f_queueItem(t16554, t16558);
-f_dumpTask(t16553, t16559);
+s_FormatBuffer * t16561 = &(t16523);
+s_CDeque * t16562 = t16550;
+uint32_t t16563 = t16554;
+int64_t t16564 = t16558;
+int64_t t16565 = (int64_t)((uint64_t)(t16563) + (uint64_t)(t16564));
+uint32_t t16566 = (uint32_t)(t16565);
+s_CGoroutine * t16567 = f_queueItem(t16562, t16566);
+f_dumpTask(t16561, t16567);
 }
 }
-s_CProcessor * t16560 = t16539;
-s_CMachine * t16561 = ((*t16560)).bound_m;
-int64_t t16562 = (int64_t)(uintptr_t)(t16561);
-bool t16563 = t16562 != INT64_C(0);
-if (t16563)
+s_CProcessor * t16568 = t16547;
+s_CMachine * t16569 = ((*t16568)).bound_m;
+int64_t t16570 = (int64_t)(uintptr_t)(t16569);
+bool t16571 = t16570 != INT64_C(0);
+if (t16571)
 {
-s_FormatBuffer * t16564 = &(t16515);
-s_CProcessor * t16565 = t16539;
-s_CMachine * t16566 = ((*t16565)).bound_m;
-s_CGoroutine * t16567 = ((*t16566)).current_g;
-f_dumpTask(t16564, t16567);
+s_FormatBuffer * t16572 = &(t16523);
+s_CProcessor * t16573 = t16547;
+s_CMachine * t16574 = ((*t16573)).bound_m;
+s_CGoroutine * t16575 = ((*t16574)).current_g;
+f_dumpTask(t16572, t16575);
 }
 }
 }
-s_CGoroutine * t16568 = (g_globalQueue).head;
-s_CGoroutine * t16569 = t16568;
+s_CGoroutine * t16576 = (g_globalQueue).head;
+s_CGoroutine * t16577 = t16576;
 for (;;) {
-s_CGoroutine * t16570 = t16569;
-int64_t t16571 = (int64_t)(uintptr_t)(t16570);
-bool t16572 = t16571 != INT64_C(0);
-if (!(t16572)) break;
+s_CGoroutine * t16578 = t16577;
+int64_t t16579 = (int64_t)(uintptr_t)(t16578);
+bool t16580 = t16579 != INT64_C(0);
+if (!(t16580)) break;
 {
-s_FormatBuffer * t16573 = &(t16515);
-s_CGoroutine * t16574 = t16569;
-f_dumpTask(t16573, t16574);
-s_CGoroutine * t16575 = t16569;
-s_CGoroutine * t16576 = ((*t16575)).sched_next;
-t16569 = t16576;
+s_FormatBuffer * t16581 = &(t16523);
+s_CGoroutine * t16582 = t16577;
+f_dumpTask(t16581, t16582);
+s_CGoroutine * t16583 = t16577;
+s_CGoroutine * t16584 = ((*t16583)).sched_next;
+t16577 = t16584;
 }
 }
-s_FormatBuffer * t16577 = &(t16515);
-f_appendChar(t16577, INT64_C(93));
+s_FormatBuffer * t16585 = &(t16523);
+f_appendChar(t16585, INT64_C(93));
 }
 }
-s_FormatBuffer * t16578 = &(t16515);
-f_appendChar(t16578, INT64_C(0));
+s_FormatBuffer * t16586 = &(t16523);
+f_appendChar(t16586, INT64_C(0));
 }
 }
 
 void run_debug_run_dump_goroutines(s_CBuffer p0, s_CSize p1) {
 {
-s_CBuffer t16579 = p0;
-s_CSize t16580 = p1;
-f_runDebugDumpGoroutines(t16579, t16580);
+s_CBuffer t16587 = p0;
+s_CSize t16588 = p1;
+f_runDebugDumpGoroutines(t16587, t16588);
 }
 }
 
@@ -33346,8 +33370,8 @@ static bool f_runHostSignalStart(void) {
 {
 #if defined(RUN_POSIX_SIGNALS)
 {
-bool t16581 = f__run_host_signal_start();
-return t16581;
+bool t16589 = f__run_host_signal_start();
+return t16589;
 }
 #endif
 return false;
@@ -33358,13 +33382,13 @@ static int32_t f_runHostSignalNumber(int32_t p0) {
 {
 #if defined(RUN_POSIX_SIGNALS)
 {
-int32_t t16582 = p0;
-int32_t t16583 = f__run_host_signal_number(t16582);
-return t16583;
+int32_t t16590 = p0;
+int32_t t16591 = f__run_host_signal_number(t16590);
+return t16591;
 }
 #endif
-int32_t t16584 = (int32_t)(INT64_C(-1));
-return t16584;
+int32_t t16592 = (int32_t)(INT64_C(-1));
+return t16592;
 }
 }
 
@@ -33372,9 +33396,9 @@ static void f_runHostSignalAction(int32_t p0, int32_t p1) {
 {
 #if defined(RUN_POSIX_SIGNALS)
 {
-int32_t t16585 = p0;
-int32_t t16586 = p1;
-f__run_host_signal_action(t16585, t16586);
+int32_t t16593 = p0;
+int32_t t16594 = p1;
+f__run_host_signal_action(t16593, t16594);
 }
 #endif
 }
@@ -33384,88 +33408,88 @@ static int32_t f_runHostSignalRead(void) {
 {
 #if defined(RUN_POSIX_SIGNALS)
 {
-int32_t t16587 = f__run_host_signal_read();
-return t16587;
+int32_t t16595 = f__run_host_signal_read();
+return t16595;
 }
 #endif
-int32_t t16588 = (int32_t)(INT64_C(-1));
-return t16588;
+int32_t t16596 = (int32_t)(INT64_C(-1));
+return t16596;
 }
 }
 
 static int64_t f_signalMask(int64_t const * p0, s_CSize p1) {
 {
-s_CSize t16589 = p1;
-int64_t t16590 = (int64_t)(uintptr_t)(t16589);
-bool t16591 = t16590 == INT64_C(0);
-if (t16591)
+s_CSize t16597 = p1;
+int64_t t16598 = (int64_t)(uintptr_t)(t16597);
+bool t16599 = t16598 == INT64_C(0);
+if (t16599)
 {
-int64_t t16592 = g_signalCount;
-int64_t t16593 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16592) & 63));
-int64_t t16594 = (int64_t)((uint64_t)(t16593) - (uint64_t)(INT64_C(1)));
-return t16594;
+int64_t t16600 = g_signalCount;
+int64_t t16601 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16600) & 63));
+int64_t t16602 = (int64_t)((uint64_t)(t16601) - (uint64_t)(INT64_C(1)));
+return t16602;
 }
-int64_t const * t16595 = p0;
-int64_t t16596 = (int64_t)(uintptr_t)(t16595);
-bool t16597 = t16596 == INT64_C(0);
-if (t16597)
+int64_t const * t16603 = p0;
+int64_t t16604 = (int64_t)(uintptr_t)(t16603);
+bool t16605 = t16604 == INT64_C(0);
+if (t16605)
 {
 return INT64_C(0);
 }
-int64_t t16598 = INT64_C(0);
-s_CSize t16600 = p1;
-int64_t t16601 = (int64_t)(uintptr_t)(t16600);
-for (int64_t t16599 = INT64_C(0); t16599 < t16601; ++t16599) {
+int64_t t16606 = INT64_C(0);
+s_CSize t16608 = p1;
+int64_t t16609 = (int64_t)(uintptr_t)(t16608);
+for (int64_t t16607 = INT64_C(0); t16607 < t16609; ++t16607) {
 {
-int64_t const * t16602 = p0;
-int64_t t16603 = (int64_t)(uintptr_t)(t16602);
-int64_t t16604 = t16599;
-int64_t t16605 = sizeof(int64_t);
-int64_t t16606 = (int64_t)((uint64_t)(t16604) * (uint64_t)(t16605));
-int64_t t16607 = (int64_t)((uint64_t)(t16603) + (uint64_t)(t16606));
-int64_t * t16608 = (int64_t *)(uintptr_t)(t16607);
-int64_t * t16609 = t16608;
-int64_t t16610 = (*t16609);
-int64_t t16611 = t16610;
-int64_t t16612 = t16611;
-bool t16613 = t16612 >= INT64_C(0);
-bool t16614 = t16613;
-if (t16614) {
-int64_t t16615 = t16611;
-int64_t t16616 = g_signalCount;
-bool t16617 = t16615 < t16616;
-t16614 = t16617; }
-if (t16614)
+int64_t const * t16610 = p0;
+int64_t t16611 = (int64_t)(uintptr_t)(t16610);
+int64_t t16612 = t16607;
+int64_t t16613 = sizeof(int64_t);
+int64_t t16614 = (int64_t)((uint64_t)(t16612) * (uint64_t)(t16613));
+int64_t t16615 = (int64_t)((uint64_t)(t16611) + (uint64_t)(t16614));
+int64_t * t16616 = (int64_t *)(uintptr_t)(t16615);
+int64_t * t16617 = t16616;
+int64_t t16618 = (*t16617);
+int64_t t16619 = t16618;
+int64_t t16620 = t16619;
+bool t16621 = t16620 >= INT64_C(0);
+bool t16622 = t16621;
+if (t16622) {
+int64_t t16623 = t16619;
+int64_t t16624 = g_signalCount;
+bool t16625 = t16623 < t16624;
+t16622 = t16625; }
+if (t16622)
 {
-int64_t t16618 = t16598;
-int64_t t16619 = t16611;
-int64_t t16620 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16619) & 63));
-int64_t t16621 = (int64_t)((uint64_t)(t16618) | (uint64_t)(t16620));
-t16598 = t16621;
+int64_t t16626 = t16606;
+int64_t t16627 = t16619;
+int64_t t16628 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16627) & 63));
+int64_t t16629 = (int64_t)((uint64_t)(t16626) | (uint64_t)(t16628));
+t16606 = t16629;
 }
 }
 }
-int64_t t16622 = t16598;
-return t16622;
+int64_t t16630 = t16606;
+return t16630;
 }
 }
 
 static void f_signalAction(int64_t p0, int32_t p1) {
 {
-int64_t t16624 = g_signalCount;
-for (int64_t t16623 = INT64_C(0); t16623 < t16624; ++t16623) {
+int64_t t16632 = g_signalCount;
+for (int64_t t16631 = INT64_C(0); t16631 < t16632; ++t16631) {
 {
-int64_t t16625 = p0;
-int64_t t16626 = t16623;
-int64_t t16627 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16626) & 63));
-int64_t t16628 = (int64_t)((uint64_t)(t16625) & (uint64_t)(t16627));
-bool t16629 = t16628 != INT64_C(0);
-if (t16629)
+int64_t t16633 = p0;
+int64_t t16634 = t16631;
+int64_t t16635 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16634) & 63));
+int64_t t16636 = (int64_t)((uint64_t)(t16633) & (uint64_t)(t16635));
+bool t16637 = t16636 != INT64_C(0);
+if (t16637)
 {
-int64_t t16630 = t16623;
-int32_t t16631 = (int32_t)(t16630);
-int32_t t16632 = p1;
-f_runHostSignalAction(t16631, t16632);
+int64_t t16638 = t16631;
+int32_t t16639 = (int32_t)(t16638);
+int32_t t16640 = p1;
+f_runHostSignalAction(t16639, t16640);
 }
 }
 }
@@ -33474,285 +33498,285 @@ f_runHostSignalAction(t16631, t16632);
 
 s_CPtr run_signal_dispatch(s_CPtr p0) {
 {
-s_CMutex * t16633 = &(g_signalLock);
-s_CMutex * t16634 = t16633;
+s_CMutex * t16641 = &(g_signalLock);
+s_CMutex * t16642 = t16641;
 for (;;) {
 if (!(true)) break;
 {
-int32_t t16635 = f_runHostSignalRead();
-int32_t t16636 = t16635;
-int32_t t16637 = t16636;
-bool t16638 = t16637 < INT64_C(0);
-if (t16638)
+int32_t t16643 = f_runHostSignalRead();
+int32_t t16644 = t16643;
+int32_t t16645 = t16644;
+bool t16646 = t16645 < INT64_C(0);
+if (t16646)
 {
 continue;
 }
-int64_t t16640 = g_signalCount;
-for (int64_t t16639 = INT64_C(0); t16639 < t16640; ++t16639) {
+int64_t t16648 = g_signalCount;
+for (int64_t t16647 = INT64_C(0); t16647 < t16648; ++t16647) {
 {
-int64_t t16641 = t16639;
-int32_t t16642 = (int32_t)(t16641);
-int32_t t16643 = f_runHostSignalNumber(t16642);
-int32_t t16644 = t16636;
-bool t16645 = t16643 != t16644;
-if (t16645)
+int64_t t16649 = t16647;
+int32_t t16650 = (int32_t)(t16649);
+int32_t t16651 = f_runHostSignalNumber(t16650);
+int32_t t16652 = t16644;
+bool t16653 = t16651 != t16652;
+if (t16653)
 {
 continue;
 }
-int64_t t16646 = t16639;
-int64_t t16647 = t16646;
-int64_t t16648 = t16647;
-int64_t t16649 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16648) & 63));
-int64_t t16650 = t16649;
-s_CMutex * t16651 = t16634;
-f_runMutexLock(t16651);
-s_Subscription * t16652 = g_subscriptions;
-s_Subscription * t16653 = t16652;
+int64_t t16654 = t16647;
+int64_t t16655 = t16654;
+int64_t t16656 = t16655;
+int64_t t16657 = (int64_t)((uint64_t)(INT64_C(1)) << ((uint64_t)(t16656) & 63));
+int64_t t16658 = t16657;
+s_CMutex * t16659 = t16642;
+f_runMutexLock(t16659);
+s_Subscription * t16660 = g_subscriptions;
+s_Subscription * t16661 = t16660;
 for (;;) {
-s_Subscription * t16654 = t16653;
-int64_t t16655 = (int64_t)(uintptr_t)(t16654);
-bool t16656 = t16655 != INT64_C(0);
-if (!(t16656)) break;
+s_Subscription * t16662 = t16661;
+int64_t t16663 = (int64_t)(uintptr_t)(t16662);
+bool t16664 = t16663 != INT64_C(0);
+if (!(t16664)) break;
 {
-s_Subscription * t16657 = t16653;
-int64_t t16658 = ((*t16657)).mask;
-int64_t t16659 = t16650;
-int64_t t16660 = (int64_t)((uint64_t)(t16658) & (uint64_t)(t16659));
-bool t16661 = t16660 != INT64_C(0);
-if (t16661)
+s_Subscription * t16665 = t16661;
+int64_t t16666 = ((*t16665)).mask;
+int64_t t16667 = t16658;
+int64_t t16668 = (int64_t)((uint64_t)(t16666) & (uint64_t)(t16667));
+bool t16669 = t16668 != INT64_C(0);
+if (t16669)
 {
-s_Subscription * t16662 = t16653;
-s_Channel * t16663 = ((*t16662)).channel;
-int64_t * t16664 = &(t16647);
-int64_t t16665 = (int64_t)(uintptr_t)(t16664);
-s_CConstPtr t16666 = (s_CConstPtr)(uintptr_t)(t16665);
-f_sendChannel(t16663, t16666, false);
+s_Subscription * t16670 = t16661;
+s_Channel * t16671 = ((*t16670)).channel;
+int64_t * t16672 = &(t16655);
+int64_t t16673 = (int64_t)(uintptr_t)(t16672);
+s_CConstPtr t16674 = (s_CConstPtr)(uintptr_t)(t16673);
+f_sendChannel(t16671, t16674, false);
 }
-s_Subscription * t16667 = t16653;
-s_Subscription * t16668 = ((*t16667)).next;
-t16653 = t16668;
+s_Subscription * t16675 = t16661;
+s_Subscription * t16676 = ((*t16675)).next;
+t16661 = t16676;
 }
 }
-s_CMutex * t16669 = t16634;
-f_runMutexUnlock(t16669);
+s_CMutex * t16677 = t16642;
+f_runMutexUnlock(t16677);
 break;
 }
 }
 }
 }
-s_CPtr t16670 = (s_CPtr)(uintptr_t)(INT64_C(0));
-return t16670;
+s_CPtr t16678 = (s_CPtr)(uintptr_t)(INT64_C(0));
+return t16678;
 }
 }
 
 void run_signal_notify(s_Channel * p0, int64_t const * p1, s_CSize p2) {
 {
-s_Channel * t16671 = p0;
-int64_t t16672 = (int64_t)(uintptr_t)(t16671);
-bool t16673 = t16672 == INT64_C(0);
-bool t16674 = t16673;
-if (!t16674) {
-s_Channel * t16675 = p0;
-int64_t t16676 = ((*t16675)).elem_size;
-int64_t t16677 = sizeof(int64_t);
-bool t16678 = t16676 > t16677;
-t16674 = t16678; }
-if (t16674)
+s_Channel * t16679 = p0;
+int64_t t16680 = (int64_t)(uintptr_t)(t16679);
+bool t16681 = t16680 == INT64_C(0);
+bool t16682 = t16681;
+if (!t16682) {
+s_Channel * t16683 = p0;
+int64_t t16684 = ((*t16683)).elem_size;
+int64_t t16685 = sizeof(int64_t);
+bool t16686 = t16684 > t16685;
+t16682 = t16686; }
+if (t16682)
 {
 return;
 }
-int64_t const * t16679 = p1;
-s_CSize t16680 = p2;
-int64_t t16681 = f_signalMask(t16679, t16680);
-int64_t t16682 = t16681;
-int64_t t16683 = t16682;
-bool t16684 = t16683 == INT64_C(0);
-if (t16684)
+int64_t const * t16687 = p1;
+s_CSize t16688 = p2;
+int64_t t16689 = f_signalMask(t16687, t16688);
+int64_t t16690 = t16689;
+int64_t t16691 = t16690;
+bool t16692 = t16691 == INT64_C(0);
+if (t16692)
 {
 return;
 }
-s_CMutex * t16685 = &(g_signalLock);
-s_CMutex * t16686 = t16685;
-s_CMutex * t16687 = t16686;
-f_runMutexLock(t16687);
-bool t16688 = g_dispatching;
-bool t16689 = !(t16688);
-if (t16689)
+s_CMutex * t16693 = &(g_signalLock);
+s_CMutex * t16694 = t16693;
+s_CMutex * t16695 = t16694;
+f_runMutexLock(t16695);
+bool t16696 = g_dispatching;
+bool t16697 = !(t16696);
+if (t16697)
 {
 f_prepareSignalStack();
-bool t16690 = f_runHostSignalStart();
-g_dispatching = t16690;
+bool t16698 = f_runHostSignalStart();
+g_dispatching = t16698;
 }
-bool t16691 = g_dispatching;
-if (t16691)
+bool t16699 = g_dispatching;
+if (t16699)
 {
-s_Subscription * t16692 = g_subscriptions;
-s_Subscription * t16693 = t16692;
+s_Subscription * t16700 = g_subscriptions;
+s_Subscription * t16701 = t16700;
 for (;;) {
-s_Subscription * t16694 = t16693;
-int64_t t16695 = (int64_t)(uintptr_t)(t16694);
-bool t16696 = t16695 != INT64_C(0);
-bool t16697 = t16696;
-if (t16697) {
-s_Subscription * t16698 = t16693;
-s_Channel * t16699 = ((*t16698)).channel;
-int64_t t16700 = (int64_t)(uintptr_t)(t16699);
-s_Channel * t16701 = p0;
-int64_t t16702 = (int64_t)(uintptr_t)(t16701);
-bool t16703 = t16700 != t16702;
-t16697 = t16703; }
-if (!(t16697)) break;
+s_Subscription * t16702 = t16701;
+int64_t t16703 = (int64_t)(uintptr_t)(t16702);
+bool t16704 = t16703 != INT64_C(0);
+bool t16705 = t16704;
+if (t16705) {
+s_Subscription * t16706 = t16701;
+s_Channel * t16707 = ((*t16706)).channel;
+int64_t t16708 = (int64_t)(uintptr_t)(t16707);
+s_Channel * t16709 = p0;
+int64_t t16710 = (int64_t)(uintptr_t)(t16709);
+bool t16711 = t16708 != t16710;
+t16705 = t16711; }
+if (!(t16705)) break;
 {
-s_Subscription * t16704 = t16693;
-s_Subscription * t16705 = ((*t16704)).next;
-t16693 = t16705;
+s_Subscription * t16712 = t16701;
+s_Subscription * t16713 = ((*t16712)).next;
+t16701 = t16713;
 }
 }
-s_Subscription * t16706 = t16693;
-int64_t t16707 = (int64_t)(uintptr_t)(t16706);
-bool t16708 = t16707 == INT64_C(0);
-if (t16708)
+s_Subscription * t16714 = t16701;
+int64_t t16715 = (int64_t)(uintptr_t)(t16714);
+bool t16716 = t16715 == INT64_C(0);
+if (t16716)
 {
-int64_t t16709 = sizeof(s_Subscription);
-int64_t t16710 = f_zeroAlloc(t16709);
-s_Subscription * t16711 = (s_Subscription *)(uintptr_t)(t16710);
-t16693 = t16711;
-s_Subscription * t16712 = t16693;
-s_Subscription * t16713 = g_subscriptions;
-((*t16712)).next = t16713;
-s_Subscription * t16714 = t16693;
-s_Channel * t16715 = p0;
-s_Channel * t16716 = f_runChanRetain(t16715);
-((*t16714)).channel = t16716;
-s_Subscription * t16717 = t16693;
-g_subscriptions = t16717;
+int64_t t16717 = sizeof(s_Subscription);
+int64_t t16718 = f_zeroAlloc(t16717);
+s_Subscription * t16719 = (s_Subscription *)(uintptr_t)(t16718);
+t16701 = t16719;
+s_Subscription * t16720 = t16701;
+s_Subscription * t16721 = g_subscriptions;
+((*t16720)).next = t16721;
+s_Subscription * t16722 = t16701;
+s_Channel * t16723 = p0;
+s_Channel * t16724 = f_runChanRetain(t16723);
+((*t16722)).channel = t16724;
+s_Subscription * t16725 = t16701;
+g_subscriptions = t16725;
 }
-s_Subscription * t16718 = t16693;
-s_Subscription * t16719 = t16693;
-int64_t t16720 = ((*t16719)).mask;
-int64_t t16721 = t16682;
-int64_t t16722 = (int64_t)((uint64_t)(t16720) | (uint64_t)(t16721));
-((*t16718)).mask = t16722;
-int64_t t16723 = t16682;
-f_signalAction(t16723, (int32_t)(INT64_C(2)));
+s_Subscription * t16726 = t16701;
+s_Subscription * t16727 = t16701;
+int64_t t16728 = ((*t16727)).mask;
+int64_t t16729 = t16690;
+int64_t t16730 = (int64_t)((uint64_t)(t16728) | (uint64_t)(t16729));
+((*t16726)).mask = t16730;
+int64_t t16731 = t16690;
+f_signalAction(t16731, (int32_t)(INT64_C(2)));
 }
-s_CMutex * t16724 = t16686;
-f_runMutexUnlock(t16724);
+s_CMutex * t16732 = t16694;
+f_runMutexUnlock(t16732);
 }
 }
 
 static void f_removeSignals(s_Channel * p0, int64_t p1) {
 {
-s_CMutex * t16725 = &(g_signalLock);
-s_CMutex * t16726 = t16725;
-s_CMutex * t16727 = t16726;
-f_runMutexLock(t16727);
-s_Channel * t16728 = p0;
-int64_t t16729 = (int64_t)(uintptr_t)(t16728);
-bool t16730 = t16729 == INT64_C(0);
-bool t16731 = t16730;
-int64_t t16732 = INT64_C(0);
-bool t16733 = t16731;
-int64_t t16735 = {0};
-if (t16733) {
-int64_t t16734 = p1;
-t16735 = t16734; } else {
-t16735 = INT64_C(0); }
-int64_t t16736 = t16735;
-s_Subscription * t16737 = {0};
-s_Subscription * * t16738 = &(g_subscriptions);
-s_Subscription * * t16739 = t16738;
+s_CMutex * t16733 = &(g_signalLock);
+s_CMutex * t16734 = t16733;
+s_CMutex * t16735 = t16734;
+f_runMutexLock(t16735);
+s_Channel * t16736 = p0;
+int64_t t16737 = (int64_t)(uintptr_t)(t16736);
+bool t16738 = t16737 == INT64_C(0);
+bool t16739 = t16738;
+int64_t t16740 = INT64_C(0);
+bool t16741 = t16739;
+int64_t t16743 = {0};
+if (t16741) {
+int64_t t16742 = p1;
+t16743 = t16742; } else {
+t16743 = INT64_C(0); }
+int64_t t16744 = t16743;
+s_Subscription * t16745 = {0};
+s_Subscription * * t16746 = &(g_subscriptions);
+s_Subscription * * t16747 = t16746;
 for (;;) {
-s_Subscription * * t16740 = t16739;
-s_Subscription * t16741 = (*t16740);
-int64_t t16742 = (int64_t)(uintptr_t)(t16741);
-bool t16743 = t16742 != INT64_C(0);
-if (!(t16743)) break;
+s_Subscription * * t16748 = t16747;
+s_Subscription * t16749 = (*t16748);
+int64_t t16750 = (int64_t)(uintptr_t)(t16749);
+bool t16751 = t16750 != INT64_C(0);
+if (!(t16751)) break;
 {
-s_Subscription * * t16744 = t16739;
-s_Subscription * t16745 = (*t16744);
-s_Subscription * t16746 = t16745;
-bool t16747 = t16731;
-if (t16747)
+s_Subscription * * t16752 = t16747;
+s_Subscription * t16753 = (*t16752);
+s_Subscription * t16754 = t16753;
+bool t16755 = t16739;
+if (t16755)
 {
-s_Subscription * t16748 = t16746;
-s_Subscription * t16749 = t16746;
-int64_t t16750 = ((*t16749)).mask;
-int64_t t16751 = p1;
-int64_t t16752 = (int64_t)((uint64_t)(INT64_C(-1)) - (uint64_t)(t16751));
-int64_t t16753 = (int64_t)((uint64_t)(t16750) & (uint64_t)(t16752));
-((*t16748)).mask = t16753;
+s_Subscription * t16756 = t16754;
+s_Subscription * t16757 = t16754;
+int64_t t16758 = ((*t16757)).mask;
+int64_t t16759 = p1;
+int64_t t16760 = (int64_t)((uint64_t)(INT64_C(-1)) - (uint64_t)(t16759));
+int64_t t16761 = (int64_t)((uint64_t)(t16758) & (uint64_t)(t16760));
+((*t16756)).mask = t16761;
 }
 else {
-s_Subscription * t16754 = t16746;
-s_Channel * t16755 = ((*t16754)).channel;
-int64_t t16756 = (int64_t)(uintptr_t)(t16755);
-s_Channel * t16757 = p0;
-int64_t t16758 = (int64_t)(uintptr_t)(t16757);
-bool t16759 = t16756 == t16758;
-if (t16759)
+s_Subscription * t16762 = t16754;
+s_Channel * t16763 = ((*t16762)).channel;
+int64_t t16764 = (int64_t)(uintptr_t)(t16763);
+s_Channel * t16765 = p0;
+int64_t t16766 = (int64_t)(uintptr_t)(t16765);
+bool t16767 = t16764 == t16766;
+if (t16767)
 {
-s_Subscription * t16760 = t16746;
-int64_t t16761 = ((*t16760)).mask;
-t16736 = t16761;
-s_Subscription * t16762 = t16746;
-((*t16762)).mask = INT64_C(0);
+s_Subscription * t16768 = t16754;
+int64_t t16769 = ((*t16768)).mask;
+t16744 = t16769;
+s_Subscription * t16770 = t16754;
+((*t16770)).mask = INT64_C(0);
 }
 }
-s_Subscription * t16763 = t16746;
-int64_t t16764 = ((*t16763)).mask;
-bool t16765 = t16764 == INT64_C(0);
-if (t16765)
+s_Subscription * t16771 = t16754;
+int64_t t16772 = ((*t16771)).mask;
+bool t16773 = t16772 == INT64_C(0);
+if (t16773)
 {
-s_Subscription * * t16766 = t16739;
-s_Subscription * t16767 = t16746;
-s_Subscription * t16768 = ((*t16767)).next;
-(*t16766) = t16768;
-s_Subscription * t16769 = t16746;
-s_Subscription * t16770 = t16737;
-((*t16769)).next = t16770;
-s_Subscription * t16771 = t16746;
-t16737 = t16771;
+s_Subscription * * t16774 = t16747;
+s_Subscription * t16775 = t16754;
+s_Subscription * t16776 = ((*t16775)).next;
+(*t16774) = t16776;
+s_Subscription * t16777 = t16754;
+s_Subscription * t16778 = t16745;
+((*t16777)).next = t16778;
+s_Subscription * t16779 = t16754;
+t16745 = t16779;
 }
 else {
 {
-int64_t t16772 = t16732;
-s_Subscription * t16773 = t16746;
-int64_t t16774 = ((*t16773)).mask;
-int64_t t16775 = (int64_t)((uint64_t)(t16772) | (uint64_t)(t16774));
-t16732 = t16775;
-s_Subscription * t16776 = t16746;
-s_Subscription * * t16777 = &(((*t16776)).next);
-t16739 = t16777;
+int64_t t16780 = t16740;
+s_Subscription * t16781 = t16754;
+int64_t t16782 = ((*t16781)).mask;
+int64_t t16783 = (int64_t)((uint64_t)(t16780) | (uint64_t)(t16782));
+t16740 = t16783;
+s_Subscription * t16784 = t16754;
+s_Subscription * * t16785 = &(((*t16784)).next);
+t16747 = t16785;
 }
 }
 }
 }
-int64_t t16778 = t16736;
-int64_t t16779 = t16732;
-int64_t t16780 = (int64_t)((uint64_t)(INT64_C(-1)) - (uint64_t)(t16779));
-int64_t t16781 = (int64_t)((uint64_t)(t16778) & (uint64_t)(t16780));
-f_signalAction(t16781, (int32_t)(INT64_C(0)));
-s_CMutex * t16782 = t16726;
-f_runMutexUnlock(t16782);
+int64_t t16786 = t16744;
+int64_t t16787 = t16740;
+int64_t t16788 = (int64_t)((uint64_t)(INT64_C(-1)) - (uint64_t)(t16787));
+int64_t t16789 = (int64_t)((uint64_t)(t16786) & (uint64_t)(t16788));
+f_signalAction(t16789, (int32_t)(INT64_C(0)));
+s_CMutex * t16790 = t16734;
+f_runMutexUnlock(t16790);
 for (;;) {
-s_Subscription * t16783 = t16737;
-int64_t t16784 = (int64_t)(uintptr_t)(t16783);
-bool t16785 = t16784 != INT64_C(0);
-if (!(t16785)) break;
+s_Subscription * t16791 = t16745;
+int64_t t16792 = (int64_t)(uintptr_t)(t16791);
+bool t16793 = t16792 != INT64_C(0);
+if (!(t16793)) break;
 {
-s_Subscription * t16786 = t16737;
-s_Subscription * t16787 = t16786;
-s_Subscription * t16788 = t16787;
-s_Subscription * t16789 = ((*t16788)).next;
-t16737 = t16789;
-s_Subscription * t16790 = t16787;
-s_Channel * t16791 = ((*t16790)).channel;
-f_runChanRelease(t16791);
-s_Subscription * t16792 = t16787;
-int64_t t16793 = (int64_t)(uintptr_t)(t16792);
-s_CPtr t16794 = (s_CPtr)(uintptr_t)(t16793);
-f_free(t16794);
+s_Subscription * t16794 = t16745;
+s_Subscription * t16795 = t16794;
+s_Subscription * t16796 = t16795;
+s_Subscription * t16797 = ((*t16796)).next;
+t16745 = t16797;
+s_Subscription * t16798 = t16795;
+s_Channel * t16799 = ((*t16798)).channel;
+f_runChanRelease(t16799);
+s_Subscription * t16800 = t16795;
+int64_t t16801 = (int64_t)(uintptr_t)(t16800);
+s_CPtr t16802 = (s_CPtr)(uintptr_t)(t16801);
+f_free(t16802);
 }
 }
 }
@@ -33760,230 +33784,230 @@ f_free(t16794);
 
 void run_signal_stop(s_Channel * p0) {
 {
-s_Channel * t16795 = p0;
-int64_t t16796 = (int64_t)(uintptr_t)(t16795);
-bool t16797 = t16796 != INT64_C(0);
-if (t16797)
+s_Channel * t16803 = p0;
+int64_t t16804 = (int64_t)(uintptr_t)(t16803);
+bool t16805 = t16804 != INT64_C(0);
+if (t16805)
 {
-s_Channel * t16798 = p0;
-f_removeSignals(t16798, INT64_C(0));
+s_Channel * t16806 = p0;
+f_removeSignals(t16806, INT64_C(0));
 }
 }
 }
 
 void run_signal_reset(int64_t const * p0, s_CSize p1) {
 {
-s_Channel * t16799 = (s_Channel *)(uintptr_t)(INT64_C(0));
-int64_t const * t16800 = p0;
-s_CSize t16801 = p1;
-int64_t t16802 = f_signalMask(t16800, t16801);
-f_removeSignals(t16799, t16802);
+s_Channel * t16807 = (s_Channel *)(uintptr_t)(INT64_C(0));
+int64_t const * t16808 = p0;
+s_CSize t16809 = p1;
+int64_t t16810 = f_signalMask(t16808, t16809);
+f_removeSignals(t16807, t16810);
 }
 }
 
 void run_signal_ignore(int64_t const * p0, s_CSize p1) {
 {
-s_CMutex * t16803 = &(g_signalLock);
-s_CMutex * t16804 = t16803;
-s_CMutex * t16805 = t16804;
-f_runMutexLock(t16805);
-int64_t const * t16806 = p0;
-s_CSize t16807 = p1;
-int64_t t16808 = f_signalMask(t16806, t16807);
-f_signalAction(t16808, (int32_t)(INT64_C(1)));
-s_CMutex * t16809 = t16804;
-f_runMutexUnlock(t16809);
+s_CMutex * t16811 = &(g_signalLock);
+s_CMutex * t16812 = t16811;
+s_CMutex * t16813 = t16812;
+f_runMutexLock(t16813);
+int64_t const * t16814 = p0;
+s_CSize t16815 = p1;
+int64_t t16816 = f_signalMask(t16814, t16815);
+f_signalAction(t16816, (int32_t)(INT64_C(1)));
+s_CMutex * t16817 = t16812;
+f_runMutexUnlock(t16817);
 }
 }
 
 static bool f_hasSignalWaiters(void) {
 {
-s_CMutex * t16810 = &(g_signalLock);
-s_CMutex * t16811 = t16810;
-s_CMutex * t16812 = t16811;
-f_runMutexLock(t16812);
-s_Subscription * t16813 = g_subscriptions;
-s_Subscription * t16814 = t16813;
-bool t16815 = false;
+s_CMutex * t16818 = &(g_signalLock);
+s_CMutex * t16819 = t16818;
+s_CMutex * t16820 = t16819;
+f_runMutexLock(t16820);
+s_Subscription * t16821 = g_subscriptions;
+s_Subscription * t16822 = t16821;
+bool t16823 = false;
 for (;;) {
-s_Subscription * t16816 = t16814;
-int64_t t16817 = (int64_t)(uintptr_t)(t16816);
-bool t16818 = t16817 != INT64_C(0);
-if (!(t16818)) break;
+s_Subscription * t16824 = t16822;
+int64_t t16825 = (int64_t)(uintptr_t)(t16824);
+bool t16826 = t16825 != INT64_C(0);
+if (!(t16826)) break;
 {
-s_Subscription * t16819 = t16814;
-s_Channel * t16820 = ((*t16819)).channel;
-s_Channel * t16821 = t16820;
-s_Channel * t16822 = t16821;
-f_lockChannel(t16822);
-s_Channel * t16823 = t16821;
-uint32_t t16824 = (((*t16823)).receivers).len;
-bool t16825 = t16824 != INT64_C(0);
-t16815 = t16825;
-s_Channel * t16826 = t16821;
-f_unlockChannel(t16826);
-bool t16827 = t16815;
-if (t16827)
+s_Subscription * t16827 = t16822;
+s_Channel * t16828 = ((*t16827)).channel;
+s_Channel * t16829 = t16828;
+s_Channel * t16830 = t16829;
+f_lockChannel(t16830);
+s_Channel * t16831 = t16829;
+uint32_t t16832 = (((*t16831)).receivers).len;
+bool t16833 = t16832 != INT64_C(0);
+t16823 = t16833;
+s_Channel * t16834 = t16829;
+f_unlockChannel(t16834);
+bool t16835 = t16823;
+if (t16835)
 {
 break;
 }
-s_Subscription * t16828 = t16814;
-s_Subscription * t16829 = ((*t16828)).next;
-t16814 = t16829;
+s_Subscription * t16836 = t16822;
+s_Subscription * t16837 = ((*t16836)).next;
+t16822 = t16837;
 }
 }
-s_CMutex * t16830 = t16811;
-f_runMutexUnlock(t16830);
-bool t16831 = t16815;
-return t16831;
+s_CMutex * t16838 = t16819;
+f_runMutexUnlock(t16838);
+bool t16839 = t16823;
+return t16839;
 }
 }
 
 static int64_t f_copyLength(s_CSlice const * p0, s_CSlice const * p1) {
 {
-s_CSlice const * t16832 = p0;
-f_checkSlice(t16832);
-s_CSlice const * t16833 = p1;
-f_checkSlice(t16833);
-s_CSlice const * t16834 = p0;
-f_requireWritable(t16834);
-s_CSlice const * t16835 = p0;
-int64_t t16836 = ((*t16835)).elem_size;
-bool t16837 = t16836 <= INT64_C(0);
-bool t16838 = t16837;
-if (!t16838) {
-s_CSlice const * t16839 = p0;
-int64_t t16840 = ((*t16839)).elem_size;
+s_CSlice const * t16840 = p0;
+f_checkSlice(t16840);
 s_CSlice const * t16841 = p1;
-int64_t t16842 = ((*t16841)).elem_size;
-bool t16843 = t16840 != t16842;
-t16838 = t16843; }
-if (t16838)
+f_checkSlice(t16841);
+s_CSlice const * t16842 = p0;
+f_requireWritable(t16842);
+s_CSlice const * t16843 = p0;
+int64_t t16844 = ((*t16843)).elem_size;
+bool t16845 = t16844 <= INT64_C(0);
+bool t16846 = t16845;
+if (!t16846) {
+s_CSlice const * t16847 = p0;
+int64_t t16848 = ((*t16847)).elem_size;
+s_CSlice const * t16849 = p1;
+int64_t t16850 = ((*t16849)).elem_size;
+bool t16851 = t16848 != t16850;
+t16846 = t16851; }
+if (t16846)
 {
 f_failRuntime(((s_CString){.ptr="incompatible slice element sizes", .len=32}));
 }
-s_CSlice const * t16844 = p0;
-int64_t t16845 = ((*t16844)).len;
-s_CSlice const * t16846 = p1;
-int64_t t16847 = ((*t16846)).len;
-bool t16848 = t16845 < t16847;
-int64_t t16851 = {0};
-if (t16848) {
-s_CSlice const * t16849 = p0;
-int64_t t16850 = ((*t16849)).len;
-t16851 = t16850; } else {
-s_CSlice const * t16852 = p1;
+s_CSlice const * t16852 = p0;
 int64_t t16853 = ((*t16852)).len;
-t16851 = t16853; }
-int64_t t16854 = t16851;
-int64_t t16855 = t16854;
-bool t16856 = t16855 < INT64_C(0);
-bool t16857 = t16856;
-if (!t16857) {
-int64_t t16858 = t16854;
-int64_t t16859 = f_abiLimit();
-s_CSlice const * t16860 = p0;
-int64_t t16861 = ((*t16860)).elem_size;
-int64_t t16862 = (int64_t)(t16861);
-if (t16862 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t16863 = (t16862 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t16859))) : (int64_t)((int64_t)(t16859) / t16862));
-bool t16864 = t16858 > t16863;
-t16857 = t16864; }
-if (t16857)
+s_CSlice const * t16854 = p1;
+int64_t t16855 = ((*t16854)).len;
+bool t16856 = t16853 < t16855;
+int64_t t16859 = {0};
+if (t16856) {
+s_CSlice const * t16857 = p0;
+int64_t t16858 = ((*t16857)).len;
+t16859 = t16858; } else {
+s_CSlice const * t16860 = p1;
+int64_t t16861 = ((*t16860)).len;
+t16859 = t16861; }
+int64_t t16862 = t16859;
+int64_t t16863 = t16862;
+bool t16864 = t16863 < INT64_C(0);
+bool t16865 = t16864;
+if (!t16865) {
+int64_t t16866 = t16862;
+int64_t t16867 = f_abiLimit();
+s_CSlice const * t16868 = p0;
+int64_t t16869 = ((*t16868)).elem_size;
+int64_t t16870 = (int64_t)(t16869);
+if (t16870 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t16871 = (t16870 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t16867))) : (int64_t)((int64_t)(t16867) / t16870));
+bool t16872 = t16866 > t16871;
+t16865 = t16872; }
+if (t16865)
 {
 f_failRuntime(((s_CString){.ptr="slice copy overflow", .len=19}));
 }
-int64_t t16865 = t16854;
-return t16865;
+int64_t t16873 = t16862;
+return t16873;
 }
 }
 
 int64_t run_slice_copy(s_CSlice p0, s_CSlice p1) {
 {
-s_CSlice const * t16866 = &(p0);
-s_CSlice const * t16867 = &(p1);
-int64_t t16868 = f_copyLength(t16866, t16867);
-int64_t t16869 = t16868;
-int64_t t16870 = t16869;
-bool t16871 = t16870 > INT64_C(0);
-if (t16871)
+s_CSlice const * t16874 = &(p0);
+s_CSlice const * t16875 = &(p1);
+int64_t t16876 = f_copyLength(t16874, t16875);
+int64_t t16877 = t16876;
+int64_t t16878 = t16877;
+bool t16879 = t16878 > INT64_C(0);
+if (t16879)
 {
-s_CPtr t16872 = (p0).ptr;
-int64_t t16873 = (int64_t)(uintptr_t)(t16872);
-s_CPtr t16874 = (p1).ptr;
-int64_t t16875 = (int64_t)(uintptr_t)(t16874);
-int64_t t16876 = t16869;
-int64_t t16877 = (p0).elem_size;
-int64_t t16878 = (int64_t)((uint64_t)(t16876) * (uint64_t)(t16877));
-f_moveBytes(t16873, t16875, t16878);
+s_CPtr t16880 = (p0).ptr;
+int64_t t16881 = (int64_t)(uintptr_t)(t16880);
+s_CPtr t16882 = (p1).ptr;
+int64_t t16883 = (int64_t)(uintptr_t)(t16882);
+int64_t t16884 = t16877;
+int64_t t16885 = (p0).elem_size;
+int64_t t16886 = (int64_t)((uint64_t)(t16884) * (uint64_t)(t16885));
+f_moveBytes(t16881, t16883, t16886);
 }
-int64_t t16879 = t16869;
-return t16879;
+int64_t t16887 = t16877;
+return t16887;
 }
 }
 
 static bool f_visitCopyWindow(s_CPtr p0, s_CTarget * p1) {
 {
-s_CPtr t16880 = p0;
-int64_t t16881 = (int64_t)(uintptr_t)(t16880);
-s_CopyWindow * t16882 = (s_CopyWindow *)(uintptr_t)(t16881);
-s_CopyWindow * t16883 = t16882;
-s_CopyWindow * t16884 = t16883;
-int64_t t16885 = ((*t16884)).source;
-int64_t t16886 = t16885;
-int64_t t16887 = t16886;
-s_CopyWindow * t16888 = t16883;
-int64_t t16889 = ((*t16888)).start;
-bool t16890 = t16887 >= t16889;
-bool t16891 = t16890;
-if (t16891) {
-int64_t t16892 = t16886;
-s_CopyWindow * t16893 = t16883;
-int64_t t16894 = ((*t16893)).end;
-bool t16895 = t16892 < t16894;
-t16891 = t16895; }
-if (t16891)
+s_CPtr t16888 = p0;
+int64_t t16889 = (int64_t)(uintptr_t)(t16888);
+s_CopyWindow * t16890 = (s_CopyWindow *)(uintptr_t)(t16889);
+s_CopyWindow * t16891 = t16890;
+s_CopyWindow * t16892 = t16891;
+int64_t t16893 = ((*t16892)).source;
+int64_t t16894 = t16893;
+int64_t t16895 = t16894;
+s_CopyWindow * t16896 = t16891;
+int64_t t16897 = ((*t16896)).start;
+bool t16898 = t16895 >= t16897;
+bool t16899 = t16898;
+if (t16899) {
+int64_t t16900 = t16894;
+s_CopyWindow * t16901 = t16891;
+int64_t t16902 = ((*t16901)).end;
+bool t16903 = t16900 < t16902;
+t16899 = t16903; }
+if (t16899)
 {
-s_CVisit t16896 = ((*t16883)).visit;
-int64_t t16897 = t16886;
-s_CPtr t16898 = (s_CPtr)(uintptr_t)(t16897);
-s_CTarget * t16899 = p1;
-bool t16900 = (t16896)(t16898, t16899);
-if (t16900)
+s_CVisit t16904 = ((*t16891)).visit;
+int64_t t16905 = t16894;
+s_CPtr t16906 = (s_CPtr)(uintptr_t)(t16905);
+s_CTarget * t16907 = p1;
+bool t16908 = (t16904)(t16906, t16907);
+if (t16908)
 {
 return true;
 }
 }
-s_CopyWindow * t16901 = t16883;
-int64_t t16902 = ((*t16901)).start;
-int64_t t16903 = t16902;
+s_CopyWindow * t16909 = t16891;
+int64_t t16910 = ((*t16909)).start;
+int64_t t16911 = t16910;
 for (;;) {
-int64_t t16904 = t16903;
-s_CopyWindow * t16905 = t16883;
-int64_t t16906 = ((*t16905)).end;
-bool t16907 = t16904 < t16906;
-if (!(t16907)) break;
+int64_t t16912 = t16911;
+s_CopyWindow * t16913 = t16891;
+int64_t t16914 = ((*t16913)).end;
+bool t16915 = t16912 < t16914;
+if (!(t16915)) break;
 {
-int64_t t16908 = t16903;
-int64_t t16909 = t16886;
-bool t16910 = t16908 != t16909;
-bool t16911 = t16910;
-if (t16911) {
-s_CVisit t16912 = ((*t16883)).visit;
-int64_t t16913 = t16903;
-s_CPtr t16914 = (s_CPtr)(uintptr_t)(t16913);
-s_CTarget * t16915 = p1;
-bool t16916 = (t16912)(t16914, t16915);
-t16911 = t16916; }
-if (t16911)
+int64_t t16916 = t16911;
+int64_t t16917 = t16894;
+bool t16918 = t16916 != t16917;
+bool t16919 = t16918;
+if (t16919) {
+s_CVisit t16920 = ((*t16891)).visit;
+int64_t t16921 = t16911;
+s_CPtr t16922 = (s_CPtr)(uintptr_t)(t16921);
+s_CTarget * t16923 = p1;
+bool t16924 = (t16920)(t16922, t16923);
+t16919 = t16924; }
+if (t16919)
 {
 return true;
 }
-int64_t t16917 = t16903;
-s_CopyWindow * t16918 = t16883;
-int64_t t16919 = ((*t16918)).stride;
-int64_t t16920 = (int64_t)((uint64_t)(t16917) + (uint64_t)(t16919));
-t16903 = t16920;
+int64_t t16925 = t16911;
+s_CopyWindow * t16926 = t16891;
+int64_t t16927 = ((*t16926)).stride;
+int64_t t16928 = (int64_t)((uint64_t)(t16925) + (uint64_t)(t16927));
+t16911 = t16928;
 }
 }
 return false;
@@ -33992,482 +34016,482 @@ return false;
 
 static int64_t f_copyManaged(s_CSlice const * p0, s_CSlice const * p1, s_CClone p2, s_CVisit p3, s_COwner * p4, int64_t p5, int64_t p6) {
 {
-s_CSlice const * t16921 = p0;
-s_CSlice const * t16922 = p1;
-int64_t t16923 = f_copyLength(t16921, t16922);
-int64_t t16924 = t16923;
-int64_t t16925 = t16924;
-bool t16926 = t16925 == INT64_C(0);
-bool t16927 = t16926;
-if (!t16927) {
-s_CSlice const * t16928 = p0;
-s_CPtr t16929 = ((*t16928)).ptr;
-int64_t t16930 = (int64_t)(uintptr_t)(t16929);
-s_CSlice const * t16931 = p1;
-s_CPtr t16932 = ((*t16931)).ptr;
-int64_t t16933 = (int64_t)(uintptr_t)(t16932);
-bool t16934 = t16930 == t16933;
-t16927 = t16934; }
-if (t16927)
+s_CSlice const * t16929 = p0;
+s_CSlice const * t16930 = p1;
+int64_t t16931 = f_copyLength(t16929, t16930);
+int64_t t16932 = t16931;
+int64_t t16933 = t16932;
+bool t16934 = t16933 == INT64_C(0);
+bool t16935 = t16934;
+if (!t16935) {
+s_CSlice const * t16936 = p0;
+s_CPtr t16937 = ((*t16936)).ptr;
+int64_t t16938 = (int64_t)(uintptr_t)(t16937);
+s_CSlice const * t16939 = p1;
+s_CPtr t16940 = ((*t16939)).ptr;
+int64_t t16941 = (int64_t)(uintptr_t)(t16940);
+bool t16942 = t16938 == t16941;
+t16935 = t16942; }
+if (t16935)
 {
-int64_t t16935 = t16924;
-return t16935;
+int64_t t16943 = t16932;
+return t16943;
 }
-int64_t t16936 = t16924;
-s_CSlice const * t16937 = p0;
-int64_t t16938 = ((*t16937)).elem_size;
-int64_t t16939 = (int64_t)((uint64_t)(t16936) * (uint64_t)(t16938));
-int64_t t16940 = t16939;
-int64_t t16941 = t16940;
-s_CSize t16942 = (s_CSize)(uintptr_t)(t16941);
-s_CSlice const * t16943 = p0;
-int64_t t16944 = ((*t16943)).elem_alignment;
-s_CSize t16945 = (s_CSize)(uintptr_t)(t16944);
-s_CPtr t16946 = f_runGenAllocAligned(t16942, t16945);
-s_CPtr t16947 = t16946;
-s_CopyWindow t16948 = {0};
-s_CSlice const * t16949 = p0;
-s_CPtr t16950 = ((*t16949)).ptr;
-int64_t t16951 = (int64_t)(uintptr_t)(t16950);
-t16948.start = t16951;
-s_CSlice const * t16952 = p0;
-s_CPtr t16953 = ((*t16952)).ptr;
-int64_t t16954 = (int64_t)(uintptr_t)(t16953);
-int64_t t16955 = t16940;
-int64_t t16956 = (int64_t)((uint64_t)(t16954) + (uint64_t)(t16955));
-t16948.end = t16956;
+int64_t t16944 = t16932;
+s_CSlice const * t16945 = p0;
+int64_t t16946 = ((*t16945)).elem_size;
+int64_t t16947 = (int64_t)((uint64_t)(t16944) * (uint64_t)(t16946));
+int64_t t16948 = t16947;
+int64_t t16949 = t16948;
+s_CSize t16950 = (s_CSize)(uintptr_t)(t16949);
+s_CSlice const * t16951 = p0;
+int64_t t16952 = ((*t16951)).elem_alignment;
+s_CSize t16953 = (s_CSize)(uintptr_t)(t16952);
+s_CPtr t16954 = f_runGenAllocAligned(t16950, t16953);
+s_CPtr t16955 = t16954;
+s_CopyWindow t16956 = {0};
 s_CSlice const * t16957 = p0;
-int64_t t16958 = ((*t16957)).elem_size;
-t16948.stride = t16958;
-s_CSlice const * t16959 = p1;
-s_CPtr t16960 = ((*t16959)).ptr;
-int64_t t16961 = (int64_t)(uintptr_t)(t16960);
-t16948.source = t16961;
-s_CVisit t16962 = p3;
-t16948.visit = t16962;
-s_CopyWindow t16963 = t16948;
-s_COwner t16964 = {0};
-s_CopyWindow * t16965 = &(t16963);
-int64_t t16966 = (int64_t)(uintptr_t)(t16965);
-s_CPtr t16967 = (s_CPtr)(uintptr_t)(t16966);
-(t16964).slot = t16967;
-int64_t t16968 = (int64_t)(uintptr_t)((stage1_fn)f_visitCopyWindow);
-s_CVisit t16969 = (s_CVisit)(uintptr_t)(t16968);
-(t16964).visit = t16969;
-s_COwner * t16970 = p4;
-(t16964).previous = t16970;
-s_COwner t16971 = {0};
-s_COwner * t16972 = &(t16964);
-(t16971).previous = t16972;
-int64_t t16974 = t16924;
-for (int64_t t16973 = INT64_C(0); t16973 < t16974; ++t16973) {
+s_CPtr t16958 = ((*t16957)).ptr;
+int64_t t16959 = (int64_t)(uintptr_t)(t16958);
+t16956.start = t16959;
+s_CSlice const * t16960 = p0;
+s_CPtr t16961 = ((*t16960)).ptr;
+int64_t t16962 = (int64_t)(uintptr_t)(t16961);
+int64_t t16963 = t16948;
+int64_t t16964 = (int64_t)((uint64_t)(t16962) + (uint64_t)(t16963));
+t16956.end = t16964;
+s_CSlice const * t16965 = p0;
+int64_t t16966 = ((*t16965)).elem_size;
+t16956.stride = t16966;
+s_CSlice const * t16967 = p1;
+s_CPtr t16968 = ((*t16967)).ptr;
+int64_t t16969 = (int64_t)(uintptr_t)(t16968);
+t16956.source = t16969;
+s_CVisit t16970 = p3;
+t16956.visit = t16970;
+s_CopyWindow t16971 = t16956;
+s_COwner t16972 = {0};
+s_CopyWindow * t16973 = &(t16971);
+int64_t t16974 = (int64_t)(uintptr_t)(t16973);
+s_CPtr t16975 = (s_CPtr)(uintptr_t)(t16974);
+(t16972).slot = t16975;
+int64_t t16976 = (int64_t)(uintptr_t)((stage1_fn)f_visitCopyWindow);
+s_CVisit t16977 = (s_CVisit)(uintptr_t)(t16976);
+(t16972).visit = t16977;
+s_COwner * t16978 = p4;
+(t16972).previous = t16978;
+s_COwner t16979 = {0};
+s_COwner * t16980 = &(t16972);
+(t16979).previous = t16980;
+int64_t t16982 = t16932;
+for (int64_t t16981 = INT64_C(0); t16981 < t16982; ++t16981) {
 {
-int64_t t16975 = t16973;
-s_CSlice const * t16976 = p0;
-int64_t t16977 = ((*t16976)).elem_size;
-int64_t t16978 = (int64_t)((uint64_t)(t16975) * (uint64_t)(t16977));
-int64_t t16979 = t16978;
-s_CSlice const * t16980 = p1;
-s_CPtr t16981 = ((*t16980)).ptr;
-int64_t t16982 = (int64_t)(uintptr_t)(t16981);
-int64_t t16983 = t16979;
-int64_t t16984 = (int64_t)((uint64_t)(t16982) + (uint64_t)(t16983));
-(t16963).source = t16984;
-s_CSlice const * t16985 = p0;
-s_CPtr t16986 = ((*t16985)).ptr;
-int64_t t16987 = (int64_t)(uintptr_t)(t16986);
-int64_t t16988 = t16979;
-int64_t t16989 = (int64_t)((uint64_t)(t16987) + (uint64_t)(t16988));
-s_CPtr t16990 = (s_CPtr)(uintptr_t)(t16989);
-(t16971).slot = t16990;
-s_CPtr t16991 = t16947;
-int64_t t16992 = (int64_t)(uintptr_t)(t16991);
-int64_t t16993 = t16979;
-int64_t t16994 = (int64_t)((uint64_t)(t16992) + (uint64_t)(t16993));
-int64_t t16995 = t16994;
-s_CClone t16996 = p2;
-int64_t t16997 = (int64_t)(uintptr_t)(t16996);
-bool t16998 = t16997 != INT64_C(0);
-if (t16998)
+int64_t t16983 = t16981;
+s_CSlice const * t16984 = p0;
+int64_t t16985 = ((*t16984)).elem_size;
+int64_t t16986 = (int64_t)((uint64_t)(t16983) * (uint64_t)(t16985));
+int64_t t16987 = t16986;
+s_CSlice const * t16988 = p1;
+s_CPtr t16989 = ((*t16988)).ptr;
+int64_t t16990 = (int64_t)(uintptr_t)(t16989);
+int64_t t16991 = t16987;
+int64_t t16992 = (int64_t)((uint64_t)(t16990) + (uint64_t)(t16991));
+(t16971).source = t16992;
+s_CSlice const * t16993 = p0;
+s_CPtr t16994 = ((*t16993)).ptr;
+int64_t t16995 = (int64_t)(uintptr_t)(t16994);
+int64_t t16996 = t16987;
+int64_t t16997 = (int64_t)((uint64_t)(t16995) + (uint64_t)(t16996));
+s_CPtr t16998 = (s_CPtr)(uintptr_t)(t16997);
+(t16979).slot = t16998;
+s_CPtr t16999 = t16955;
+int64_t t17000 = (int64_t)(uintptr_t)(t16999);
+int64_t t17001 = t16987;
+int64_t t17002 = (int64_t)((uint64_t)(t17000) + (uint64_t)(t17001));
+int64_t t17003 = t17002;
+s_CClone t17004 = p2;
+int64_t t17005 = (int64_t)(uintptr_t)(t17004);
+bool t17006 = t17005 != INT64_C(0);
+if (t17006)
 {
-s_CClone t16999 = p2;
-int64_t t17000 = t16995;
-s_CPtr t17001 = (s_CPtr)(uintptr_t)(t17000);
-int64_t t17002 = (t16963).source;
-s_CConstPtr t17003 = (s_CConstPtr)(uintptr_t)(t17002);
-s_CSlice const * t17004 = p1;
-bool t17005 = ((*t17004)).read_only;
-s_COwner * t17006 = &(t16971);
-(t16999)(t17001, t17003, t17005, t17006);
+s_CClone t17007 = p2;
+int64_t t17008 = t17003;
+s_CPtr t17009 = (s_CPtr)(uintptr_t)(t17008);
+int64_t t17010 = (t16971).source;
+s_CConstPtr t17011 = (s_CConstPtr)(uintptr_t)(t17010);
+s_CSlice const * t17012 = p1;
+bool t17013 = ((*t17012)).read_only;
+s_COwner * t17014 = &(t16979);
+(t17007)(t17009, t17011, t17013, t17014);
 }
 else {
 {
-s_CCell t17007 = {0};
-int64_t t17008 = p5;
-t17007.kind = t17008;
-int64_t t17009 = (t16963).source;
-int64_t t17010; RUN_FIXED_COPY(&t17010, (void *)(uintptr_t)(t17009), sizeof t17010);
-int64_t t17011 = t17010;
-t17007.word = t17011;
-s_CCell t17012 = t17007;
-s_CCell t17013 = t17012;
-s_CSlice const * t17014 = p1;
-bool t17015 = ((*t17014)).read_only;
-s_CCell t17016 = f_runNativeCellCopy(t17013, t17015);
-s_CCell t17017 = t17016;
-s_Transfer t17018 = {0};
-int64_t t17019 = p6;
-t17018.frame = t17019;
-t17018.depth = INT64_C(0);
-s_CCell * t17020 = (s_CCell *)(uintptr_t)(INT64_C(0));
-t17018.outgoing = t17020;
-s_CPtr t17021 = (t16971).slot;
-int64_t t17022 = (int64_t)(uintptr_t)(t17021);
-s_CConstPtr t17023 = (s_CConstPtr)(uintptr_t)(t17022);
-t17018.destination = t17023;
-s_CPtr t17024 = (t16964).slot;
-t17018.window = t17024;
-s_Transfer t17025 = t17018;
-s_Transfer * t17026 = &(t17025);
-s_CCell * t17027 = &(t17017);
-f_claim(t17026, t17027);
-int64_t t17028 = t16995;
-int64_t t17029 = (t17017).word;
-int64_t t17030 = (int64_t)(t17029);
-RUN_FIXED_COPY((void *)(uintptr_t)(t17028), &t17030, sizeof t17030);
+s_CCell t17015 = {0};
+int64_t t17016 = p5;
+t17015.kind = t17016;
+int64_t t17017 = (t16971).source;
+int64_t t17018; RUN_FIXED_COPY(&t17018, (void *)(uintptr_t)(t17017), sizeof t17018);
+int64_t t17019 = t17018;
+t17015.word = t17019;
+s_CCell t17020 = t17015;
+s_CCell t17021 = t17020;
+s_CSlice const * t17022 = p1;
+bool t17023 = ((*t17022)).read_only;
+s_CCell t17024 = f_runNativeCellCopy(t17021, t17023);
+s_CCell t17025 = t17024;
+s_Transfer t17026 = {0};
+int64_t t17027 = p6;
+t17026.frame = t17027;
+t17026.depth = INT64_C(0);
+s_CCell * t17028 = (s_CCell *)(uintptr_t)(INT64_C(0));
+t17026.outgoing = t17028;
+s_CPtr t17029 = (t16979).slot;
+int64_t t17030 = (int64_t)(uintptr_t)(t17029);
+s_CConstPtr t17031 = (s_CConstPtr)(uintptr_t)(t17030);
+t17026.destination = t17031;
+s_CPtr t17032 = (t16972).slot;
+t17026.window = t17032;
+s_Transfer t17033 = t17026;
+s_Transfer * t17034 = &(t17033);
+s_CCell * t17035 = &(t17025);
+f_claim(t17034, t17035);
+int64_t t17036 = t17003;
+int64_t t17037 = (t17025).word;
+int64_t t17038 = (int64_t)(t17037);
+RUN_FIXED_COPY((void *)(uintptr_t)(t17036), &t17038, sizeof t17038);
 }
 }
 }
 }
-int64_t t17032 = t16924;
-for (int64_t t17031 = INT64_C(0); t17031 < t17032; ++t17031) {
+int64_t t17040 = t16932;
+for (int64_t t17039 = INT64_C(0); t17039 < t17040; ++t17039) {
 {
-s_CVisit t17033 = p3;
-s_CSlice const * t17034 = p0;
-s_CPtr t17035 = ((*t17034)).ptr;
-int64_t t17036 = (int64_t)(uintptr_t)(t17035);
-int64_t t17037 = t17031;
-s_CSlice const * t17038 = p0;
-int64_t t17039 = ((*t17038)).elem_size;
-int64_t t17040 = (int64_t)((uint64_t)(t17037) * (uint64_t)(t17039));
-int64_t t17041 = (int64_t)((uint64_t)(t17036) + (uint64_t)(t17040));
-s_CPtr t17042 = (s_CPtr)(uintptr_t)(t17041);
-s_CTarget * t17043 = (s_CTarget *)(uintptr_t)(INT64_C(0));
-bool t17044 = (t17033)(t17042, t17043);
-(void)(t17044);
+s_CVisit t17041 = p3;
+s_CSlice const * t17042 = p0;
+s_CPtr t17043 = ((*t17042)).ptr;
+int64_t t17044 = (int64_t)(uintptr_t)(t17043);
+int64_t t17045 = t17039;
+s_CSlice const * t17046 = p0;
+int64_t t17047 = ((*t17046)).elem_size;
+int64_t t17048 = (int64_t)((uint64_t)(t17045) * (uint64_t)(t17047));
+int64_t t17049 = (int64_t)((uint64_t)(t17044) + (uint64_t)(t17048));
+s_CPtr t17050 = (s_CPtr)(uintptr_t)(t17049);
+s_CTarget * t17051 = (s_CTarget *)(uintptr_t)(INT64_C(0));
+bool t17052 = (t17041)(t17050, t17051);
+(void)(t17052);
 }
 }
-s_CSlice const * t17045 = p0;
-s_CPtr t17046 = ((*t17045)).ptr;
-int64_t t17047 = (int64_t)(uintptr_t)(t17046);
-s_CPtr t17048 = t16947;
-int64_t t17049 = (int64_t)(uintptr_t)(t17048);
-int64_t t17050 = t16940;
-f_copyBytes(t17047, t17049, t17050);
-s_CPtr t17051 = t16947;
-f_runGenFree(t17051);
-int64_t t17052 = t16924;
-return t17052;
+s_CSlice const * t17053 = p0;
+s_CPtr t17054 = ((*t17053)).ptr;
+int64_t t17055 = (int64_t)(uintptr_t)(t17054);
+s_CPtr t17056 = t16955;
+int64_t t17057 = (int64_t)(uintptr_t)(t17056);
+int64_t t17058 = t16948;
+f_copyBytes(t17055, t17057, t17058);
+s_CPtr t17059 = t16955;
+f_runGenFree(t17059);
+int64_t t17060 = t16932;
+return t17060;
 }
 }
 
 int64_t run_owner_slice_copy(s_CSlice p0, s_CSlice p1, s_CClone p2, s_CVisit p3, s_COwner * p4) {
 {
-s_CClone t17053 = p2;
-int64_t t17054 = (int64_t)(uintptr_t)(t17053);
-bool t17055 = t17054 == INT64_C(0);
-bool t17056 = t17055;
-if (!t17056) {
-s_CVisit t17057 = p3;
-int64_t t17058 = (int64_t)(uintptr_t)(t17057);
-bool t17059 = t17058 == INT64_C(0);
-t17056 = t17059; }
-if (t17056)
+s_CClone t17061 = p2;
+int64_t t17062 = (int64_t)(uintptr_t)(t17061);
+bool t17063 = t17062 == INT64_C(0);
+bool t17064 = t17063;
+if (!t17064) {
+s_CVisit t17065 = p3;
+int64_t t17066 = (int64_t)(uintptr_t)(t17065);
+bool t17067 = t17066 == INT64_C(0);
+t17064 = t17067; }
+if (t17064)
 {
 f_failRuntime(((s_CString){.ptr="missing slice copy operation", .len=28}));
 }
-s_CSlice const * t17060 = &(p0);
-s_CSlice const * t17061 = &(p1);
-s_CClone t17062 = p2;
-s_CVisit t17063 = p3;
-s_COwner * t17064 = p4;
-int64_t t17065 = f_copyManaged(t17060, t17061, t17062, t17063, t17064, INT64_C(0), INT64_C(0));
-return t17065;
+s_CSlice const * t17068 = &(p0);
+s_CSlice const * t17069 = &(p1);
+s_CClone t17070 = p2;
+s_CVisit t17071 = p3;
+s_COwner * t17072 = p4;
+int64_t t17073 = f_copyManaged(t17068, t17069, t17070, t17071, t17072, INT64_C(0), INT64_C(0));
+return t17073;
 }
 }
 
 int64_t run_native_slice_copy_into(int64_t p0, int64_t p1, int64_t p2) {
 {
-int64_t t17066 = p1;
-s_SliceBox * t17067 = f_box(t17066);
-s_SliceBox * t17068 = t17067;
-int64_t t17069 = p2;
-s_SliceBox * t17070 = f_box(t17069);
-s_SliceBox * t17071 = t17070;
-s_SliceBox * t17072 = t17068;
-int64_t t17073 = ((*t17072)).kind;
-s_SliceBox * t17074 = t17071;
-int64_t t17075 = ((*t17074)).kind;
-bool t17076 = t17073 != t17075;
-if (t17076)
+int64_t t17074 = p1;
+s_SliceBox * t17075 = f_box(t17074);
+s_SliceBox * t17076 = t17075;
+int64_t t17077 = p2;
+s_SliceBox * t17078 = f_box(t17077);
+s_SliceBox * t17079 = t17078;
+s_SliceBox * t17080 = t17076;
+int64_t t17081 = ((*t17080)).kind;
+s_SliceBox * t17082 = t17079;
+int64_t t17083 = ((*t17082)).kind;
+bool t17084 = t17081 != t17083;
+if (t17084)
 {
 f_failRuntime(((s_CString){.ptr="incompatible native slice kinds", .len=31}));
 }
-s_SliceBox * t17077 = t17068;
-int64_t t17078 = ((*t17077)).kind;
-int64_t t17079 = f_runNativeSliceValueKind(t17078);
-int64_t t17080 = t17079;
-int64_t t17081 = t17080;
-bool t17082 = t17081 == INT64_C(0);
-if (t17082)
+s_SliceBox * t17085 = t17076;
+int64_t t17086 = ((*t17085)).kind;
+int64_t t17087 = f_runNativeSliceValueKind(t17086);
+int64_t t17088 = t17087;
+int64_t t17089 = t17088;
+bool t17090 = t17089 == INT64_C(0);
+if (t17090)
 {
-s_SliceBox * t17083 = t17068;
-s_CSlice t17084 = ((*t17083)).slice;
-s_SliceBox * t17085 = t17071;
-s_CSlice t17086 = ((*t17085)).slice;
-int64_t t17087 = f_runSliceCopy(t17084, t17086);
-return t17087;
+s_SliceBox * t17091 = t17076;
+s_CSlice t17092 = ((*t17091)).slice;
+s_SliceBox * t17093 = t17079;
+s_CSlice t17094 = ((*t17093)).slice;
+int64_t t17095 = f_runSliceCopy(t17092, t17094);
+return t17095;
 }
-s_SliceBox * t17088 = t17068;
-s_CSlice const * t17089 = &(((*t17088)).slice);
-s_SliceBox * t17090 = t17071;
-s_CSlice const * t17091 = &(((*t17090)).slice);
-s_CClone t17092 = (s_CClone)(uintptr_t)(INT64_C(0));
-s_SliceBox * t17093 = t17068;
-int64_t t17094 = ((*t17093)).kind;
-s_CVisit t17095 = f_sliceVisitor(t17094);
-s_COwner * t17096 = (s_COwner *)(uintptr_t)(INT64_C(0));
-int64_t t17097 = t17080;
-int64_t t17098 = p0;
-int64_t t17099 = f_copyManaged(t17089, t17091, t17092, t17095, t17096, t17097, t17098);
-return t17099;
+s_SliceBox * t17096 = t17076;
+s_CSlice const * t17097 = &(((*t17096)).slice);
+s_SliceBox * t17098 = t17079;
+s_CSlice const * t17099 = &(((*t17098)).slice);
+s_CClone t17100 = (s_CClone)(uintptr_t)(INT64_C(0));
+s_SliceBox * t17101 = t17076;
+int64_t t17102 = ((*t17101)).kind;
+s_CVisit t17103 = f_sliceVisitor(t17102);
+s_COwner * t17104 = (s_COwner *)(uintptr_t)(INT64_C(0));
+int64_t t17105 = t17088;
+int64_t t17106 = p0;
+int64_t t17107 = f_copyManaged(t17097, t17099, t17100, t17103, t17104, t17105, t17106);
+return t17107;
 }
 }
 
 static void f_checkSlice(s_CSlice const * p0) {
 {
-s_CSlice const * t17100 = p0;
-s_CPtr t17101 = ((*t17100)).ptr;
-int64_t t17102 = (int64_t)(uintptr_t)(t17101);
-bool t17103 = t17102 != INT64_C(0);
-if (t17103)
+s_CSlice const * t17108 = p0;
+s_CPtr t17109 = ((*t17108)).ptr;
+int64_t t17110 = (int64_t)(uintptr_t)(t17109);
+bool t17111 = t17110 != INT64_C(0);
+if (t17111)
 {
-s_CSlice const * t17104 = p0;
-s_CPtr t17105 = f_runSliceOwner(t17104);
-s_CSlice const * t17106 = p0;
-uint64_t t17107 = ((*t17106)).generation;
-f_runGenCheck(t17105, t17107);
+s_CSlice const * t17112 = p0;
+s_CPtr t17113 = f_runSliceOwner(t17112);
+s_CSlice const * t17114 = p0;
+uint64_t t17115 = ((*t17114)).generation;
+f_runGenCheck(t17113, t17115);
 }
 }
 }
 
 bool run_slice_can_take(s_CSlice const * p0, s_CSlice const * p1) {
 {
-s_CSlice const * t17108 = p0;
-bool t17109 = ((*t17108)).owns_storage;
-bool t17110 = t17109;
-if (t17110) {
-s_CSlice const * t17111 = p0;
-uint64_t t17112 = ((*t17111)).generation;
-s_CSlice const * t17113 = p1;
-uint64_t t17114 = ((*t17113)).generation;
-bool t17115 = t17112 == t17114;
-t17110 = t17115; }
-bool t17116 = t17110;
-if (t17116) {
-s_CSlice const * t17117 = p0;
-s_CPtr t17118 = f_runSliceOwner(t17117);
-int64_t t17119 = (int64_t)(uintptr_t)(t17118);
-s_CSlice const * t17120 = p1;
-s_CPtr t17121 = f_runSliceOwner(t17120);
-int64_t t17122 = (int64_t)(uintptr_t)(t17121);
-bool t17123 = t17119 == t17122;
-t17116 = t17123; }
-return t17116;
+s_CSlice const * t17116 = p0;
+bool t17117 = ((*t17116)).owns_storage;
+bool t17118 = t17117;
+if (t17118) {
+s_CSlice const * t17119 = p0;
+uint64_t t17120 = ((*t17119)).generation;
+s_CSlice const * t17121 = p1;
+uint64_t t17122 = ((*t17121)).generation;
+bool t17123 = t17120 == t17122;
+t17118 = t17123; }
+bool t17124 = t17118;
+if (t17124) {
+s_CSlice const * t17125 = p0;
+s_CPtr t17126 = f_runSliceOwner(t17125);
+int64_t t17127 = (int64_t)(uintptr_t)(t17126);
+s_CSlice const * t17128 = p1;
+s_CPtr t17129 = f_runSliceOwner(t17128);
+int64_t t17130 = (int64_t)(uintptr_t)(t17129);
+bool t17131 = t17127 == t17130;
+t17124 = t17131; }
+return t17124;
 }
 }
 
 s_CSlice run_slice_take(s_CSlice * p0, s_CSlice p1) {
 {
-s_CSlice t17124 = p1;
-s_CSlice t17125 = t17124;
-s_CSlice * t17126 = p0;
-s_CSlice const * t17127 = &(t17125);
-bool t17128 = f_runSliceCanTake(t17126, t17127);
-if (t17128)
+s_CSlice t17132 = p1;
+s_CSlice t17133 = t17132;
+s_CSlice * t17134 = p0;
+s_CSlice const * t17135 = &(t17133);
+bool t17136 = f_runSliceCanTake(t17134, t17135);
+if (t17136)
 {
-s_CSlice * t17129 = p0;
-((*t17129)).owns_storage = false;
-(t17125).owns_storage = true;
-(t17125).borrowed = false;
+s_CSlice * t17137 = p0;
+((*t17137)).owns_storage = false;
+(t17133).owns_storage = true;
+(t17133).borrowed = false;
 }
-s_CSlice t17130 = t17125;
-return t17130;
+s_CSlice t17138 = t17133;
+return t17138;
 }
 }
 
 static s_CPtr f_sliceStorage(int64_t p0, int64_t p1, int64_t p2, s_CConstPtr p3, int64_t p4) {
 {
-int64_t t17131 = p2;
-int64_t t17132 = p0;
-int64_t t17133 = f_abiLimit();
-int64_t t17134 = f__run_rtcore__sliceBytes(t17131, t17132, t17133);
-int64_t t17135 = t17134;
-int64_t t17136 = t17135;
-bool t17137 = t17136 < INT64_C(0);
-bool t17138 = t17137;
-if (!t17138) {
-int64_t t17139 = p4;
-bool t17140 = t17139 < INT64_C(0);
-t17138 = t17140; }
-bool t17141 = t17138;
-if (!t17141) {
-int64_t t17142 = p4;
-int64_t t17143 = p2;
-bool t17144 = t17142 > t17143;
-t17141 = t17144; }
-if (t17141)
+int64_t t17139 = p2;
+int64_t t17140 = p0;
+int64_t t17141 = f_abiLimit();
+int64_t t17142 = f__run_rtcore__sliceBytes(t17139, t17140, t17141);
+int64_t t17143 = t17142;
+int64_t t17144 = t17143;
+bool t17145 = t17144 < INT64_C(0);
+bool t17146 = t17145;
+if (!t17146) {
+int64_t t17147 = p4;
+bool t17148 = t17147 < INT64_C(0);
+t17146 = t17148; }
+bool t17149 = t17146;
+if (!t17149) {
+int64_t t17150 = p4;
+int64_t t17151 = p2;
+bool t17152 = t17150 > t17151;
+t17149 = t17152; }
+if (t17149)
 {
 f_failRuntime(((s_CString){.ptr="slice capacity overflow", .len=23}));
 }
-int64_t t17145 = p2;
-bool t17146 = t17145 == INT64_C(0);
-if (t17146)
+int64_t t17153 = p2;
+bool t17154 = t17153 == INT64_C(0);
+if (t17154)
 {
-s_CPtr t17147 = (s_CPtr)(uintptr_t)(INT64_C(0));
-return t17147;
+s_CPtr t17155 = (s_CPtr)(uintptr_t)(INT64_C(0));
+return t17155;
 }
-int64_t t17148 = t17135;
-s_CSize t17149 = (s_CSize)(uintptr_t)(t17148);
-int64_t t17150 = p1;
-s_CSize t17151 = (s_CSize)(uintptr_t)(t17150);
-s_CConstPtr t17152 = p3;
-int64_t t17153 = p4;
-int64_t t17154 = p0;
-int64_t t17155 = (int64_t)((uint64_t)(t17153) * (uint64_t)(t17154));
-s_CPtr t17156 = f_allocateBlock(t17149, t17151, t17152, t17155);
-return t17156;
+int64_t t17156 = t17143;
+s_CSize t17157 = (s_CSize)(uintptr_t)(t17156);
+int64_t t17158 = p1;
+s_CSize t17159 = (s_CSize)(uintptr_t)(t17158);
+s_CConstPtr t17160 = p3;
+int64_t t17161 = p4;
+int64_t t17162 = p0;
+int64_t t17163 = (int64_t)((uint64_t)(t17161) * (uint64_t)(t17162));
+s_CPtr t17164 = f_allocateBlock(t17157, t17159, t17160, t17163);
+return t17164;
 }
 }
 
 s_CSlice run_slice_new(s_CSize p0, s_CSize p1) {
 {
-s_CSize t17157 = p0;
-int64_t t17158 = f_abiAlignment();
-s_CSize t17159 = (s_CSize)(uintptr_t)(t17158);
-s_CSize t17160 = p1;
-s_CSlice t17161 = f_runSliceNewAligned(t17157, t17159, t17160);
-return t17161;
+s_CSize t17165 = p0;
+int64_t t17166 = f_abiAlignment();
+s_CSize t17167 = (s_CSize)(uintptr_t)(t17166);
+s_CSize t17168 = p1;
+s_CSlice t17169 = f_runSliceNewAligned(t17165, t17167, t17168);
+return t17169;
 }
 }
 
 s_CSlice run_slice_new_aligned(s_CSize p0, s_CSize p1, s_CSize p2) {
 {
-s_CSize t17162 = p0;
-s_CSize t17163 = p1;
-s_CSize t17164 = p2;
-s_CConstPtr t17165 = (s_CConstPtr)(uintptr_t)(INT64_C(0));
-s_CSlice t17166 = f_newSlice(t17162, t17163, t17164, t17165, INT64_C(0));
-return t17166;
+s_CSize t17170 = p0;
+s_CSize t17171 = p1;
+s_CSize t17172 = p2;
+s_CConstPtr t17173 = (s_CConstPtr)(uintptr_t)(INT64_C(0));
+s_CSlice t17174 = f_newSlice(t17170, t17171, t17172, t17173, INT64_C(0));
+return t17174;
 }
 }
 
 static s_CSlice f_newSlice(s_CSize p0, s_CSize p1, s_CSize p2, s_CConstPtr p3, int64_t p4) {
 {
-s_CSlice t17167 = {0};
-s_CSize t17168 = p0;
-int64_t t17169 = (int64_t)(uintptr_t)(t17168);
-(t17167).elem_size = t17169;
-s_CSize t17170 = p1;
-int64_t t17171 = (int64_t)(uintptr_t)(t17170);
-(t17167).elem_alignment = t17171;
-s_CSize t17172 = p2;
-int64_t t17173 = (int64_t)(uintptr_t)(t17172);
-(t17167).cap = t17173;
-int64_t t17174 = p4;
-(t17167).len = t17174;
-int64_t t17175 = (t17167).elem_size;
-int64_t t17176 = (t17167).elem_alignment;
-int64_t t17177 = (t17167).cap;
-s_CConstPtr t17178 = p3;
-int64_t t17179 = p4;
-s_CPtr t17180 = f_sliceStorage(t17175, t17176, t17177, t17178, t17179);
-(t17167).ptr = t17180;
-s_CPtr t17181 = (t17167).ptr;
-int64_t t17182 = (int64_t)(uintptr_t)(t17181);
-bool t17183 = t17182 != INT64_C(0);
-if (t17183)
+s_CSlice t17175 = {0};
+s_CSize t17176 = p0;
+int64_t t17177 = (int64_t)(uintptr_t)(t17176);
+(t17175).elem_size = t17177;
+s_CSize t17178 = p1;
+int64_t t17179 = (int64_t)(uintptr_t)(t17178);
+(t17175).elem_alignment = t17179;
+s_CSize t17180 = p2;
+int64_t t17181 = (int64_t)(uintptr_t)(t17180);
+(t17175).cap = t17181;
+int64_t t17182 = p4;
+(t17175).len = t17182;
+int64_t t17183 = (t17175).elem_size;
+int64_t t17184 = (t17175).elem_alignment;
+int64_t t17185 = (t17175).cap;
+s_CConstPtr t17186 = p3;
+int64_t t17187 = p4;
+s_CPtr t17188 = f_sliceStorage(t17183, t17184, t17185, t17186, t17187);
+(t17175).ptr = t17188;
+s_CPtr t17189 = (t17175).ptr;
+int64_t t17190 = (int64_t)(uintptr_t)(t17189);
+bool t17191 = t17190 != INT64_C(0);
+if (t17191)
 {
-s_CPtr t17184 = (t17167).ptr;
-uint64_t t17185 = f_runGenGet(t17184);
-(t17167).generation = t17185;
+s_CPtr t17192 = (t17175).ptr;
+uint64_t t17193 = f_runGenGet(t17192);
+(t17175).generation = t17193;
 }
-(t17167).owns_storage = true;
-s_CSlice t17186 = t17167;
-return t17186;
+(t17175).owns_storage = true;
+s_CSlice t17194 = t17175;
+return t17194;
 }
 }
 
 s_CSlice run_slice_range(s_CSlice p0, uint64_t p1, uint64_t p2) {
 {
-s_CSlice t17187 = p0;
-s_CSlice t17188 = t17187;
-s_CSlice const * t17189 = &(t17188);
-f_checkSlice(t17189);
-uint64_t t17190 = p1;
-uint64_t t17191 = p2;
-bool t17192 = t17190 > t17191;
-bool t17193 = t17192;
-if (!t17193) {
-uint64_t t17194 = p2;
-int64_t t17195 = (t17188).len;
-uint64_t t17196 = (uint64_t)(t17195);
-bool t17197 = t17194 > t17196;
-t17193 = t17197; }
-if (t17193)
+s_CSlice t17195 = p0;
+s_CSlice t17196 = t17195;
+s_CSlice const * t17197 = &(t17196);
+f_checkSlice(t17197);
+uint64_t t17198 = p1;
+uint64_t t17199 = p2;
+bool t17200 = t17198 > t17199;
+bool t17201 = t17200;
+if (!t17201) {
+uint64_t t17202 = p2;
+int64_t t17203 = (t17196).len;
+uint64_t t17204 = (uint64_t)(t17203);
+bool t17205 = t17202 > t17204;
+t17201 = t17205; }
+if (t17201)
 {
 f_failRuntime(((s_CString){.ptr="slice range out of bounds", .len=25}));
 }
-s_CSlice const * t17198 = &(t17188);
-s_CPtr t17199 = f_runSliceOwner(t17198);
-(t17188).backing = t17199;
-(t17188).borrowed = true;
-(t17188).owns_storage = false;
-s_CPtr t17200 = (t17188).ptr;
-int64_t t17201 = (int64_t)(uintptr_t)(t17200);
-uint64_t t17202 = p1;
-int64_t t17203 = (int64_t)(t17202);
-int64_t t17204 = (t17188).elem_size;
-int64_t t17205 = (int64_t)((uint64_t)(t17203) * (uint64_t)(t17204));
-int64_t t17206 = (int64_t)((uint64_t)(t17201) + (uint64_t)(t17205));
-s_CPtr t17207 = (s_CPtr)(uintptr_t)(t17206);
-(t17188).ptr = t17207;
-uint64_t t17208 = p2;
-uint64_t t17209 = p1;
-int64_t t17210 = (int64_t)((uint64_t)(t17208) - (uint64_t)(t17209));
-(t17188).len = t17210;
-int64_t t17211 = (t17188).len;
-(t17188).cap = t17211;
-s_CSlice t17212 = t17188;
-return t17212;
+s_CSlice const * t17206 = &(t17196);
+s_CPtr t17207 = f_runSliceOwner(t17206);
+(t17196).backing = t17207;
+(t17196).borrowed = true;
+(t17196).owns_storage = false;
+s_CPtr t17208 = (t17196).ptr;
+int64_t t17209 = (int64_t)(uintptr_t)(t17208);
+uint64_t t17210 = p1;
+int64_t t17211 = (int64_t)(t17210);
+int64_t t17212 = (t17196).elem_size;
+int64_t t17213 = (int64_t)((uint64_t)(t17211) * (uint64_t)(t17212));
+int64_t t17214 = (int64_t)((uint64_t)(t17209) + (uint64_t)(t17213));
+s_CPtr t17215 = (s_CPtr)(uintptr_t)(t17214);
+(t17196).ptr = t17215;
+uint64_t t17216 = p2;
+uint64_t t17217 = p1;
+int64_t t17218 = (int64_t)((uint64_t)(t17216) - (uint64_t)(t17217));
+(t17196).len = t17218;
+int64_t t17219 = (t17196).len;
+(t17196).cap = t17219;
+s_CSlice t17220 = t17196;
+return t17220;
 }
 }
 
 s_CSlice run_slice_readonly(s_CSlice p0) {
 {
-s_CSlice t17213 = p0;
-s_CSlice t17214 = t17213;
-(t17214).read_only = true;
-s_CSlice t17215 = t17214;
-return t17215;
+s_CSlice t17221 = p0;
+s_CSlice t17222 = t17221;
+(t17222).read_only = true;
+s_CSlice t17223 = t17222;
+return t17223;
 }
 }
 
 static void f_requireWritable(s_CSlice const * p0) {
 {
-s_CSlice const * t17216 = p0;
-bool t17217 = ((*t17216)).read_only;
-if (t17217)
+s_CSlice const * t17224 = p0;
+bool t17225 = ((*t17224)).read_only;
+if (t17225)
 {
 f_failRuntime(((s_CString){.ptr="cannot mutate a read-only slice range", .len=37}));
 }
@@ -34476,57 +34500,57 @@ f_failRuntime(((s_CString){.ptr="cannot mutate a read-only slice range", .len=37
 
 static void f_copyElement(int64_t p0, int64_t p1, int64_t p2) {
 {
-int64_t t17218 = p2;
-bool t17219 = t17218 == INT64_C(8);
-if (t17219)
+int64_t t17226 = p2;
+bool t17227 = t17226 == INT64_C(8);
+if (t17227)
 {
-int64_t t17220 = p0;
-int64_t t17221 = p1;
-int64_t t17222; RUN_FIXED_COPY(&t17222, (void *)(uintptr_t)(t17221), sizeof t17222);
-int64_t t17223 = t17222;
-int64_t t17224 = (int64_t)(t17223);
-RUN_FIXED_COPY((void *)(uintptr_t)(t17220), &t17224, sizeof t17224);
+int64_t t17228 = p0;
+int64_t t17229 = p1;
+int64_t t17230; RUN_FIXED_COPY(&t17230, (void *)(uintptr_t)(t17229), sizeof t17230);
+int64_t t17231 = t17230;
+int64_t t17232 = (int64_t)(t17231);
+RUN_FIXED_COPY((void *)(uintptr_t)(t17228), &t17232, sizeof t17232);
 }
 else {
-int64_t t17225 = p2;
-bool t17226 = t17225 == INT64_C(4);
-if (t17226)
+int64_t t17233 = p2;
+bool t17234 = t17233 == INT64_C(4);
+if (t17234)
 {
-int64_t t17227 = p0;
-int64_t t17228 = p1;
-uint32_t t17229; RUN_FIXED_COPY(&t17229, (void *)(uintptr_t)(t17228), sizeof t17229);
-int64_t t17230 = t17229;
-uint32_t t17231 = (uint32_t)(t17230);
-RUN_FIXED_COPY((void *)(uintptr_t)(t17227), &t17231, sizeof t17231);
+int64_t t17235 = p0;
+int64_t t17236 = p1;
+uint32_t t17237; RUN_FIXED_COPY(&t17237, (void *)(uintptr_t)(t17236), sizeof t17237);
+int64_t t17238 = t17237;
+uint32_t t17239 = (uint32_t)(t17238);
+RUN_FIXED_COPY((void *)(uintptr_t)(t17235), &t17239, sizeof t17239);
 }
 else {
-int64_t t17232 = p2;
-bool t17233 = t17232 == INT64_C(2);
-if (t17233)
+int64_t t17240 = p2;
+bool t17241 = t17240 == INT64_C(2);
+if (t17241)
 {
-int64_t t17234 = p0;
-int64_t t17235 = p1;
-uint16_t t17236; RUN_FIXED_COPY(&t17236, (void *)(uintptr_t)(t17235), sizeof t17236);
-int64_t t17237 = t17236;
-uint16_t t17238 = (uint16_t)(t17237);
-RUN_FIXED_COPY((void *)(uintptr_t)(t17234), &t17238, sizeof t17238);
+int64_t t17242 = p0;
+int64_t t17243 = p1;
+uint16_t t17244; RUN_FIXED_COPY(&t17244, (void *)(uintptr_t)(t17243), sizeof t17244);
+int64_t t17245 = t17244;
+uint16_t t17246 = (uint16_t)(t17245);
+RUN_FIXED_COPY((void *)(uintptr_t)(t17242), &t17246, sizeof t17246);
 }
 else {
-int64_t t17239 = p2;
-bool t17240 = t17239 == INT64_C(1);
-if (t17240)
+int64_t t17247 = p2;
+bool t17248 = t17247 == INT64_C(1);
+if (t17248)
 {
-int64_t t17241 = p0;
-int64_t t17242 = p1;
-int64_t t17243 = *(const uint8_t *)(void *)(uintptr_t)(t17242);
-*(uint8_t *)(void *)(uintptr_t)(t17241) = (uint8_t)(t17243);
+int64_t t17249 = p0;
+int64_t t17250 = p1;
+int64_t t17251 = *(const uint8_t *)(void *)(uintptr_t)(t17250);
+*(uint8_t *)(void *)(uintptr_t)(t17249) = (uint8_t)(t17251);
 }
 else {
 {
-int64_t t17244 = p0;
-int64_t t17245 = p1;
-int64_t t17246 = p2;
-f_moveBytes(t17244, t17245, t17246);
+int64_t t17252 = p0;
+int64_t t17253 = p1;
+int64_t t17254 = p2;
+f_moveBytes(t17252, t17253, t17254);
 }
 }
 }
@@ -34537,469 +34561,469 @@ f_moveBytes(t17244, t17245, t17246);
 
 static int64_t f_appendSlot(s_CSlice * p0, int64_t p1, int64_t p2, s_CVisit p3, int64_t p4) {
 {
-s_CSlice * t17247 = p0;
-f_checkSlice(t17247);
-s_CSlice * t17248 = p0;
-f_requireWritable(t17248);
-s_CSlice * t17249 = p0;
-bool t17250 = ((*t17249)).borrowed;
-if (t17250)
+s_CSlice * t17255 = p0;
+f_checkSlice(t17255);
+s_CSlice * t17256 = p0;
+f_requireWritable(t17256);
+s_CSlice * t17257 = p0;
+bool t17258 = ((*t17257)).borrowed;
+if (t17258)
 {
 f_failRuntime(((s_CString){.ptr="cannot append to a borrowed slice range", .len=39}));
 }
-s_CSlice * t17251 = p0;
-int64_t t17252 = ((*t17251)).elem_size;
-bool t17253 = t17252 == INT64_C(0);
-if (t17253)
+s_CSlice * t17259 = p0;
+int64_t t17260 = ((*t17259)).elem_size;
+bool t17261 = t17260 == INT64_C(0);
+if (t17261)
 {
-s_CSlice * t17254 = p0;
-int64_t t17255 = p1;
-((*t17254)).elem_size = t17255;
-s_CSlice * t17256 = p0;
-int64_t t17257 = p2;
-((*t17256)).elem_alignment = t17257;
+s_CSlice * t17262 = p0;
+int64_t t17263 = p1;
+((*t17262)).elem_size = t17263;
+s_CSlice * t17264 = p0;
+int64_t t17265 = p2;
+((*t17264)).elem_alignment = t17265;
 }
-s_CSlice * t17258 = p0;
-int64_t t17259 = ((*t17258)).elem_size;
-int64_t t17260 = t17259;
-s_CSlice * t17261 = p0;
-int64_t t17262 = ((*t17261)).len;
-s_CSlice * t17263 = p0;
-int64_t t17264 = ((*t17263)).cap;
-bool t17265 = t17262 >= t17264;
-if (t17265)
-{
 s_CSlice * t17266 = p0;
-int64_t t17267 = ((*t17266)).len;
-s_CSlice * t17268 = p0;
-int64_t t17269 = ((*t17268)).cap;
-bool t17270 = t17267 != t17269;
-if (t17270)
+int64_t t17267 = ((*t17266)).elem_size;
+int64_t t17268 = t17267;
+s_CSlice * t17269 = p0;
+int64_t t17270 = ((*t17269)).len;
+s_CSlice * t17271 = p0;
+int64_t t17272 = ((*t17271)).cap;
+bool t17273 = t17270 >= t17272;
+if (t17273)
+{
+s_CSlice * t17274 = p0;
+int64_t t17275 = ((*t17274)).len;
+s_CSlice * t17276 = p0;
+int64_t t17277 = ((*t17276)).cap;
+bool t17278 = t17275 != t17277;
+if (t17278)
 {
 f_failRuntime(((s_CString){.ptr="slice capacity overflow", .len=23}));
 }
-int64_t t17271 = t17260;
-bool t17272 = t17271 > INT64_C(0);
-int64_t t17277 = {0};
-if (t17272) {
-int64_t t17273 = f_abiLimit();
-int64_t t17274 = t17260;
-int64_t t17275 = (int64_t)(t17274);
-if (t17275 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t17276 = (t17275 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t17273))) : (int64_t)((int64_t)(t17273) / t17275));
-t17277 = t17276; } else {
-int64_t t17278 = f_abiLimit();
-t17277 = t17278; }
-int64_t t17279 = t17277;
-s_CSlice * t17280 = p0;
-int64_t t17281 = ((*t17280)).cap;
-int64_t t17282 = t17279;
-int64_t t17283 = f__run_rtcore__sliceCapacity(t17281, t17282);
-int64_t t17284 = t17283;
-int64_t t17285 = t17260;
-s_CSlice * t17286 = p0;
-int64_t t17287 = ((*t17286)).elem_alignment;
-int64_t t17288 = t17284;
-s_CSlice * t17289 = p0;
-s_CPtr t17290 = ((*t17289)).ptr;
-int64_t t17291 = (int64_t)(uintptr_t)(t17290);
-s_CConstPtr t17292 = (s_CConstPtr)(uintptr_t)(t17291);
-s_CSlice * t17293 = p0;
-int64_t t17294 = ((*t17293)).len;
-s_CPtr t17295 = f_sliceStorage(t17285, t17287, t17288, t17292, t17294);
-s_CPtr t17296 = t17295;
+int64_t t17279 = t17268;
+bool t17280 = t17279 > INT64_C(0);
+int64_t t17285 = {0};
+if (t17280) {
+int64_t t17281 = f_abiLimit();
+int64_t t17282 = t17268;
+int64_t t17283 = (int64_t)(t17282);
+if (t17283 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t17284 = (t17283 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t17281))) : (int64_t)((int64_t)(t17281) / t17283));
+t17285 = t17284; } else {
+int64_t t17286 = f_abiLimit();
+t17285 = t17286; }
+int64_t t17287 = t17285;
+s_CSlice * t17288 = p0;
+int64_t t17289 = ((*t17288)).cap;
+int64_t t17290 = t17287;
+int64_t t17291 = f__run_rtcore__sliceCapacity(t17289, t17290);
+int64_t t17292 = t17291;
+int64_t t17293 = t17268;
+s_CSlice * t17294 = p0;
+int64_t t17295 = ((*t17294)).elem_alignment;
+int64_t t17296 = t17292;
 s_CSlice * t17297 = p0;
-int64_t t17298 = ((*t17297)).len;
-int64_t t17299 = t17260;
-int64_t t17300 = (int64_t)((uint64_t)(t17298) * (uint64_t)(t17299));
-int64_t t17301 = t17300;
-int64_t t17302 = p4;
-bool t17303 = t17302 != INT64_C(0);
-if (t17303)
+s_CPtr t17298 = ((*t17297)).ptr;
+int64_t t17299 = (int64_t)(uintptr_t)(t17298);
+s_CConstPtr t17300 = (s_CConstPtr)(uintptr_t)(t17299);
+s_CSlice * t17301 = p0;
+int64_t t17302 = ((*t17301)).len;
+s_CPtr t17303 = f_sliceStorage(t17293, t17295, t17296, t17300, t17302);
+s_CPtr t17304 = t17303;
+s_CSlice * t17305 = p0;
+int64_t t17306 = ((*t17305)).len;
+int64_t t17307 = t17268;
+int64_t t17308 = (int64_t)((uint64_t)(t17306) * (uint64_t)(t17307));
+int64_t t17309 = t17308;
+int64_t t17310 = p4;
+bool t17311 = t17310 != INT64_C(0);
+if (t17311)
 {
-s_CPtr t17304 = t17296;
-int64_t t17305 = (int64_t)(uintptr_t)(t17304);
-int64_t t17306 = t17301;
-int64_t t17307 = (int64_t)((uint64_t)(t17305) + (uint64_t)(t17306));
-int64_t t17308 = p4;
-int64_t t17309 = t17260;
-f_copyElement(t17307, t17308, t17309);
+s_CPtr t17312 = t17304;
+int64_t t17313 = (int64_t)(uintptr_t)(t17312);
+int64_t t17314 = t17309;
+int64_t t17315 = (int64_t)((uint64_t)(t17313) + (uint64_t)(t17314));
+int64_t t17316 = p4;
+int64_t t17317 = t17268;
+f_copyElement(t17315, t17316, t17317);
 }
-s_CVisit t17310 = p3;
-int64_t t17311 = (int64_t)(uintptr_t)(t17310);
-bool t17312 = t17311 != INT64_C(0);
-bool t17313 = t17312;
-if (t17313) {
-int64_t t17314 = t17301;
-bool t17315 = t17314 > INT64_C(0);
-t17313 = t17315; }
-if (t17313)
+s_CVisit t17318 = p3;
+int64_t t17319 = (int64_t)(uintptr_t)(t17318);
+bool t17320 = t17319 != INT64_C(0);
+bool t17321 = t17320;
+if (t17321) {
+int64_t t17322 = t17309;
+bool t17323 = t17322 > INT64_C(0);
+t17321 = t17323; }
+if (t17321)
 {
-s_CSlice * t17316 = p0;
-s_CPtr t17317 = ((*t17316)).ptr;
-int64_t t17318 = t17301;
-f_zeroBytes(t17317, t17318);
+s_CSlice * t17324 = p0;
+s_CPtr t17325 = ((*t17324)).ptr;
+int64_t t17326 = t17309;
+f_zeroBytes(t17325, t17326);
 }
-s_CSlice * t17319 = p0;
-s_CPtr t17320 = ((*t17319)).ptr;
-int64_t t17321 = (int64_t)(uintptr_t)(t17320);
-bool t17322 = t17321 != INT64_C(0);
-if (t17322)
+s_CSlice * t17327 = p0;
+s_CPtr t17328 = ((*t17327)).ptr;
+int64_t t17329 = (int64_t)(uintptr_t)(t17328);
+bool t17330 = t17329 != INT64_C(0);
+if (t17330)
 {
-s_CSlice * t17323 = p0;
-s_CPtr t17324 = f_runSliceOwner(t17323);
-f_runGenFree(t17324);
+s_CSlice * t17331 = p0;
+s_CPtr t17332 = f_runSliceOwner(t17331);
+f_runGenFree(t17332);
 }
-s_CSlice * t17325 = p0;
-((*t17325)).owns_storage = true;
-s_CSlice * t17326 = p0;
-s_CPtr t17327 = (s_CPtr)(uintptr_t)(INT64_C(0));
-((*t17326)).backing = t17327;
-s_CSlice * t17328 = p0;
-s_CPtr t17329 = t17296;
-((*t17328)).ptr = t17329;
-s_CSlice * t17330 = p0;
-s_CPtr t17331 = t17296;
-uint64_t t17332 = f_runGenGet(t17331);
-((*t17330)).generation = t17332;
 s_CSlice * t17333 = p0;
-int64_t t17334 = t17284;
-((*t17333)).cap = t17334;
+((*t17333)).owns_storage = true;
+s_CSlice * t17334 = p0;
+s_CPtr t17335 = (s_CPtr)(uintptr_t)(INT64_C(0));
+((*t17334)).backing = t17335;
+s_CSlice * t17336 = p0;
+s_CPtr t17337 = t17304;
+((*t17336)).ptr = t17337;
+s_CSlice * t17338 = p0;
+s_CPtr t17339 = t17304;
+uint64_t t17340 = f_runGenGet(t17339);
+((*t17338)).generation = t17340;
+s_CSlice * t17341 = p0;
+int64_t t17342 = t17292;
+((*t17341)).cap = t17342;
 }
 else {
-int64_t t17335 = p4;
-bool t17336 = t17335 != INT64_C(0);
-if (t17336)
+int64_t t17343 = p4;
+bool t17344 = t17343 != INT64_C(0);
+if (t17344)
 {
-s_CSlice * t17337 = p0;
-s_CPtr t17338 = ((*t17337)).ptr;
-int64_t t17339 = (int64_t)(uintptr_t)(t17338);
-s_CSlice * t17340 = p0;
-int64_t t17341 = ((*t17340)).len;
-int64_t t17342 = t17260;
-int64_t t17343 = (int64_t)((uint64_t)(t17341) * (uint64_t)(t17342));
-int64_t t17344 = (int64_t)((uint64_t)(t17339) + (uint64_t)(t17343));
-int64_t t17345 = p4;
-int64_t t17346 = t17260;
-f_copyElement(t17344, t17345, t17346);
+s_CSlice * t17345 = p0;
+s_CPtr t17346 = ((*t17345)).ptr;
+int64_t t17347 = (int64_t)(uintptr_t)(t17346);
+s_CSlice * t17348 = p0;
+int64_t t17349 = ((*t17348)).len;
+int64_t t17350 = t17268;
+int64_t t17351 = (int64_t)((uint64_t)(t17349) * (uint64_t)(t17350));
+int64_t t17352 = (int64_t)((uint64_t)(t17347) + (uint64_t)(t17351));
+int64_t t17353 = p4;
+int64_t t17354 = t17268;
+f_copyElement(t17352, t17353, t17354);
 }
 }
-s_CVisit t17347 = p3;
-int64_t t17348 = (int64_t)(uintptr_t)(t17347);
-bool t17349 = t17348 != INT64_C(0);
-if (t17349)
+s_CVisit t17355 = p3;
+int64_t t17356 = (int64_t)(uintptr_t)(t17355);
+bool t17357 = t17356 != INT64_C(0);
+if (t17357)
 {
-s_CSlice * t17350 = p0;
-s_CPtr t17351 = f_runSliceOwner(t17350);
-int64_t t17352 = t17260;
-s_CSize t17353 = (s_CSize)(uintptr_t)(t17352);
-s_CVisit t17354 = p3;
-f_runGenSetElementVisitor(t17351, t17353, t17354);
-}
-s_CSlice * t17355 = p0;
-s_CPtr t17356 = ((*t17355)).ptr;
-int64_t t17357 = (int64_t)(uintptr_t)(t17356);
 s_CSlice * t17358 = p0;
-int64_t t17359 = ((*t17358)).len;
-int64_t t17360 = t17260;
-int64_t t17361 = (int64_t)((uint64_t)(t17359) * (uint64_t)(t17360));
-int64_t t17362 = (int64_t)((uint64_t)(t17357) + (uint64_t)(t17361));
-int64_t t17363 = t17362;
-s_CSlice * t17364 = p0;
-s_CSlice * t17365 = p0;
-int64_t t17366 = ((*t17365)).len;
-int64_t t17367 = (int64_t)((uint64_t)(t17366) + (uint64_t)(INT64_C(1)));
-((*t17364)).len = t17367;
-int64_t t17368 = t17363;
-return t17368;
+s_CPtr t17359 = f_runSliceOwner(t17358);
+int64_t t17360 = t17268;
+s_CSize t17361 = (s_CSize)(uintptr_t)(t17360);
+s_CVisit t17362 = p3;
+f_runGenSetElementVisitor(t17359, t17361, t17362);
+}
+s_CSlice * t17363 = p0;
+s_CPtr t17364 = ((*t17363)).ptr;
+int64_t t17365 = (int64_t)(uintptr_t)(t17364);
+s_CSlice * t17366 = p0;
+int64_t t17367 = ((*t17366)).len;
+int64_t t17368 = t17268;
+int64_t t17369 = (int64_t)((uint64_t)(t17367) * (uint64_t)(t17368));
+int64_t t17370 = (int64_t)((uint64_t)(t17365) + (uint64_t)(t17369));
+int64_t t17371 = t17370;
+s_CSlice * t17372 = p0;
+s_CSlice * t17373 = p0;
+int64_t t17374 = ((*t17373)).len;
+int64_t t17375 = (int64_t)((uint64_t)(t17374) + (uint64_t)(INT64_C(1)));
+((*t17372)).len = t17375;
+int64_t t17376 = t17371;
+return t17376;
 }
 }
 
 s_CPtr run_slice_append_slot(s_CSlice * p0, s_CSize p1, s_CSize p2, s_CVisit p3) {
 {
-s_CSlice * t17369 = p0;
-s_CSize t17370 = p1;
-int64_t t17371 = (int64_t)(uintptr_t)(t17370);
-s_CSize t17372 = p2;
-int64_t t17373 = (int64_t)(uintptr_t)(t17372);
-s_CVisit t17374 = p3;
-int64_t t17375 = f_appendSlot(t17369, t17371, t17373, t17374, INT64_C(0));
-s_CPtr t17376 = (s_CPtr)(uintptr_t)(t17375);
-return t17376;
+s_CSlice * t17377 = p0;
+s_CSize t17378 = p1;
+int64_t t17379 = (int64_t)(uintptr_t)(t17378);
+s_CSize t17380 = p2;
+int64_t t17381 = (int64_t)(uintptr_t)(t17380);
+s_CVisit t17382 = p3;
+int64_t t17383 = f_appendSlot(t17377, t17379, t17381, t17382, INT64_C(0));
+s_CPtr t17384 = (s_CPtr)(uintptr_t)(t17383);
+return t17384;
 }
 }
 
 void run_slice_append(s_CSlice * p0, s_CConstPtr p1) {
 {
-s_CSlice * t17377 = p0;
-s_CSlice * t17378 = p0;
-int64_t t17379 = ((*t17378)).elem_size;
-s_CSlice * t17380 = p0;
-int64_t t17381 = ((*t17380)).elem_alignment;
-s_CVisit t17382 = (s_CVisit)(uintptr_t)(INT64_C(0));
-s_CConstPtr t17383 = p1;
-int64_t t17384 = (int64_t)(uintptr_t)(t17383);
-int64_t t17385 = f_appendSlot(t17377, t17379, t17381, t17382, t17384);
-(void)(t17385);
+s_CSlice * t17385 = p0;
+s_CSlice * t17386 = p0;
+int64_t t17387 = ((*t17386)).elem_size;
+s_CSlice * t17388 = p0;
+int64_t t17389 = ((*t17388)).elem_alignment;
+s_CVisit t17390 = (s_CVisit)(uintptr_t)(INT64_C(0));
+s_CConstPtr t17391 = p1;
+int64_t t17392 = (int64_t)(uintptr_t)(t17391);
+int64_t t17393 = f_appendSlot(t17385, t17387, t17389, t17390, t17392);
+(void)(t17393);
 }
 }
 
 s_CPtr run_slice_get(s_CSlice * p0, s_CSize p1) {
 {
-s_CSlice * t17386 = p0;
-f_checkSlice(t17386);
-s_CSize t17387 = p1;
-int64_t t17388 = (int64_t)(uintptr_t)(t17387);
-uint64_t t17389 = (uint64_t)(t17388);
-s_CSlice * t17390 = p0;
-int64_t t17391 = ((*t17390)).len;
-uint64_t t17392 = (uint64_t)(t17391);
-bool t17393 = t17389 >= t17392;
-if (t17393)
+s_CSlice * t17394 = p0;
+f_checkSlice(t17394);
+s_CSize t17395 = p1;
+int64_t t17396 = (int64_t)(uintptr_t)(t17395);
+uint64_t t17397 = (uint64_t)(t17396);
+s_CSlice * t17398 = p0;
+int64_t t17399 = ((*t17398)).len;
+uint64_t t17400 = (uint64_t)(t17399);
+bool t17401 = t17397 >= t17400;
+if (t17401)
 {
-s_CSize t17394 = p1;
-int64_t t17395 = (int64_t)(uintptr_t)(t17394);
-uint64_t t17396 = (uint64_t)(t17395);
-s_CSlice * t17397 = p0;
-int64_t t17398 = ((*t17397)).len;
-f_indexFailure(((s_CString){.ptr="slice", .len=5}), t17396, t17398);
-}
-s_CSlice * t17399 = p0;
-s_CPtr t17400 = ((*t17399)).ptr;
-int64_t t17401 = (int64_t)(uintptr_t)(t17400);
 s_CSize t17402 = p1;
 int64_t t17403 = (int64_t)(uintptr_t)(t17402);
-s_CSlice * t17404 = p0;
-int64_t t17405 = ((*t17404)).elem_size;
-int64_t t17406 = (int64_t)((uint64_t)(t17403) * (uint64_t)(t17405));
-int64_t t17407 = (int64_t)((uint64_t)(t17401) + (uint64_t)(t17406));
-s_CPtr t17408 = (s_CPtr)(uintptr_t)(t17407);
-return t17408;
+uint64_t t17404 = (uint64_t)(t17403);
+s_CSlice * t17405 = p0;
+int64_t t17406 = ((*t17405)).len;
+f_indexFailure(((s_CString){.ptr="slice", .len=5}), t17404, t17406);
+}
+s_CSlice * t17407 = p0;
+s_CPtr t17408 = ((*t17407)).ptr;
+int64_t t17409 = (int64_t)(uintptr_t)(t17408);
+s_CSize t17410 = p1;
+int64_t t17411 = (int64_t)(uintptr_t)(t17410);
+s_CSlice * t17412 = p0;
+int64_t t17413 = ((*t17412)).elem_size;
+int64_t t17414 = (int64_t)((uint64_t)(t17411) * (uint64_t)(t17413));
+int64_t t17415 = (int64_t)((uint64_t)(t17409) + (uint64_t)(t17414));
+s_CPtr t17416 = (s_CPtr)(uintptr_t)(t17415);
+return t17416;
 }
 }
 
 s_CRef run_slice_ref(s_CSlice * p0, s_CSize p1) {
 {
-s_CRef t17409 = {0};
-s_CSlice * t17410 = p0;
-s_CSize t17411 = p1;
-s_CPtr t17412 = f_runSliceGet(t17410, t17411);
-(t17409).ptr = t17412;
-s_CSlice * t17413 = p0;
-s_CPtr t17414 = f_runSliceOwner(t17413);
-(t17409).owner = t17414;
-s_CSlice * t17415 = p0;
-uint64_t t17416 = ((*t17415)).generation;
-(t17409).generation = t17416;
-s_CRef t17417 = t17409;
-return t17417;
+s_CRef t17417 = {0};
+s_CSlice * t17418 = p0;
+s_CSize t17419 = p1;
+s_CPtr t17420 = f_runSliceGet(t17418, t17419);
+(t17417).ptr = t17420;
+s_CSlice * t17421 = p0;
+s_CPtr t17422 = f_runSliceOwner(t17421);
+(t17417).owner = t17422;
+s_CSlice * t17423 = p0;
+uint64_t t17424 = ((*t17423)).generation;
+(t17417).generation = t17424;
+s_CRef t17425 = t17417;
+return t17425;
 }
 }
 
 s_CPtr run_slice_get_mut(s_CSlice * p0, s_CSize p1) {
 {
-s_CSlice * t17418 = p0;
-f_requireWritable(t17418);
-s_CSlice * t17419 = p0;
-s_CSize t17420 = p1;
-s_CPtr t17421 = f_runSliceGet(t17419, t17420);
-return t17421;
+s_CSlice * t17426 = p0;
+f_requireWritable(t17426);
+s_CSlice * t17427 = p0;
+s_CSize t17428 = p1;
+s_CPtr t17429 = f_runSliceGet(t17427, t17428);
+return t17429;
 }
 }
 
 s_CRef run_slice_ref_mut(s_CSlice * p0, s_CSize p1) {
 {
-s_CSlice * t17422 = p0;
-f_requireWritable(t17422);
-s_CSlice * t17423 = p0;
-s_CSize t17424 = p1;
-s_CRef t17425 = f_runSliceRef(t17423, t17424);
-return t17425;
+s_CSlice * t17430 = p0;
+f_requireWritable(t17430);
+s_CSlice * t17431 = p0;
+s_CSize t17432 = p1;
+s_CRef t17433 = f_runSliceRef(t17431, t17432);
+return t17433;
 }
 }
 
 s_CPtr run_slice_data(s_CSlice const * p0) {
 {
-s_CSlice const * t17426 = p0;
-f_checkSlice(t17426);
-s_CSlice const * t17427 = p0;
-s_CPtr t17428 = ((*t17427)).ptr;
-return t17428;
+s_CSlice const * t17434 = p0;
+f_checkSlice(t17434);
+s_CSlice const * t17435 = p0;
+s_CPtr t17436 = ((*t17435)).ptr;
+return t17436;
 }
 }
 
 int64_t run_slice_byte_address(s_CSlice p0) {
 {
-s_CSlice const * t17429 = &(p0);
-f_checkSlice(t17429);
-int64_t t17430 = (p0).len;
-bool t17431 = t17430 == INT64_C(0);
-if (t17431)
+s_CSlice const * t17437 = &(p0);
+f_checkSlice(t17437);
+int64_t t17438 = (p0).len;
+bool t17439 = t17438 == INT64_C(0);
+if (t17439)
 {
 return INT64_C(0);
 }
-s_CSlice const * t17432 = &(p0);
-f_requireWritable(t17432);
-s_CPtr t17433 = (p0).ptr;
-int64_t t17434 = (int64_t)(uintptr_t)(t17433);
-return t17434;
+s_CSlice const * t17440 = &(p0);
+f_requireWritable(t17440);
+s_CPtr t17441 = (p0).ptr;
+int64_t t17442 = (int64_t)(uintptr_t)(t17441);
+return t17442;
 }
 }
 
 int64_t run_slice_len(s_CSlice const * p0) {
 {
-s_CSlice const * t17435 = p0;
-int64_t t17436 = ((*t17435)).len;
-return t17436;
+s_CSlice const * t17443 = p0;
+int64_t t17444 = ((*t17443)).len;
+return t17444;
 }
 }
 
 void run_slice_free(s_CSlice * p0) {
 {
-s_CSlice * t17437 = p0;
-s_CPtr t17438 = ((*t17437)).ptr;
-int64_t t17439 = (int64_t)(uintptr_t)(t17438);
-bool t17440 = t17439 != INT64_C(0);
-bool t17441 = t17440;
-if (t17441) {
-s_CSlice * t17442 = p0;
-bool t17443 = ((*t17442)).borrowed;
-bool t17444 = !(t17443);
-t17441 = t17444; }
-if (t17441)
-{
 s_CSlice * t17445 = p0;
-f_checkSlice(t17445);
-s_CSlice * t17446 = p0;
-s_CPtr t17447 = f_runSliceOwner(t17446);
-f_runGenFree(t17447);
-}
-s_CSlice * t17448 = p0;
-((*t17448)).borrowed = false;
-s_CSlice * t17449 = p0;
-s_CPtr t17450 = (s_CPtr)(uintptr_t)(INT64_C(0));
-((*t17449)).backing = t17450;
-s_CSlice * t17451 = p0;
-s_CPtr t17452 = (s_CPtr)(uintptr_t)(INT64_C(0));
-((*t17451)).ptr = t17452;
+s_CPtr t17446 = ((*t17445)).ptr;
+int64_t t17447 = (int64_t)(uintptr_t)(t17446);
+bool t17448 = t17447 != INT64_C(0);
+bool t17449 = t17448;
+if (t17449) {
+s_CSlice * t17450 = p0;
+bool t17451 = ((*t17450)).borrowed;
+bool t17452 = !(t17451);
+t17449 = t17452; }
+if (t17449)
+{
 s_CSlice * t17453 = p0;
-((*t17453)).generation = ((uint64_t)INT64_C(0));
+f_checkSlice(t17453);
 s_CSlice * t17454 = p0;
-((*t17454)).len = INT64_C(0);
-s_CSlice * t17455 = p0;
-((*t17455)).cap = INT64_C(0);
+s_CPtr t17455 = f_runSliceOwner(t17454);
+f_runGenFree(t17455);
+}
 s_CSlice * t17456 = p0;
-((*t17456)).owns_storage = false;
+((*t17456)).borrowed = false;
+s_CSlice * t17457 = p0;
+s_CPtr t17458 = (s_CPtr)(uintptr_t)(INT64_C(0));
+((*t17457)).backing = t17458;
+s_CSlice * t17459 = p0;
+s_CPtr t17460 = (s_CPtr)(uintptr_t)(INT64_C(0));
+((*t17459)).ptr = t17460;
+s_CSlice * t17461 = p0;
+((*t17461)).generation = ((uint64_t)INT64_C(0));
+s_CSlice * t17462 = p0;
+((*t17462)).len = INT64_C(0);
+s_CSlice * t17463 = p0;
+((*t17463)).cap = INT64_C(0);
+s_CSlice * t17464 = p0;
+((*t17464)).owns_storage = false;
 }
 }
 
 static inline __attribute__((always_inline)) bool f_precedes(s_SortSpan * p0, int64_t p1, int64_t p2) {
 {
-s_CCompare t17457 = ((*p0)).compare;
-s_SortSpan * t17458 = p0;
-int64_t t17459 = ((*t17458)).base;
-int64_t t17460 = p1;
-s_SortSpan * t17461 = p0;
-int64_t t17462 = ((*t17461)).width;
-int64_t t17463 = (int64_t)((uint64_t)(t17460) * (uint64_t)(t17462));
-int64_t t17464 = (int64_t)((uint64_t)(t17459) + (uint64_t)(t17463));
-s_CConstPtr t17465 = (s_CConstPtr)(uintptr_t)(t17464);
+s_CCompare t17465 = ((*p0)).compare;
 s_SortSpan * t17466 = p0;
 int64_t t17467 = ((*t17466)).base;
-int64_t t17468 = p2;
+int64_t t17468 = p1;
 s_SortSpan * t17469 = p0;
 int64_t t17470 = ((*t17469)).width;
 int64_t t17471 = (int64_t)((uint64_t)(t17468) * (uint64_t)(t17470));
 int64_t t17472 = (int64_t)((uint64_t)(t17467) + (uint64_t)(t17471));
 s_CConstPtr t17473 = (s_CConstPtr)(uintptr_t)(t17472);
-int32_t t17474 = (t17457)(t17465, t17473);
-bool t17475 = t17474 < INT64_C(0);
-return t17475;
+s_SortSpan * t17474 = p0;
+int64_t t17475 = ((*t17474)).base;
+int64_t t17476 = p2;
+s_SortSpan * t17477 = p0;
+int64_t t17478 = ((*t17477)).width;
+int64_t t17479 = (int64_t)((uint64_t)(t17476) * (uint64_t)(t17478));
+int64_t t17480 = (int64_t)((uint64_t)(t17475) + (uint64_t)(t17479));
+s_CConstPtr t17481 = (s_CConstPtr)(uintptr_t)(t17480);
+int32_t t17482 = (t17465)(t17473, t17481);
+bool t17483 = t17482 < INT64_C(0);
+return t17483;
 }
 }
 
 static inline __attribute__((always_inline)) void f_exchangeRecords(s_SortSpan * p0, int64_t p1, int64_t p2) {
 {
-s_SortSpan * t17476 = p0;
-int64_t t17477 = ((*t17476)).base;
-int64_t t17478 = p1;
-s_SortSpan * t17479 = p0;
-int64_t t17480 = ((*t17479)).width;
-int64_t t17481 = (int64_t)((uint64_t)(t17478) * (uint64_t)(t17480));
-int64_t t17482 = (int64_t)((uint64_t)(t17477) + (uint64_t)(t17481));
-int64_t t17483 = t17482;
 s_SortSpan * t17484 = p0;
 int64_t t17485 = ((*t17484)).base;
-int64_t t17486 = p2;
+int64_t t17486 = p1;
 s_SortSpan * t17487 = p0;
 int64_t t17488 = ((*t17487)).width;
 int64_t t17489 = (int64_t)((uint64_t)(t17486) * (uint64_t)(t17488));
 int64_t t17490 = (int64_t)((uint64_t)(t17485) + (uint64_t)(t17489));
 int64_t t17491 = t17490;
-int64_t t17492 = INT64_C(0);
-for (;;) {
-int64_t t17493 = t17492;
-int64_t t17494 = (int64_t)((uint64_t)(t17493) + (uint64_t)(INT64_C(8)));
+s_SortSpan * t17492 = p0;
+int64_t t17493 = ((*t17492)).base;
+int64_t t17494 = p2;
 s_SortSpan * t17495 = p0;
 int64_t t17496 = ((*t17495)).width;
-bool t17497 = t17494 <= t17496;
-if (!(t17497)) break;
+int64_t t17497 = (int64_t)((uint64_t)(t17494) * (uint64_t)(t17496));
+int64_t t17498 = (int64_t)((uint64_t)(t17493) + (uint64_t)(t17497));
+int64_t t17499 = t17498;
+int64_t t17500 = INT64_C(0);
+for (;;) {
+int64_t t17501 = t17500;
+int64_t t17502 = (int64_t)((uint64_t)(t17501) + (uint64_t)(INT64_C(8)));
+s_SortSpan * t17503 = p0;
+int64_t t17504 = ((*t17503)).width;
+bool t17505 = t17502 <= t17504;
+if (!(t17505)) break;
 {
-int64_t t17498 = t17483;
-int64_t t17499 = t17492;
-int64_t t17500 = (int64_t)((uint64_t)(t17498) + (uint64_t)(t17499));
-int64_t t17501; RUN_FIXED_COPY(&t17501, (void *)(uintptr_t)(t17500), sizeof t17501);
-int64_t t17502 = t17501;
-int64_t t17503 = t17502;
-int64_t t17504 = t17483;
-int64_t t17505 = t17492;
-int64_t t17506 = (int64_t)((uint64_t)(t17504) + (uint64_t)(t17505));
-int64_t t17507 = t17491;
-int64_t t17508 = t17492;
-int64_t t17509 = (int64_t)((uint64_t)(t17507) + (uint64_t)(t17508));
-int64_t t17510; RUN_FIXED_COPY(&t17510, (void *)(uintptr_t)(t17509), sizeof t17510);
+int64_t t17506 = t17491;
+int64_t t17507 = t17500;
+int64_t t17508 = (int64_t)((uint64_t)(t17506) + (uint64_t)(t17507));
+int64_t t17509; RUN_FIXED_COPY(&t17509, (void *)(uintptr_t)(t17508), sizeof t17509);
+int64_t t17510 = t17509;
 int64_t t17511 = t17510;
-int64_t t17512 = (int64_t)(t17511);
-RUN_FIXED_COPY((void *)(uintptr_t)(t17506), &t17512, sizeof t17512);
-int64_t t17513 = t17491;
-int64_t t17514 = t17492;
-int64_t t17515 = (int64_t)((uint64_t)(t17513) + (uint64_t)(t17514));
-int64_t t17516 = t17503;
-int64_t t17517 = (int64_t)(t17516);
-RUN_FIXED_COPY((void *)(uintptr_t)(t17515), &t17517, sizeof t17517);
-int64_t t17518 = t17492;
-int64_t t17519 = (int64_t)((uint64_t)(t17518) + (uint64_t)(INT64_C(8)));
-t17492 = t17519;
+int64_t t17512 = t17491;
+int64_t t17513 = t17500;
+int64_t t17514 = (int64_t)((uint64_t)(t17512) + (uint64_t)(t17513));
+int64_t t17515 = t17499;
+int64_t t17516 = t17500;
+int64_t t17517 = (int64_t)((uint64_t)(t17515) + (uint64_t)(t17516));
+int64_t t17518; RUN_FIXED_COPY(&t17518, (void *)(uintptr_t)(t17517), sizeof t17518);
+int64_t t17519 = t17518;
+int64_t t17520 = (int64_t)(t17519);
+RUN_FIXED_COPY((void *)(uintptr_t)(t17514), &t17520, sizeof t17520);
+int64_t t17521 = t17499;
+int64_t t17522 = t17500;
+int64_t t17523 = (int64_t)((uint64_t)(t17521) + (uint64_t)(t17522));
+int64_t t17524 = t17511;
+int64_t t17525 = (int64_t)(t17524);
+RUN_FIXED_COPY((void *)(uintptr_t)(t17523), &t17525, sizeof t17525);
+int64_t t17526 = t17500;
+int64_t t17527 = (int64_t)((uint64_t)(t17526) + (uint64_t)(INT64_C(8)));
+t17500 = t17527;
 }
 }
 for (;;) {
-int64_t t17520 = t17492;
-s_SortSpan * t17521 = p0;
-int64_t t17522 = ((*t17521)).width;
-bool t17523 = t17520 < t17522;
-if (!(t17523)) break;
+int64_t t17528 = t17500;
+s_SortSpan * t17529 = p0;
+int64_t t17530 = ((*t17529)).width;
+bool t17531 = t17528 < t17530;
+if (!(t17531)) break;
 {
-int64_t t17524 = t17483;
-int64_t t17525 = t17492;
-int64_t t17526 = (int64_t)((uint64_t)(t17524) + (uint64_t)(t17525));
-int64_t t17527 = *(const uint8_t *)(void *)(uintptr_t)(t17526);
-int64_t t17528 = t17527;
-int64_t t17529 = t17483;
-int64_t t17530 = t17492;
-int64_t t17531 = (int64_t)((uint64_t)(t17529) + (uint64_t)(t17530));
 int64_t t17532 = t17491;
-int64_t t17533 = t17492;
+int64_t t17533 = t17500;
 int64_t t17534 = (int64_t)((uint64_t)(t17532) + (uint64_t)(t17533));
 int64_t t17535 = *(const uint8_t *)(void *)(uintptr_t)(t17534);
-*(uint8_t *)(void *)(uintptr_t)(t17531) = (uint8_t)(t17535);
-int64_t t17536 = t17491;
-int64_t t17537 = t17492;
-int64_t t17538 = (int64_t)((uint64_t)(t17536) + (uint64_t)(t17537));
-int64_t t17539 = t17528;
-*(uint8_t *)(void *)(uintptr_t)(t17538) = (uint8_t)(t17539);
-int64_t t17540 = t17492;
-int64_t t17541 = (int64_t)((uint64_t)(t17540) + (uint64_t)(INT64_C(1)));
-t17492 = t17541;
+int64_t t17536 = t17535;
+int64_t t17537 = t17491;
+int64_t t17538 = t17500;
+int64_t t17539 = (int64_t)((uint64_t)(t17537) + (uint64_t)(t17538));
+int64_t t17540 = t17499;
+int64_t t17541 = t17500;
+int64_t t17542 = (int64_t)((uint64_t)(t17540) + (uint64_t)(t17541));
+int64_t t17543 = *(const uint8_t *)(void *)(uintptr_t)(t17542);
+*(uint8_t *)(void *)(uintptr_t)(t17539) = (uint8_t)(t17543);
+int64_t t17544 = t17499;
+int64_t t17545 = t17500;
+int64_t t17546 = (int64_t)((uint64_t)(t17544) + (uint64_t)(t17545));
+int64_t t17547 = t17536;
+*(uint8_t *)(void *)(uintptr_t)(t17546) = (uint8_t)(t17547);
+int64_t t17548 = t17500;
+int64_t t17549 = (int64_t)((uint64_t)(t17548) + (uint64_t)(INT64_C(1)));
+t17500 = t17549;
 }
 }
 }
@@ -35007,52 +35031,52 @@ t17492 = t17541;
 
 static void f_sift(s_SortSpan * p0, int64_t p1, int64_t p2) {
 {
-int64_t t17542 = p1;
-int64_t t17543 = t17542;
-for (;;) {
-int64_t t17544 = t17543;
-int64_t t17545 = p2;
-int64_t t17546 = (int64_t)((int64_t)(t17545) / (int64_t)(INT64_C(2)));
-bool t17547 = t17544 < t17546;
-if (!(t17547)) break;
-{
-int64_t t17548 = t17543;
-int64_t t17549 = (int64_t)((uint64_t)(t17548) * (uint64_t)(INT64_C(2)));
-int64_t t17550 = (int64_t)((uint64_t)(t17549) + (uint64_t)(INT64_C(1)));
+int64_t t17550 = p1;
 int64_t t17551 = t17550;
+for (;;) {
 int64_t t17552 = t17551;
-int64_t t17553 = (int64_t)((uint64_t)(t17552) + (uint64_t)(INT64_C(1)));
-int64_t t17554 = p2;
-bool t17555 = t17553 < t17554;
-bool t17556 = t17555;
-if (t17556) {
-s_SortSpan * t17557 = p0;
-int64_t t17558 = t17551;
-int64_t t17559 = t17551;
-int64_t t17560 = (int64_t)((uint64_t)(t17559) + (uint64_t)(INT64_C(1)));
-bool t17561 = f_precedes(t17557, t17558, t17560);
-t17556 = t17561; }
-if (t17556)
+int64_t t17553 = p2;
+int64_t t17554 = (int64_t)((int64_t)(t17553) / (int64_t)(INT64_C(2)));
+bool t17555 = t17552 < t17554;
+if (!(t17555)) break;
 {
-int64_t t17562 = t17551;
-int64_t t17563 = (int64_t)((uint64_t)(t17562) + (uint64_t)(INT64_C(1)));
-t17551 = t17563;
+int64_t t17556 = t17551;
+int64_t t17557 = (int64_t)((uint64_t)(t17556) * (uint64_t)(INT64_C(2)));
+int64_t t17558 = (int64_t)((uint64_t)(t17557) + (uint64_t)(INT64_C(1)));
+int64_t t17559 = t17558;
+int64_t t17560 = t17559;
+int64_t t17561 = (int64_t)((uint64_t)(t17560) + (uint64_t)(INT64_C(1)));
+int64_t t17562 = p2;
+bool t17563 = t17561 < t17562;
+bool t17564 = t17563;
+if (t17564) {
+s_SortSpan * t17565 = p0;
+int64_t t17566 = t17559;
+int64_t t17567 = t17559;
+int64_t t17568 = (int64_t)((uint64_t)(t17567) + (uint64_t)(INT64_C(1)));
+bool t17569 = f_precedes(t17565, t17566, t17568);
+t17564 = t17569; }
+if (t17564)
+{
+int64_t t17570 = t17559;
+int64_t t17571 = (int64_t)((uint64_t)(t17570) + (uint64_t)(INT64_C(1)));
+t17559 = t17571;
 }
-s_SortSpan * t17564 = p0;
-int64_t t17565 = t17543;
-int64_t t17566 = t17551;
-bool t17567 = f_precedes(t17564, t17565, t17566);
-bool t17568 = !(t17567);
-if (t17568)
+s_SortSpan * t17572 = p0;
+int64_t t17573 = t17551;
+int64_t t17574 = t17559;
+bool t17575 = f_precedes(t17572, t17573, t17574);
+bool t17576 = !(t17575);
+if (t17576)
 {
 break;
 }
-s_SortSpan * t17569 = p0;
-int64_t t17570 = t17543;
-int64_t t17571 = t17551;
-f_exchangeRecords(t17569, t17570, t17571);
-int64_t t17572 = t17551;
-t17543 = t17572;
+s_SortSpan * t17577 = p0;
+int64_t t17578 = t17551;
+int64_t t17579 = t17559;
+f_exchangeRecords(t17577, t17578, t17579);
+int64_t t17580 = t17559;
+t17551 = t17580;
 }
 }
 }
@@ -35060,110 +35084,110 @@ t17543 = t17572;
 
 void run_sort_entries(s_CPtr p0, s_CSize p1, s_CSize p2, s_CCompare p3) {
 {
-s_CSize t17573 = p1;
-int64_t t17574 = (int64_t)(uintptr_t)(t17573);
-int64_t t17575 = t17574;
-int64_t t17576 = t17575;
-bool t17577 = t17576 < INT64_C(2);
-if (t17577)
-{
-return;
-}
-s_SortSpan t17578 = {0};
-s_CPtr t17579 = p0;
-int64_t t17580 = (int64_t)(uintptr_t)(t17579);
-t17578.base = t17580;
-s_CSize t17581 = p2;
+s_CSize t17581 = p1;
 int64_t t17582 = (int64_t)(uintptr_t)(t17581);
-t17578.width = t17582;
-s_CCompare t17583 = p3;
-t17578.compare = t17583;
-s_SortSpan t17584 = t17578;
-int64_t t17585 = t17575;
-int64_t t17586 = (int64_t)((uint64_t)(t17585) + (uint64_t)(INT64_C(8)));
-int64_t t17587 = t17586;
-int64_t t17589 = t17575;
-for (int64_t t17588 = INT64_C(1); t17588 < t17589; ++t17588) {
-{
-int64_t t17590 = t17588;
-int64_t t17591 = t17590;
-for (;;) {
-int64_t t17592 = t17591;
-bool t17593 = t17592 > INT64_C(0);
-bool t17594 = t17593;
-if (t17594) {
-s_SortSpan * t17595 = &(t17584);
-int64_t t17596 = t17591;
-int64_t t17597 = t17591;
-int64_t t17598 = (int64_t)((uint64_t)(t17597) - (uint64_t)(INT64_C(1)));
-bool t17599 = f_precedes(t17595, t17596, t17598);
-t17594 = t17599; }
-if (!(t17594)) break;
-{
-s_SortSpan * t17600 = &(t17584);
-int64_t t17601 = t17591;
-int64_t t17602 = (int64_t)((uint64_t)(t17601) - (uint64_t)(INT64_C(1)));
-int64_t t17603 = t17591;
-f_exchangeRecords(t17600, t17602, t17603);
-int64_t t17604 = t17591;
-int64_t t17605 = (int64_t)((uint64_t)(t17604) - (uint64_t)(INT64_C(1)));
-t17591 = t17605;
-int64_t t17606 = t17587;
-int64_t t17607 = (int64_t)((uint64_t)(t17606) - (uint64_t)(INT64_C(1)));
-t17587 = t17607;
-int64_t t17608 = t17587;
-bool t17609 = t17608 == INT64_C(0);
-if (t17609)
-{
-break;
-}
-}
-}
-int64_t t17610 = t17587;
-bool t17611 = t17610 == INT64_C(0);
-if (t17611)
-{
-break;
-}
-}
-}
-int64_t t17612 = t17587;
-bool t17613 = t17612 != INT64_C(0);
-if (t17613)
+int64_t t17583 = t17582;
+int64_t t17584 = t17583;
+bool t17585 = t17584 < INT64_C(2);
+if (t17585)
 {
 return;
 }
-int64_t t17614 = t17575;
-int64_t t17615 = (int64_t)((int64_t)(t17614) / (int64_t)(INT64_C(2)));
-int64_t t17616 = t17615;
-for (;;) {
-int64_t t17617 = t17616;
-bool t17618 = t17617 > INT64_C(0);
-if (!(t17618)) break;
+s_SortSpan t17586 = {0};
+s_CPtr t17587 = p0;
+int64_t t17588 = (int64_t)(uintptr_t)(t17587);
+t17586.base = t17588;
+s_CSize t17589 = p2;
+int64_t t17590 = (int64_t)(uintptr_t)(t17589);
+t17586.width = t17590;
+s_CCompare t17591 = p3;
+t17586.compare = t17591;
+s_SortSpan t17592 = t17586;
+int64_t t17593 = t17583;
+int64_t t17594 = (int64_t)((uint64_t)(t17593) + (uint64_t)(INT64_C(8)));
+int64_t t17595 = t17594;
+int64_t t17597 = t17583;
+for (int64_t t17596 = INT64_C(1); t17596 < t17597; ++t17596) {
 {
-int64_t t17619 = t17616;
-int64_t t17620 = (int64_t)((uint64_t)(t17619) - (uint64_t)(INT64_C(1)));
-t17616 = t17620;
-s_SortSpan * t17621 = &(t17584);
-int64_t t17622 = t17616;
-int64_t t17623 = t17575;
-f_sift(t17621, t17622, t17623);
+int64_t t17598 = t17596;
+int64_t t17599 = t17598;
+for (;;) {
+int64_t t17600 = t17599;
+bool t17601 = t17600 > INT64_C(0);
+bool t17602 = t17601;
+if (t17602) {
+s_SortSpan * t17603 = &(t17592);
+int64_t t17604 = t17599;
+int64_t t17605 = t17599;
+int64_t t17606 = (int64_t)((uint64_t)(t17605) - (uint64_t)(INT64_C(1)));
+bool t17607 = f_precedes(t17603, t17604, t17606);
+t17602 = t17607; }
+if (!(t17602)) break;
+{
+s_SortSpan * t17608 = &(t17592);
+int64_t t17609 = t17599;
+int64_t t17610 = (int64_t)((uint64_t)(t17609) - (uint64_t)(INT64_C(1)));
+int64_t t17611 = t17599;
+f_exchangeRecords(t17608, t17610, t17611);
+int64_t t17612 = t17599;
+int64_t t17613 = (int64_t)((uint64_t)(t17612) - (uint64_t)(INT64_C(1)));
+t17599 = t17613;
+int64_t t17614 = t17595;
+int64_t t17615 = (int64_t)((uint64_t)(t17614) - (uint64_t)(INT64_C(1)));
+t17595 = t17615;
+int64_t t17616 = t17595;
+bool t17617 = t17616 == INT64_C(0);
+if (t17617)
+{
+break;
+}
+}
+}
+int64_t t17618 = t17595;
+bool t17619 = t17618 == INT64_C(0);
+if (t17619)
+{
+break;
+}
+}
+}
+int64_t t17620 = t17595;
+bool t17621 = t17620 != INT64_C(0);
+if (t17621)
+{
+return;
+}
+int64_t t17622 = t17583;
+int64_t t17623 = (int64_t)((int64_t)(t17622) / (int64_t)(INT64_C(2)));
+int64_t t17624 = t17623;
+for (;;) {
+int64_t t17625 = t17624;
+bool t17626 = t17625 > INT64_C(0);
+if (!(t17626)) break;
+{
+int64_t t17627 = t17624;
+int64_t t17628 = (int64_t)((uint64_t)(t17627) - (uint64_t)(INT64_C(1)));
+t17624 = t17628;
+s_SortSpan * t17629 = &(t17592);
+int64_t t17630 = t17624;
+int64_t t17631 = t17583;
+f_sift(t17629, t17630, t17631);
 }
 }
 for (;;) {
-int64_t t17624 = t17575;
-bool t17625 = t17624 > INT64_C(1);
-if (!(t17625)) break;
+int64_t t17632 = t17583;
+bool t17633 = t17632 > INT64_C(1);
+if (!(t17633)) break;
 {
-int64_t t17626 = t17575;
-int64_t t17627 = (int64_t)((uint64_t)(t17626) - (uint64_t)(INT64_C(1)));
-t17575 = t17627;
-s_SortSpan * t17628 = &(t17584);
-int64_t t17629 = t17575;
-f_exchangeRecords(t17628, INT64_C(0), t17629);
-s_SortSpan * t17630 = &(t17584);
-int64_t t17631 = t17575;
-f_sift(t17630, INT64_C(0), t17631);
+int64_t t17634 = t17583;
+int64_t t17635 = (int64_t)((uint64_t)(t17634) - (uint64_t)(INT64_C(1)));
+t17583 = t17635;
+s_SortSpan * t17636 = &(t17592);
+int64_t t17637 = t17583;
+f_exchangeRecords(t17636, INT64_C(0), t17637);
+s_SortSpan * t17638 = &(t17592);
+int64_t t17639 = t17583;
+f_sift(t17638, INT64_C(0), t17639);
 }
 }
 }
@@ -35171,115 +35195,115 @@ f_sift(t17630, INT64_C(0), t17631);
 
 static void f_invalidStackSize(void) {
 {
-s_CString t17632 = ((s_CString){.ptr="run: invalid RUN_STACK_MAX\012", .len=27});
-s_CChars t17633 = (t17632).ptr;
-int64_t t17634 = (t17632).len;
-f_abiWrite(INT64_C(1), t17633, t17634);
+s_CString t17640 = ((s_CString){.ptr="run: invalid RUN_STACK_MAX\012", .len=27});
+s_CChars t17641 = (t17640).ptr;
+int64_t t17642 = (t17640).len;
+f_abiWrite(INT64_C(1), t17641, t17642);
 f_exit((int32_t)(INT64_C(1)));
 }
 }
 
 s_CSize run_stack_max_size(void) {
 {
-bool t17635 = f_abiWasi();
-if (t17635)
+bool t17643 = f_abiWasi();
+if (t17643)
 {
-s_CSize t17636 = (s_CSize)(uintptr_t)(INT64_C(0));
-return t17636;
+s_CSize t17644 = (s_CSize)(uintptr_t)(INT64_C(0));
+return t17644;
 }
-int64_t t17637 = g_stackLimit;
-bool t17638 = t17637 != INT64_C(0);
-if (t17638)
+int64_t t17645 = g_stackLimit;
+bool t17646 = t17645 != INT64_C(0);
+if (t17646)
 {
-int64_t t17639 = g_stackLimit;
-s_CSize t17640 = (s_CSize)(uintptr_t)(t17639);
-return t17640;
+int64_t t17647 = g_stackLimit;
+s_CSize t17648 = (s_CSize)(uintptr_t)(t17647);
+return t17648;
 }
-s_CSize t17641 = f_runVmemPageSize();
-int64_t t17642 = (int64_t)(uintptr_t)(t17641);
-int64_t t17643 = t17642;
-s_CChars t17644 = (((s_CString){.ptr="RUN_STACK_MAX", .len=13})).ptr;
-s_CChars t17645 = f_getenv(t17644);
-s_CChars t17646 = t17645;
-int64_t t17647 = g_defaultStackMax;
-int64_t t17648 = t17647;
-s_CChars t17649 = t17646;
-bool t17650 = f_emptyPath(t17649);
-bool t17651 = !(t17650);
-if (t17651)
+s_CSize t17649 = f_runVmemPageSize();
+int64_t t17650 = (int64_t)(uintptr_t)(t17649);
+int64_t t17651 = t17650;
+s_CChars t17652 = (((s_CString){.ptr="RUN_STACK_MAX", .len=13})).ptr;
+s_CChars t17653 = f_getenv(t17652);
+s_CChars t17654 = t17653;
+int64_t t17655 = g_defaultStackMax;
+int64_t t17656 = t17655;
+s_CChars t17657 = t17654;
+bool t17658 = f_emptyPath(t17657);
+bool t17659 = !(t17658);
+if (t17659)
 {
-t17648 = INT64_C(0);
-s_CChars t17652 = t17646;
-int64_t t17653 = (int64_t)(uintptr_t)(t17652);
-int64_t t17654 = t17653;
+t17656 = INT64_C(0);
+s_CChars t17660 = t17654;
+int64_t t17661 = (int64_t)(uintptr_t)(t17660);
+int64_t t17662 = t17661;
 for (;;) {
 if (!(true)) break;
 {
-int64_t t17655 = t17654;
-int64_t t17656 = *(const uint8_t *)(void *)(uintptr_t)(t17655);
-int64_t t17657 = t17656;
-int64_t t17658 = t17657;
-bool t17659 = t17658 == INT64_C(0);
-if (t17659)
+int64_t t17663 = t17662;
+int64_t t17664 = *(const uint8_t *)(void *)(uintptr_t)(t17663);
+int64_t t17665 = t17664;
+int64_t t17666 = t17665;
+bool t17667 = t17666 == INT64_C(0);
+if (t17667)
 {
 break;
 }
-int64_t t17660 = t17657;
-int64_t t17661 = (int64_t)((uint64_t)(t17660) - (uint64_t)(INT64_C(48)));
-int64_t t17662 = t17661;
-int64_t t17663 = t17662;
-bool t17664 = t17663 < INT64_C(0);
-bool t17665 = t17664;
-if (!t17665) {
-int64_t t17666 = t17662;
-bool t17667 = t17666 > INT64_C(9);
-t17665 = t17667; }
-bool t17668 = t17665;
-if (!t17668) {
-int64_t t17669 = t17648;
-int64_t t17670 = f_abiLimit();
-int64_t t17671 = t17643;
-int64_t t17672 = (int64_t)((uint64_t)(t17670) - (uint64_t)(t17671));
-int64_t t17673 = t17662;
-int64_t t17674 = (int64_t)((uint64_t)(t17672) - (uint64_t)(t17673));
-int64_t t17675 = (int64_t)((int64_t)(t17674) / (int64_t)(INT64_C(10)));
-bool t17676 = t17669 > t17675;
-t17668 = t17676; }
-if (t17668)
+int64_t t17668 = t17665;
+int64_t t17669 = (int64_t)((uint64_t)(t17668) - (uint64_t)(INT64_C(48)));
+int64_t t17670 = t17669;
+int64_t t17671 = t17670;
+bool t17672 = t17671 < INT64_C(0);
+bool t17673 = t17672;
+if (!t17673) {
+int64_t t17674 = t17670;
+bool t17675 = t17674 > INT64_C(9);
+t17673 = t17675; }
+bool t17676 = t17673;
+if (!t17676) {
+int64_t t17677 = t17656;
+int64_t t17678 = f_abiLimit();
+int64_t t17679 = t17651;
+int64_t t17680 = (int64_t)((uint64_t)(t17678) - (uint64_t)(t17679));
+int64_t t17681 = t17670;
+int64_t t17682 = (int64_t)((uint64_t)(t17680) - (uint64_t)(t17681));
+int64_t t17683 = (int64_t)((int64_t)(t17682) / (int64_t)(INT64_C(10)));
+bool t17684 = t17677 > t17683;
+t17676 = t17684; }
+if (t17676)
 {
 f_invalidStackSize();
 }
-int64_t t17677 = t17648;
-int64_t t17678 = (int64_t)((uint64_t)(t17677) * (uint64_t)(INT64_C(10)));
-int64_t t17679 = t17662;
-int64_t t17680 = (int64_t)((uint64_t)(t17678) + (uint64_t)(t17679));
-t17648 = t17680;
-int64_t t17681 = t17654;
-int64_t t17682 = (int64_t)((uint64_t)(t17681) + (uint64_t)(INT64_C(1)));
-t17654 = t17682;
+int64_t t17685 = t17656;
+int64_t t17686 = (int64_t)((uint64_t)(t17685) * (uint64_t)(INT64_C(10)));
+int64_t t17687 = t17670;
+int64_t t17688 = (int64_t)((uint64_t)(t17686) + (uint64_t)(t17687));
+t17656 = t17688;
+int64_t t17689 = t17662;
+int64_t t17690 = (int64_t)((uint64_t)(t17689) + (uint64_t)(INT64_C(1)));
+t17662 = t17690;
 }
 }
-int64_t t17683 = t17648;
-int64_t t17684 = t17643;
-bool t17685 = t17683 < t17684;
-if (t17685)
+int64_t t17691 = t17656;
+int64_t t17692 = t17651;
+bool t17693 = t17691 < t17692;
+if (t17693)
 {
 f_invalidStackSize();
 }
-int64_t t17686 = t17648;
-int64_t t17687 = t17648;
-int64_t t17688 = t17643;
-int64_t t17689 = (int64_t)(t17688);
-if (t17689 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t17690 = (t17689 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t17687) % t17689));
-int64_t t17691 = (int64_t)((uint64_t)(t17686) - (uint64_t)(t17690));
-t17648 = t17691;
+int64_t t17694 = t17656;
+int64_t t17695 = t17656;
+int64_t t17696 = t17651;
+int64_t t17697 = (int64_t)(t17696);
+if (t17697 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t17698 = (t17697 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t17695) % t17697));
+int64_t t17699 = (int64_t)((uint64_t)(t17694) - (uint64_t)(t17698));
+t17656 = t17699;
 }
-int64_t t17692 = t17648;
-g_stackLimit = t17692;
-int64_t t17693 = t17648;
-s_CSize t17694 = (s_CSize)(uintptr_t)(t17693);
-return t17694;
+int64_t t17700 = t17656;
+g_stackLimit = t17700;
+int64_t t17701 = t17656;
+s_CSize t17702 = (s_CSize)(uintptr_t)(t17701);
+return t17702;
 }
 }
 
@@ -35287,288 +35311,288 @@ static int64_t f_initialStackCommit(void) {
 {
 #if defined(_WIN32)
 {
-int64_t t17695 = g_initialCommit;
-int64_t t17696 = g_stackHeadroom;
-int64_t t17697 = (int64_t)((uint64_t)(t17695) + (uint64_t)(t17696));
-return t17697;
+int64_t t17703 = g_initialCommit;
+int64_t t17704 = g_stackHeadroom;
+int64_t t17705 = (int64_t)((uint64_t)(t17703) + (uint64_t)(t17704));
+return t17705;
 }
 #endif
-int64_t t17698 = g_initialCommit;
-return t17698;
+int64_t t17706 = g_initialCommit;
+return t17706;
 }
 }
 
 static void f_allocateStack(s_CGoroutine * p0) {
 {
-s_CSize t17699 = f_runStackMaxSize();
-int64_t t17700 = (int64_t)(uintptr_t)(t17699);
-int64_t t17701 = t17700;
-int64_t t17702 = g_pageSize;
-int64_t t17703 = t17701;
-int64_t t17704 = (int64_t)((uint64_t)(t17702) + (uint64_t)(t17703));
-s_CSize t17705 = (s_CSize)(uintptr_t)(t17704);
-s_CPtr t17706 = f_runVmemReserve(t17705);
-int64_t t17707 = (int64_t)(uintptr_t)(t17706);
-int64_t t17708 = t17707;
+s_CSize t17707 = f_runStackMaxSize();
+int64_t t17708 = (int64_t)(uintptr_t)(t17707);
 int64_t t17709 = t17708;
-bool t17710 = t17709 == INT64_C(0);
-if (t17710)
+int64_t t17710 = g_pageSize;
+int64_t t17711 = t17709;
+int64_t t17712 = (int64_t)((uint64_t)(t17710) + (uint64_t)(t17711));
+s_CSize t17713 = (s_CSize)(uintptr_t)(t17712);
+s_CPtr t17714 = f_runVmemReserve(t17713);
+int64_t t17715 = (int64_t)(uintptr_t)(t17714);
+int64_t t17716 = t17715;
+int64_t t17717 = t17716;
+bool t17718 = t17717 == INT64_C(0);
+if (t17718)
 {
 f_failRuntime(((s_CString){.ptr="failed to reserve green stack", .len=29}));
 }
-int64_t t17711 = f_initialStackCommit();
-int64_t t17712 = t17711;
-int64_t t17713 = t17712;
-int64_t t17714 = g_pageSize;
-bool t17715 = t17713 < t17714;
-if (t17715)
+int64_t t17719 = f_initialStackCommit();
+int64_t t17720 = t17719;
+int64_t t17721 = t17720;
+int64_t t17722 = g_pageSize;
+bool t17723 = t17721 < t17722;
+if (t17723)
 {
-int64_t t17716 = g_pageSize;
-t17712 = t17716;
+int64_t t17724 = g_pageSize;
+t17720 = t17724;
 }
-int64_t t17717 = t17712;
-int64_t t17718 = g_pageSize;
-int64_t t17719 = f_alignedSize(t17717, t17718);
-t17712 = t17719;
-int64_t t17720 = t17712;
-int64_t t17721 = t17701;
-bool t17722 = t17720 > t17721;
-if (t17722)
-{
-int64_t t17723 = t17701;
-t17712 = t17723;
-}
-s_CGoroutine * t17724 = p0;
-int64_t t17725 = t17708;
+int64_t t17725 = t17720;
 int64_t t17726 = g_pageSize;
-int64_t t17727 = (int64_t)((uint64_t)(t17725) + (uint64_t)(t17726));
-s_CPtr t17728 = (s_CPtr)(uintptr_t)(t17727);
-((*t17724)).stack_base = t17728;
-s_CGoroutine * t17729 = p0;
-int64_t t17730 = t17701;
-((*t17729)).stack_size = t17730;
-s_CGoroutine * t17731 = p0;
-int64_t t17732 = t17712;
-((*t17731)).stack_committed = t17732;
-s_CGoroutine * t17733 = p0;
-int64_t t17734 = t17708;
-int64_t t17735 = g_pageSize;
-int64_t t17736 = (int64_t)((uint64_t)(t17734) + (uint64_t)(t17735));
-int64_t t17737 = t17701;
-int64_t t17738 = (int64_t)((uint64_t)(t17736) + (uint64_t)(t17737));
-int64_t t17739 = t17712;
-int64_t t17740 = (int64_t)((uint64_t)(t17738) - (uint64_t)(t17739));
-s_CPtr t17741 = (s_CPtr)(uintptr_t)(t17740);
-((*t17733)).stack_lo = t17741;
-s_CGoroutine * t17742 = p0;
-s_CPtr t17743 = ((*t17742)).stack_lo;
-int64_t t17744 = t17712;
-s_CSize t17745 = (s_CSize)(uintptr_t)(t17744);
-f_runVmemProtect(t17743, t17745, (int32_t)(INT64_C(3)));
+int64_t t17727 = f_alignedSize(t17725, t17726);
+t17720 = t17727;
+int64_t t17728 = t17720;
+int64_t t17729 = t17709;
+bool t17730 = t17728 > t17729;
+if (t17730)
+{
+int64_t t17731 = t17709;
+t17720 = t17731;
+}
+s_CGoroutine * t17732 = p0;
+int64_t t17733 = t17716;
+int64_t t17734 = g_pageSize;
+int64_t t17735 = (int64_t)((uint64_t)(t17733) + (uint64_t)(t17734));
+s_CPtr t17736 = (s_CPtr)(uintptr_t)(t17735);
+((*t17732)).stack_base = t17736;
+s_CGoroutine * t17737 = p0;
+int64_t t17738 = t17709;
+((*t17737)).stack_size = t17738;
+s_CGoroutine * t17739 = p0;
+int64_t t17740 = t17720;
+((*t17739)).stack_committed = t17740;
+s_CGoroutine * t17741 = p0;
+int64_t t17742 = t17716;
+int64_t t17743 = g_pageSize;
+int64_t t17744 = (int64_t)((uint64_t)(t17742) + (uint64_t)(t17743));
+int64_t t17745 = t17709;
+int64_t t17746 = (int64_t)((uint64_t)(t17744) + (uint64_t)(t17745));
+int64_t t17747 = t17720;
+int64_t t17748 = (int64_t)((uint64_t)(t17746) - (uint64_t)(t17747));
+s_CPtr t17749 = (s_CPtr)(uintptr_t)(t17748);
+((*t17741)).stack_lo = t17749;
+s_CGoroutine * t17750 = p0;
+s_CPtr t17751 = ((*t17750)).stack_lo;
+int64_t t17752 = t17720;
+s_CSize t17753 = (s_CSize)(uintptr_t)(t17752);
+f_runVmemProtect(t17751, t17753, (int32_t)(INT64_C(3)));
 }
 }
 
 static inline __attribute__((always_inline)) int64_t f_stackTop(s_CGoroutine * p0) {
 {
-s_CGoroutine * t17746 = p0;
-s_CPtr t17747 = ((*t17746)).stack_base;
-int64_t t17748 = (int64_t)(uintptr_t)(t17747);
-s_CGoroutine * t17749 = p0;
-int64_t t17750 = ((*t17749)).stack_size;
-int64_t t17751 = (int64_t)((uint64_t)(t17748) + (uint64_t)(t17750));
-return t17751;
+s_CGoroutine * t17754 = p0;
+s_CPtr t17755 = ((*t17754)).stack_base;
+int64_t t17756 = (int64_t)(uintptr_t)(t17755);
+s_CGoroutine * t17757 = p0;
+int64_t t17758 = ((*t17757)).stack_size;
+int64_t t17759 = (int64_t)((uint64_t)(t17756) + (uint64_t)(t17758));
+return t17759;
 }
 }
 
 static inline __attribute__((always_inline)) int64_t f_recordStack(s_CGoroutine * p0, int64_t p1) {
 {
-s_CGoroutine * t17752 = p0;
-int64_t t17753 = f_stackTop(t17752);
-int64_t t17754 = p1;
-int64_t t17755 = (int64_t)((uint64_t)(t17753) - (uint64_t)(t17754));
-int64_t t17756 = t17755;
-int64_t t17757 = t17756;
-bool t17758 = t17757 < INT64_C(0);
-bool t17759 = t17758;
-if (!t17759) {
-int64_t t17760 = t17756;
-s_CGoroutine * t17761 = p0;
-int64_t t17762 = ((*t17761)).stack_size;
-bool t17763 = t17760 > t17762;
-t17759 = t17763; }
-if (t17759)
+s_CGoroutine * t17760 = p0;
+int64_t t17761 = f_stackTop(t17760);
+int64_t t17762 = p1;
+int64_t t17763 = (int64_t)((uint64_t)(t17761) - (uint64_t)(t17762));
+int64_t t17764 = t17763;
+int64_t t17765 = t17764;
+bool t17766 = t17765 < INT64_C(0);
+bool t17767 = t17766;
+if (!t17767) {
+int64_t t17768 = t17764;
+s_CGoroutine * t17769 = p0;
+int64_t t17770 = ((*t17769)).stack_size;
+bool t17771 = t17768 > t17770;
+t17767 = t17771; }
+if (t17767)
 {
 return INT64_C(0);
 }
-int64_t t17764 = t17756;
-s_CGoroutine * t17765 = p0;
-int64_t t17766 = ((*t17765)).stack_watermark;
-bool t17767 = t17764 > t17766;
-if (t17767)
+int64_t t17772 = t17764;
+s_CGoroutine * t17773 = p0;
+int64_t t17774 = ((*t17773)).stack_watermark;
+bool t17775 = t17772 > t17774;
+if (t17775)
 {
-s_CGoroutine * t17768 = p0;
-int64_t t17769 = t17756;
-((*t17768)).stack_watermark = t17769;
+s_CGoroutine * t17776 = p0;
+int64_t t17777 = t17764;
+((*t17776)).stack_watermark = t17777;
 }
-int64_t t17770 = t17756;
-return t17770;
+int64_t t17778 = t17764;
+return t17778;
 }
 }
 
 static void f_growStack(s_CGoroutine * p0, int64_t p1) {
 {
-s_CGoroutine * t17771 = p0;
-int64_t t17772 = f_stackTop(t17771);
-int64_t t17773 = t17772;
-int64_t t17774 = t17773;
-int64_t t17775 = p1;
-int64_t t17776 = (int64_t)((uint64_t)(t17774) - (uint64_t)(t17775));
-s_CGoroutine * t17777 = p0;
-int64_t t17778 = ((*t17777)).stack_size;
-bool t17779 = t17776 > t17778;
-if (t17779)
+s_CGoroutine * t17779 = p0;
+int64_t t17780 = f_stackTop(t17779);
+int64_t t17781 = t17780;
+int64_t t17782 = t17781;
+int64_t t17783 = p1;
+int64_t t17784 = (int64_t)((uint64_t)(t17782) - (uint64_t)(t17783));
+s_CGoroutine * t17785 = p0;
+int64_t t17786 = ((*t17785)).stack_size;
+bool t17787 = t17784 > t17786;
+if (t17787)
 {
 f_runStackOverflow();
 }
-int64_t t17780 = t17773;
-int64_t t17781 = p1;
-int64_t t17782 = (int64_t)((uint64_t)(t17780) - (uint64_t)(t17781));
-int64_t t17783 = g_pageSize;
-int64_t t17784 = f_alignedSize(t17782, t17783);
-int64_t t17785 = t17784;
-#if defined(_WIN32)
-{
-int64_t t17786 = t17773;
-int64_t t17787 = p1;
-int64_t t17788 = (int64_t)((uint64_t)(t17786) - (uint64_t)(t17787));
-int64_t t17789 = g_stackHeadroom;
-int64_t t17790 = (int64_t)((uint64_t)(t17788) + (uint64_t)(t17789));
+int64_t t17788 = t17781;
+int64_t t17789 = p1;
+int64_t t17790 = (int64_t)((uint64_t)(t17788) - (uint64_t)(t17789));
 int64_t t17791 = g_pageSize;
 int64_t t17792 = f_alignedSize(t17790, t17791);
-t17785 = t17792;
-int64_t t17793 = t17785;
-s_CGoroutine * t17794 = p0;
-int64_t t17795 = ((*t17794)).stack_size;
-bool t17796 = t17793 > t17795;
-if (t17796)
+int64_t t17793 = t17792;
+#if defined(_WIN32)
 {
-s_CGoroutine * t17797 = p0;
-int64_t t17798 = ((*t17797)).stack_size;
-t17785 = t17798;
+int64_t t17794 = t17781;
+int64_t t17795 = p1;
+int64_t t17796 = (int64_t)((uint64_t)(t17794) - (uint64_t)(t17795));
+int64_t t17797 = g_stackHeadroom;
+int64_t t17798 = (int64_t)((uint64_t)(t17796) + (uint64_t)(t17797));
+int64_t t17799 = g_pageSize;
+int64_t t17800 = f_alignedSize(t17798, t17799);
+t17793 = t17800;
+int64_t t17801 = t17793;
+s_CGoroutine * t17802 = p0;
+int64_t t17803 = ((*t17802)).stack_size;
+bool t17804 = t17801 > t17803;
+if (t17804)
+{
+s_CGoroutine * t17805 = p0;
+int64_t t17806 = ((*t17805)).stack_size;
+t17793 = t17806;
 }
 }
 #endif
-s_CGoroutine * t17799 = p0;
-int64_t t17800 = ((*t17799)).stack_committed;
-int64_t t17801 = t17800;
-int64_t t17802 = t17785;
-int64_t t17803 = t17801;
-bool t17804 = t17802 <= t17803;
-if (t17804)
+s_CGoroutine * t17807 = p0;
+int64_t t17808 = ((*t17807)).stack_committed;
+int64_t t17809 = t17808;
+int64_t t17810 = t17793;
+int64_t t17811 = t17809;
+bool t17812 = t17810 <= t17811;
+if (t17812)
 {
 return;
 }
-int64_t t17805 = t17785;
-s_CGoroutine * t17806 = p0;
-int64_t t17807 = ((*t17806)).stack_size;
-bool t17808 = t17805 > t17807;
-if (t17808)
+int64_t t17813 = t17793;
+s_CGoroutine * t17814 = p0;
+int64_t t17815 = ((*t17814)).stack_size;
+bool t17816 = t17813 > t17815;
+if (t17816)
 {
 f_runStackOverflow();
 }
-int64_t t17809 = t17801;
-int64_t t17810 = t17809;
+int64_t t17817 = t17809;
+int64_t t17818 = t17817;
 for (;;) {
-int64_t t17811 = t17810;
-int64_t t17812 = t17785;
-bool t17813 = t17811 < t17812;
-if (!(t17813)) break;
+int64_t t17819 = t17818;
+int64_t t17820 = t17793;
+bool t17821 = t17819 < t17820;
+if (!(t17821)) break;
 {
-int64_t t17814 = t17810;
-s_CGoroutine * t17815 = p0;
-int64_t t17816 = ((*t17815)).stack_size;
-int64_t t17817 = (int64_t)((int64_t)(t17816) / (int64_t)(INT64_C(2)));
-bool t17818 = t17814 > t17817;
-int64_t t17821 = {0};
-if (t17818) {
-s_CGoroutine * t17819 = p0;
-int64_t t17820 = ((*t17819)).stack_size;
-t17821 = t17820; } else {
-int64_t t17822 = t17810;
-int64_t t17823 = (int64_t)((uint64_t)(t17822) * (uint64_t)(INT64_C(2)));
-t17821 = t17823; }
-t17810 = t17821;
+int64_t t17822 = t17818;
+s_CGoroutine * t17823 = p0;
+int64_t t17824 = ((*t17823)).stack_size;
+int64_t t17825 = (int64_t)((int64_t)(t17824) / (int64_t)(INT64_C(2)));
+bool t17826 = t17822 > t17825;
+int64_t t17829 = {0};
+if (t17826) {
+s_CGoroutine * t17827 = p0;
+int64_t t17828 = ((*t17827)).stack_size;
+t17829 = t17828; } else {
+int64_t t17830 = t17818;
+int64_t t17831 = (int64_t)((uint64_t)(t17830) * (uint64_t)(INT64_C(2)));
+t17829 = t17831; }
+t17818 = t17829;
 }
 }
-int64_t t17824 = t17773;
-int64_t t17825 = t17810;
-int64_t t17826 = (int64_t)((uint64_t)(t17824) - (uint64_t)(t17825));
-s_CPtr t17827 = (s_CPtr)(uintptr_t)(t17826);
-s_CPtr t17828 = t17827;
-s_CPtr t17829 = t17828;
-int64_t t17830 = t17810;
-int64_t t17831 = t17801;
-int64_t t17832 = (int64_t)((uint64_t)(t17830) - (uint64_t)(t17831));
-s_CSize t17833 = (s_CSize)(uintptr_t)(t17832);
-f_runVmemProtect(t17829, t17833, (int32_t)(INT64_C(3)));
-s_CGoroutine * t17834 = p0;
-int64_t t17835 = t17810;
-((*t17834)).stack_committed = t17835;
-s_CGoroutine * t17836 = p0;
-s_CPtr t17837 = t17828;
-((*t17836)).stack_lo = t17837;
+int64_t t17832 = t17781;
+int64_t t17833 = t17818;
+int64_t t17834 = (int64_t)((uint64_t)(t17832) - (uint64_t)(t17833));
+s_CPtr t17835 = (s_CPtr)(uintptr_t)(t17834);
+s_CPtr t17836 = t17835;
+s_CPtr t17837 = t17836;
+int64_t t17838 = t17818;
+int64_t t17839 = t17809;
+int64_t t17840 = (int64_t)((uint64_t)(t17838) - (uint64_t)(t17839));
+s_CSize t17841 = (s_CSize)(uintptr_t)(t17840);
+f_runVmemProtect(t17837, t17841, (int32_t)(INT64_C(3)));
+s_CGoroutine * t17842 = p0;
+int64_t t17843 = t17818;
+((*t17842)).stack_committed = t17843;
+s_CGoroutine * t17844 = p0;
+s_CPtr t17845 = t17836;
+((*t17844)).stack_lo = t17845;
 }
 }
 
 bool run_handle_stack_fault(s_CPtr p0) {
 {
-s_CGoroutine * t17838 = f_runCurrentG();
-s_CGoroutine * t17839 = t17838;
-s_CGoroutine * t17840 = t17839;
-int64_t t17841 = (int64_t)(uintptr_t)(t17840);
-bool t17842 = t17841 == INT64_C(0);
-if (t17842)
+s_CGoroutine * t17846 = f_runCurrentG();
+s_CGoroutine * t17847 = t17846;
+s_CGoroutine * t17848 = t17847;
+int64_t t17849 = (int64_t)(uintptr_t)(t17848);
+bool t17850 = t17849 == INT64_C(0);
+if (t17850)
 {
 return false;
 }
-s_CPtr t17843 = p0;
-int64_t t17844 = (int64_t)(uintptr_t)(t17843);
-int64_t t17845 = t17844;
-s_CGoroutine * t17846 = t17839;
-s_CPtr t17847 = ((*t17846)).stack_base;
-int64_t t17848 = (int64_t)(uintptr_t)(t17847);
-int64_t t17849 = t17848;
-int64_t t17850 = t17845;
-int64_t t17851 = t17849;
-bool t17852 = t17850 < t17851;
-bool t17853 = t17852;
-if (t17853) {
-int64_t t17854 = t17849;
-int64_t t17855 = t17845;
-int64_t t17856 = (int64_t)((uint64_t)(t17854) - (uint64_t)(t17855));
-int64_t t17857 = g_pageSize;
-bool t17858 = t17856 <= t17857;
-t17853 = t17858; }
-if (t17853)
+s_CPtr t17851 = p0;
+int64_t t17852 = (int64_t)(uintptr_t)(t17851);
+int64_t t17853 = t17852;
+s_CGoroutine * t17854 = t17847;
+s_CPtr t17855 = ((*t17854)).stack_base;
+int64_t t17856 = (int64_t)(uintptr_t)(t17855);
+int64_t t17857 = t17856;
+int64_t t17858 = t17853;
+int64_t t17859 = t17857;
+bool t17860 = t17858 < t17859;
+bool t17861 = t17860;
+if (t17861) {
+int64_t t17862 = t17857;
+int64_t t17863 = t17853;
+int64_t t17864 = (int64_t)((uint64_t)(t17862) - (uint64_t)(t17863));
+int64_t t17865 = g_pageSize;
+bool t17866 = t17864 <= t17865;
+t17861 = t17866; }
+if (t17861)
 {
 f_runStackOverflow();
 }
-int64_t t17859 = t17845;
-int64_t t17860 = t17849;
-bool t17861 = t17859 >= t17860;
-bool t17862 = t17861;
-if (t17862) {
-int64_t t17863 = t17845;
-s_CGoroutine * t17864 = t17839;
-s_CPtr t17865 = ((*t17864)).stack_lo;
-int64_t t17866 = (int64_t)(uintptr_t)(t17865);
-bool t17867 = t17863 < t17866;
-t17862 = t17867; }
-if (t17862)
+int64_t t17867 = t17853;
+int64_t t17868 = t17857;
+bool t17869 = t17867 >= t17868;
+bool t17870 = t17869;
+if (t17870) {
+int64_t t17871 = t17853;
+s_CGoroutine * t17872 = t17847;
+s_CPtr t17873 = ((*t17872)).stack_lo;
+int64_t t17874 = (int64_t)(uintptr_t)(t17873);
+bool t17875 = t17871 < t17874;
+t17870 = t17875; }
+if (t17870)
 {
-s_CGoroutine * t17868 = t17839;
-int64_t t17869 = t17845;
-f_growStack(t17868, t17869);
+s_CGoroutine * t17876 = t17847;
+int64_t t17877 = t17853;
+f_growStack(t17876, t17877);
 return true;
 }
 return false;
@@ -35577,128 +35601,128 @@ return false;
 
 static void f_trimStack(s_CGoroutine * p0, int64_t p1) {
 {
-s_CGoroutine * t17870 = p0;
-int64_t t17871 = ((*t17870)).stack_committed;
-int64_t t17872 = t17871;
-int64_t t17873 = f_initialStackCommit();
-int64_t t17874 = t17873;
-int64_t t17875 = t17872;
-int64_t t17876 = t17874;
-bool t17877 = t17875 <= t17876;
-if (t17877)
-{
-return;
-}
 s_CGoroutine * t17878 = p0;
-int64_t t17879 = ((*t17878)).stack_watermark;
+int64_t t17879 = ((*t17878)).stack_committed;
 int64_t t17880 = t17879;
-s_CGoroutine * t17881 = p0;
-int64_t t17882 = p1;
-((*t17881)).stack_watermark = t17882;
-int64_t t17883 = t17872;
-int64_t t17884 = g_pageSize;
+int64_t t17881 = f_initialStackCommit();
+int64_t t17882 = t17881;
+int64_t t17883 = t17880;
+int64_t t17884 = t17882;
 bool t17885 = t17883 <= t17884;
-bool t17886 = t17885;
-if (!t17886) {
-int64_t t17887 = t17872;
-int64_t t17888 = (int64_t)((int64_t)(t17887) / (int64_t)(INT64_C(4)));
-int64_t t17889 = t17874;
-bool t17890 = t17888 < t17889;
-t17886 = t17890; }
-if (t17886)
+if (t17885)
 {
 return;
 }
+s_CGoroutine * t17886 = p0;
+int64_t t17887 = ((*t17886)).stack_watermark;
+int64_t t17888 = t17887;
+s_CGoroutine * t17889 = p0;
+int64_t t17890 = p1;
+((*t17889)).stack_watermark = t17890;
 int64_t t17891 = t17880;
 int64_t t17892 = g_pageSize;
-int64_t t17893 = f_alignedSize(t17891, t17892);
-int64_t t17894 = t17872;
-int64_t t17895 = (int64_t)((int64_t)(t17894) / (int64_t)(INT64_C(4)));
-bool t17896 = t17893 > t17895;
-if (t17896)
+bool t17893 = t17891 <= t17892;
+bool t17894 = t17893;
+if (!t17894) {
+int64_t t17895 = t17880;
+int64_t t17896 = (int64_t)((int64_t)(t17895) / (int64_t)(INT64_C(4)));
+int64_t t17897 = t17882;
+bool t17898 = t17896 < t17897;
+t17894 = t17898; }
+if (t17894)
 {
 return;
 }
-int64_t t17897 = t17872;
-int64_t t17898 = (int64_t)((int64_t)(t17897) / (int64_t)(INT64_C(2)));
-int64_t t17899 = g_pageSize;
-int64_t t17900 = f_alignedSize(t17898, t17899);
-int64_t t17901 = t17900;
-int64_t t17902 = t17901;
-int64_t t17903 = t17874;
-bool t17904 = t17902 < t17903;
+int64_t t17899 = t17888;
+int64_t t17900 = g_pageSize;
+int64_t t17901 = f_alignedSize(t17899, t17900);
+int64_t t17902 = t17880;
+int64_t t17903 = (int64_t)((int64_t)(t17902) / (int64_t)(INT64_C(4)));
+bool t17904 = t17901 > t17903;
 if (t17904)
 {
-int64_t t17905 = t17874;
-int64_t t17906 = g_pageSize;
-int64_t t17907 = f_alignedSize(t17905, t17906);
-t17901 = t17907;
+return;
 }
-int64_t t17908 = t17901;
-int64_t t17909 = t17872;
-bool t17910 = t17908 >= t17909;
-if (t17910)
+int64_t t17905 = t17880;
+int64_t t17906 = (int64_t)((int64_t)(t17905) / (int64_t)(INT64_C(2)));
+int64_t t17907 = g_pageSize;
+int64_t t17908 = f_alignedSize(t17906, t17907);
+int64_t t17909 = t17908;
+int64_t t17910 = t17909;
+int64_t t17911 = t17882;
+bool t17912 = t17910 < t17911;
+if (t17912)
+{
+int64_t t17913 = t17882;
+int64_t t17914 = g_pageSize;
+int64_t t17915 = f_alignedSize(t17913, t17914);
+t17909 = t17915;
+}
+int64_t t17916 = t17909;
+int64_t t17917 = t17880;
+bool t17918 = t17916 >= t17917;
+if (t17918)
 {
 return;
 }
-int64_t t17911 = t17872;
-int64_t t17912 = t17901;
-int64_t t17913 = (int64_t)((uint64_t)(t17911) - (uint64_t)(t17912));
-s_CSize t17914 = (s_CSize)(uintptr_t)(t17913);
-s_CSize t17915 = t17914;
-s_CGoroutine * t17916 = p0;
-s_CPtr t17917 = ((*t17916)).stack_lo;
-s_CSize t17918 = t17915;
-f_runVmemRelease(t17917, t17918);
-s_CGoroutine * t17919 = p0;
-s_CPtr t17920 = ((*t17919)).stack_lo;
-s_CSize t17921 = t17915;
-f_runVmemProtect(t17920, t17921, (int32_t)(INT64_C(0)));
-s_CGoroutine * t17922 = p0;
-int64_t t17923 = t17901;
-((*t17922)).stack_committed = t17923;
+int64_t t17919 = t17880;
+int64_t t17920 = t17909;
+int64_t t17921 = (int64_t)((uint64_t)(t17919) - (uint64_t)(t17920));
+s_CSize t17922 = (s_CSize)(uintptr_t)(t17921);
+s_CSize t17923 = t17922;
 s_CGoroutine * t17924 = p0;
-s_CGoroutine * t17925 = p0;
-int64_t t17926 = f_stackTop(t17925);
-int64_t t17927 = t17901;
-int64_t t17928 = (int64_t)((uint64_t)(t17926) - (uint64_t)(t17927));
-s_CPtr t17929 = (s_CPtr)(uintptr_t)(t17928);
-((*t17924)).stack_lo = t17929;
+s_CPtr t17925 = ((*t17924)).stack_lo;
+s_CSize t17926 = t17923;
+f_runVmemRelease(t17925, t17926);
+s_CGoroutine * t17927 = p0;
+s_CPtr t17928 = ((*t17927)).stack_lo;
+s_CSize t17929 = t17923;
+f_runVmemProtect(t17928, t17929, (int32_t)(INT64_C(0)));
+s_CGoroutine * t17930 = p0;
+int64_t t17931 = t17909;
+((*t17930)).stack_committed = t17931;
+s_CGoroutine * t17932 = p0;
+s_CGoroutine * t17933 = p0;
+int64_t t17934 = f_stackTop(t17933);
+int64_t t17935 = t17909;
+int64_t t17936 = (int64_t)((uint64_t)(t17934) - (uint64_t)(t17935));
+s_CPtr t17937 = (s_CPtr)(uintptr_t)(t17936);
+((*t17932)).stack_lo = t17937;
 }
 }
 
 static void f_reserveHeadroom(s_CGoroutine * p0, int64_t p1) {
 {
-int64_t t17930 = p1;
-s_CGoroutine * t17931 = p0;
-s_CPtr t17932 = ((*t17931)).stack_lo;
-int64_t t17933 = (int64_t)(uintptr_t)(t17932);
-int64_t t17934 = (int64_t)((uint64_t)(t17930) - (uint64_t)(t17933));
-int64_t t17935 = g_stackHeadroom;
-bool t17936 = t17934 < t17935;
-if (t17936)
+int64_t t17938 = p1;
+s_CGoroutine * t17939 = p0;
+s_CPtr t17940 = ((*t17939)).stack_lo;
+int64_t t17941 = (int64_t)(uintptr_t)(t17940);
+int64_t t17942 = (int64_t)((uint64_t)(t17938) - (uint64_t)(t17941));
+int64_t t17943 = g_stackHeadroom;
+bool t17944 = t17942 < t17943;
+if (t17944)
 {
-s_CGoroutine * t17937 = p0;
-s_CPtr t17938 = ((*t17937)).stack_base;
-int64_t t17939 = (int64_t)(uintptr_t)(t17938);
-int64_t t17940 = t17939;
-int64_t t17941 = p1;
-int64_t t17942 = t17940;
-int64_t t17943 = (int64_t)((uint64_t)(t17941) - (uint64_t)(t17942));
-int64_t t17944 = g_stackHeadroom;
-bool t17945 = t17943 > t17944;
-int64_t t17949 = {0};
-if (t17945) {
-int64_t t17946 = p1;
-int64_t t17947 = g_stackHeadroom;
-int64_t t17948 = (int64_t)((uint64_t)(t17946) - (uint64_t)(t17947));
-t17949 = t17948; } else {
-int64_t t17950 = t17940;
-t17949 = t17950; }
-int64_t t17951 = t17949;
-s_CGoroutine * t17952 = p0;
-int64_t t17953 = t17951;
-f_growStack(t17952, t17953);
+s_CGoroutine * t17945 = p0;
+s_CPtr t17946 = ((*t17945)).stack_base;
+int64_t t17947 = (int64_t)(uintptr_t)(t17946);
+int64_t t17948 = t17947;
+int64_t t17949 = p1;
+int64_t t17950 = t17948;
+int64_t t17951 = (int64_t)((uint64_t)(t17949) - (uint64_t)(t17950));
+int64_t t17952 = g_stackHeadroom;
+bool t17953 = t17951 > t17952;
+int64_t t17957 = {0};
+if (t17953) {
+int64_t t17954 = p1;
+int64_t t17955 = g_stackHeadroom;
+int64_t t17956 = (int64_t)((uint64_t)(t17954) - (uint64_t)(t17955));
+t17957 = t17956; } else {
+int64_t t17958 = t17948;
+t17957 = t17958; }
+int64_t t17959 = t17957;
+s_CGoroutine * t17960 = p0;
+int64_t t17961 = t17959;
+f_growStack(t17960, t17961);
 }
 }
 }
@@ -35707,47 +35731,47 @@ static void f_prepareSignalStack(void) {
 {
 #if defined(RUN_POSIX_SIGNALS)
 {
-s_CGoroutine * t17954 = f_runCurrentG();
-s_CGoroutine * t17955 = t17954;
-s_CGoroutine * t17956 = t17955;
-int64_t t17957 = (int64_t)(uintptr_t)(t17956);
-bool t17958 = t17957 == INT64_C(0);
-bool t17959 = t17958;
-if (!t17959) {
-s_CGoroutine * t17960 = t17955;
-uint64_t t17961 = ((*t17960)).id;
-bool t17962 = t17961 == INT64_C(0);
-t17959 = t17962; }
-if (t17959)
+s_CGoroutine * t17962 = f_runCurrentG();
+s_CGoroutine * t17963 = t17962;
+s_CGoroutine * t17964 = t17963;
+int64_t t17965 = (int64_t)(uintptr_t)(t17964);
+bool t17966 = t17965 == INT64_C(0);
+bool t17967 = t17966;
+if (!t17967) {
+s_CGoroutine * t17968 = t17963;
+uint64_t t17969 = ((*t17968)).id;
+bool t17970 = t17969 == INT64_C(0);
+t17967 = t17970; }
+if (t17967)
 {
 return;
 }
-uint8_t t17963 = {0};
-uint8_t * t17964 = &(t17963);
-int64_t t17965 = (int64_t)(uintptr_t)(t17964);
-int64_t t17966 = t17965;
-int64_t t17967 = t17966;
-s_CGoroutine * t17968 = t17955;
-s_CPtr t17969 = ((*t17968)).stack_base;
-int64_t t17970 = (int64_t)(uintptr_t)(t17969);
-bool t17971 = t17967 < t17970;
-bool t17972 = t17971;
-if (!t17972) {
-int64_t t17973 = t17966;
-s_CGoroutine * t17974 = t17955;
-int64_t t17975 = f_stackTop(t17974);
-bool t17976 = t17973 >= t17975;
-t17972 = t17976; }
-if (t17972)
+uint8_t t17971 = {0};
+uint8_t * t17972 = &(t17971);
+int64_t t17973 = (int64_t)(uintptr_t)(t17972);
+int64_t t17974 = t17973;
+int64_t t17975 = t17974;
+s_CGoroutine * t17976 = t17963;
+s_CPtr t17977 = ((*t17976)).stack_base;
+int64_t t17978 = (int64_t)(uintptr_t)(t17977);
+bool t17979 = t17975 < t17978;
+bool t17980 = t17979;
+if (!t17980) {
+int64_t t17981 = t17974;
+s_CGoroutine * t17982 = t17963;
+int64_t t17983 = f_stackTop(t17982);
+bool t17984 = t17981 >= t17983;
+t17980 = t17984; }
+if (t17980)
 {
-s_CGoroutine * t17977 = t17955;
-s_CPtr t17978 = ((*t17977)).stack_lo;
-int64_t t17979 = (int64_t)(uintptr_t)(t17978);
-t17966 = t17979;
+s_CGoroutine * t17985 = t17963;
+s_CPtr t17986 = ((*t17985)).stack_lo;
+int64_t t17987 = (int64_t)(uintptr_t)(t17986);
+t17974 = t17987;
 }
-s_CGoroutine * t17980 = t17955;
-int64_t t17981 = t17966;
-f_reserveHeadroom(t17980, t17981);
+s_CGoroutine * t17988 = t17963;
+int64_t t17989 = t17974;
+f_reserveHeadroom(t17988, t17989);
 }
 #endif
 }
@@ -35755,32 +35779,32 @@ f_reserveHeadroom(t17980, t17981);
 
 void run_stack_check(s_CPtr p0) {
 {
-s_CPtr t17982 = p0;
-int64_t t17983 = (int64_t)(uintptr_t)(t17982);
-int64_t t17984 = t17983;
+s_CPtr t17990 = p0;
+int64_t t17991 = (int64_t)(uintptr_t)(t17990);
+int64_t t17992 = t17991;
 #if defined(RUN_WASM_CONTINUATIONS)
 {
-s_CGoroutine * t17985 = f_runCurrentG();
-s_CGoroutine * t17986 = t17985;
-s_CGoroutine * t17987 = t17986;
-int64_t t17988 = (int64_t)(uintptr_t)(t17987);
-bool t17989 = t17988 != INT64_C(0);
-bool t17990 = t17989;
-if (t17990) {
-int64_t t17991 = t17984;
-s_CGoroutine * t17992 = t17986;
-s_CPtr t17993 = ((*t17992)).stack_base;
-int64_t t17994 = (int64_t)(uintptr_t)(t17993);
-bool t17995 = t17991 < t17994;
-bool t17996 = t17995;
-if (!t17996) {
-int64_t t17997 = t17984;
-s_CGoroutine * t17998 = t17986;
-int64_t t17999 = f_stackTop(t17998);
-bool t18000 = t17997 >= t17999;
-t17996 = t18000; }
-t17990 = t17996; }
-if (t17990)
+s_CGoroutine * t17993 = f_runCurrentG();
+s_CGoroutine * t17994 = t17993;
+s_CGoroutine * t17995 = t17994;
+int64_t t17996 = (int64_t)(uintptr_t)(t17995);
+bool t17997 = t17996 != INT64_C(0);
+bool t17998 = t17997;
+if (t17998) {
+int64_t t17999 = t17992;
+s_CGoroutine * t18000 = t17994;
+s_CPtr t18001 = ((*t18000)).stack_base;
+int64_t t18002 = (int64_t)(uintptr_t)(t18001);
+bool t18003 = t17999 < t18002;
+bool t18004 = t18003;
+if (!t18004) {
+int64_t t18005 = t17992;
+s_CGoroutine * t18006 = t17994;
+int64_t t18007 = f_stackTop(t18006);
+bool t18008 = t18005 >= t18007;
+t18004 = t18008; }
+t17998 = t18004; }
+if (t17998)
 {
 f_runStackOverflow();
 }
@@ -35788,70 +35812,70 @@ f_runStackOverflow();
 #else
 #if defined(__wasi__)
 {
-uint8_t * t18001 = &(__stack_low);
-int64_t t18002 = (int64_t)(uintptr_t)(t18001);
-int64_t t18003 = t18002;
-uint8_t * t18004 = &(__stack_high);
-int64_t t18005 = (int64_t)(uintptr_t)(t18004);
-int64_t t18006 = t18005;
-int64_t t18007 = t17984;
-int64_t t18008 = t18003;
-bool t18009 = t18007 < t18008;
-bool t18010 = t18009;
-if (!t18010) {
-int64_t t18011 = t17984;
-int64_t t18012 = t18006;
-bool t18013 = t18011 >= t18012;
-t18010 = t18013; }
-if (t18010)
+uint8_t * t18009 = &(__stack_low);
+int64_t t18010 = (int64_t)(uintptr_t)(t18009);
+int64_t t18011 = t18010;
+uint8_t * t18012 = &(__stack_high);
+int64_t t18013 = (int64_t)(uintptr_t)(t18012);
+int64_t t18014 = t18013;
+int64_t t18015 = t17992;
+int64_t t18016 = t18011;
+bool t18017 = t18015 < t18016;
+bool t18018 = t18017;
+if (!t18018) {
+int64_t t18019 = t17992;
+int64_t t18020 = t18014;
+bool t18021 = t18019 >= t18020;
+t18018 = t18021; }
+if (t18018)
 {
 f_runStackOverflow();
 }
 }
 #else
 {
-s_CGoroutine * t18014 = f_runCurrentG();
-s_CGoroutine * t18015 = t18014;
-s_CGoroutine * t18016 = t18015;
-int64_t t18017 = (int64_t)(uintptr_t)(t18016);
-bool t18018 = t18017 == INT64_C(0);
-bool t18019 = t18018;
-if (!t18019) {
-s_CGoroutine * t18020 = t18015;
-uint64_t t18021 = ((*t18020)).id;
-bool t18022 = t18021 == INT64_C(0);
-t18019 = t18022; }
-if (t18019)
+s_CGoroutine * t18022 = f_runCurrentG();
+s_CGoroutine * t18023 = t18022;
+s_CGoroutine * t18024 = t18023;
+int64_t t18025 = (int64_t)(uintptr_t)(t18024);
+bool t18026 = t18025 == INT64_C(0);
+bool t18027 = t18026;
+if (!t18027) {
+s_CGoroutine * t18028 = t18023;
+uint64_t t18029 = ((*t18028)).id;
+bool t18030 = t18029 == INT64_C(0);
+t18027 = t18030; }
+if (t18027)
 {
 return;
 }
-s_CGoroutine * t18023 = t18015;
-s_CPtr t18024 = ((*t18023)).stack_base;
-int64_t t18025 = (int64_t)(uintptr_t)(t18024);
-int64_t t18026 = t18025;
-int64_t t18027 = t17984;
-int64_t t18028 = t18026;
-bool t18029 = t18027 < t18028;
-bool t18030 = t18029;
-if (!t18030) {
-int64_t t18031 = t17984;
-int64_t t18032 = t18026;
-int64_t t18033 = (int64_t)((uint64_t)(t18031) - (uint64_t)(t18032));
-s_CGoroutine * t18034 = t18015;
-int64_t t18035 = ((*t18034)).stack_size;
-bool t18036 = t18033 >= t18035;
-t18030 = t18036; }
-if (t18030)
+s_CGoroutine * t18031 = t18023;
+s_CPtr t18032 = ((*t18031)).stack_base;
+int64_t t18033 = (int64_t)(uintptr_t)(t18032);
+int64_t t18034 = t18033;
+int64_t t18035 = t17992;
+int64_t t18036 = t18034;
+bool t18037 = t18035 < t18036;
+bool t18038 = t18037;
+if (!t18038) {
+int64_t t18039 = t17992;
+int64_t t18040 = t18034;
+int64_t t18041 = (int64_t)((uint64_t)(t18039) - (uint64_t)(t18040));
+s_CGoroutine * t18042 = t18023;
+int64_t t18043 = ((*t18042)).stack_size;
+bool t18044 = t18041 >= t18043;
+t18038 = t18044; }
+if (t18038)
 {
 f_runStackOverflow();
 }
-s_CGoroutine * t18037 = t18015;
-int64_t t18038 = t17984;
-int64_t t18039 = f_recordStack(t18037, t18038);
-(void)(t18039);
-s_CGoroutine * t18040 = t18015;
-int64_t t18041 = t17984;
-f_reserveHeadroom(t18040, t18041);
+s_CGoroutine * t18045 = t18023;
+int64_t t18046 = t17992;
+int64_t t18047 = f_recordStack(t18045, t18046);
+(void)(t18047);
+s_CGoroutine * t18048 = t18023;
+int64_t t18049 = t17992;
+f_reserveHeadroom(t18048, t18049);
 }
 #endif
 #endif
@@ -35861,568 +35885,568 @@ f_runPreemptionCheck();
 
 void run_morestack(void) {
 {
-bool t18042 = f_abiWasi();
-if (t18042)
+bool t18050 = f_abiWasi();
+if (t18050)
 {
 f_failRuntime(((s_CString){.ptr="stack growth is unavailable on WASI", .len=35}));
 }
-uint8_t t18043 = {0};
-uint8_t * t18044 = &(t18043);
-int64_t t18045 = (int64_t)(uintptr_t)(t18044);
-s_CPtr t18046 = (s_CPtr)(uintptr_t)(t18045);
-f_runStackCheck(t18046);
+uint8_t t18051 = {0};
+uint8_t * t18052 = &(t18051);
+int64_t t18053 = (int64_t)(uintptr_t)(t18052);
+s_CPtr t18054 = (s_CPtr)(uintptr_t)(t18053);
+f_runStackCheck(t18054);
 }
 }
 
 void run_wasi_safepoint(void) {
 {
-uint8_t t18047 = {0};
-uint8_t * t18048 = &(t18047);
-int64_t t18049 = (int64_t)(uintptr_t)(t18048);
-s_CPtr t18050 = (s_CPtr)(uintptr_t)(t18049);
-f_runStackCheck(t18050);
+uint8_t t18055 = {0};
+uint8_t * t18056 = &(t18055);
+int64_t t18057 = (int64_t)(uintptr_t)(t18056);
+s_CPtr t18058 = (s_CPtr)(uintptr_t)(t18057);
+f_runStackCheck(t18058);
 }
 }
 
 s_CString run_string_from_parts(s_CChars p0, s_CSize p1) {
 {
-s_CString t18051 = {0};
-s_CChars t18052 = p0;
-t18051.ptr = t18052;
-s_CSize t18053 = p1;
-int64_t t18054 = (int64_t)(uintptr_t)(t18053);
-t18051.len = t18054;
-t18051.managed = false;
-return t18051;
+s_CString t18059 = {0};
+s_CChars t18060 = p0;
+t18059.ptr = t18060;
+s_CSize t18061 = p1;
+int64_t t18062 = (int64_t)(uintptr_t)(t18061);
+t18059.len = t18062;
+t18059.managed = false;
+return t18059;
 }
 }
 
 s_CString run_string_from_cstr(s_CChars p0) {
 {
-s_CChars t18055 = p0;
-int64_t t18056 = (int64_t)(uintptr_t)(t18055);
-bool t18057 = t18056 == INT64_C(0);
-int64_t t18058 = {0};
-if (t18057) {
-t18058 = INT64_C(0); } else {
-s_CChars t18059 = p0;
-int64_t t18060 = f_strlen(t18059);
-t18058 = t18060; }
-int64_t t18061 = t18058;
-s_CChars t18062 = p0;
-int64_t t18063 = t18061;
-s_CSize t18064 = (s_CSize)(uintptr_t)(t18063);
-s_CString t18065 = f_runStringFromParts(t18062, t18064);
-return t18065;
+s_CChars t18063 = p0;
+int64_t t18064 = (int64_t)(uintptr_t)(t18063);
+bool t18065 = t18064 == INT64_C(0);
+int64_t t18066 = {0};
+if (t18065) {
+t18066 = INT64_C(0); } else {
+s_CChars t18067 = p0;
+int64_t t18068 = f_strlen(t18067);
+t18066 = t18068; }
+int64_t t18069 = t18066;
+s_CChars t18070 = p0;
+int64_t t18071 = t18069;
+s_CSize t18072 = (s_CSize)(uintptr_t)(t18071);
+s_CString t18073 = f_runStringFromParts(t18070, t18072);
+return t18073;
 }
 }
 
 static int64_t f_checkedLength(int64_t p0, int64_t p1) {
 {
-int64_t t18066 = p0;
-bool t18067 = t18066 < INT64_C(0);
-bool t18068 = t18067;
-if (!t18068) {
-int64_t t18069 = p1;
-bool t18070 = t18069 < INT64_C(0);
-t18068 = t18070; }
-bool t18071 = t18068;
-if (!t18071) {
-int64_t t18072 = p0;
-int64_t t18073 = f_abiLimit();
-int64_t t18074 = p1;
-int64_t t18075 = (int64_t)((uint64_t)(t18073) - (uint64_t)(t18074));
-bool t18076 = t18072 > t18075;
-t18071 = t18076; }
-if (t18071)
+int64_t t18074 = p0;
+bool t18075 = t18074 < INT64_C(0);
+bool t18076 = t18075;
+if (!t18076) {
+int64_t t18077 = p1;
+bool t18078 = t18077 < INT64_C(0);
+t18076 = t18078; }
+bool t18079 = t18076;
+if (!t18079) {
+int64_t t18080 = p0;
+int64_t t18081 = f_abiLimit();
+int64_t t18082 = p1;
+int64_t t18083 = (int64_t)((uint64_t)(t18081) - (uint64_t)(t18082));
+bool t18084 = t18080 > t18083;
+t18079 = t18084; }
+if (t18079)
 {
 f_failRuntime(((s_CString){.ptr="string length overflow", .len=22}));
 }
-int64_t t18077 = p0;
-int64_t t18078 = p1;
-int64_t t18079 = (int64_t)((uint64_t)(t18077) + (uint64_t)(t18078));
-return t18079;
+int64_t t18085 = p0;
+int64_t t18086 = p1;
+int64_t t18087 = (int64_t)((uint64_t)(t18085) + (uint64_t)(t18086));
+return t18087;
 }
 }
 
 static int64_t f_stringBuffer(int64_t p0) {
 {
-int64_t t18080 = p0;
-bool t18081 = t18080 > INT64_C(0);
-int64_t t18083 = {0};
-if (t18081) {
-int64_t t18082 = p0;
-t18083 = t18082; } else {
-t18083 = INT64_C(1); }
-int64_t t18084 = t18083;
-int64_t t18085 = t18084;
-s_CSize t18086 = (s_CSize)(uintptr_t)(t18085);
-s_CPtr t18087 = f_malloc(t18086);
-s_CPtr t18088 = t18087;
-s_CPtr t18089 = t18088;
-int64_t t18090 = (int64_t)(uintptr_t)(t18089);
-bool t18091 = t18090 == INT64_C(0);
-if (t18091)
+int64_t t18088 = p0;
+bool t18089 = t18088 > INT64_C(0);
+int64_t t18091 = {0};
+if (t18089) {
+int64_t t18090 = p0;
+t18091 = t18090; } else {
+t18091 = INT64_C(1); }
+int64_t t18092 = t18091;
+int64_t t18093 = t18092;
+s_CSize t18094 = (s_CSize)(uintptr_t)(t18093);
+s_CPtr t18095 = f_malloc(t18094);
+s_CPtr t18096 = t18095;
+s_CPtr t18097 = t18096;
+int64_t t18098 = (int64_t)(uintptr_t)(t18097);
+bool t18099 = t18098 == INT64_C(0);
+if (t18099)
 {
 f_failRuntime(((s_CString){.ptr="out of memory allocating string", .len=31}));
 }
-s_CPtr t18092 = t18088;
-int64_t t18093 = (int64_t)(uintptr_t)(t18092);
-return t18093;
+s_CPtr t18100 = t18096;
+int64_t t18101 = (int64_t)(uintptr_t)(t18100);
+return t18101;
 }
 }
 
 s_CString run_string_from_bytes(s_CSlice p0) {
 {
-int64_t t18094 = (p0).len;
-bool t18095 = t18094 == INT64_C(0);
-if (t18095)
+int64_t t18102 = (p0).len;
+bool t18103 = t18102 == INT64_C(0);
+if (t18103)
 {
-s_CChars t18096 = f_abiEmpty();
-s_CSize t18097 = (s_CSize)(uintptr_t)(INT64_C(0));
-s_CString t18098 = f_runStringFromParts(t18096, t18097);
-return t18098;
+s_CChars t18104 = f_abiEmpty();
+s_CSize t18105 = (s_CSize)(uintptr_t)(INT64_C(0));
+s_CString t18106 = f_runStringFromParts(t18104, t18105);
+return t18106;
 }
-s_CSlice * t18099 = &(p0);
-s_CSize t18100 = (s_CSize)(uintptr_t)(INT64_C(0));
-s_CPtr t18101 = f_runSliceGet(t18099, t18100);
-s_CPtr t18102 = t18101;
-int64_t t18103 = (p0).len;
-int64_t t18104 = f_stringBuffer(t18103);
-int64_t t18105 = t18104;
-int64_t t18106 = t18105;
-s_CPtr t18107 = t18102;
-int64_t t18108 = (int64_t)(uintptr_t)(t18107);
-int64_t t18109 = (p0).len;
-f_copyBytes(t18106, t18108, t18109);
-int64_t t18110 = t18105;
-s_CChars t18111 = (s_CChars)(uintptr_t)(t18110);
-int64_t t18112 = (p0).len;
-s_CSize t18113 = (s_CSize)(uintptr_t)(t18112);
-s_CString t18114 = f_runStringFromParts(t18111, t18113);
-return t18114;
+s_CSlice * t18107 = &(p0);
+s_CSize t18108 = (s_CSize)(uintptr_t)(INT64_C(0));
+s_CPtr t18109 = f_runSliceGet(t18107, t18108);
+s_CPtr t18110 = t18109;
+int64_t t18111 = (p0).len;
+int64_t t18112 = f_stringBuffer(t18111);
+int64_t t18113 = t18112;
+int64_t t18114 = t18113;
+s_CPtr t18115 = t18110;
+int64_t t18116 = (int64_t)(uintptr_t)(t18115);
+int64_t t18117 = (p0).len;
+f_copyBytes(t18114, t18116, t18117);
+int64_t t18118 = t18113;
+s_CChars t18119 = (s_CChars)(uintptr_t)(t18118);
+int64_t t18120 = (p0).len;
+s_CSize t18121 = (s_CSize)(uintptr_t)(t18120);
+s_CString t18122 = f_runStringFromParts(t18119, t18121);
+return t18122;
 }
 }
 
 s_CSlice run_string_to_bytes(s_CString p0) {
 {
-s_CSize t18115 = (s_CSize)(uintptr_t)(INT64_C(1));
-s_CSize t18116 = (s_CSize)(uintptr_t)(INT64_C(1));
-int64_t t18117 = (p0).len;
-s_CSize t18118 = (s_CSize)(uintptr_t)(t18117);
-s_CChars t18119 = (p0).ptr;
-int64_t t18120 = (int64_t)(uintptr_t)(t18119);
-s_CConstPtr t18121 = (s_CConstPtr)(uintptr_t)(t18120);
-int64_t t18122 = (p0).len;
-s_CSlice t18123 = f_newSlice(t18115, t18116, t18118, t18121, t18122);
-return t18123;
+s_CSize t18123 = (s_CSize)(uintptr_t)(INT64_C(1));
+s_CSize t18124 = (s_CSize)(uintptr_t)(INT64_C(1));
+int64_t t18125 = (p0).len;
+s_CSize t18126 = (s_CSize)(uintptr_t)(t18125);
+s_CChars t18127 = (p0).ptr;
+int64_t t18128 = (int64_t)(uintptr_t)(t18127);
+s_CConstPtr t18129 = (s_CConstPtr)(uintptr_t)(t18128);
+int64_t t18130 = (p0).len;
+s_CSlice t18131 = f_newSlice(t18123, t18124, t18126, t18129, t18130);
+return t18131;
 }
 }
 
 s_CString run_string_range(s_CString p0, uint64_t p1, uint64_t p2) {
 {
-uint64_t t18124 = p1;
-uint64_t t18125 = p2;
-bool t18126 = t18124 > t18125;
-bool t18127 = t18126;
-if (!t18127) {
-uint64_t t18128 = p2;
-int64_t t18129 = (p0).len;
-uint64_t t18130 = (uint64_t)(t18129);
-bool t18131 = t18128 > t18130;
-t18127 = t18131; }
-if (t18127)
+uint64_t t18132 = p1;
+uint64_t t18133 = p2;
+bool t18134 = t18132 > t18133;
+bool t18135 = t18134;
+if (!t18135) {
+uint64_t t18136 = p2;
+int64_t t18137 = (p0).len;
+uint64_t t18138 = (uint64_t)(t18137);
+bool t18139 = t18136 > t18138;
+t18135 = t18139; }
+if (t18135)
 {
 f_failRuntime(((s_CString){.ptr="string range out of bounds", .len=26}));
 }
-s_CChars t18132 = (p0).ptr;
-int64_t t18133 = (int64_t)(uintptr_t)(t18132);
-uint64_t t18134 = p1;
-int64_t t18135 = (int64_t)(t18134);
-int64_t t18136 = (int64_t)((uint64_t)(t18133) + (uint64_t)(t18135));
-s_CChars t18137 = (s_CChars)(uintptr_t)(t18136);
-uint64_t t18138 = p2;
-uint64_t t18139 = p1;
-int64_t t18140 = (int64_t)((uint64_t)(t18138) - (uint64_t)(t18139));
-s_CSize t18141 = (s_CSize)(uintptr_t)(t18140);
-s_CString t18142 = f_runStringFromParts(t18137, t18141);
-return t18142;
+s_CChars t18140 = (p0).ptr;
+int64_t t18141 = (int64_t)(uintptr_t)(t18140);
+uint64_t t18142 = p1;
+int64_t t18143 = (int64_t)(t18142);
+int64_t t18144 = (int64_t)((uint64_t)(t18141) + (uint64_t)(t18143));
+s_CChars t18145 = (s_CChars)(uintptr_t)(t18144);
+uint64_t t18146 = p2;
+uint64_t t18147 = p1;
+int64_t t18148 = (int64_t)((uint64_t)(t18146) - (uint64_t)(t18147));
+s_CSize t18149 = (s_CSize)(uintptr_t)(t18148);
+s_CString t18150 = f_runStringFromParts(t18145, t18149);
+return t18150;
 }
 }
 
 uint8_t run_string_byte_at(s_CString p0, s_CSize p1) {
 {
-s_CSize t18143 = p1;
-int64_t t18144 = (int64_t)(uintptr_t)(t18143);
-uint64_t t18145 = (uint64_t)(t18144);
-int64_t t18146 = (p0).len;
-uint64_t t18147 = (uint64_t)(t18146);
-bool t18148 = t18145 >= t18147;
-if (t18148)
+s_CSize t18151 = p1;
+int64_t t18152 = (int64_t)(uintptr_t)(t18151);
+uint64_t t18153 = (uint64_t)(t18152);
+int64_t t18154 = (p0).len;
+uint64_t t18155 = (uint64_t)(t18154);
+bool t18156 = t18153 >= t18155;
+if (t18156)
 {
-s_CSize t18149 = p1;
-int64_t t18150 = (int64_t)(uintptr_t)(t18149);
-uint64_t t18151 = (uint64_t)(t18150);
-int64_t t18152 = (p0).len;
-f_indexFailure(((s_CString){.ptr="string", .len=6}), t18151, t18152);
+s_CSize t18157 = p1;
+int64_t t18158 = (int64_t)(uintptr_t)(t18157);
+uint64_t t18159 = (uint64_t)(t18158);
+int64_t t18160 = (p0).len;
+f_indexFailure(((s_CString){.ptr="string", .len=6}), t18159, t18160);
 }
-s_CChars t18153 = (p0).ptr;
-int64_t t18154 = (int64_t)(uintptr_t)(t18153);
-s_CSize t18155 = p1;
-int64_t t18156 = (int64_t)(uintptr_t)(t18155);
-int64_t t18157 = (int64_t)((uint64_t)(t18154) + (uint64_t)(t18156));
-int64_t t18158 = *(const uint8_t *)(void *)(uintptr_t)(t18157);
-uint8_t t18159 = (uint8_t)(t18158);
-return t18159;
+s_CChars t18161 = (p0).ptr;
+int64_t t18162 = (int64_t)(uintptr_t)(t18161);
+s_CSize t18163 = p1;
+int64_t t18164 = (int64_t)(uintptr_t)(t18163);
+int64_t t18165 = (int64_t)((uint64_t)(t18162) + (uint64_t)(t18164));
+int64_t t18166 = *(const uint8_t *)(void *)(uintptr_t)(t18165);
+uint8_t t18167 = (uint8_t)(t18166);
+return t18167;
 }
 }
 
 int64_t run_string_decode(s_CString p0, int64_t p1) {
 {
-s_CChars t18160 = (p0).ptr;
-int64_t t18161 = (int64_t)(uintptr_t)(t18160);
-int64_t t18162 = (p0).len;
-int64_t t18163 = p1;
-int64_t t18164 = f__run_rtcore__stringDecode(t18161, t18162, t18163);
-int64_t t18165 = t18164;
-int64_t t18166 = t18165;
-bool t18167 = t18166 < INT64_C(0);
-if (t18167)
-{
-int64_t t18168 = p1;
-uint64_t t18169 = (uint64_t)(t18168);
+s_CChars t18168 = (p0).ptr;
+int64_t t18169 = (int64_t)(uintptr_t)(t18168);
 int64_t t18170 = (p0).len;
-f_indexFailure(((s_CString){.ptr="string", .len=6}), t18169, t18170);
+int64_t t18171 = p1;
+int64_t t18172 = f__run_rtcore__stringDecode(t18169, t18170, t18171);
+int64_t t18173 = t18172;
+int64_t t18174 = t18173;
+bool t18175 = t18174 < INT64_C(0);
+if (t18175)
+{
+int64_t t18176 = p1;
+uint64_t t18177 = (uint64_t)(t18176);
+int64_t t18178 = (p0).len;
+f_indexFailure(((s_CString){.ptr="string", .len=6}), t18177, t18178);
 }
-int64_t t18171 = t18165;
-return t18171;
+int64_t t18179 = t18173;
+return t18179;
 }
 }
 
 s_PolicyRune run_runtime_policy_decode_utf8(s_CString p0) {
 {
-s_CString t18172 = p0;
-int64_t t18173 = f_runStringDecode(t18172, INT64_C(0));
-int64_t t18174 = t18173;
-s_PolicyRune t18175 = {0};
-int64_t t18176 = t18174;
-int64_t t18177 = (int64_t)((int64_t)(t18176) / (int64_t)(INT64_C(8)));
-t18175.m_scalar = t18177;
-int64_t t18178 = t18174;
-int64_t t18179 = (int64_t)((int64_t)(t18178) % (int64_t)(INT64_C(8)));
-t18175.m_width = t18179;
-return t18175;
+s_CString t18180 = p0;
+int64_t t18181 = f_runStringDecode(t18180, INT64_C(0));
+int64_t t18182 = t18181;
+s_PolicyRune t18183 = {0};
+int64_t t18184 = t18182;
+int64_t t18185 = (int64_t)((int64_t)(t18184) / (int64_t)(INT64_C(8)));
+t18183.m_scalar = t18185;
+int64_t t18186 = t18182;
+int64_t t18187 = (int64_t)((int64_t)(t18186) % (int64_t)(INT64_C(8)));
+t18183.m_width = t18187;
+return t18183;
 }
 }
 
 int64_t run_string_next_codepoint(s_CString p0, int64_t * p1) {
 {
-s_CString t18180 = p0;
-int64_t * t18181 = p1;
-int64_t t18182 = (*t18181);
-int64_t t18183 = f_runStringDecode(t18180, t18182);
-int64_t t18184 = t18183;
-int64_t * t18185 = p1;
-int64_t * t18186 = p1;
-int64_t t18187 = (*t18186);
-int64_t t18188 = t18184;
-int64_t t18189 = (int64_t)((int64_t)(t18188) % (int64_t)(INT64_C(8)));
-int64_t t18190 = (int64_t)((uint64_t)(t18187) + (uint64_t)(t18189));
-(*t18185) = t18190;
-int64_t t18191 = t18184;
-int64_t t18192 = (int64_t)((int64_t)(t18191) / (int64_t)(INT64_C(8)));
-return t18192;
+s_CString t18188 = p0;
+int64_t * t18189 = p1;
+int64_t t18190 = (*t18189);
+int64_t t18191 = f_runStringDecode(t18188, t18190);
+int64_t t18192 = t18191;
+int64_t * t18193 = p1;
+int64_t * t18194 = p1;
+int64_t t18195 = (*t18194);
+int64_t t18196 = t18192;
+int64_t t18197 = (int64_t)((int64_t)(t18196) % (int64_t)(INT64_C(8)));
+int64_t t18198 = (int64_t)((uint64_t)(t18195) + (uint64_t)(t18197));
+(*t18193) = t18198;
+int64_t t18199 = t18192;
+int64_t t18200 = (int64_t)((int64_t)(t18199) / (int64_t)(INT64_C(8)));
+return t18200;
 }
 }
 
 bool run_string_eq(s_CString p0, s_CString p1) {
 {
-int64_t t18193 = (p0).len;
-int64_t t18194 = (p1).len;
-bool t18195 = t18193 == t18194;
-bool t18196 = t18195;
-if (t18196) {
-s_CChars t18197 = (p0).ptr;
-int64_t t18198 = (int64_t)(uintptr_t)(t18197);
-s_CChars t18199 = (p1).ptr;
-int64_t t18200 = (int64_t)(uintptr_t)(t18199);
 int64_t t18201 = (p0).len;
-bool t18202 = f_sameBytes(t18198, t18200, t18201);
-t18196 = t18202; }
-return t18196;
+int64_t t18202 = (p1).len;
+bool t18203 = t18201 == t18202;
+bool t18204 = t18203;
+if (t18204) {
+s_CChars t18205 = (p0).ptr;
+int64_t t18206 = (int64_t)(uintptr_t)(t18205);
+s_CChars t18207 = (p1).ptr;
+int64_t t18208 = (int64_t)(uintptr_t)(t18207);
+int64_t t18209 = (p0).len;
+bool t18210 = f_sameBytes(t18206, t18208, t18209);
+t18204 = t18210; }
+return t18204;
 }
 }
 
 s_CString run_string_concat(s_CString p0, s_CString p1) {
 {
-int64_t t18203 = (p0).len;
-int64_t t18204 = (p1).len;
-int64_t t18205 = f_checkedLength(t18203, t18204);
-int64_t t18206 = t18205;
-int64_t t18207 = t18206;
-int64_t t18208 = f_stringBuffer(t18207);
-int64_t t18209 = t18208;
-int64_t t18210 = t18209;
-s_CChars t18211 = (p0).ptr;
-int64_t t18212 = (int64_t)(uintptr_t)(t18211);
-int64_t t18213 = (p0).len;
-f_copyBytes(t18210, t18212, t18213);
-int64_t t18214 = t18209;
-int64_t t18215 = (p0).len;
-int64_t t18216 = (int64_t)((uint64_t)(t18214) + (uint64_t)(t18215));
-s_CChars t18217 = (p1).ptr;
-int64_t t18218 = (int64_t)(uintptr_t)(t18217);
-int64_t t18219 = (p1).len;
-f_copyBytes(t18216, t18218, t18219);
-int64_t t18220 = t18209;
-s_CChars t18221 = (s_CChars)(uintptr_t)(t18220);
-int64_t t18222 = t18206;
-s_CSize t18223 = (s_CSize)(uintptr_t)(t18222);
-s_CString t18224 = f_runStringFromParts(t18221, t18223);
-return t18224;
+int64_t t18211 = (p0).len;
+int64_t t18212 = (p1).len;
+int64_t t18213 = f_checkedLength(t18211, t18212);
+int64_t t18214 = t18213;
+int64_t t18215 = t18214;
+int64_t t18216 = f_stringBuffer(t18215);
+int64_t t18217 = t18216;
+int64_t t18218 = t18217;
+s_CChars t18219 = (p0).ptr;
+int64_t t18220 = (int64_t)(uintptr_t)(t18219);
+int64_t t18221 = (p0).len;
+f_copyBytes(t18218, t18220, t18221);
+int64_t t18222 = t18217;
+int64_t t18223 = (p0).len;
+int64_t t18224 = (int64_t)((uint64_t)(t18222) + (uint64_t)(t18223));
+s_CChars t18225 = (p1).ptr;
+int64_t t18226 = (int64_t)(uintptr_t)(t18225);
+int64_t t18227 = (p1).len;
+f_copyBytes(t18224, t18226, t18227);
+int64_t t18228 = t18217;
+s_CChars t18229 = (s_CChars)(uintptr_t)(t18228);
+int64_t t18230 = t18214;
+s_CSize t18231 = (s_CSize)(uintptr_t)(t18230);
+s_CString t18232 = f_runStringFromParts(t18229, t18231);
+return t18232;
 }
 }
 
 s_CString run_owner_string_copy(s_CString p0) {
 {
-bool t18225 = (p0).managed;
-bool t18226 = !(t18225);
-if (t18226)
+bool t18233 = (p0).managed;
+bool t18234 = !(t18233);
+if (t18234)
 {
-s_CString t18227 = p0;
-return t18227;
+s_CString t18235 = p0;
+return t18235;
 }
-int64_t t18228 = (p0).len;
-int64_t t18229 = f_checkedLength(t18228, INT64_C(1));
-int64_t t18230 = f_stringBuffer(t18229);
-int64_t t18231 = t18230;
-int64_t t18232 = t18231;
-s_CChars t18233 = (p0).ptr;
-int64_t t18234 = (int64_t)(uintptr_t)(t18233);
-int64_t t18235 = (p0).len;
-f_copyBytes(t18232, t18234, t18235);
-int64_t t18236 = t18231;
-int64_t t18237 = (p0).len;
-int64_t t18238 = (int64_t)((uint64_t)(t18236) + (uint64_t)(t18237));
-*(uint8_t *)(void *)(uintptr_t)(t18238) = (uint8_t)(INT64_C(0));
-s_CString t18239 = {0};
-int64_t t18240 = t18231;
-s_CChars t18241 = (s_CChars)(uintptr_t)(t18240);
-t18239.ptr = t18241;
-int64_t t18242 = (p0).len;
-t18239.len = t18242;
-t18239.managed = true;
-return t18239;
+int64_t t18236 = (p0).len;
+int64_t t18237 = f_checkedLength(t18236, INT64_C(1));
+int64_t t18238 = f_stringBuffer(t18237);
+int64_t t18239 = t18238;
+int64_t t18240 = t18239;
+s_CChars t18241 = (p0).ptr;
+int64_t t18242 = (int64_t)(uintptr_t)(t18241);
+int64_t t18243 = (p0).len;
+f_copyBytes(t18240, t18242, t18243);
+int64_t t18244 = t18239;
+int64_t t18245 = (p0).len;
+int64_t t18246 = (int64_t)((uint64_t)(t18244) + (uint64_t)(t18245));
+*(uint8_t *)(void *)(uintptr_t)(t18246) = (uint8_t)(INT64_C(0));
+s_CString t18247 = {0};
+int64_t t18248 = t18239;
+s_CChars t18249 = (s_CChars)(uintptr_t)(t18248);
+t18247.ptr = t18249;
+int64_t t18250 = (p0).len;
+t18247.len = t18250;
+t18247.managed = true;
+return t18247;
 }
 }
 
 void run_string_print(s_CString p0) {
 {
-int64_t t18243 = (p0).len;
-bool t18244 = t18243 > INT64_C(0);
-if (t18244)
+int64_t t18251 = (p0).len;
+bool t18252 = t18251 > INT64_C(0);
+if (t18252)
 {
-s_CChars t18245 = (p0).ptr;
-int64_t t18246 = (p0).len;
-f_abiWrite(INT64_C(0), t18245, t18246);
+s_CChars t18253 = (p0).ptr;
+int64_t t18254 = (p0).len;
+f_abiWrite(INT64_C(0), t18253, t18254);
 }
 }
 }
 
 static int64_t f_abiFileLimit(void) {
 {
-int64_t t18247 = sizeof(((s_CTraceEntry *)0)->file);
-return t18247;
+int64_t t18255 = sizeof(((s_CTraceEntry *)0)->file);
+return t18255;
 }
 }
 
 static int64_t f_abiFunctionLimit(void) {
 {
-int64_t t18248 = sizeof(((s_CTraceEntry *)0)->function);
-return t18248;
+int64_t t18256 = sizeof(((s_CTraceEntry *)0)->function);
+return t18256;
 }
 }
 
 static void f_traceCopy(int64_t p0, int64_t p1, int64_t p2, int64_t p3) {
 {
-int64_t t18249 = p3;
-int64_t t18250 = t18249;
-int64_t t18251 = t18250;
-int64_t t18252 = p1;
-bool t18253 = t18251 >= t18252;
-if (t18253)
+int64_t t18257 = p3;
+int64_t t18258 = t18257;
+int64_t t18259 = t18258;
+int64_t t18260 = p1;
+bool t18261 = t18259 >= t18260;
+if (t18261)
 {
-int64_t t18254 = p1;
-int64_t t18255 = (int64_t)((uint64_t)(t18254) - (uint64_t)(INT64_C(1)));
-t18250 = t18255;
+int64_t t18262 = p1;
+int64_t t18263 = (int64_t)((uint64_t)(t18262) - (uint64_t)(INT64_C(1)));
+t18258 = t18263;
 }
-int64_t t18256 = t18250;
-bool t18257 = t18256 > INT64_C(0);
-if (t18257)
+int64_t t18264 = t18258;
+bool t18265 = t18264 > INT64_C(0);
+if (t18265)
 {
-int64_t t18258 = p0;
-int64_t t18259 = p2;
-int64_t t18260 = t18250;
-f_copyBytes(t18258, t18259, t18260);
+int64_t t18266 = p0;
+int64_t t18267 = p2;
+int64_t t18268 = t18258;
+f_copyBytes(t18266, t18267, t18268);
 }
-int64_t t18261 = p0;
-int64_t t18262 = t18250;
-int64_t t18263 = (int64_t)((uint64_t)(t18261) + (uint64_t)(t18262));
-*(uint8_t *)(void *)(uintptr_t)(t18263) = (uint8_t)(INT64_C(0));
+int64_t t18269 = p0;
+int64_t t18270 = t18258;
+int64_t t18271 = (int64_t)((uint64_t)(t18269) + (uint64_t)(t18270));
+*(uint8_t *)(void *)(uintptr_t)(t18271) = (uint8_t)(INT64_C(0));
 }
 }
 
 void run_trace_file_line(s_CTraceEntry * p0, s_CChars p1) {
 {
-s_CChars t18264 = p1;
-int64_t t18265 = (int64_t)(uintptr_t)(t18264);
-int64_t t18266 = t18265;
-int64_t t18267 = t18266;
-int64_t t18268 = t18267;
-int64_t t18269 = INT64_C(0);
+s_CChars t18272 = p1;
+int64_t t18273 = (int64_t)(uintptr_t)(t18272);
+int64_t t18274 = t18273;
+int64_t t18275 = t18274;
+int64_t t18276 = t18275;
+int64_t t18277 = INT64_C(0);
 for (;;) {
 if (!(true)) break;
 {
-int64_t t18270 = t18268;
-int64_t t18271 = *(const uint8_t *)(void *)(uintptr_t)(t18270);
-int64_t t18272 = t18271;
-int64_t t18273 = t18272;
-bool t18274 = t18273 == INT64_C(0);
-bool t18275 = t18274;
-if (!t18275) {
-int64_t t18276 = t18272;
-bool t18277 = t18276 == INT64_C(10);
-t18275 = t18277; }
-bool t18278 = t18275;
-if (!t18278) {
-int64_t t18279 = t18272;
-bool t18280 = t18279 == INT64_C(13);
-t18278 = t18280; }
-if (t18278)
+int64_t t18278 = t18276;
+int64_t t18279 = *(const uint8_t *)(void *)(uintptr_t)(t18278);
+int64_t t18280 = t18279;
+int64_t t18281 = t18280;
+bool t18282 = t18281 == INT64_C(0);
+bool t18283 = t18282;
+if (!t18283) {
+int64_t t18284 = t18280;
+bool t18285 = t18284 == INT64_C(10);
+t18283 = t18285; }
+bool t18286 = t18283;
+if (!t18286) {
+int64_t t18287 = t18280;
+bool t18288 = t18287 == INT64_C(13);
+t18286 = t18288; }
+if (t18286)
 {
 break;
 }
-int64_t t18281 = t18272;
-bool t18282 = t18281 == INT64_C(58);
-if (t18282)
+int64_t t18289 = t18280;
+bool t18290 = t18289 == INT64_C(58);
+if (t18290)
 {
-int64_t t18283 = t18268;
-t18269 = t18283;
+int64_t t18291 = t18276;
+t18277 = t18291;
 }
-int64_t t18284 = t18268;
-int64_t t18285 = (int64_t)((uint64_t)(t18284) + (uint64_t)(INT64_C(1)));
-t18268 = t18285;
+int64_t t18292 = t18276;
+int64_t t18293 = (int64_t)((uint64_t)(t18292) + (uint64_t)(INT64_C(1)));
+t18276 = t18293;
 }
 }
-int64_t t18286 = t18269;
-bool t18287 = t18286 == INT64_C(0);
-if (t18287)
-{
-return;
-}
-int64_t t18288 = t18269;
-int64_t t18289 = (int64_t)((uint64_t)(t18288) + (uint64_t)(INT64_C(1)));
-int64_t t18290 = t18289;
-int64_t * t18291 = &(t18290);
-int64_t t18292 = f_readDecimal(t18291);
-int64_t t18293 = t18292;
-int64_t t18294 = t18293;
-bool t18295 = t18294 <= INT64_C(0);
-bool t18296 = t18295;
-if (!t18296) {
-int64_t t18297 = t18290;
-int64_t t18298 = t18268;
-bool t18299 = t18297 > t18298;
-t18296 = t18299; }
-if (t18296)
+int64_t t18294 = t18277;
+bool t18295 = t18294 == INT64_C(0);
+if (t18295)
 {
 return;
 }
-int64_t t18300 = t18266;
+int64_t t18296 = t18277;
+int64_t t18297 = (int64_t)((uint64_t)(t18296) + (uint64_t)(INT64_C(1)));
+int64_t t18298 = t18297;
+int64_t * t18299 = &(t18298);
+int64_t t18300 = f_readDecimal(t18299);
 int64_t t18301 = t18300;
-int64_t t18303 = t18266;
-int64_t t18304 = t18269;
-for (int64_t t18302 = t18303; t18302 < t18304; ++t18302) {
+int64_t t18302 = t18301;
+bool t18303 = t18302 <= INT64_C(0);
+bool t18304 = t18303;
+if (!t18304) {
+int64_t t18305 = t18298;
+int64_t t18306 = t18276;
+bool t18307 = t18305 > t18306;
+t18304 = t18307; }
+if (t18304)
 {
-int64_t t18305 = t18302;
-int64_t t18306 = *(const uint8_t *)(void *)(uintptr_t)(t18305);
-bool t18307 = t18306 == INT64_C(40);
-if (t18307)
+return;
+}
+int64_t t18308 = t18274;
+int64_t t18309 = t18308;
+int64_t t18311 = t18274;
+int64_t t18312 = t18277;
+for (int64_t t18310 = t18311; t18310 < t18312; ++t18310) {
 {
-int64_t t18308 = t18302;
-int64_t t18309 = (int64_t)((uint64_t)(t18308) + (uint64_t)(INT64_C(1)));
-t18301 = t18309;
+int64_t t18313 = t18310;
+int64_t t18314 = *(const uint8_t *)(void *)(uintptr_t)(t18313);
+bool t18315 = t18314 == INT64_C(40);
+if (t18315)
+{
+int64_t t18316 = t18310;
+int64_t t18317 = (int64_t)((uint64_t)(t18316) + (uint64_t)(INT64_C(1)));
+t18309 = t18317;
 }
 }
 }
 for (;;) {
-int64_t t18310 = t18301;
-int64_t t18311 = t18269;
-bool t18312 = t18310 < t18311;
-bool t18313 = t18312;
-if (t18313) {
-int64_t t18314 = t18301;
-int64_t t18315 = *(const uint8_t *)(void *)(uintptr_t)(t18314);
-bool t18316 = t18315 == INT64_C(32);
-bool t18317 = t18316;
-if (!t18317) {
-int64_t t18318 = t18301;
-int64_t t18319 = *(const uint8_t *)(void *)(uintptr_t)(t18318);
-bool t18320 = t18319 == INT64_C(9);
-t18317 = t18320; }
-t18313 = t18317; }
-if (!(t18313)) break;
+int64_t t18318 = t18309;
+int64_t t18319 = t18277;
+bool t18320 = t18318 < t18319;
+bool t18321 = t18320;
+if (t18321) {
+int64_t t18322 = t18309;
+int64_t t18323 = *(const uint8_t *)(void *)(uintptr_t)(t18322);
+bool t18324 = t18323 == INT64_C(32);
+bool t18325 = t18324;
+if (!t18325) {
+int64_t t18326 = t18309;
+int64_t t18327 = *(const uint8_t *)(void *)(uintptr_t)(t18326);
+bool t18328 = t18327 == INT64_C(9);
+t18325 = t18328; }
+t18321 = t18325; }
+if (!(t18321)) break;
 {
-int64_t t18321 = t18301;
-int64_t t18322 = (int64_t)((uint64_t)(t18321) + (uint64_t)(INT64_C(1)));
-t18301 = t18322;
+int64_t t18329 = t18309;
+int64_t t18330 = (int64_t)((uint64_t)(t18329) + (uint64_t)(INT64_C(1)));
+t18309 = t18330;
 }
 }
-int64_t t18323 = t18301;
-int64_t t18324 = t18269;
-bool t18325 = t18323 < t18324;
-if (t18325)
+int64_t t18331 = t18309;
+int64_t t18332 = t18277;
+bool t18333 = t18331 < t18332;
+if (t18333)
 {
-s_CTraceEntry * t18326 = p0;
-s_CChars t18327 = f_abiFile(t18326);
-int64_t t18328 = (int64_t)(uintptr_t)(t18327);
-int64_t t18329 = f_abiFileLimit();
-int64_t t18330 = t18301;
-int64_t t18331 = t18269;
-int64_t t18332 = t18301;
-int64_t t18333 = (int64_t)((uint64_t)(t18331) - (uint64_t)(t18332));
-f_traceCopy(t18328, t18329, t18330, t18333);
-}
 s_CTraceEntry * t18334 = p0;
-int64_t t18335 = t18293;
-((*t18334)).line = t18335;
+s_CChars t18335 = f_abiFile(t18334);
+int64_t t18336 = (int64_t)(uintptr_t)(t18335);
+int64_t t18337 = f_abiFileLimit();
+int64_t t18338 = t18309;
+int64_t t18339 = t18277;
+int64_t t18340 = t18309;
+int64_t t18341 = (int64_t)((uint64_t)(t18339) - (uint64_t)(t18340));
+f_traceCopy(t18336, t18337, t18338, t18341);
+}
+s_CTraceEntry * t18342 = p0;
+int64_t t18343 = t18301;
+((*t18342)).line = t18343;
 }
 }
 
 static s_CBuffer f_traceAddress(s_Bytes64 * p0, uint64_t p1) {
 {
-s_Bytes64 * t18336 = p0;
-int64_t t18337 = (int64_t)(uintptr_t)(t18336);
-int64_t t18338 = sizeof(s_Bytes64);
-int64_t t18339 = (int64_t)((uint64_t)(t18337) + (uint64_t)(t18338));
-int64_t t18340 = (int64_t)((uint64_t)(t18339) - (uint64_t)(INT64_C(1)));
-int64_t t18341 = t18340;
-int64_t t18342 = t18341;
-*(uint8_t *)(void *)(uintptr_t)(t18342) = (uint8_t)(INT64_C(0));
-int64_t t18343 = t18341;
-uint64_t t18344 = p1;
-int64_t t18345 = f_digits(t18343, t18344, INT64_C(16));
-int64_t t18346 = t18345;
-int64_t t18347 = t18346;
-int64_t t18348 = (int64_t)((uint64_t)(t18347) - (uint64_t)(INT64_C(2)));
-*(uint8_t *)(void *)(uintptr_t)(t18348) = (uint8_t)(INT64_C(48));
-int64_t t18349 = t18346;
-int64_t t18350 = (int64_t)((uint64_t)(t18349) - (uint64_t)(INT64_C(1)));
-*(uint8_t *)(void *)(uintptr_t)(t18350) = (uint8_t)(INT64_C(120));
-int64_t t18351 = t18346;
-int64_t t18352 = (int64_t)((uint64_t)(t18351) - (uint64_t)(INT64_C(2)));
-s_CBuffer t18353 = (s_CBuffer)(uintptr_t)(t18352);
-return t18353;
+s_Bytes64 * t18344 = p0;
+int64_t t18345 = (int64_t)(uintptr_t)(t18344);
+int64_t t18346 = sizeof(s_Bytes64);
+int64_t t18347 = (int64_t)((uint64_t)(t18345) + (uint64_t)(t18346));
+int64_t t18348 = (int64_t)((uint64_t)(t18347) - (uint64_t)(INT64_C(1)));
+int64_t t18349 = t18348;
+int64_t t18350 = t18349;
+*(uint8_t *)(void *)(uintptr_t)(t18350) = (uint8_t)(INT64_C(0));
+int64_t t18351 = t18349;
+uint64_t t18352 = p1;
+int64_t t18353 = f_digits(t18351, t18352, INT64_C(16));
+int64_t t18354 = t18353;
+int64_t t18355 = t18354;
+int64_t t18356 = (int64_t)((uint64_t)(t18355) - (uint64_t)(INT64_C(2)));
+*(uint8_t *)(void *)(uintptr_t)(t18356) = (uint8_t)(INT64_C(48));
+int64_t t18357 = t18354;
+int64_t t18358 = (int64_t)((uint64_t)(t18357) - (uint64_t)(INT64_C(1)));
+*(uint8_t *)(void *)(uintptr_t)(t18358) = (uint8_t)(INT64_C(120));
+int64_t t18359 = t18354;
+int64_t t18360 = (int64_t)((uint64_t)(t18359) - (uint64_t)(INT64_C(2)));
+s_CBuffer t18361 = (s_CBuffer)(uintptr_t)(t18360);
+return t18361;
 }
 }
 
@@ -36430,136 +36454,136 @@ static int64_t f_traceCapture(s_CArgv p0, int64_t p1, int64_t p2) {
 {
 #if defined(RUN_POSIX_SPAWN)
 {
-s_CLaunch t18354 = {0};
-s_CArgv t18355 = p0;
-(t18354).argv = t18355;
-int32_t t18356 = (int32_t)(INT64_C(-1));
-(t18354).input = t18356;
-int32_t t18357 = (int32_t)(INT64_C(-1));
-(t18354).error_fd = t18357;
-(t18354).quiet = true;
-int32_t * t18358 = &((t18354).reader);
-int32_t * t18359 = &((t18354).output);
-int32_t t18360 = f_runHostPipe(t18358, t18359);
-bool t18361 = t18360 != INT64_C(0);
-if (t18361)
+s_CLaunch t18362 = {0};
+s_CArgv t18363 = p0;
+(t18362).argv = t18363;
+int32_t t18364 = (int32_t)(INT64_C(-1));
+(t18362).input = t18364;
+int32_t t18365 = (int32_t)(INT64_C(-1));
+(t18362).error_fd = t18365;
+(t18362).quiet = true;
+int32_t * t18366 = &((t18362).reader);
+int32_t * t18367 = &((t18362).output);
+int32_t t18368 = f_runHostPipe(t18366, t18367);
+bool t18369 = t18368 != INT64_C(0);
+if (t18369)
 {
 return INT64_C(0);
 }
-s_CLaunch * t18362 = &(t18354);
-int32_t t18363 = f_runHostPrepare(t18362);
-int32_t t18364 = t18363;
-int32_t t18365 = t18364;
-bool t18366 = t18365 == INT64_C(0);
-if (t18366)
+s_CLaunch * t18370 = &(t18362);
+int32_t t18371 = f_runHostPrepare(t18370);
+int32_t t18372 = t18371;
+int32_t t18373 = t18372;
+bool t18374 = t18373 == INT64_C(0);
+if (t18374)
 {
-s_CArgv t18367 = p0;
-s_CChars t18368 = f_abiArg(t18367, INT64_C(0));
-s_CLaunch * t18369 = &(t18354);
-s_CChars * t18370 = (s_CChars *)(uintptr_t)(INT64_C(0));
-int32_t t18371 = f_searchPath(t18368, t18369, t18370);
-t18364 = t18371;
-s_CLaunch * t18372 = &(t18354);
-f_runHostFinish(t18372);
+s_CArgv t18375 = p0;
+s_CChars t18376 = f_abiArg(t18375, INT64_C(0));
+s_CLaunch * t18377 = &(t18362);
+s_CChars * t18378 = (s_CChars *)(uintptr_t)(INT64_C(0));
+int32_t t18379 = f_searchPath(t18376, t18377, t18378);
+t18372 = t18379;
+s_CLaunch * t18380 = &(t18362);
+f_runHostFinish(t18380);
 }
-int32_t t18373 = (t18354).output;
-f_runHostClose(t18373);
-int64_t t18374 = INT64_C(0);
-int32_t t18375 = t18364;
-bool t18376 = t18375 == INT64_C(0);
-if (t18376)
+int32_t t18381 = (t18362).output;
+f_runHostClose(t18381);
+int64_t t18382 = INT64_C(0);
+int32_t t18383 = t18372;
+bool t18384 = t18383 == INT64_C(0);
+if (t18384)
 {
-s_Bytes64 t18377 = {0};
+s_Bytes64 t18385 = {0};
 for (;;) {
 if (!(true)) break;
 {
-int64_t t18378 = p2;
-int64_t t18379 = t18374;
-int64_t t18380 = (int64_t)((uint64_t)(t18378) - (uint64_t)(t18379));
-int64_t t18381 = (int64_t)((uint64_t)(t18380) - (uint64_t)(INT64_C(1)));
-int64_t t18382 = t18381;
-int64_t t18383 = p1;
-int64_t t18384 = t18374;
-int64_t t18385 = (int64_t)((uint64_t)(t18383) + (uint64_t)(t18384));
-int64_t t18386 = t18385;
+int64_t t18386 = p2;
 int64_t t18387 = t18382;
-bool t18388 = t18387 == INT64_C(0);
-if (t18388)
+int64_t t18388 = (int64_t)((uint64_t)(t18386) - (uint64_t)(t18387));
+int64_t t18389 = (int64_t)((uint64_t)(t18388) - (uint64_t)(INT64_C(1)));
+int64_t t18390 = t18389;
+int64_t t18391 = p1;
+int64_t t18392 = t18382;
+int64_t t18393 = (int64_t)((uint64_t)(t18391) + (uint64_t)(t18392));
+int64_t t18394 = t18393;
+int64_t t18395 = t18390;
+bool t18396 = t18395 == INT64_C(0);
+if (t18396)
 {
-s_Bytes64 * t18389 = &(t18377);
-int64_t t18390 = (int64_t)(uintptr_t)(t18389);
-t18386 = t18390;
-int64_t t18391 = sizeof(s_Bytes64);
-t18382 = t18391;
+s_Bytes64 * t18397 = &(t18385);
+int64_t t18398 = (int64_t)(uintptr_t)(t18397);
+t18394 = t18398;
+int64_t t18399 = sizeof(s_Bytes64);
+t18390 = t18399;
 }
-int32_t t18392 = (t18354).reader;
-int64_t t18393 = t18386;
-s_CPtr t18394 = (s_CPtr)(uintptr_t)(t18393);
-int64_t t18395 = t18382;
-s_CSize t18396 = (s_CSize)(uintptr_t)(t18395);
-int64_t t18397 = f_runHostRead(t18392, t18394, t18396);
-int64_t t18398 = t18397;
-int64_t t18399 = t18398;
-bool t18400 = t18399 < INT64_C(0);
-bool t18401 = t18400;
-if (t18401) {
-int32_t t18402 = f_abiError();
-int32_t t18403 = f_abiInterrupted();
-bool t18404 = t18402 == t18403;
-t18401 = t18404; }
-if (t18401)
+int32_t t18400 = (t18362).reader;
+int64_t t18401 = t18394;
+s_CPtr t18402 = (s_CPtr)(uintptr_t)(t18401);
+int64_t t18403 = t18390;
+s_CSize t18404 = (s_CSize)(uintptr_t)(t18403);
+int64_t t18405 = f_runHostRead(t18400, t18402, t18404);
+int64_t t18406 = t18405;
+int64_t t18407 = t18406;
+bool t18408 = t18407 < INT64_C(0);
+bool t18409 = t18408;
+if (t18409) {
+int32_t t18410 = f_abiError();
+int32_t t18411 = f_abiInterrupted();
+bool t18412 = t18410 == t18411;
+t18409 = t18412; }
+if (t18409)
 {
 continue;
 }
-int64_t t18405 = t18398;
-bool t18406 = t18405 <= INT64_C(0);
-if (t18406)
+int64_t t18413 = t18406;
+bool t18414 = t18413 <= INT64_C(0);
+if (t18414)
 {
 break;
 }
-int64_t t18407 = t18386;
-int64_t t18408 = p1;
-int64_t t18409 = t18374;
-int64_t t18410 = (int64_t)((uint64_t)(t18408) + (uint64_t)(t18409));
-bool t18411 = t18407 == t18410;
-if (t18411)
+int64_t t18415 = t18394;
+int64_t t18416 = p1;
+int64_t t18417 = t18382;
+int64_t t18418 = (int64_t)((uint64_t)(t18416) + (uint64_t)(t18417));
+bool t18419 = t18415 == t18418;
+if (t18419)
 {
-int64_t t18412 = t18374;
-int64_t t18413 = t18398;
-int64_t t18414 = (int64_t)((uint64_t)(t18412) + (uint64_t)(t18413));
-t18374 = t18414;
+int64_t t18420 = t18382;
+int64_t t18421 = t18406;
+int64_t t18422 = (int64_t)((uint64_t)(t18420) + (uint64_t)(t18421));
+t18382 = t18422;
 }
 }
 }
-int64_t t18415 = p1;
-int64_t t18416 = t18374;
-int64_t t18417 = (int64_t)((uint64_t)(t18415) + (uint64_t)(t18416));
-*(uint8_t *)(void *)(uintptr_t)(t18417) = (uint8_t)(INT64_C(0));
+int64_t t18423 = p1;
+int64_t t18424 = t18382;
+int64_t t18425 = (int64_t)((uint64_t)(t18423) + (uint64_t)(t18424));
+*(uint8_t *)(void *)(uintptr_t)(t18425) = (uint8_t)(INT64_C(0));
 }
-int32_t t18418 = (t18354).reader;
-f_runHostClose(t18418);
-int32_t t18419 = t18364;
-bool t18420 = t18419 != INT64_C(0);
-if (t18420)
+int32_t t18426 = (t18362).reader;
+f_runHostClose(t18426);
+int32_t t18427 = t18372;
+bool t18428 = t18427 != INT64_C(0);
+if (t18428)
 {
 return INT64_C(0);
 }
-s_CLaunch * t18421 = &(t18354);
-int32_t t18422 = f_runHostWait(t18421);
-t18364 = t18422;
+s_CLaunch * t18429 = &(t18362);
+int32_t t18430 = f_runHostWait(t18429);
+t18372 = t18430;
 for (;;) {
-int32_t t18423 = t18364;
-int32_t t18424 = f_abiInterrupted();
-bool t18425 = t18423 == t18424;
-if (!(t18425)) break;
+int32_t t18431 = t18372;
+int32_t t18432 = f_abiInterrupted();
+bool t18433 = t18431 == t18432;
+if (!(t18433)) break;
 {
-s_CLaunch * t18426 = &(t18354);
-int32_t t18427 = f_runHostWait(t18426);
-t18364 = t18427;
+s_CLaunch * t18434 = &(t18362);
+int32_t t18435 = f_runHostWait(t18434);
+t18372 = t18435;
 }
 }
-int64_t t18428 = t18374;
-return t18428;
+int64_t t18436 = t18382;
+return t18436;
 }
 #else
 {
@@ -36571,469 +36595,469 @@ return INT64_C(0);
 
 void run_trace_symbol(s_CTraceEntry * p0, s_CSymbol const * p1) {
 {
-bool t18429 = f_abiWindows();
-if (t18429)
+bool t18437 = f_abiWindows();
+if (t18437)
 {
-s_Bytes64 t18430 = {0};
-s_Bytes64 * t18431 = &(t18430);
-s_CSymbol const * t18432 = p1;
-uint64_t t18433 = ((*t18432)).address;
-s_CBuffer t18434 = f_traceAddress(t18431, t18433);
-s_CBuffer t18435 = t18434;
-s_CTraceEntry * t18436 = p0;
-s_CChars t18437 = f_abiFunction(t18436);
-int64_t t18438 = (int64_t)(uintptr_t)(t18437);
-int64_t t18439 = f_abiFunctionLimit();
-s_CBuffer t18440 = t18435;
-int64_t t18441 = (int64_t)(uintptr_t)(t18440);
-s_CBuffer t18442 = t18435;
-int64_t t18443 = (int64_t)(uintptr_t)(t18442);
-s_CChars t18444 = (s_CChars)(uintptr_t)(t18443);
-int64_t t18445 = f_strlen(t18444);
-f_traceCopy(t18438, t18439, t18441, t18445);
+s_Bytes64 t18438 = {0};
+s_Bytes64 * t18439 = &(t18438);
+s_CSymbol const * t18440 = p1;
+uint64_t t18441 = ((*t18440)).address;
+s_CBuffer t18442 = f_traceAddress(t18439, t18441);
+s_CBuffer t18443 = t18442;
+s_CTraceEntry * t18444 = p0;
+s_CChars t18445 = f_abiFunction(t18444);
+int64_t t18446 = (int64_t)(uintptr_t)(t18445);
+int64_t t18447 = f_abiFunctionLimit();
+s_CBuffer t18448 = t18443;
+int64_t t18449 = (int64_t)(uintptr_t)(t18448);
+s_CBuffer t18450 = t18443;
+int64_t t18451 = (int64_t)(uintptr_t)(t18450);
+s_CChars t18452 = (s_CChars)(uintptr_t)(t18451);
+int64_t t18453 = f_strlen(t18452);
+f_traceCopy(t18446, t18447, t18449, t18453);
 }
-s_CTraceEntry * t18446 = p0;
-s_CChars t18447 = f_abiFunction(t18446);
-int64_t t18448 = (int64_t)(uintptr_t)(t18447);
-int64_t t18449 = *(const uint8_t *)(void *)(uintptr_t)(t18448);
-bool t18450 = t18449 == INT64_C(0);
-bool t18451 = t18450;
-if (t18451) {
-s_CSymbol const * t18452 = p1;
-s_CChars t18453 = ((*t18452)).symbol;
-int64_t t18454 = (int64_t)(uintptr_t)(t18453);
-bool t18455 = t18454 != INT64_C(0);
-t18451 = t18455; }
-if (t18451)
-{
-s_CTraceEntry * t18456 = p0;
-s_CChars t18457 = f_abiFunction(t18456);
-int64_t t18458 = (int64_t)(uintptr_t)(t18457);
-int64_t t18459 = f_abiFunctionLimit();
+s_CTraceEntry * t18454 = p0;
+s_CChars t18455 = f_abiFunction(t18454);
+int64_t t18456 = (int64_t)(uintptr_t)(t18455);
+int64_t t18457 = *(const uint8_t *)(void *)(uintptr_t)(t18456);
+bool t18458 = t18457 == INT64_C(0);
+bool t18459 = t18458;
+if (t18459) {
 s_CSymbol const * t18460 = p1;
 s_CChars t18461 = ((*t18460)).symbol;
 int64_t t18462 = (int64_t)(uintptr_t)(t18461);
-s_CSymbol const * t18463 = p1;
-s_CChars t18464 = ((*t18463)).symbol;
-int64_t t18465 = f_strlen(t18464);
-f_traceCopy(t18458, t18459, t18462, t18465);
-}
-s_CSymbol const * t18466 = p1;
-s_CChars t18467 = ((*t18466)).module;
-int64_t t18468 = (int64_t)(uintptr_t)(t18467);
-bool t18469 = t18468 == INT64_C(0);
-if (t18469)
+bool t18463 = t18462 != INT64_C(0);
+t18459 = t18463; }
+if (t18459)
 {
-return;
+s_CTraceEntry * t18464 = p0;
+s_CChars t18465 = f_abiFunction(t18464);
+int64_t t18466 = (int64_t)(uintptr_t)(t18465);
+int64_t t18467 = f_abiFunctionLimit();
+s_CSymbol const * t18468 = p1;
+s_CChars t18469 = ((*t18468)).symbol;
+int64_t t18470 = (int64_t)(uintptr_t)(t18469);
+s_CSymbol const * t18471 = p1;
+s_CChars t18472 = ((*t18471)).symbol;
+int64_t t18473 = f_strlen(t18472);
+f_traceCopy(t18466, t18467, t18470, t18473);
 }
-s_CTraceEntry * t18470 = p0;
-s_CChars t18471 = f_abiFile(t18470);
-int64_t t18472 = (int64_t)(uintptr_t)(t18471);
-int64_t t18473 = f_abiFileLimit();
 s_CSymbol const * t18474 = p1;
 s_CChars t18475 = ((*t18474)).module;
 int64_t t18476 = (int64_t)(uintptr_t)(t18475);
-s_CSymbol const * t18477 = p1;
-s_CChars t18478 = ((*t18477)).module;
-int64_t t18479 = f_strlen(t18478);
-f_traceCopy(t18472, t18473, t18476, t18479);
-s_CSymbol const * t18480 = p1;
-s_CPtr t18481 = ((*t18480)).base;
-int64_t t18482 = (int64_t)(uintptr_t)(t18481);
-bool t18483 = t18482 == INT64_C(0);
-bool t18484 = t18483;
-if (!t18484) {
-bool t18485 = f_abiPosixSpawn();
-bool t18486 = !(t18485);
-t18484 = t18486; }
-if (t18484)
+bool t18477 = t18476 == INT64_C(0);
+if (t18477)
 {
 return;
 }
-compound__91_7_93_CBuffer t18487 = {0};
-s_Bytes64 t18488 = {0};
-s_Bytes64 t18489 = {0};
-compound__91_7_93_CBuffer * t18490 = &(t18487);
-int64_t t18491 = (int64_t)(uintptr_t)(t18490);
-s_CArgv t18492 = (s_CArgv)(uintptr_t)(t18491);
-s_CArgv t18493 = t18492;
-bool t18494 = f_abiLinux();
-if (t18494)
+s_CTraceEntry * t18478 = p0;
+s_CChars t18479 = f_abiFile(t18478);
+int64_t t18480 = (int64_t)(uintptr_t)(t18479);
+int64_t t18481 = f_abiFileLimit();
+s_CSymbol const * t18482 = p1;
+s_CChars t18483 = ((*t18482)).module;
+int64_t t18484 = (int64_t)(uintptr_t)(t18483);
+s_CSymbol const * t18485 = p1;
+s_CChars t18486 = ((*t18485)).module;
+int64_t t18487 = f_strlen(t18486);
+f_traceCopy(t18480, t18481, t18484, t18487);
+s_CSymbol const * t18488 = p1;
+s_CPtr t18489 = ((*t18488)).base;
+int64_t t18490 = (int64_t)(uintptr_t)(t18489);
+bool t18491 = t18490 == INT64_C(0);
+bool t18492 = t18491;
+if (!t18492) {
+bool t18493 = f_abiPosixSpawn();
+bool t18494 = !(t18493);
+t18492 = t18494; }
+if (t18492)
 {
-s_CArgv t18495 = t18493;
-s_CBuffer * t18496 = f_argumentSlot(t18495, INT64_C(0));
-s_CBuffer * t18497 = t18496;
-s_CChars t18498 = (((s_CString){.ptr="addr2line", .len=9})).ptr;
+return;
+}
+compound__91_7_93_CBuffer t18495 = {0};
+s_Bytes64 t18496 = {0};
+s_Bytes64 t18497 = {0};
+compound__91_7_93_CBuffer * t18498 = &(t18495);
 int64_t t18499 = (int64_t)(uintptr_t)(t18498);
-s_CBuffer t18500 = (s_CBuffer)(uintptr_t)(t18499);
-(*t18497) = t18500;
-s_CArgv t18501 = t18493;
-s_CBuffer * t18502 = f_argumentSlot(t18501, INT64_C(1));
-s_CBuffer * t18503 = t18502;
-s_CChars t18504 = (((s_CString){.ptr="-f", .len=2})).ptr;
-int64_t t18505 = (int64_t)(uintptr_t)(t18504);
-s_CBuffer t18506 = (s_CBuffer)(uintptr_t)(t18505);
-(*t18503) = t18506;
-s_CArgv t18507 = t18493;
-s_CBuffer * t18508 = f_argumentSlot(t18507, INT64_C(2));
-s_CBuffer * t18509 = t18508;
-s_CChars t18510 = (((s_CString){.ptr="-C", .len=2})).ptr;
-int64_t t18511 = (int64_t)(uintptr_t)(t18510);
-s_CBuffer t18512 = (s_CBuffer)(uintptr_t)(t18511);
-(*t18509) = t18512;
-s_CArgv t18513 = t18493;
-s_CBuffer * t18514 = f_argumentSlot(t18513, INT64_C(3));
-s_CBuffer * t18515 = t18514;
-s_CChars t18516 = (((s_CString){.ptr="-e", .len=2})).ptr;
-int64_t t18517 = (int64_t)(uintptr_t)(t18516);
-s_CBuffer t18518 = (s_CBuffer)(uintptr_t)(t18517);
-(*t18515) = t18518;
-s_CArgv t18519 = t18493;
-s_CBuffer * t18520 = f_argumentSlot(t18519, INT64_C(4));
-s_CBuffer * t18521 = t18520;
-s_CSymbol const * t18522 = p1;
-s_CChars t18523 = ((*t18522)).module;
-int64_t t18524 = (int64_t)(uintptr_t)(t18523);
-s_CBuffer t18525 = (s_CBuffer)(uintptr_t)(t18524);
-(*t18521) = t18525;
+s_CArgv t18500 = (s_CArgv)(uintptr_t)(t18499);
+s_CArgv t18501 = t18500;
+bool t18502 = f_abiLinux();
+if (t18502)
+{
+s_CArgv t18503 = t18501;
+s_CBuffer * t18504 = f_argumentSlot(t18503, INT64_C(0));
+s_CBuffer * t18505 = t18504;
+s_CChars t18506 = (((s_CString){.ptr="addr2line", .len=9})).ptr;
+int64_t t18507 = (int64_t)(uintptr_t)(t18506);
+s_CBuffer t18508 = (s_CBuffer)(uintptr_t)(t18507);
+(*t18505) = t18508;
+s_CArgv t18509 = t18501;
+s_CBuffer * t18510 = f_argumentSlot(t18509, INT64_C(1));
+s_CBuffer * t18511 = t18510;
+s_CChars t18512 = (((s_CString){.ptr="-f", .len=2})).ptr;
+int64_t t18513 = (int64_t)(uintptr_t)(t18512);
+s_CBuffer t18514 = (s_CBuffer)(uintptr_t)(t18513);
+(*t18511) = t18514;
+s_CArgv t18515 = t18501;
+s_CBuffer * t18516 = f_argumentSlot(t18515, INT64_C(2));
+s_CBuffer * t18517 = t18516;
+s_CChars t18518 = (((s_CString){.ptr="-C", .len=2})).ptr;
+int64_t t18519 = (int64_t)(uintptr_t)(t18518);
+s_CBuffer t18520 = (s_CBuffer)(uintptr_t)(t18519);
+(*t18517) = t18520;
+s_CArgv t18521 = t18501;
+s_CBuffer * t18522 = f_argumentSlot(t18521, INT64_C(3));
+s_CBuffer * t18523 = t18522;
+s_CChars t18524 = (((s_CString){.ptr="-e", .len=2})).ptr;
+int64_t t18525 = (int64_t)(uintptr_t)(t18524);
+s_CBuffer t18526 = (s_CBuffer)(uintptr_t)(t18525);
+(*t18523) = t18526;
+s_CArgv t18527 = t18501;
+s_CBuffer * t18528 = f_argumentSlot(t18527, INT64_C(4));
+s_CBuffer * t18529 = t18528;
+s_CSymbol const * t18530 = p1;
+s_CChars t18531 = ((*t18530)).module;
+int64_t t18532 = (int64_t)(uintptr_t)(t18531);
+s_CBuffer t18533 = (s_CBuffer)(uintptr_t)(t18532);
+(*t18529) = t18533;
 }
 else {
 {
-s_CArgv t18526 = t18493;
-s_CBuffer * t18527 = f_argumentSlot(t18526, INT64_C(0));
-s_CBuffer * t18528 = t18527;
-s_CChars t18529 = (((s_CString){.ptr="atos", .len=4})).ptr;
-int64_t t18530 = (int64_t)(uintptr_t)(t18529);
-s_CBuffer t18531 = (s_CBuffer)(uintptr_t)(t18530);
-(*t18528) = t18531;
-s_CArgv t18532 = t18493;
-s_CBuffer * t18533 = f_argumentSlot(t18532, INT64_C(1));
-s_CBuffer * t18534 = t18533;
-s_CChars t18535 = (((s_CString){.ptr="-o", .len=2})).ptr;
-int64_t t18536 = (int64_t)(uintptr_t)(t18535);
-s_CBuffer t18537 = (s_CBuffer)(uintptr_t)(t18536);
-(*t18534) = t18537;
-s_CArgv t18538 = t18493;
-s_CBuffer * t18539 = f_argumentSlot(t18538, INT64_C(2));
-s_CBuffer * t18540 = t18539;
-s_CSymbol const * t18541 = p1;
-s_CChars t18542 = ((*t18541)).module;
-int64_t t18543 = (int64_t)(uintptr_t)(t18542);
-s_CBuffer t18544 = (s_CBuffer)(uintptr_t)(t18543);
-(*t18540) = t18544;
-s_CArgv t18545 = t18493;
-s_CBuffer * t18546 = f_argumentSlot(t18545, INT64_C(3));
-s_CBuffer * t18547 = t18546;
-s_CChars t18548 = (((s_CString){.ptr="-l", .len=2})).ptr;
-int64_t t18549 = (int64_t)(uintptr_t)(t18548);
-s_CBuffer t18550 = (s_CBuffer)(uintptr_t)(t18549);
-(*t18547) = t18550;
-s_CArgv t18551 = t18493;
-s_CBuffer * t18552 = f_argumentSlot(t18551, INT64_C(4));
-s_CBuffer * t18553 = t18552;
-s_Bytes64 * t18554 = &(t18488);
-s_CSymbol const * t18555 = p1;
-s_CPtr t18556 = ((*t18555)).base;
+s_CArgv t18534 = t18501;
+s_CBuffer * t18535 = f_argumentSlot(t18534, INT64_C(0));
+s_CBuffer * t18536 = t18535;
+s_CChars t18537 = (((s_CString){.ptr="atos", .len=4})).ptr;
+int64_t t18538 = (int64_t)(uintptr_t)(t18537);
+s_CBuffer t18539 = (s_CBuffer)(uintptr_t)(t18538);
+(*t18536) = t18539;
+s_CArgv t18540 = t18501;
+s_CBuffer * t18541 = f_argumentSlot(t18540, INT64_C(1));
+s_CBuffer * t18542 = t18541;
+s_CChars t18543 = (((s_CString){.ptr="-o", .len=2})).ptr;
+int64_t t18544 = (int64_t)(uintptr_t)(t18543);
+s_CBuffer t18545 = (s_CBuffer)(uintptr_t)(t18544);
+(*t18542) = t18545;
+s_CArgv t18546 = t18501;
+s_CBuffer * t18547 = f_argumentSlot(t18546, INT64_C(2));
+s_CBuffer * t18548 = t18547;
+s_CSymbol const * t18549 = p1;
+s_CChars t18550 = ((*t18549)).module;
+int64_t t18551 = (int64_t)(uintptr_t)(t18550);
+s_CBuffer t18552 = (s_CBuffer)(uintptr_t)(t18551);
+(*t18548) = t18552;
+s_CArgv t18553 = t18501;
+s_CBuffer * t18554 = f_argumentSlot(t18553, INT64_C(3));
+s_CBuffer * t18555 = t18554;
+s_CChars t18556 = (((s_CString){.ptr="-l", .len=2})).ptr;
 int64_t t18557 = (int64_t)(uintptr_t)(t18556);
-uint64_t t18558 = (uint64_t)(t18557);
-s_CBuffer t18559 = f_traceAddress(t18554, t18558);
-(*t18553) = t18559;
+s_CBuffer t18558 = (s_CBuffer)(uintptr_t)(t18557);
+(*t18555) = t18558;
+s_CArgv t18559 = t18501;
+s_CBuffer * t18560 = f_argumentSlot(t18559, INT64_C(4));
+s_CBuffer * t18561 = t18560;
+s_Bytes64 * t18562 = &(t18496);
+s_CSymbol const * t18563 = p1;
+s_CPtr t18564 = ((*t18563)).base;
+int64_t t18565 = (int64_t)(uintptr_t)(t18564);
+uint64_t t18566 = (uint64_t)(t18565);
+s_CBuffer t18567 = f_traceAddress(t18562, t18566);
+(*t18561) = t18567;
 }
 }
-s_CArgv t18560 = t18493;
-s_CBuffer * t18561 = f_argumentSlot(t18560, INT64_C(5));
-s_CBuffer * t18562 = t18561;
-s_Bytes64 * t18563 = &(t18489);
-s_CSymbol const * t18564 = p1;
-uint64_t t18565 = ((*t18564)).address;
-s_CBuffer t18566 = f_traceAddress(t18563, t18565);
-(*t18562) = t18566;
-s_CArgv t18567 = t18493;
-s_CBuffer * t18568 = f_argumentSlot(t18567, INT64_C(6));
-s_CBuffer * t18569 = t18568;
-s_CBuffer t18570 = (s_CBuffer)(uintptr_t)(INT64_C(0));
-(*t18569) = t18570;
-s_ScratchPage t18571 = {0};
-s_ScratchPage * t18572 = &(t18571);
-int64_t t18573 = (int64_t)(uintptr_t)(t18572);
-int64_t t18574 = t18573;
-s_CArgv t18575 = t18493;
-int64_t t18576 = t18574;
-int64_t t18577 = sizeof(s_ScratchPage);
-int64_t t18578 = f_traceCapture(t18575, t18576, t18577);
-int64_t t18579 = t18578;
-int64_t t18580 = t18579;
-bool t18581 = t18580 == INT64_C(0);
-if (t18581)
-{
-return;
-}
-bool t18582 = f_abiLinux();
-if (t18582)
-{
-int64_t t18583 = t18574;
-int64_t t18584 = t18579;
-int64_t t18585 = f_findByte(t18583, INT64_C(10), t18584);
-int64_t t18586 = t18585;
+s_CArgv t18568 = t18501;
+s_CBuffer * t18569 = f_argumentSlot(t18568, INT64_C(5));
+s_CBuffer * t18570 = t18569;
+s_Bytes64 * t18571 = &(t18497);
+s_CSymbol const * t18572 = p1;
+uint64_t t18573 = ((*t18572)).address;
+s_CBuffer t18574 = f_traceAddress(t18571, t18573);
+(*t18570) = t18574;
+s_CArgv t18575 = t18501;
+s_CBuffer * t18576 = f_argumentSlot(t18575, INT64_C(6));
+s_CBuffer * t18577 = t18576;
+s_CBuffer t18578 = (s_CBuffer)(uintptr_t)(INT64_C(0));
+(*t18577) = t18578;
+s_ScratchPage t18579 = {0};
+s_ScratchPage * t18580 = &(t18579);
+int64_t t18581 = (int64_t)(uintptr_t)(t18580);
+int64_t t18582 = t18581;
+s_CArgv t18583 = t18501;
+int64_t t18584 = t18582;
+int64_t t18585 = sizeof(s_ScratchPage);
+int64_t t18586 = f_traceCapture(t18583, t18584, t18585);
 int64_t t18587 = t18586;
-bool t18588 = t18587 < INT64_C(0);
-if (t18588)
+int64_t t18588 = t18587;
+bool t18589 = t18588 == INT64_C(0);
+if (t18589)
 {
 return;
 }
-int64_t t18589 = t18574;
-int64_t t18590 = t18586;
-int64_t t18591 = (int64_t)((uint64_t)(t18589) + (uint64_t)(t18590));
-int64_t t18592 = (int64_t)((uint64_t)(t18591) + (uint64_t)(INT64_C(1)));
-t18574 = t18592;
+bool t18590 = f_abiLinux();
+if (t18590)
+{
+int64_t t18591 = t18582;
+int64_t t18592 = t18587;
+int64_t t18593 = f_findByte(t18591, INT64_C(10), t18592);
+int64_t t18594 = t18593;
+int64_t t18595 = t18594;
+bool t18596 = t18595 < INT64_C(0);
+if (t18596)
+{
+return;
 }
-s_CTraceEntry * t18593 = p0;
-int64_t t18594 = t18574;
-s_CChars t18595 = (s_CChars)(uintptr_t)(t18594);
-f_runTraceFileLine(t18593, t18595);
+int64_t t18597 = t18582;
+int64_t t18598 = t18594;
+int64_t t18599 = (int64_t)((uint64_t)(t18597) + (uint64_t)(t18598));
+int64_t t18600 = (int64_t)((uint64_t)(t18599) + (uint64_t)(INT64_C(1)));
+t18582 = t18600;
+}
+s_CTraceEntry * t18601 = p0;
+int64_t t18602 = t18582;
+s_CChars t18603 = (s_CChars)(uintptr_t)(t18602);
+f_runTraceFileLine(t18601, t18603);
 }
 }
 
 static s_CGoroutine * f_allocateTask(s_CTask p0, s_CPtr p1, int32_t p2) {
 {
-int64_t t18596 = sizeof(s_CGoroutine);
-int64_t t18597 = f_zeroAlloc(t18596);
-s_CGoroutine * t18598 = (s_CGoroutine *)(uintptr_t)(t18597);
-s_CGoroutine * t18599 = t18598;
-s_CGoroutine * t18600 = t18599;
-s_CAtomicCounter * t18601 = &(g_nextTask);
-int64_t t18602 = atomic_fetch_add_explicit(t18601, INT64_C(1), memory_order_relaxed);
-int64_t t18603 = (int64_t)((uint64_t)(t18602) + (uint64_t)(INT64_C(1)));
-uint64_t t18604 = (uint64_t)(t18603);
-((*t18600)).id = t18604;
-s_CGoroutine * t18605 = t18599;
-s_CTask t18606 = p0;
-((*t18605)).entry_fn = t18606;
-s_CGoroutine * t18607 = t18599;
-s_CPtr t18608 = p1;
-((*t18607)).entry_arg = t18608;
-s_CGoroutine * t18609 = t18599;
-int32_t t18610 = p2;
-((*t18609)).preferred_node = t18610;
+int64_t t18604 = sizeof(s_CGoroutine);
+int64_t t18605 = f_zeroAlloc(t18604);
+s_CGoroutine * t18606 = (s_CGoroutine *)(uintptr_t)(t18605);
+s_CGoroutine * t18607 = t18606;
+s_CGoroutine * t18608 = t18607;
+s_CAtomicCounter * t18609 = &(g_nextTask);
+int64_t t18610 = atomic_fetch_add_explicit(t18609, INT64_C(1), memory_order_relaxed);
+int64_t t18611 = (int64_t)((uint64_t)(t18610) + (uint64_t)(INT64_C(1)));
+uint64_t t18612 = (uint64_t)(t18611);
+((*t18608)).id = t18612;
+s_CGoroutine * t18613 = t18607;
+s_CTask t18614 = p0;
+((*t18613)).entry_fn = t18614;
+s_CGoroutine * t18615 = t18607;
+s_CPtr t18616 = p1;
+((*t18615)).entry_arg = t18616;
+s_CGoroutine * t18617 = t18607;
+int32_t t18618 = p2;
+((*t18617)).preferred_node = t18618;
 #if !defined(__wasi__)
 {
-s_CGoroutine * t18611 = t18599;
-f_allocateStack(t18611);
-s_CGoroutine * t18612 = t18599;
-s_CContext * t18613 = &(((*t18612)).context);
-s_CGoroutine * t18614 = t18599;
-int64_t t18615 = f_stackTop(t18614);
-s_CPtr t18616 = (s_CPtr)(uintptr_t)(t18615);
-s_CTask t18617 = p0;
-s_CPtr t18618 = p1;
-f_runContextInit(t18613, t18616, t18617, t18618);
+s_CGoroutine * t18619 = t18607;
+f_allocateStack(t18619);
+s_CGoroutine * t18620 = t18607;
+s_CContext * t18621 = &(((*t18620)).context);
+s_CGoroutine * t18622 = t18607;
+int64_t t18623 = f_stackTop(t18622);
+s_CPtr t18624 = (s_CPtr)(uintptr_t)(t18623);
+s_CTask t18625 = p0;
+s_CPtr t18626 = p1;
+f_runContextInit(t18621, t18624, t18625, t18626);
 }
 #endif
-s_CGoroutine * t18619 = t18599;
-int32_t t18620 = g_runnable;
-f_storeStatus(t18619, t18620);
-s_CGoroutine * t18621 = t18599;
-return t18621;
+s_CGoroutine * t18627 = t18607;
+int32_t t18628 = g_runnable;
+f_storeStatus(t18627, t18628);
+s_CGoroutine * t18629 = t18607;
+return t18629;
 }
 }
 
 static void f_finishTask(s_CGoroutine * p0) {
 {
-s_CAtomicCounter * t18622 = &(g_completed);
-int64_t t18623 = atomic_fetch_add_explicit(t18622, INT64_C(1), memory_order_relaxed);
-(void)(t18623);
-s_CAtomicCounter * t18624 = &(g_liveCount);
-int64_t t18625 = atomic_fetch_add_explicit(t18624, INT64_C(-1), memory_order_seq_cst);
-int64_t t18626 = (int64_t)((uint64_t)(t18625) - (uint64_t)(INT64_C(1)));
-int64_t t18627 = t18626;
-bool t18628 = g_traceEnabled;
-if (t18628)
-{
-s_CGoroutine * t18629 = p0;
-uint64_t t18630 = ((*t18629)).id;
-int64_t t18631 = (int64_t)(t18630);
-int64_t t18632 = t18627;
-f_traceComplete(t18631, t18632);
-}
-bool t18633 = f_abiWasi();
-bool t18634 = !(t18633);
-if (t18634)
-{
-int64_t t18635 = t18627;
-bool t18636 = t18635 <= INT64_C(0);
+s_CAtomicCounter * t18630 = &(g_completed);
+int64_t t18631 = atomic_fetch_add_explicit(t18630, INT64_C(1), memory_order_relaxed);
+(void)(t18631);
+s_CAtomicCounter * t18632 = &(g_liveCount);
+int64_t t18633 = atomic_fetch_add_explicit(t18632, INT64_C(-1), memory_order_seq_cst);
+int64_t t18634 = (int64_t)((uint64_t)(t18633) - (uint64_t)(INT64_C(1)));
+int64_t t18635 = t18634;
+bool t18636 = g_traceEnabled;
 if (t18636)
+{
+s_CGoroutine * t18637 = p0;
+uint64_t t18638 = ((*t18637)).id;
+int64_t t18639 = (int64_t)(t18638);
+int64_t t18640 = t18635;
+f_traceComplete(t18639, t18640);
+}
+bool t18641 = f_abiWasi();
+bool t18642 = !(t18641);
+if (t18642)
+{
+int64_t t18643 = t18635;
+bool t18644 = t18643 <= INT64_C(0);
+if (t18644)
 {
 f_runPollerWakeup();
 f_wakeAllWorkers();
 }
-s_CGoroutine * t18637 = p0;
-s_CPtr t18638 = ((*t18637)).stack_base;
-int64_t t18639 = (int64_t)(uintptr_t)(t18638);
-int64_t t18640 = g_pageSize;
-int64_t t18641 = (int64_t)((uint64_t)(t18639) - (uint64_t)(t18640));
-s_CPtr t18642 = (s_CPtr)(uintptr_t)(t18641);
-s_CGoroutine * t18643 = p0;
-int64_t t18644 = ((*t18643)).stack_size;
-int64_t t18645 = g_pageSize;
-int64_t t18646 = (int64_t)((uint64_t)(t18644) + (uint64_t)(t18645));
-s_CSize t18647 = (s_CSize)(uintptr_t)(t18646);
-f_runVmemFree(t18642, t18647);
-}
-s_CGoroutine * t18648 = p0;
-int64_t t18649 = (int64_t)(uintptr_t)(t18648);
+s_CGoroutine * t18645 = p0;
+s_CPtr t18646 = ((*t18645)).stack_base;
+int64_t t18647 = (int64_t)(uintptr_t)(t18646);
+int64_t t18648 = g_pageSize;
+int64_t t18649 = (int64_t)((uint64_t)(t18647) - (uint64_t)(t18648));
 s_CPtr t18650 = (s_CPtr)(uintptr_t)(t18649);
-f_free(t18650);
+s_CGoroutine * t18651 = p0;
+int64_t t18652 = ((*t18651)).stack_size;
+int64_t t18653 = g_pageSize;
+int64_t t18654 = (int64_t)((uint64_t)(t18652) + (uint64_t)(t18653));
+s_CSize t18655 = (s_CSize)(uintptr_t)(t18654);
+f_runVmemFree(t18650, t18655);
+}
+s_CGoroutine * t18656 = p0;
+int64_t t18657 = (int64_t)(uintptr_t)(t18656);
+s_CPtr t18658 = (s_CPtr)(uintptr_t)(t18657);
+f_free(t18658);
 }
 }
 
 static void f_spawnTask(s_CTask p0, s_CPtr p1, int32_t p2, bool p3) {
 {
-bool t18651 = f_abiWasi();
-bool t18652 = t18651;
-if (t18652) {
-bool t18653 = g_initialized;
-bool t18654 = !(t18653);
-t18652 = t18654; }
-if (t18652)
+bool t18659 = f_abiWasi();
+bool t18660 = t18659;
+if (t18660) {
+bool t18661 = g_initialized;
+bool t18662 = !(t18661);
+t18660 = t18662; }
+if (t18660)
 {
 f_runSchedulerInit();
 }
-s_CAtomicCounter * t18655 = &(g_spawned);
-int64_t t18656 = atomic_fetch_add_explicit(t18655, INT64_C(1), memory_order_relaxed);
-(void)(t18656);
-s_CTask t18657 = p0;
-s_CPtr t18658 = p1;
-int32_t t18659 = p2;
-s_CGoroutine * t18660 = f_allocateTask(t18657, t18658, t18659);
-s_CGoroutine * t18661 = t18660;
-s_CGoroutine * t18662 = t18661;
-uint64_t t18663 = ((*t18662)).id;
-uint64_t t18664 = t18663;
-s_CAtomicCounter * t18665 = &(g_liveCount);
-int64_t t18666 = atomic_fetch_add_explicit(t18665, INT64_C(1), memory_order_seq_cst);
-(void)(t18666);
-bool t18667 = f_abiWasi();
-if (t18667)
+s_CAtomicCounter * t18663 = &(g_spawned);
+int64_t t18664 = atomic_fetch_add_explicit(t18663, INT64_C(1), memory_order_relaxed);
+(void)(t18664);
+s_CTask t18665 = p0;
+s_CPtr t18666 = p1;
+int32_t t18667 = p2;
+s_CGoroutine * t18668 = f_allocateTask(t18665, t18666, t18667);
+s_CGoroutine * t18669 = t18668;
+s_CGoroutine * t18670 = t18669;
+uint64_t t18671 = ((*t18670)).id;
+uint64_t t18672 = t18671;
+s_CAtomicCounter * t18673 = &(g_liveCount);
+int64_t t18674 = atomic_fetch_add_explicit(t18673, INT64_C(1), memory_order_seq_cst);
+(void)(t18674);
+bool t18675 = f_abiWasi();
+if (t18675)
 {
-s_CQueue * t18668 = &(g_globalQueue);
-s_CGoroutine * t18669 = t18661;
-f_runGQueuePush(t18668, t18669);
+s_CQueue * t18676 = &(g_globalQueue);
+s_CGoroutine * t18677 = t18669;
+f_runGQueuePush(t18676, t18677);
 return;
 }
-s_CMachine * t18670 = f_runCurrentM();
-s_CMachine * t18671 = t18670;
-s_CProcessor * t18672 = f_noProcessor();
-s_CProcessor * t18673 = t18672;
-s_CMachine * t18674 = t18671;
-int64_t t18675 = (int64_t)(uintptr_t)(t18674);
-bool t18676 = t18675 != INT64_C(0);
-if (t18676)
-{
-s_CMachine * t18677 = t18671;
-s_CProcessor * t18678 = ((*t18677)).current_p;
-t18673 = t18678;
-}
-int32_t t18679 = p2;
-bool t18680 = t18679 >= INT64_C(0);
-bool t18681 = t18680;
-if (t18681) {
-s_CProcessor * t18682 = t18673;
+s_CMachine * t18678 = f_runCurrentM();
+s_CMachine * t18679 = t18678;
+s_CProcessor * t18680 = f_noProcessor();
+s_CProcessor * t18681 = t18680;
+s_CMachine * t18682 = t18679;
 int64_t t18683 = (int64_t)(uintptr_t)(t18682);
-bool t18684 = t18683 == INT64_C(0);
-bool t18685 = t18684;
-if (!t18685) {
-s_CProcessor * t18686 = t18673;
-uint32_t t18687 = ((*t18686)).numa_node;
-int32_t t18688 = p2;
-uint32_t t18689 = (uint32_t)(t18688);
-bool t18690 = t18687 != t18689;
-t18685 = t18690; }
-t18681 = t18685; }
-bool t18691 = t18681;
-bool t18692 = t18691;
-bool t18693 = !(t18692);
-bool t18694 = t18693;
-if (t18694) {
-s_CProcessor * t18695 = t18673;
-int64_t t18696 = (int64_t)(uintptr_t)(t18695);
-bool t18697 = t18696 == INT64_C(0);
-t18694 = t18697; }
-bool t18698 = t18694;
-if (t18698) {
-s_CMachine * t18699 = t18671;
-int64_t t18700 = (int64_t)(uintptr_t)(t18699);
-bool t18701 = t18700 != INT64_C(0);
-t18698 = t18701; }
-bool t18702 = t18698;
-if (t18702) {
-s_CMachine * t18703 = t18671;
-s_CGoroutine * t18704 = ((*t18703)).current_g;
-int64_t t18705 = (int64_t)(uintptr_t)(t18704);
-bool t18706 = t18705 == INT64_C(0);
-t18702 = t18706; }
-if (t18702)
+bool t18684 = t18683 != INT64_C(0);
+if (t18684)
 {
-s_CProcessor * t18707 = f_acquireProcessor();
-t18673 = t18707;
-s_CProcessor * t18708 = t18673;
-int64_t t18709 = (int64_t)(uintptr_t)(t18708);
-bool t18710 = t18709 != INT64_C(0);
+s_CMachine * t18685 = t18679;
+s_CProcessor * t18686 = ((*t18685)).current_p;
+t18681 = t18686;
+}
+int32_t t18687 = p2;
+bool t18688 = t18687 >= INT64_C(0);
+bool t18689 = t18688;
+if (t18689) {
+s_CProcessor * t18690 = t18681;
+int64_t t18691 = (int64_t)(uintptr_t)(t18690);
+bool t18692 = t18691 == INT64_C(0);
+bool t18693 = t18692;
+if (!t18693) {
+s_CProcessor * t18694 = t18681;
+uint32_t t18695 = ((*t18694)).numa_node;
+int32_t t18696 = p2;
+uint32_t t18697 = (uint32_t)(t18696);
+bool t18698 = t18695 != t18697;
+t18693 = t18698; }
+t18689 = t18693; }
+bool t18699 = t18689;
+bool t18700 = t18699;
+bool t18701 = !(t18700);
+bool t18702 = t18701;
+if (t18702) {
+s_CProcessor * t18703 = t18681;
+int64_t t18704 = (int64_t)(uintptr_t)(t18703);
+bool t18705 = t18704 == INT64_C(0);
+t18702 = t18705; }
+bool t18706 = t18702;
+if (t18706) {
+s_CMachine * t18707 = t18679;
+int64_t t18708 = (int64_t)(uintptr_t)(t18707);
+bool t18709 = t18708 != INT64_C(0);
+t18706 = t18709; }
+bool t18710 = t18706;
+if (t18710) {
+s_CMachine * t18711 = t18679;
+s_CGoroutine * t18712 = ((*t18711)).current_g;
+int64_t t18713 = (int64_t)(uintptr_t)(t18712);
+bool t18714 = t18713 == INT64_C(0);
+t18710 = t18714; }
 if (t18710)
 {
-s_CMachine * t18711 = t18671;
-s_CProcessor * t18712 = t18673;
-f_bindProcessor(t18711, t18712);
-}
-}
-bool t18713 = t18691;
-bool t18714 = !(t18713);
-bool t18715 = t18714;
-if (t18715) {
-s_CProcessor * t18716 = t18673;
+s_CProcessor * t18715 = f_acquireProcessor();
+t18681 = t18715;
+s_CProcessor * t18716 = t18681;
 int64_t t18717 = (int64_t)(uintptr_t)(t18716);
 bool t18718 = t18717 != INT64_C(0);
-t18715 = t18718; }
-if (t18715)
+if (t18718)
 {
-s_CProcessor * t18719 = t18673;
-s_CGoroutine * t18720 = t18661;
-f_pushLocal(t18719, t18720);
+s_CMachine * t18719 = t18679;
+s_CProcessor * t18720 = t18681;
+f_bindProcessor(t18719, t18720);
+}
+}
+bool t18721 = t18699;
+bool t18722 = !(t18721);
+bool t18723 = t18722;
+if (t18723) {
+s_CProcessor * t18724 = t18681;
+int64_t t18725 = (int64_t)(uintptr_t)(t18724);
+bool t18726 = t18725 != INT64_C(0);
+t18723 = t18726; }
+if (t18723)
+{
+s_CProcessor * t18727 = t18681;
+s_CGoroutine * t18728 = t18669;
+f_pushLocal(t18727, t18728);
 }
 else {
 {
-s_CGoroutine * t18721 = t18661;
-f_runGlobalQueuePush(t18721);
+s_CGoroutine * t18729 = t18669;
+f_runGlobalQueuePush(t18729);
 }
 }
-bool t18722 = g_traceEnabled;
-if (t18722)
+bool t18730 = g_traceEnabled;
+if (t18730)
 {
-bool t18723 = p3;
-int64_t t18724 = {0};
-if (t18723) {
-t18724 = INT64_C(5); } else {
-t18724 = INT64_C(4); }
-uint64_t t18725 = t18664;
-int64_t t18726 = (int64_t)(t18725);
-int32_t t18727 = p2;
-int64_t t18728 = (int64_t)(t18727);
-f_traceQueues(t18724, t18726, t18728);
+bool t18731 = p3;
+int64_t t18732 = {0};
+if (t18731) {
+t18732 = INT64_C(5); } else {
+t18732 = INT64_C(4); }
+uint64_t t18733 = t18672;
+int64_t t18734 = (int64_t)(t18733);
+int32_t t18735 = p2;
+int64_t t18736 = (int64_t)(t18735);
+f_traceQueues(t18732, t18734, t18736);
 }
-bool t18729 = p3;
-bool t18730 = t18729;
-if (!t18730) {
-s_CAtomicCounter * t18731 = &(g_liveCount);
-int64_t t18732 = atomic_load_explicit(t18731, memory_order_relaxed);
-bool t18733 = t18732 > INT64_C(1);
-t18730 = t18733; }
-bool t18734 = t18730;
-if (t18734) {
-bool t18735 = f_hasIdleProcessor();
-t18734 = t18735; }
-if (t18734)
+bool t18737 = p3;
+bool t18738 = t18737;
+if (!t18738) {
+s_CAtomicCounter * t18739 = &(g_liveCount);
+int64_t t18740 = atomic_load_explicit(t18739, memory_order_relaxed);
+bool t18741 = t18740 > INT64_C(1);
+t18738 = t18741; }
+bool t18742 = t18738;
+if (t18742) {
+bool t18743 = f_hasIdleProcessor();
+t18742 = t18743; }
+if (t18742)
 {
-bool t18736 = p3;
-if (t18736)
+bool t18744 = p3;
+if (t18744)
 {
 f_runPollerWakeup();
 }
@@ -37044,81 +37068,81 @@ f_runWakeM();
 
 void run_spawn(s_CTask p0, s_CPtr p1) {
 {
-s_CTask t18737 = p0;
-s_CPtr t18738 = p1;
-int32_t t18739 = (int32_t)(INT64_C(-1));
-f_spawnTask(t18737, t18738, t18739, false);
+s_CTask t18745 = p0;
+s_CPtr t18746 = p1;
+int32_t t18747 = (int32_t)(INT64_C(-1));
+f_spawnTask(t18745, t18746, t18747, false);
 }
 }
 
 void run_spawn_on_node(s_CTask p0, s_CPtr p1, int32_t p2) {
 {
-s_CTask t18740 = p0;
-s_CPtr t18741 = p1;
-int32_t t18742 = p2;
-f_spawnTask(t18740, t18741, t18742, true);
+s_CTask t18748 = p0;
+s_CPtr t18749 = p1;
+int32_t t18750 = p2;
+f_spawnTask(t18748, t18749, t18750, true);
 }
 }
 
 void run_numa_pin(uint32_t p0) {
 {
-bool t18743 = f_abiWasi();
-if (t18743)
+bool t18751 = f_abiWasi();
+if (t18751)
 {
 return;
 }
-s_CGoroutine * t18744 = f_runCurrentG();
-s_CGoroutine * t18745 = t18744;
-s_CGoroutine * t18746 = t18745;
-int64_t t18747 = (int64_t)(uintptr_t)(t18746);
-bool t18748 = t18747 == INT64_C(0);
-if (t18748)
+s_CGoroutine * t18752 = f_runCurrentG();
+s_CGoroutine * t18753 = t18752;
+s_CGoroutine * t18754 = t18753;
+int64_t t18755 = (int64_t)(uintptr_t)(t18754);
+bool t18756 = t18755 == INT64_C(0);
+if (t18756)
 {
 return;
 }
-s_CGoroutine * t18749 = t18745;
-uint32_t t18750 = p0;
-int32_t t18751 = (int32_t)(t18750);
-((*t18749)).preferred_node = t18751;
+s_CGoroutine * t18757 = t18753;
+uint32_t t18758 = p0;
+int32_t t18759 = (int32_t)(t18758);
+((*t18757)).preferred_node = t18759;
 f_runYield();
 }
 }
 
 void run_compute(s_CTask p0, s_CPtr p1) {
 {
-s_CMachine * t18752 = f_runCurrentM();
-s_CMachine * t18753 = t18752;
-bool t18754 = f_abiWasi();
-bool t18755 = t18754;
-if (!t18755) {
-s_CMachine * t18756 = t18753;
-int64_t t18757 = (int64_t)(uintptr_t)(t18756);
-bool t18758 = t18757 == INT64_C(0);
-t18755 = t18758; }
-bool t18759 = t18755;
-if (!t18759) {
-s_CMachine * t18760 = t18753;
-s_CGoroutine * t18761 = ((*t18760)).current_g;
-int64_t t18762 = (int64_t)(uintptr_t)(t18761);
-bool t18763 = t18762 == INT64_C(0);
-t18759 = t18763; }
-if (t18759)
+s_CMachine * t18760 = f_runCurrentM();
+s_CMachine * t18761 = t18760;
+bool t18762 = f_abiWasi();
+bool t18763 = t18762;
+if (!t18763) {
+s_CMachine * t18764 = t18761;
+int64_t t18765 = (int64_t)(uintptr_t)(t18764);
+bool t18766 = t18765 == INT64_C(0);
+t18763 = t18766; }
+bool t18767 = t18763;
+if (!t18767) {
+s_CMachine * t18768 = t18761;
+s_CGoroutine * t18769 = ((*t18768)).current_g;
+int64_t t18770 = (int64_t)(uintptr_t)(t18769);
+bool t18771 = t18770 == INT64_C(0);
+t18767 = t18771; }
+if (t18767)
 {
-s_CTask t18764 = p0;
-s_CPtr t18765 = p1;
-(t18764)(t18765);
+s_CTask t18772 = p0;
+s_CPtr t18773 = p1;
+(t18772)(t18773);
 return;
 }
 f_prepareSignalStack();
-s_CMachine * t18766 = t18753;
-s_CAtomicBool * t18767 = &(((*t18766)).in_compute);
-atomic_store_explicit(t18767, true, memory_order_seq_cst);
-s_CTask t18768 = p0;
-s_CPtr t18769 = p1;
-(t18768)(t18769);
-s_CMachine * t18770 = t18753;
-s_CAtomicBool * t18771 = &(((*t18770)).in_compute);
-atomic_store_explicit(t18771, false, memory_order_seq_cst);
+s_CMachine * t18774 = t18761;
+s_CAtomicBool * t18775 = &(((*t18774)).in_compute);
+atomic_store_explicit(t18775, true, memory_order_seq_cst);
+s_CTask t18776 = p0;
+s_CPtr t18777 = p1;
+(t18776)(t18777);
+s_CMachine * t18778 = t18761;
+s_CAtomicBool * t18779 = &(((*t18778)).in_compute);
+atomic_store_explicit(t18779, false, memory_order_seq_cst);
 }
 }
 
@@ -37126,42 +37150,42 @@ void run_yield(void) {
 {
 #if defined(__wasi__)
 {
-s_CMachine * t18772 = f_runCurrentM();
-s_CMachine * t18773 = t18772;
+s_CMachine * t18780 = f_runCurrentM();
+s_CMachine * t18781 = t18780;
 #if defined(RUN_WASM_CONTINUATIONS)
 {
-s_CMachine * t18774 = t18773;
-int64_t t18775 = (int64_t)(uintptr_t)(t18774);
-bool t18776 = t18775 != INT64_C(0);
-bool t18777 = t18776;
-if (t18777) {
-s_CMachine * t18778 = t18773;
-s_CGoroutine * t18779 = ((*t18778)).current_g;
-int64_t t18780 = (int64_t)(uintptr_t)(t18779);
-bool t18781 = t18780 != INT64_C(0);
-t18777 = t18781; }
-if (t18777)
-{
-s_CMachine * t18782 = t18773;
-s_CGoroutine * t18783 = ((*t18782)).current_g;
-int32_t t18784 = g_runnable;
-f_storeStatus(t18783, t18784);
-s_CQueue * t18785 = &(g_globalQueue);
-s_CMachine * t18786 = t18773;
+s_CMachine * t18782 = t18781;
+int64_t t18783 = (int64_t)(uintptr_t)(t18782);
+bool t18784 = t18783 != INT64_C(0);
+bool t18785 = t18784;
+if (t18785) {
+s_CMachine * t18786 = t18781;
 s_CGoroutine * t18787 = ((*t18786)).current_g;
-f_runGQueuePush(t18785, t18787);
+int64_t t18788 = (int64_t)(uintptr_t)(t18787);
+bool t18789 = t18788 != INT64_C(0);
+t18785 = t18789; }
+if (t18785)
+{
+s_CMachine * t18790 = t18781;
+s_CGoroutine * t18791 = ((*t18790)).current_g;
+int32_t t18792 = g_runnable;
+f_storeStatus(t18791, t18792);
+s_CQueue * t18793 = &(g_globalQueue);
+s_CMachine * t18794 = t18781;
+s_CGoroutine * t18795 = ((*t18794)).current_g;
+f_runGQueuePush(t18793, t18795);
 f_runWasmSuspend();
 }
 }
 #else
-s_CMachine * t18788 = t18773;
-int64_t t18789 = (int64_t)(uintptr_t)(t18788);
-bool t18790 = t18789 != INT64_C(0);
-if (t18790)
+s_CMachine * t18796 = t18781;
+int64_t t18797 = (int64_t)(uintptr_t)(t18796);
+bool t18798 = t18797 != INT64_C(0);
+if (t18798)
 {
-s_CMachine * t18791 = t18773;
-bool t18792 = f_wasiRunOne(t18791);
-(void)(t18792);
+s_CMachine * t18799 = t18781;
+bool t18800 = f_wasiRunOne(t18799);
+(void)(t18800);
 }
 #endif
 }
@@ -37175,32 +37199,32 @@ f_runHostYield();
 
 void run_schedule(void) {
 {
-s_CMachine * t18793 = f_runCurrentM();
-s_CMachine * t18794 = t18793;
-s_CMachine * t18795 = t18794;
-int64_t t18796 = (int64_t)(uintptr_t)(t18795);
-bool t18797 = t18796 == INT64_C(0);
-bool t18798 = t18797;
-if (!t18798) {
-s_CMachine * t18799 = t18794;
-s_CGoroutine * t18800 = ((*t18799)).current_g;
-int64_t t18801 = (int64_t)(uintptr_t)(t18800);
-bool t18802 = t18801 == INT64_C(0);
-t18798 = t18802; }
-if (t18798)
+s_CMachine * t18801 = f_runCurrentM();
+s_CMachine * t18802 = t18801;
+s_CMachine * t18803 = t18802;
+int64_t t18804 = (int64_t)(uintptr_t)(t18803);
+bool t18805 = t18804 == INT64_C(0);
+bool t18806 = t18805;
+if (!t18806) {
+s_CMachine * t18807 = t18802;
+s_CGoroutine * t18808 = ((*t18807)).current_g;
+int64_t t18809 = (int64_t)(uintptr_t)(t18808);
+bool t18810 = t18809 == INT64_C(0);
+t18806 = t18810; }
+if (t18806)
 {
 return;
 }
-s_CMachine * t18803 = t18794;
-s_CGoroutine * t18804 = ((*t18803)).current_g;
-s_CGoroutine * t18805 = t18804;
+s_CMachine * t18811 = t18802;
+s_CGoroutine * t18812 = ((*t18811)).current_g;
+s_CGoroutine * t18813 = t18812;
 #if defined(RUN_WASM_CONTINUATIONS)
 {
-s_CGoroutine * t18806 = t18805;
-int32_t t18807 = f_loadStatus(t18806);
-int32_t t18808 = g_waiting;
-bool t18809 = t18807 == t18808;
-if (t18809)
+s_CGoroutine * t18814 = t18813;
+int32_t t18815 = f_loadStatus(t18814);
+int32_t t18816 = g_waiting;
+bool t18817 = t18815 == t18816;
+if (t18817)
 {
 f_runWasmSuspend();
 }
@@ -37208,27 +37232,27 @@ f_runWasmSuspend();
 #else
 #if defined(__wasi__)
 {
-s_CMachine * t18810 = t18794;
-s_CGoroutine * t18811 = t18805;
-f_wasiWait(t18810, t18811);
+s_CMachine * t18818 = t18802;
+s_CGoroutine * t18819 = t18813;
+f_wasiWait(t18818, t18819);
 }
 #else
 {
-s_CGoroutine * t18812 = t18805;
-s_CContext * t18813 = &(((*t18812)).context);
-s_CMachine * t18814 = t18794;
-s_CGoroutine * t18815 = ((*t18814)).g0;
-s_CContext * t18816 = &(((*t18815)).context);
-f_runContextSwitch(t18813, t18816);
+s_CGoroutine * t18820 = t18813;
+s_CContext * t18821 = &(((*t18820)).context);
+s_CMachine * t18822 = t18802;
+s_CGoroutine * t18823 = ((*t18822)).g0;
+s_CContext * t18824 = &(((*t18823)).context);
+f_runContextSwitch(t18821, t18824);
 }
 #endif
 #endif
-s_CGoroutine * t18817 = t18805;
-bool t18818 = ((*t18817)).chan_panic;
-if (t18818)
+s_CGoroutine * t18825 = t18813;
+bool t18826 = ((*t18825)).chan_panic;
+if (t18826)
 {
-s_CGoroutine * t18819 = t18805;
-((*t18819)).chan_panic = false;
+s_CGoroutine * t18827 = t18813;
+((*t18827)).chan_panic = false;
 f_failRuntime(((s_CString){.ptr="send on closed channel", .len=22}));
 }
 }
@@ -37236,40 +37260,40 @@ f_failRuntime(((s_CString){.ptr="send on closed channel", .len=22}));
 
 void run_g_exit(void) {
 {
-s_CMachine * t18820 = f_runCurrentM();
-s_CMachine * t18821 = t18820;
-s_CMachine * t18822 = t18821;
-int64_t t18823 = (int64_t)(uintptr_t)(t18822);
-bool t18824 = t18823 == INT64_C(0);
-bool t18825 = t18824;
-if (!t18825) {
-s_CMachine * t18826 = t18821;
-s_CGoroutine * t18827 = ((*t18826)).current_g;
-int64_t t18828 = (int64_t)(uintptr_t)(t18827);
-bool t18829 = t18828 == INT64_C(0);
-t18825 = t18829; }
-if (t18825)
+s_CMachine * t18828 = f_runCurrentM();
+s_CMachine * t18829 = t18828;
+s_CMachine * t18830 = t18829;
+int64_t t18831 = (int64_t)(uintptr_t)(t18830);
+bool t18832 = t18831 == INT64_C(0);
+bool t18833 = t18832;
+if (!t18833) {
+s_CMachine * t18834 = t18829;
+s_CGoroutine * t18835 = ((*t18834)).current_g;
+int64_t t18836 = (int64_t)(uintptr_t)(t18835);
+bool t18837 = t18836 == INT64_C(0);
+t18833 = t18837; }
+if (t18833)
 {
-bool t18830 = f_abiWasi();
-if (t18830)
+bool t18838 = f_abiWasi();
+if (t18838)
 {
 return;
 }
 f_failRuntime(((s_CString){.ptr="run_g_exit called with no current G", .len=35}));
 }
-s_CMachine * t18831 = t18821;
-s_CGoroutine * t18832 = ((*t18831)).current_g;
-int32_t t18833 = g_dead;
-f_storeStatus(t18832, t18833);
+s_CMachine * t18839 = t18829;
+s_CGoroutine * t18840 = ((*t18839)).current_g;
+int32_t t18841 = g_dead;
+f_storeStatus(t18840, t18841);
 #if !defined(__wasi__)
 {
-s_CMachine * t18834 = t18821;
-s_CGoroutine * t18835 = ((*t18834)).current_g;
-s_CContext * t18836 = &(((*t18835)).context);
-s_CMachine * t18837 = t18821;
-s_CGoroutine * t18838 = ((*t18837)).g0;
-s_CContext * t18839 = &(((*t18838)).context);
-f_runContextSwitch(t18836, t18839);
+s_CMachine * t18842 = t18829;
+s_CGoroutine * t18843 = ((*t18842)).current_g;
+s_CContext * t18844 = &(((*t18843)).context);
+s_CMachine * t18845 = t18829;
+s_CGoroutine * t18846 = ((*t18845)).g0;
+s_CContext * t18847 = &(((*t18846)).context);
+f_runContextSwitch(t18844, t18847);
 f_abort();
 }
 #endif
@@ -37278,83 +37302,83 @@ f_abort();
 
 void run_g_ready(s_CGoroutine * p0) {
 {
-s_CGoroutine * t18840 = p0;
-int64_t t18841 = (int64_t)(uintptr_t)(t18840);
-bool t18842 = t18841 == INT64_C(0);
-if (t18842)
+s_CGoroutine * t18848 = p0;
+int64_t t18849 = (int64_t)(uintptr_t)(t18848);
+bool t18850 = t18849 == INT64_C(0);
+if (t18850)
 {
 return;
 }
-bool t18843 = f_abiWasi();
-if (t18843)
+bool t18851 = f_abiWasi();
+if (t18851)
 {
-s_CGoroutine * t18844 = p0;
-int32_t t18845 = g_waiting;
-int32_t t18846 = g_runnable;
-bool t18847 = f_transition(t18844, t18845, t18846);
-bool t18848 = t18847;
-if (t18848) {
-#if defined(RUN_WASM_CONTINUATIONS)
-bool t18849 = true;
-#else
-bool t18849 = false;
-#endif
-t18848 = t18849; }
-if (t18848)
-{
-s_CQueue * t18850 = &(g_globalQueue);
-s_CGoroutine * t18851 = p0;
-f_runGQueuePush(t18850, t18851);
-}
-return;
-}
 s_CGoroutine * t18852 = p0;
 int32_t t18853 = g_waiting;
 int32_t t18854 = g_runnable;
 bool t18855 = f_transition(t18852, t18853, t18854);
-if (t18855)
+bool t18856 = t18855;
+if (t18856) {
+#if defined(RUN_WASM_CONTINUATIONS)
+bool t18857 = true;
+#else
+bool t18857 = false;
+#endif
+t18856 = t18857; }
+if (t18856)
+{
+s_CQueue * t18858 = &(g_globalQueue);
+s_CGoroutine * t18859 = p0;
+f_runGQueuePush(t18858, t18859);
+}
+return;
+}
+s_CGoroutine * t18860 = p0;
+int32_t t18861 = g_waiting;
+int32_t t18862 = g_runnable;
+bool t18863 = f_transition(t18860, t18861, t18862);
+if (t18863)
 {
 return;
 }
-s_CGoroutine * t18856 = p0;
-int32_t t18857 = g_parked;
-int32_t t18858 = g_runnable;
-bool t18859 = f_transition(t18856, t18857, t18858);
-bool t18860 = !(t18859);
-if (t18860)
-{
-return;
-}
-s_CAtomicCounter * t18861 = &(g_parkedCount);
-int64_t t18862 = atomic_fetch_add_explicit(t18861, INT64_C(-1), memory_order_seq_cst);
-(void)(t18862);
-s_CMachine * t18863 = f_runCurrentM();
-s_CMachine * t18864 = t18863;
-s_CMachine * t18865 = t18864;
-int64_t t18866 = (int64_t)(uintptr_t)(t18865);
-bool t18867 = t18866 != INT64_C(0);
-bool t18868 = t18867;
-if (t18868) {
-s_CMachine * t18869 = t18864;
-s_CProcessor * t18870 = ((*t18869)).current_p;
-int64_t t18871 = (int64_t)(uintptr_t)(t18870);
-bool t18872 = t18871 != INT64_C(0);
-t18868 = t18872; }
+s_CGoroutine * t18864 = p0;
+int32_t t18865 = g_parked;
+int32_t t18866 = g_runnable;
+bool t18867 = f_transition(t18864, t18865, t18866);
+bool t18868 = !(t18867);
 if (t18868)
 {
-s_CMachine * t18873 = t18864;
-s_CProcessor * t18874 = ((*t18873)).current_p;
-s_CGoroutine * t18875 = p0;
-f_pushLocal(t18874, t18875);
+return;
+}
+s_CAtomicCounter * t18869 = &(g_parkedCount);
+int64_t t18870 = atomic_fetch_add_explicit(t18869, INT64_C(-1), memory_order_seq_cst);
+(void)(t18870);
+s_CMachine * t18871 = f_runCurrentM();
+s_CMachine * t18872 = t18871;
+s_CMachine * t18873 = t18872;
+int64_t t18874 = (int64_t)(uintptr_t)(t18873);
+bool t18875 = t18874 != INT64_C(0);
+bool t18876 = t18875;
+if (t18876) {
+s_CMachine * t18877 = t18872;
+s_CProcessor * t18878 = ((*t18877)).current_p;
+int64_t t18879 = (int64_t)(uintptr_t)(t18878);
+bool t18880 = t18879 != INT64_C(0);
+t18876 = t18880; }
+if (t18876)
+{
+s_CMachine * t18881 = t18872;
+s_CProcessor * t18882 = ((*t18881)).current_p;
+s_CGoroutine * t18883 = p0;
+f_pushLocal(t18882, t18883);
 }
 else {
 {
-s_CGoroutine * t18876 = p0;
-f_runGlobalQueuePush(t18876);
+s_CGoroutine * t18884 = p0;
+f_runGlobalQueuePush(t18884);
 }
 }
-bool t18877 = f_hasIdleProcessor();
-if (t18877)
+bool t18885 = f_hasIdleProcessor();
+if (t18885)
 {
 f_runPollerWakeup();
 f_runWakeM();
@@ -37364,51 +37388,51 @@ f_runWakeM();
 
 void run_entersyscall(void) {
 {
-bool t18878 = f_abiWasi();
-if (t18878)
+bool t18886 = f_abiWasi();
+if (t18886)
 {
 return;
 }
-s_CMachine * t18879 = f_runCurrentM();
-s_CMachine * t18880 = t18879;
-s_CMachine * t18881 = t18880;
-int64_t t18882 = (int64_t)(uintptr_t)(t18881);
-bool t18883 = t18882 == INT64_C(0);
-bool t18884 = t18883;
-if (!t18884) {
-s_CMachine * t18885 = t18880;
-s_CProcessor * t18886 = ((*t18885)).current_p;
-int64_t t18887 = (int64_t)(uintptr_t)(t18886);
-bool t18888 = t18887 == INT64_C(0);
-t18884 = t18888; }
-bool t18889 = t18884;
-if (!t18889) {
-s_CMachine * t18890 = t18880;
-s_CGoroutine * t18891 = ((*t18890)).current_g;
-int64_t t18892 = (int64_t)(uintptr_t)(t18891);
-bool t18893 = t18892 == INT64_C(0);
-t18889 = t18893; }
-if (t18889)
+s_CMachine * t18887 = f_runCurrentM();
+s_CMachine * t18888 = t18887;
+s_CMachine * t18889 = t18888;
+int64_t t18890 = (int64_t)(uintptr_t)(t18889);
+bool t18891 = t18890 == INT64_C(0);
+bool t18892 = t18891;
+if (!t18892) {
+s_CMachine * t18893 = t18888;
+s_CProcessor * t18894 = ((*t18893)).current_p;
+int64_t t18895 = (int64_t)(uintptr_t)(t18894);
+bool t18896 = t18895 == INT64_C(0);
+t18892 = t18896; }
+bool t18897 = t18892;
+if (!t18897) {
+s_CMachine * t18898 = t18888;
+s_CGoroutine * t18899 = ((*t18898)).current_g;
+int64_t t18900 = (int64_t)(uintptr_t)(t18899);
+bool t18901 = t18900 == INT64_C(0);
+t18897 = t18901; }
+if (t18897)
 {
 return;
 }
-s_CMachine * t18894 = t18880;
-s_CGoroutine * t18895 = ((*t18894)).current_g;
-((*t18895)).in_syscall = true;
-s_CMachine * t18896 = t18880;
-s_CProcessor * t18897 = ((*t18896)).current_p;
-s_CProcessor * t18898 = t18897;
-s_CMachine * t18899 = t18880;
-s_CProcessor * t18900 = f_noProcessor();
-((*t18899)).current_p = t18900;
-s_CProcessor * t18901 = t18898;
-int32_t t18902 = g_syscallProcessor;
-f_releaseProcessor(t18901, t18902);
-s_CProcessor * t18903 = t18898;
-s_CDeque * t18904 = &(((*t18903)).local_queue);
-uint32_t t18905 = f_runLocalQueueLen(t18904);
-bool t18906 = t18905 > INT64_C(0);
-if (t18906)
+s_CMachine * t18902 = t18888;
+s_CGoroutine * t18903 = ((*t18902)).current_g;
+((*t18903)).in_syscall = true;
+s_CMachine * t18904 = t18888;
+s_CProcessor * t18905 = ((*t18904)).current_p;
+s_CProcessor * t18906 = t18905;
+s_CMachine * t18907 = t18888;
+s_CProcessor * t18908 = f_noProcessor();
+((*t18907)).current_p = t18908;
+s_CProcessor * t18909 = t18906;
+int32_t t18910 = g_syscallProcessor;
+f_releaseProcessor(t18909, t18910);
+s_CProcessor * t18911 = t18906;
+s_CDeque * t18912 = &(((*t18911)).local_queue);
+uint32_t t18913 = f_runLocalQueueLen(t18912);
+bool t18914 = t18913 > INT64_C(0);
+if (t18914)
 {
 f_runWakeM();
 }
@@ -37417,40 +37441,40 @@ f_runWakeM();
 
 void run_exitsyscall(void) {
 {
-bool t18907 = f_abiWasi();
-if (t18907)
+bool t18915 = f_abiWasi();
+if (t18915)
 {
 return;
 }
-s_CMachine * t18908 = f_runCurrentM();
-s_CMachine * t18909 = t18908;
-s_CMachine * t18910 = t18909;
-int64_t t18911 = (int64_t)(uintptr_t)(t18910);
-bool t18912 = t18911 == INT64_C(0);
-bool t18913 = t18912;
-if (!t18913) {
-s_CMachine * t18914 = t18909;
-s_CGoroutine * t18915 = ((*t18914)).current_g;
-int64_t t18916 = (int64_t)(uintptr_t)(t18915);
-bool t18917 = t18916 == INT64_C(0);
-t18913 = t18917; }
-if (t18913)
+s_CMachine * t18916 = f_runCurrentM();
+s_CMachine * t18917 = t18916;
+s_CMachine * t18918 = t18917;
+int64_t t18919 = (int64_t)(uintptr_t)(t18918);
+bool t18920 = t18919 == INT64_C(0);
+bool t18921 = t18920;
+if (!t18921) {
+s_CMachine * t18922 = t18917;
+s_CGoroutine * t18923 = ((*t18922)).current_g;
+int64_t t18924 = (int64_t)(uintptr_t)(t18923);
+bool t18925 = t18924 == INT64_C(0);
+t18921 = t18925; }
+if (t18921)
 {
 return;
 }
-s_CMachine * t18918 = t18909;
-s_CGoroutine * t18919 = ((*t18918)).current_g;
-((*t18919)).in_syscall = false;
-s_CProcessor * t18920 = f_acquireProcessor();
-s_CProcessor * t18921 = t18920;
-s_CProcessor * t18922 = t18921;
-int64_t t18923 = (int64_t)(uintptr_t)(t18922);
-bool t18924 = t18923 != INT64_C(0);
-if (t18924)
+s_CMachine * t18926 = t18917;
+s_CGoroutine * t18927 = ((*t18926)).current_g;
+((*t18927)).in_syscall = false;
+s_CProcessor * t18928 = f_acquireProcessor();
+s_CProcessor * t18929 = t18928;
+s_CProcessor * t18930 = t18929;
+int64_t t18931 = (int64_t)(uintptr_t)(t18930);
+bool t18932 = t18931 != INT64_C(0);
+if (t18932)
 {
-s_CMachine * t18925 = t18909;
-s_CProcessor * t18926 = t18921;
-f_bindProcessor(t18925, t18926);
+s_CMachine * t18933 = t18917;
+s_CProcessor * t18934 = t18929;
+f_bindProcessor(t18933, t18934);
 return;
 }
 f_runYield();
@@ -37459,385 +37483,385 @@ f_runYield();
 
 static s_Alarm * f_alarmAt(int64_t p0) {
 {
-s_AlarmSlot * t18927 = g_alarms;
-int64_t t18928 = p0;
-int64_t t18929 = (int64_t)((uint64_t)(t18928) - (uint64_t)(INT64_C(1)));
-s_AlarmSlot * t18930 = ((t18927) + (t18929));
-s_AlarmSlot * t18931 = t18930;
-s_Alarm * t18932 = ((*t18931)).item;
-return t18932;
+s_AlarmSlot * t18935 = g_alarms;
+int64_t t18936 = p0;
+int64_t t18937 = (int64_t)((uint64_t)(t18936) - (uint64_t)(INT64_C(1)));
+s_AlarmSlot * t18938 = ((t18935) + (t18937));
+s_AlarmSlot * t18939 = t18938;
+s_Alarm * t18940 = ((*t18939)).item;
+return t18940;
 }
 }
 
 static void f_putAlarm(int64_t p0, s_Alarm * p1) {
 {
-s_AlarmSlot * t18933 = g_alarms;
-int64_t t18934 = p0;
-int64_t t18935 = (int64_t)((uint64_t)(t18934) - (uint64_t)(INT64_C(1)));
-s_AlarmSlot * t18936 = ((t18933) + (t18935));
-s_AlarmSlot * t18937 = t18936;
-s_Alarm * t18938 = p1;
-((*t18937)).item = t18938;
-s_Alarm * t18939 = p1;
-int64_t t18940 = p0;
-((*t18939)).slot = t18940;
+s_AlarmSlot * t18941 = g_alarms;
+int64_t t18942 = p0;
+int64_t t18943 = (int64_t)((uint64_t)(t18942) - (uint64_t)(INT64_C(1)));
+s_AlarmSlot * t18944 = ((t18941) + (t18943));
+s_AlarmSlot * t18945 = t18944;
+s_Alarm * t18946 = p1;
+((*t18945)).item = t18946;
+s_Alarm * t18947 = p1;
+int64_t t18948 = p0;
+((*t18947)).slot = t18948;
 }
 }
 
 static void f_siftUp(int64_t p0, s_Alarm * p1) {
 {
-int64_t t18941 = p0;
-int64_t t18942 = t18941;
+int64_t t18949 = p0;
+int64_t t18950 = t18949;
 for (;;) {
-int64_t t18943 = t18942;
-bool t18944 = t18943 > INT64_C(1);
-if (!(t18944)) break;
+int64_t t18951 = t18950;
+bool t18952 = t18951 > INT64_C(1);
+if (!(t18952)) break;
 {
-int64_t t18945 = t18942;
-int64_t t18946 = (int64_t)((int64_t)(t18945) / (int64_t)(INT64_C(2)));
-s_Alarm * t18947 = f_alarmAt(t18946);
-s_Alarm * t18948 = t18947;
-s_Alarm * t18949 = t18948;
-int64_t t18950 = ((*t18949)).deadline;
-s_Alarm * t18951 = p1;
-int64_t t18952 = ((*t18951)).deadline;
-bool t18953 = t18950 <= t18952;
-if (t18953)
+int64_t t18953 = t18950;
+int64_t t18954 = (int64_t)((int64_t)(t18953) / (int64_t)(INT64_C(2)));
+s_Alarm * t18955 = f_alarmAt(t18954);
+s_Alarm * t18956 = t18955;
+s_Alarm * t18957 = t18956;
+int64_t t18958 = ((*t18957)).deadline;
+s_Alarm * t18959 = p1;
+int64_t t18960 = ((*t18959)).deadline;
+bool t18961 = t18958 <= t18960;
+if (t18961)
 {
 break;
 }
-int64_t t18954 = t18942;
-s_Alarm * t18955 = t18948;
-f_putAlarm(t18954, t18955);
-int64_t t18956 = t18942;
-int64_t t18957 = (int64_t)((int64_t)(t18956) / (int64_t)(INT64_C(2)));
-t18942 = t18957;
+int64_t t18962 = t18950;
+s_Alarm * t18963 = t18956;
+f_putAlarm(t18962, t18963);
+int64_t t18964 = t18950;
+int64_t t18965 = (int64_t)((int64_t)(t18964) / (int64_t)(INT64_C(2)));
+t18950 = t18965;
 }
 }
-int64_t t18958 = t18942;
-s_Alarm * t18959 = p1;
-f_putAlarm(t18958, t18959);
+int64_t t18966 = t18950;
+s_Alarm * t18967 = p1;
+f_putAlarm(t18966, t18967);
 }
 }
 
 static void f_addAlarm(s_Alarm * p0) {
 {
-int64_t t18960 = g_alarmCount;
-int64_t t18961 = g_alarmCapacity;
-bool t18962 = t18960 == t18961;
-if (t18962)
+int64_t t18968 = g_alarmCount;
+int64_t t18969 = g_alarmCapacity;
+bool t18970 = t18968 == t18969;
+if (t18970)
 {
-int64_t t18963 = sizeof(s_AlarmSlot);
-int64_t t18964 = t18963;
-int64_t t18965 = g_alarmCapacity;
-int64_t t18966 = f_abiLimit();
-int64_t t18967 = t18964;
-int64_t t18968 = (int64_t)(t18967);
-if (t18968 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t18969 = (t18968 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t18966))) : (int64_t)((int64_t)(t18966) / t18968));
-int64_t t18970 = (int64_t)((int64_t)(t18969) / (int64_t)(INT64_C(2)));
-bool t18971 = t18965 > t18970;
-if (t18971)
+int64_t t18971 = sizeof(s_AlarmSlot);
+int64_t t18972 = t18971;
+int64_t t18973 = g_alarmCapacity;
+int64_t t18974 = f_abiLimit();
+int64_t t18975 = t18972;
+int64_t t18976 = (int64_t)(t18975);
+if (t18976 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t18977 = (t18976 == -1 ? (int64_t)(UINT64_C(0) - (uint64_t)((int64_t)(t18974))) : (int64_t)((int64_t)(t18974) / t18976));
+int64_t t18978 = (int64_t)((int64_t)(t18977) / (int64_t)(INT64_C(2)));
+bool t18979 = t18973 > t18978;
+if (t18979)
 {
 f_failRuntime(((s_CString){.ptr="too many timers", .len=15}));
 }
-int64_t t18972 = g_alarmCapacity;
-bool t18973 = t18972 == INT64_C(0);
-int64_t t18974 = {0};
-if (t18973) {
-t18974 = INT64_C(16); } else {
-int64_t t18975 = g_alarmCapacity;
-int64_t t18976 = (int64_t)((uint64_t)(INT64_C(2)) * (uint64_t)(t18975));
-t18974 = t18976; }
-int64_t t18977 = t18974;
-s_AlarmSlot * t18978 = g_alarms;
-int64_t t18979 = (int64_t)(uintptr_t)(t18978);
-s_CPtr t18980 = (s_CPtr)(uintptr_t)(t18979);
-int64_t t18981 = t18977;
-int64_t t18982 = t18964;
-int64_t t18983 = (int64_t)((uint64_t)(t18981) * (uint64_t)(t18982));
-s_CSize t18984 = (s_CSize)(uintptr_t)(t18983);
-s_CPtr t18985 = f_realloc(t18980, t18984);
-s_CPtr t18986 = t18985;
-s_CPtr t18987 = t18986;
-int64_t t18988 = (int64_t)(uintptr_t)(t18987);
-bool t18989 = t18988 == INT64_C(0);
-if (t18989)
+int64_t t18980 = g_alarmCapacity;
+bool t18981 = t18980 == INT64_C(0);
+int64_t t18982 = {0};
+if (t18981) {
+t18982 = INT64_C(16); } else {
+int64_t t18983 = g_alarmCapacity;
+int64_t t18984 = (int64_t)((uint64_t)(INT64_C(2)) * (uint64_t)(t18983));
+t18982 = t18984; }
+int64_t t18985 = t18982;
+s_AlarmSlot * t18986 = g_alarms;
+int64_t t18987 = (int64_t)(uintptr_t)(t18986);
+s_CPtr t18988 = (s_CPtr)(uintptr_t)(t18987);
+int64_t t18989 = t18985;
+int64_t t18990 = t18972;
+int64_t t18991 = (int64_t)((uint64_t)(t18989) * (uint64_t)(t18990));
+s_CSize t18992 = (s_CSize)(uintptr_t)(t18991);
+s_CPtr t18993 = f_realloc(t18988, t18992);
+s_CPtr t18994 = t18993;
+s_CPtr t18995 = t18994;
+int64_t t18996 = (int64_t)(uintptr_t)(t18995);
+bool t18997 = t18996 == INT64_C(0);
+if (t18997)
 {
 f_failRuntime(((s_CString){.ptr="failed to grow timer queue", .len=26}));
 }
-s_CPtr t18990 = t18986;
-int64_t t18991 = (int64_t)(uintptr_t)(t18990);
-s_AlarmSlot * t18992 = (s_AlarmSlot *)(uintptr_t)(t18991);
-g_alarms = t18992;
-int64_t t18993 = t18977;
-g_alarmCapacity = t18993;
+s_CPtr t18998 = t18994;
+int64_t t18999 = (int64_t)(uintptr_t)(t18998);
+s_AlarmSlot * t19000 = (s_AlarmSlot *)(uintptr_t)(t18999);
+g_alarms = t19000;
+int64_t t19001 = t18985;
+g_alarmCapacity = t19001;
 }
-int64_t t18994 = g_alarmCount;
-int64_t t18995 = (int64_t)((uint64_t)(t18994) + (uint64_t)(INT64_C(1)));
-g_alarmCount = t18995;
-int64_t t18996 = g_alarmCount;
-s_Alarm * t18997 = p0;
-f_siftUp(t18996, t18997);
+int64_t t19002 = g_alarmCount;
+int64_t t19003 = (int64_t)((uint64_t)(t19002) + (uint64_t)(INT64_C(1)));
+g_alarmCount = t19003;
+int64_t t19004 = g_alarmCount;
+s_Alarm * t19005 = p0;
+f_siftUp(t19004, t19005);
 }
 }
 
 static bool f_removeAlarm(s_Alarm * p0) {
 {
-s_Alarm * t18998 = p0;
-int64_t t18999 = ((*t18998)).slot;
-int64_t t19000 = t18999;
-int64_t t19001 = t19000;
-bool t19002 = t19001 == INT64_C(0);
-if (t19002)
+s_Alarm * t19006 = p0;
+int64_t t19007 = ((*t19006)).slot;
+int64_t t19008 = t19007;
+int64_t t19009 = t19008;
+bool t19010 = t19009 == INT64_C(0);
+if (t19010)
 {
 return false;
 }
-int64_t t19003 = g_alarmCount;
-s_Alarm * t19004 = f_alarmAt(t19003);
-s_Alarm * t19005 = t19004;
-s_AlarmSlot * t19006 = g_alarms;
-int64_t t19007 = g_alarmCount;
-int64_t t19008 = (int64_t)((uint64_t)(t19007) - (uint64_t)(INT64_C(1)));
-s_AlarmSlot * t19009 = ((t19006) + (t19008));
-s_AlarmSlot * t19010 = t19009;
-s_Alarm * t19011 = (s_Alarm *)(uintptr_t)(INT64_C(0));
-((*t19010)).item = t19011;
-int64_t t19012 = g_alarmCount;
-int64_t t19013 = (int64_t)((uint64_t)(t19012) - (uint64_t)(INT64_C(1)));
-g_alarmCount = t19013;
-s_Alarm * t19014 = p0;
-((*t19014)).slot = INT64_C(0);
-int64_t t19015 = t19000;
-int64_t t19016 = g_alarmCount;
-bool t19017 = t19015 > t19016;
-if (t19017)
+int64_t t19011 = g_alarmCount;
+s_Alarm * t19012 = f_alarmAt(t19011);
+s_Alarm * t19013 = t19012;
+s_AlarmSlot * t19014 = g_alarms;
+int64_t t19015 = g_alarmCount;
+int64_t t19016 = (int64_t)((uint64_t)(t19015) - (uint64_t)(INT64_C(1)));
+s_AlarmSlot * t19017 = ((t19014) + (t19016));
+s_AlarmSlot * t19018 = t19017;
+s_Alarm * t19019 = (s_Alarm *)(uintptr_t)(INT64_C(0));
+((*t19018)).item = t19019;
+int64_t t19020 = g_alarmCount;
+int64_t t19021 = (int64_t)((uint64_t)(t19020) - (uint64_t)(INT64_C(1)));
+g_alarmCount = t19021;
+s_Alarm * t19022 = p0;
+((*t19022)).slot = INT64_C(0);
+int64_t t19023 = t19008;
+int64_t t19024 = g_alarmCount;
+bool t19025 = t19023 > t19024;
+if (t19025)
 {
 return true;
 }
-int64_t t19018 = t19000;
-bool t19019 = t19018 > INT64_C(1);
-bool t19020 = t19019;
-if (t19020) {
-int64_t t19021 = t19000;
-int64_t t19022 = (int64_t)((int64_t)(t19021) / (int64_t)(INT64_C(2)));
-s_Alarm * t19023 = f_alarmAt(t19022);
-s_Alarm * t19024 = t19023;
-int64_t t19025 = ((*t19024)).deadline;
-s_Alarm * t19026 = t19005;
-int64_t t19027 = ((*t19026)).deadline;
-bool t19028 = t19025 > t19027;
-t19020 = t19028; }
-if (t19020)
+int64_t t19026 = t19008;
+bool t19027 = t19026 > INT64_C(1);
+bool t19028 = t19027;
+if (t19028) {
+int64_t t19029 = t19008;
+int64_t t19030 = (int64_t)((int64_t)(t19029) / (int64_t)(INT64_C(2)));
+s_Alarm * t19031 = f_alarmAt(t19030);
+s_Alarm * t19032 = t19031;
+int64_t t19033 = ((*t19032)).deadline;
+s_Alarm * t19034 = t19013;
+int64_t t19035 = ((*t19034)).deadline;
+bool t19036 = t19033 > t19035;
+t19028 = t19036; }
+if (t19028)
 {
-int64_t t19029 = t19000;
-s_Alarm * t19030 = t19005;
-f_siftUp(t19029, t19030);
+int64_t t19037 = t19008;
+s_Alarm * t19038 = t19013;
+f_siftUp(t19037, t19038);
 return true;
 }
 for (;;) {
-int64_t t19031 = t19000;
-int64_t t19032 = (int64_t)((uint64_t)(t19031) * (uint64_t)(INT64_C(2)));
-int64_t t19033 = g_alarmCount;
-bool t19034 = t19032 <= t19033;
-if (!(t19034)) break;
+int64_t t19039 = t19008;
+int64_t t19040 = (int64_t)((uint64_t)(t19039) * (uint64_t)(INT64_C(2)));
+int64_t t19041 = g_alarmCount;
+bool t19042 = t19040 <= t19041;
+if (!(t19042)) break;
 {
-int64_t t19035 = t19000;
-int64_t t19036 = (int64_t)((uint64_t)(t19035) * (uint64_t)(INT64_C(2)));
-int64_t t19037 = t19036;
-int64_t t19038 = t19037;
-int64_t t19039 = g_alarmCount;
-bool t19040 = t19038 < t19039;
-bool t19041 = t19040;
-if (t19041) {
-int64_t t19042 = t19037;
-int64_t t19043 = (int64_t)((uint64_t)(t19042) + (uint64_t)(INT64_C(1)));
-s_Alarm * t19044 = f_alarmAt(t19043);
-s_Alarm * t19045 = t19044;
-int64_t t19046 = ((*t19045)).deadline;
-int64_t t19047 = t19037;
-s_Alarm * t19048 = f_alarmAt(t19047);
-s_Alarm * t19049 = t19048;
-int64_t t19050 = ((*t19049)).deadline;
-bool t19051 = t19046 < t19050;
-t19041 = t19051; }
-if (t19041)
-{
-int64_t t19052 = t19037;
-int64_t t19053 = (int64_t)((uint64_t)(t19052) + (uint64_t)(INT64_C(1)));
-t19037 = t19053;
-}
-int64_t t19054 = t19037;
-s_Alarm * t19055 = f_alarmAt(t19054);
-s_Alarm * t19056 = t19055;
+int64_t t19043 = t19008;
+int64_t t19044 = (int64_t)((uint64_t)(t19043) * (uint64_t)(INT64_C(2)));
+int64_t t19045 = t19044;
+int64_t t19046 = t19045;
+int64_t t19047 = g_alarmCount;
+bool t19048 = t19046 < t19047;
+bool t19049 = t19048;
+if (t19049) {
+int64_t t19050 = t19045;
+int64_t t19051 = (int64_t)((uint64_t)(t19050) + (uint64_t)(INT64_C(1)));
+s_Alarm * t19052 = f_alarmAt(t19051);
+s_Alarm * t19053 = t19052;
+int64_t t19054 = ((*t19053)).deadline;
+int64_t t19055 = t19045;
+s_Alarm * t19056 = f_alarmAt(t19055);
 s_Alarm * t19057 = t19056;
 int64_t t19058 = ((*t19057)).deadline;
-s_Alarm * t19059 = t19005;
-int64_t t19060 = ((*t19059)).deadline;
-bool t19061 = t19058 >= t19060;
-if (t19061)
+bool t19059 = t19054 < t19058;
+t19049 = t19059; }
+if (t19049)
+{
+int64_t t19060 = t19045;
+int64_t t19061 = (int64_t)((uint64_t)(t19060) + (uint64_t)(INT64_C(1)));
+t19045 = t19061;
+}
+int64_t t19062 = t19045;
+s_Alarm * t19063 = f_alarmAt(t19062);
+s_Alarm * t19064 = t19063;
+s_Alarm * t19065 = t19064;
+int64_t t19066 = ((*t19065)).deadline;
+s_Alarm * t19067 = t19013;
+int64_t t19068 = ((*t19067)).deadline;
+bool t19069 = t19066 >= t19068;
+if (t19069)
 {
 break;
 }
-int64_t t19062 = t19000;
-s_Alarm * t19063 = t19056;
-f_putAlarm(t19062, t19063);
-int64_t t19064 = t19037;
-t19000 = t19064;
+int64_t t19070 = t19008;
+s_Alarm * t19071 = t19064;
+f_putAlarm(t19070, t19071);
+int64_t t19072 = t19045;
+t19008 = t19072;
 }
 }
-int64_t t19065 = t19000;
-s_Alarm * t19066 = t19005;
-f_putAlarm(t19065, t19066);
+int64_t t19073 = t19008;
+s_Alarm * t19074 = t19013;
+f_putAlarm(t19073, t19074);
 return true;
 }
 }
 
 static int64_t f_deadlineAfter(int64_t p0, int64_t p1) {
 {
-int64_t t19067 = p1;
-bool t19068 = t19067 <= INT64_C(0);
-if (t19068)
+int64_t t19075 = p1;
+bool t19076 = t19075 <= INT64_C(0);
+if (t19076)
 {
-int64_t t19069 = p0;
-return t19069;
+int64_t t19077 = p0;
+return t19077;
 }
-int64_t t19070 = p1;
-int64_t t19071 = g_lastDeadline;
-int64_t t19072 = p0;
-int64_t t19073 = (int64_t)((uint64_t)(t19071) - (uint64_t)(t19072));
-bool t19074 = t19070 > t19073;
-if (t19074)
+int64_t t19078 = p1;
+int64_t t19079 = g_lastDeadline;
+int64_t t19080 = p0;
+int64_t t19081 = (int64_t)((uint64_t)(t19079) - (uint64_t)(t19080));
+bool t19082 = t19078 > t19081;
+if (t19082)
 {
-int64_t t19075 = g_lastDeadline;
-return t19075;
+int64_t t19083 = g_lastDeadline;
+return t19083;
 }
-int64_t t19076 = p0;
-int64_t t19077 = p1;
-int64_t t19078 = (int64_t)((uint64_t)(t19076) + (uint64_t)(t19077));
-return t19078;
+int64_t t19084 = p0;
+int64_t t19085 = p1;
+int64_t t19086 = (int64_t)((uint64_t)(t19084) + (uint64_t)(t19085));
+return t19086;
 }
 }
 
 static int64_t f_alarmTimeout(int64_t p0) {
 {
-int64_t t19079 = g_alarmCount;
-bool t19080 = t19079 == INT64_C(0);
-if (t19080)
+int64_t t19087 = g_alarmCount;
+bool t19088 = t19087 == INT64_C(0);
+if (t19088)
 {
-int64_t t19081 = p0;
-return t19081;
+int64_t t19089 = p0;
+return t19089;
 }
-s_Alarm * t19082 = f_alarmAt(INT64_C(1));
-s_Alarm * t19083 = t19082;
-int64_t t19084 = ((*t19083)).deadline;
-int64_t t19085 = f_runRuntimeMonotonicNanos();
-int64_t t19086 = (int64_t)((uint64_t)(t19084) - (uint64_t)(t19085));
-int64_t t19087 = t19086;
-int64_t t19088 = t19087;
-bool t19089 = t19088 <= INT64_C(0);
-if (t19089)
+s_Alarm * t19090 = f_alarmAt(INT64_C(1));
+s_Alarm * t19091 = t19090;
+int64_t t19092 = ((*t19091)).deadline;
+int64_t t19093 = f_runRuntimeMonotonicNanos();
+int64_t t19094 = (int64_t)((uint64_t)(t19092) - (uint64_t)(t19093));
+int64_t t19095 = t19094;
+int64_t t19096 = t19095;
+bool t19097 = t19096 <= INT64_C(0);
+if (t19097)
 {
 return INT64_C(0);
 }
-int64_t t19090 = p0;
-bool t19091 = t19090 < INT64_C(0);
-bool t19092 = t19091;
-if (!t19092) {
-int64_t t19093 = t19087;
-int64_t t19094 = p0;
-bool t19095 = t19093 < t19094;
-t19092 = t19095; }
-if (t19092)
+int64_t t19098 = p0;
+bool t19099 = t19098 < INT64_C(0);
+bool t19100 = t19099;
+if (!t19100) {
+int64_t t19101 = t19095;
+int64_t t19102 = p0;
+bool t19103 = t19101 < t19102;
+t19100 = t19103; }
+if (t19100)
 {
-int64_t t19096 = t19087;
-return t19096;
+int64_t t19104 = t19095;
+return t19104;
 }
-int64_t t19097 = p0;
-return t19097;
+int64_t t19105 = p0;
+return t19105;
 }
 }
 
 static void f_dropAlarms(void) {
 {
 for (;;) {
-int64_t t19098 = g_alarmCount;
-bool t19099 = t19098 > INT64_C(0);
-if (!(t19099)) break;
+int64_t t19106 = g_alarmCount;
+bool t19107 = t19106 > INT64_C(0);
+if (!(t19107)) break;
 {
-int64_t t19100 = g_alarmCount;
-s_Alarm * t19101 = f_alarmAt(t19100);
-s_Alarm * t19102 = t19101;
-s_Alarm * t19103 = t19102;
-((*t19103)).slot = INT64_C(0);
-int64_t t19104 = g_alarmCount;
-int64_t t19105 = (int64_t)((uint64_t)(t19104) - (uint64_t)(INT64_C(1)));
-g_alarmCount = t19105;
-s_Alarm * t19106 = t19102;
-s_CGoroutine * t19107 = ((*t19106)).task;
-int64_t t19108 = (int64_t)(uintptr_t)(t19107);
-bool t19109 = t19108 != INT64_C(0);
-if (t19109)
+int64_t t19108 = g_alarmCount;
+s_Alarm * t19109 = f_alarmAt(t19108);
+s_Alarm * t19110 = t19109;
+s_Alarm * t19111 = t19110;
+((*t19111)).slot = INT64_C(0);
+int64_t t19112 = g_alarmCount;
+int64_t t19113 = (int64_t)((uint64_t)(t19112) - (uint64_t)(INT64_C(1)));
+g_alarmCount = t19113;
+s_Alarm * t19114 = t19110;
+s_CGoroutine * t19115 = ((*t19114)).task;
+int64_t t19116 = (int64_t)(uintptr_t)(t19115);
+bool t19117 = t19116 != INT64_C(0);
+if (t19117)
 {
-s_Alarm * t19110 = t19102;
-s_CGoroutine * t19111 = ((*t19110)).task;
-f_runGReady(t19111);
+s_Alarm * t19118 = t19110;
+s_CGoroutine * t19119 = ((*t19118)).task;
+f_runGReady(t19119);
 }
 }
 }
-s_AlarmSlot * t19112 = g_alarms;
-int64_t t19113 = (int64_t)(uintptr_t)(t19112);
-s_CPtr t19114 = (s_CPtr)(uintptr_t)(t19113);
-f_free(t19114);
-s_AlarmSlot * t19115 = (s_AlarmSlot *)(uintptr_t)(INT64_C(0));
-g_alarms = t19115;
+s_AlarmSlot * t19120 = g_alarms;
+int64_t t19121 = (int64_t)(uintptr_t)(t19120);
+s_CPtr t19122 = (s_CPtr)(uintptr_t)(t19121);
+f_free(t19122);
+s_AlarmSlot * t19123 = (s_AlarmSlot *)(uintptr_t)(INT64_C(0));
+g_alarms = t19123;
 g_alarmCapacity = INT64_C(0);
 }
 }
 
 void run_runtime_sleep(int64_t p0) {
 {
-int64_t t19116 = p0;
-bool t19117 = t19116 <= INT64_C(0);
-if (t19117)
+int64_t t19124 = p0;
+bool t19125 = t19124 <= INT64_C(0);
+if (t19125)
 {
 return;
 }
-s_CGoroutine * t19118 = f_runCurrentG();
-s_CGoroutine * t19119 = t19118;
-s_CGoroutine * t19120 = t19119;
-int64_t t19121 = (int64_t)(uintptr_t)(t19120);
-bool t19122 = t19121 == INT64_C(0);
-if (t19122)
+s_CGoroutine * t19126 = f_runCurrentG();
+s_CGoroutine * t19127 = t19126;
+s_CGoroutine * t19128 = t19127;
+int64_t t19129 = (int64_t)(uintptr_t)(t19128);
+bool t19130 = t19129 == INT64_C(0);
+if (t19130)
 {
 f_failRuntime(((s_CString){.ptr="sleep requires a suspendable task", .len=33}));
 }
-s_Alarm t19123 = {0};
-int64_t t19124 = f_runRuntimeMonotonicNanos();
-int64_t t19125 = p0;
-int64_t t19126 = f_deadlineAfter(t19124, t19125);
-(t19123).deadline = t19126;
-s_CGoroutine * t19127 = t19119;
-(t19123).task = t19127;
+s_Alarm t19131 = {0};
+int64_t t19132 = f_runRuntimeMonotonicNanos();
+int64_t t19133 = p0;
+int64_t t19134 = f_deadlineAfter(t19132, t19133);
+(t19131).deadline = t19134;
+s_CGoroutine * t19135 = t19127;
+(t19131).task = t19135;
 f_lockPoller();
 for (;;) {
-int64_t t19128 = (t19123).deadline;
-int64_t t19129 = f_runRuntimeMonotonicNanos();
-bool t19130 = t19128 > t19129;
-if (!(t19130)) break;
+int64_t t19136 = (t19131).deadline;
+int64_t t19137 = f_runRuntimeMonotonicNanos();
+bool t19138 = t19136 > t19137;
+if (!(t19138)) break;
 {
-s_CGoroutine * t19131 = t19119;
-int32_t t19132 = g_waiting;
-f_storeStatus(t19131, t19132);
-s_Alarm * t19133 = &(t19123);
-f_addAlarm(t19133);
+s_CGoroutine * t19139 = t19127;
+int32_t t19140 = g_waiting;
+f_storeStatus(t19139, t19140);
+s_Alarm * t19141 = &(t19131);
+f_addAlarm(t19141);
 f_publishWaiters();
 f_unlockPoller();
 f_runSchedule();
 f_lockPoller();
-s_Alarm * t19134 = &(t19123);
-bool t19135 = f_removeAlarm(t19134);
-if (t19135)
+s_Alarm * t19142 = &(t19131);
+bool t19143 = f_removeAlarm(t19142);
+if (t19143)
 {
 f_publishWaiters();
 }
@@ -37849,218 +37873,218 @@ f_unlockPoller();
 
 static s_Channel * f_newTimerChannel(int64_t p0, bool p1, bool p2) {
 {
-bool t19136 = p1;
-bool t19137 = t19136;
-if (t19137) {
-int64_t t19138 = p0;
-bool t19139 = t19138 <= INT64_C(0);
-t19137 = t19139; }
-if (t19137)
+bool t19144 = p1;
+bool t19145 = t19144;
+if (t19145) {
+int64_t t19146 = p0;
+bool t19147 = t19146 <= INT64_C(0);
+t19145 = t19147; }
+if (t19145)
 {
 f_failRuntime(((s_CString){.ptr="ticker interval must be positive", .len=32}));
 }
-s_Channel * t19140 = (s_Channel *)(uintptr_t)(INT64_C(0));
-s_Channel * t19141 = t19140;
-bool t19142 = p2;
-if (t19142)
+s_Channel * t19148 = (s_Channel *)(uintptr_t)(INT64_C(0));
+s_Channel * t19149 = t19148;
+bool t19150 = p2;
+if (t19150)
 {
-int64_t t19143 = f_runNativeChanNew(INT64_C(1));
-s_Channel * t19144 = f_channelPtr(t19143);
-t19141 = t19144;
+int64_t t19151 = f_runNativeChanNew(INT64_C(1));
+s_Channel * t19152 = f_channelPtr(t19151);
+t19149 = t19152;
 }
 else {
 {
-int64_t t19145 = sizeof(s_TimeValue);
-s_CSize t19146 = (s_CSize)(uintptr_t)(t19145);
-s_CSize t19147 = (s_CSize)(uintptr_t)(INT64_C(1));
-s_Channel * t19148 = f_runChanNew(t19146, t19147);
-t19141 = t19148;
+int64_t t19153 = sizeof(s_TimeValue);
+s_CSize t19154 = (s_CSize)(uintptr_t)(t19153);
+s_CSize t19155 = (s_CSize)(uintptr_t)(INT64_C(1));
+s_Channel * t19156 = f_runChanNew(t19154, t19155);
+t19149 = t19156;
 }
 }
-int64_t t19149 = sizeof(s_Alarm);
-int64_t t19150 = f_zeroAlloc(t19149);
-s_Alarm * t19151 = (s_Alarm *)(uintptr_t)(t19150);
-s_Alarm * t19152 = t19151;
-s_Channel * t19153 = t19141;
-s_Alarm * t19154 = t19152;
-((*t19153)).alarm = t19154;
-s_Alarm * t19155 = t19152;
-s_Channel * t19156 = t19141;
-((*t19155)).channel = t19156;
-s_Alarm * t19157 = t19152;
-bool t19158 = p2;
-((*t19157)).native = t19158;
-bool t19159 = p1;
-if (t19159)
+int64_t t19157 = sizeof(s_Alarm);
+int64_t t19158 = f_zeroAlloc(t19157);
+s_Alarm * t19159 = (s_Alarm *)(uintptr_t)(t19158);
+s_Alarm * t19160 = t19159;
+s_Channel * t19161 = t19149;
+s_Alarm * t19162 = t19160;
+((*t19161)).alarm = t19162;
+s_Alarm * t19163 = t19160;
+s_Channel * t19164 = t19149;
+((*t19163)).channel = t19164;
+s_Alarm * t19165 = t19160;
+bool t19166 = p2;
+((*t19165)).native = t19166;
+bool t19167 = p1;
+if (t19167)
 {
-s_Alarm * t19160 = t19152;
-int64_t t19161 = p0;
-((*t19160)).period = t19161;
+s_Alarm * t19168 = t19160;
+int64_t t19169 = p0;
+((*t19168)).period = t19169;
 }
-s_Alarm * t19162 = t19152;
-int64_t t19163 = f_runRuntimeMonotonicNanos();
-int64_t t19164 = p0;
-int64_t t19165 = f_deadlineAfter(t19163, t19164);
-((*t19162)).deadline = t19165;
+s_Alarm * t19170 = t19160;
+int64_t t19171 = f_runRuntimeMonotonicNanos();
+int64_t t19172 = p0;
+int64_t t19173 = f_deadlineAfter(t19171, t19172);
+((*t19170)).deadline = t19173;
 f_lockPoller();
-s_Alarm * t19166 = t19152;
-f_addAlarm(t19166);
+s_Alarm * t19174 = t19160;
+f_addAlarm(t19174);
 f_publishWaiters();
 f_unlockPoller();
-s_Channel * t19167 = t19141;
-return t19167;
+s_Channel * t19175 = t19149;
+return t19175;
 }
 }
 
 s_Channel * run_runtime_new_timer(int64_t p0) {
 {
-int64_t t19168 = p0;
-s_Channel * t19169 = f_newTimerChannel(t19168, false, false);
-return t19169;
+int64_t t19176 = p0;
+s_Channel * t19177 = f_newTimerChannel(t19176, false, false);
+return t19177;
 }
 }
 
 s_Channel * run_runtime_new_ticker(int64_t p0) {
 {
-int64_t t19170 = p0;
-s_Channel * t19171 = f_newTimerChannel(t19170, true, false);
-return t19171;
+int64_t t19178 = p0;
+s_Channel * t19179 = f_newTimerChannel(t19178, true, false);
+return t19179;
 }
 }
 
 int64_t run_native_runtime_new_timer(int64_t p0) {
 {
-int64_t t19172 = p0;
-s_Channel * t19173 = f_newTimerChannel(t19172, false, true);
-int64_t t19174 = (int64_t)(uintptr_t)(t19173);
-return t19174;
+int64_t t19180 = p0;
+s_Channel * t19181 = f_newTimerChannel(t19180, false, true);
+int64_t t19182 = (int64_t)(uintptr_t)(t19181);
+return t19182;
 }
 }
 
 int64_t run_native_runtime_new_ticker(int64_t p0) {
 {
-int64_t t19175 = p0;
-s_Channel * t19176 = f_newTimerChannel(t19175, true, true);
-int64_t t19177 = (int64_t)(uintptr_t)(t19176);
-return t19177;
+int64_t t19183 = p0;
+s_Channel * t19184 = f_newTimerChannel(t19183, true, true);
+int64_t t19185 = (int64_t)(uintptr_t)(t19184);
+return t19185;
 }
 }
 
 static void f_releaseAlarm(s_Alarm * p0) {
 {
 f_lockPoller();
-s_Alarm * t19178 = p0;
-bool t19179 = f_removeAlarm(t19178);
-if (t19179)
+s_Alarm * t19186 = p0;
+bool t19187 = f_removeAlarm(t19186);
+if (t19187)
 {
 f_publishWaiters();
 }
 f_unlockPoller();
-s_Alarm * t19180 = p0;
-int64_t t19181 = (int64_t)(uintptr_t)(t19180);
-s_CPtr t19182 = (s_CPtr)(uintptr_t)(t19181);
-f_free(t19182);
+s_Alarm * t19188 = p0;
+int64_t t19189 = (int64_t)(uintptr_t)(t19188);
+s_CPtr t19190 = (s_CPtr)(uintptr_t)(t19189);
+f_free(t19190);
 }
 }
 
 bool run_runtime_timer_stop(s_Channel * p0) {
 {
-s_Channel * t19183 = p0;
-int64_t t19184 = (int64_t)(uintptr_t)(t19183);
-bool t19185 = t19184 == INT64_C(0);
-bool t19186 = t19185;
-if (!t19186) {
-s_Channel * t19187 = p0;
-s_Alarm * t19188 = ((*t19187)).alarm;
-int64_t t19189 = (int64_t)(uintptr_t)(t19188);
-bool t19190 = t19189 == INT64_C(0);
-t19186 = t19190; }
-if (t19186)
+s_Channel * t19191 = p0;
+int64_t t19192 = (int64_t)(uintptr_t)(t19191);
+bool t19193 = t19192 == INT64_C(0);
+bool t19194 = t19193;
+if (!t19194) {
+s_Channel * t19195 = p0;
+s_Alarm * t19196 = ((*t19195)).alarm;
+int64_t t19197 = (int64_t)(uintptr_t)(t19196);
+bool t19198 = t19197 == INT64_C(0);
+t19194 = t19198; }
+if (t19194)
 {
 return false;
 }
 f_lockPoller();
-s_Channel * t19191 = p0;
-s_Alarm * t19192 = ((*t19191)).alarm;
-bool t19193 = f_removeAlarm(t19192);
-bool t19194 = t19193;
-bool t19195 = t19194;
-if (t19195)
+s_Channel * t19199 = p0;
+s_Alarm * t19200 = ((*t19199)).alarm;
+bool t19201 = f_removeAlarm(t19200);
+bool t19202 = t19201;
+bool t19203 = t19202;
+if (t19203)
 {
 f_publishWaiters();
 }
 f_unlockPoller();
-bool t19196 = t19194;
-return t19196;
+bool t19204 = t19202;
+return t19204;
 }
 }
 
 int64_t run_native_runtime_timer_stop(int64_t p0) {
 {
-int64_t t19197 = p0;
-s_Channel * t19198 = (s_Channel *)(uintptr_t)(t19197);
-bool t19199 = f_runRuntimeTimerStop(t19198);
-int64_t t19200 = f_flag(t19199);
-return t19200;
+int64_t t19205 = p0;
+s_Channel * t19206 = (s_Channel *)(uintptr_t)(t19205);
+bool t19207 = f_runRuntimeTimerStop(t19206);
+int64_t t19208 = f_flag(t19207);
+return t19208;
 }
 }
 
 void run_runtime_timer_reset(s_Channel * p0, int64_t p1) {
 {
-s_Channel * t19201 = p0;
-int64_t t19202 = (int64_t)(uintptr_t)(t19201);
-bool t19203 = t19202 == INT64_C(0);
-bool t19204 = t19203;
-if (!t19204) {
-s_Channel * t19205 = p0;
-s_Alarm * t19206 = ((*t19205)).alarm;
-int64_t t19207 = (int64_t)(uintptr_t)(t19206);
-bool t19208 = t19207 == INT64_C(0);
-t19204 = t19208; }
-if (t19204)
+s_Channel * t19209 = p0;
+int64_t t19210 = (int64_t)(uintptr_t)(t19209);
+bool t19211 = t19210 == INT64_C(0);
+bool t19212 = t19211;
+if (!t19212) {
+s_Channel * t19213 = p0;
+s_Alarm * t19214 = ((*t19213)).alarm;
+int64_t t19215 = (int64_t)(uintptr_t)(t19214);
+bool t19216 = t19215 == INT64_C(0);
+t19212 = t19216; }
+if (t19212)
 {
 f_failRuntime(((s_CString){.ptr="invalid timer", .len=13}));
 }
 f_lockPoller();
-s_Channel * t19209 = p0;
-s_Alarm * t19210 = ((*t19209)).alarm;
-s_Alarm * t19211 = t19210;
-s_Alarm * t19212 = t19211;
-bool t19213 = f_removeAlarm(t19212);
-(void)(t19213);
-s_Channel * t19214 = p0;
-f_lockChannel(t19214);
-s_Channel * t19215 = p0;
-bool t19216 = ((*t19215)).closed;
-if (t19216)
+s_Channel * t19217 = p0;
+s_Alarm * t19218 = ((*t19217)).alarm;
+s_Alarm * t19219 = t19218;
+s_Alarm * t19220 = t19219;
+bool t19221 = f_removeAlarm(t19220);
+(void)(t19221);
+s_Channel * t19222 = p0;
+f_lockChannel(t19222);
+s_Channel * t19223 = p0;
+bool t19224 = ((*t19223)).closed;
+if (t19224)
 {
 f_failRuntime(((s_CString){.ptr="reset of closed timer", .len=21}));
 }
-s_Channel * t19217 = p0;
-int64_t t19218 = ((*t19217)).length;
-bool t19219 = t19218 > INT64_C(0);
-if (t19219)
-{
-s_Alarm * t19220 = t19211;
-bool t19221 = ((*t19220)).native;
-if (t19221)
-{
-s_Channel * t19222 = p0;
-s_CPtr t19223 = ((*t19222)).buffer;
-f_dropMessage(t19223);
-}
-s_Channel * t19224 = p0;
-((*t19224)).length = INT64_C(0);
-}
 s_Channel * t19225 = p0;
-f_unlockChannel(t19225);
-s_Alarm * t19226 = t19211;
-int64_t t19227 = f_runRuntimeMonotonicNanos();
-int64_t t19228 = p1;
-int64_t t19229 = f_deadlineAfter(t19227, t19228);
-((*t19226)).deadline = t19229;
-s_Alarm * t19230 = t19211;
-f_addAlarm(t19230);
+int64_t t19226 = ((*t19225)).length;
+bool t19227 = t19226 > INT64_C(0);
+if (t19227)
+{
+s_Alarm * t19228 = t19219;
+bool t19229 = ((*t19228)).native;
+if (t19229)
+{
+s_Channel * t19230 = p0;
+s_CPtr t19231 = ((*t19230)).buffer;
+f_dropMessage(t19231);
+}
+s_Channel * t19232 = p0;
+((*t19232)).length = INT64_C(0);
+}
+s_Channel * t19233 = p0;
+f_unlockChannel(t19233);
+s_Alarm * t19234 = t19219;
+int64_t t19235 = f_runRuntimeMonotonicNanos();
+int64_t t19236 = p1;
+int64_t t19237 = f_deadlineAfter(t19235, t19236);
+((*t19234)).deadline = t19237;
+s_Alarm * t19238 = t19219;
+f_addAlarm(t19238);
 f_publishWaiters();
 f_unlockPoller();
 }
@@ -38068,100 +38092,100 @@ f_unlockPoller();
 
 void run_native_runtime_timer_reset(int64_t p0, int64_t p1) {
 {
-int64_t t19231 = p0;
-s_Channel * t19232 = f_channelPtr(t19231);
-int64_t t19233 = p1;
-f_runRuntimeTimerReset(t19232, t19233);
+int64_t t19239 = p0;
+s_Channel * t19240 = f_channelPtr(t19239);
+int64_t t19241 = p1;
+f_runRuntimeTimerReset(t19240, t19241);
 }
 }
 
 static void f_deliverTime(s_Alarm * p0) {
 {
-s_Alarm * t19234 = p0;
-s_Channel * t19235 = ((*t19234)).channel;
-s_Channel * t19236 = t19235;
-s_Channel * t19237 = t19236;
-f_lockChannel(t19237);
-s_Channel * t19238 = t19236;
-bool t19239 = ((*t19238)).closed;
-bool t19240 = t19239;
-if (!t19240) {
-s_Channel * t19241 = t19236;
-int64_t t19242 = ((*t19241)).length;
-s_Channel * t19243 = t19236;
-int64_t t19244 = ((*t19243)).capacity;
-bool t19245 = t19242 == t19244;
-t19240 = t19245; }
-if (t19240)
+s_Alarm * t19242 = p0;
+s_Channel * t19243 = ((*t19242)).channel;
+s_Channel * t19244 = t19243;
+s_Channel * t19245 = t19244;
+f_lockChannel(t19245);
+s_Channel * t19246 = t19244;
+bool t19247 = ((*t19246)).closed;
+bool t19248 = t19247;
+if (!t19248) {
+s_Channel * t19249 = t19244;
+int64_t t19250 = ((*t19249)).length;
+s_Channel * t19251 = t19244;
+int64_t t19252 = ((*t19251)).capacity;
+bool t19253 = t19250 == t19252;
+t19248 = t19253; }
+if (t19248)
 {
-s_Channel * t19246 = t19236;
-f_unlockChannel(t19246);
+s_Channel * t19254 = t19244;
+f_unlockChannel(t19254);
 return;
 }
-int64_t t19247 = f_runRuntimeWallNanos();
-int64_t t19248 = t19247;
-s_TimeValue t19249 = {0};
-int64_t t19250 = t19248;
-int64_t t19251 = (int64_t)((int64_t)(t19250) / (int64_t)(INT64_C(1000000000)));
-t19249.seconds = t19251;
-int64_t t19252 = t19248;
-int64_t t19253 = (int64_t)((int64_t)(t19252) % (int64_t)(INT64_C(1000000000)));
-t19249.nanoseconds = t19253;
-s_TimeValue t19254 = t19249;
-int64_t t19255 = (t19254).nanoseconds;
-bool t19256 = t19255 < INT64_C(0);
-if (t19256)
+int64_t t19255 = f_runRuntimeWallNanos();
+int64_t t19256 = t19255;
+s_TimeValue t19257 = {0};
+int64_t t19258 = t19256;
+int64_t t19259 = (int64_t)((int64_t)(t19258) / (int64_t)(INT64_C(1000000000)));
+t19257.seconds = t19259;
+int64_t t19260 = t19256;
+int64_t t19261 = (int64_t)((int64_t)(t19260) % (int64_t)(INT64_C(1000000000)));
+t19257.nanoseconds = t19261;
+s_TimeValue t19262 = t19257;
+int64_t t19263 = (t19262).nanoseconds;
+bool t19264 = t19263 < INT64_C(0);
+if (t19264)
 {
-int64_t t19257 = (t19254).seconds;
-int64_t t19258 = (int64_t)((uint64_t)(t19257) - (uint64_t)(INT64_C(1)));
-(t19254).seconds = t19258;
-int64_t t19259 = (t19254).nanoseconds;
-int64_t t19260 = (int64_t)((uint64_t)(t19259) + (uint64_t)(INT64_C(1000000000)));
-(t19254).nanoseconds = t19260;
+int64_t t19265 = (t19262).seconds;
+int64_t t19266 = (int64_t)((uint64_t)(t19265) - (uint64_t)(INT64_C(1)));
+(t19262).seconds = t19266;
+int64_t t19267 = (t19262).nanoseconds;
+int64_t t19268 = (int64_t)((uint64_t)(t19267) + (uint64_t)(INT64_C(1000000000)));
+(t19262).nanoseconds = t19268;
 }
-s_Channel * t19261 = t19236;
-uint32_t t19262 = (((*t19261)).receivers).len;
-bool t19263 = t19262 != INT64_C(0);
-if (t19263)
+s_Channel * t19269 = t19244;
+uint32_t t19270 = (((*t19269)).receivers).len;
+bool t19271 = t19270 != INT64_C(0);
+if (t19271)
 {
-int32_t t19264 = g_woken;
-int64_t t19265 = (int64_t)((uint64_t)(t19264) + (uint64_t)(INT64_C(1)));
-int32_t t19266 = (int32_t)(t19265);
-g_woken = t19266;
+int32_t t19272 = g_woken;
+int64_t t19273 = (int64_t)((uint64_t)(t19272) + (uint64_t)(INT64_C(1)));
+int32_t t19274 = (int32_t)(t19273);
+g_woken = t19274;
 }
-s_Alarm * t19267 = p0;
-bool t19268 = ((*t19267)).native;
-if (t19268)
+s_Alarm * t19275 = p0;
+bool t19276 = ((*t19275)).native;
+if (t19276)
 {
-int64_t t19269 = f_runNativeObjectNew(INT64_C(2));
-int64_t t19270 = t19269;
-int64_t t19271 = t19270;
-int64_t t19272 = g_wordKind;
-int64_t t19273 = (t19254).seconds;
-f_runNativeObjectSet(t19271, INT64_C(0), t19272, t19273);
-int64_t t19274 = t19270;
-int64_t t19275 = g_wordKind;
-int64_t t19276 = (t19254).nanoseconds;
-f_runNativeObjectSet(t19274, INT64_C(1), t19275, t19276);
-s_CCell t19277 = {0};
-int64_t t19278 = g_objectKind;
-t19277.kind = t19278;
-int64_t t19279 = t19270;
-t19277.word = t19279;
-s_CCell t19280 = t19277;
-s_Channel * t19281 = t19236;
-s_CCell const * t19282 = &(t19280);
-int64_t t19283 = (int64_t)(uintptr_t)(t19282);
-s_CConstPtr t19284 = (s_CConstPtr)(uintptr_t)(t19283);
-f_publishChannel(t19281, t19284);
+int64_t t19277 = f_runNativeObjectNew(INT64_C(2));
+int64_t t19278 = t19277;
+int64_t t19279 = t19278;
+int64_t t19280 = g_wordKind;
+int64_t t19281 = (t19262).seconds;
+f_runNativeObjectSet(t19279, INT64_C(0), t19280, t19281);
+int64_t t19282 = t19278;
+int64_t t19283 = g_wordKind;
+int64_t t19284 = (t19262).nanoseconds;
+f_runNativeObjectSet(t19282, INT64_C(1), t19283, t19284);
+s_CCell t19285 = {0};
+int64_t t19286 = g_objectKind;
+t19285.kind = t19286;
+int64_t t19287 = t19278;
+t19285.word = t19287;
+s_CCell t19288 = t19285;
+s_Channel * t19289 = t19244;
+s_CCell const * t19290 = &(t19288);
+int64_t t19291 = (int64_t)(uintptr_t)(t19290);
+s_CConstPtr t19292 = (s_CConstPtr)(uintptr_t)(t19291);
+f_publishChannel(t19289, t19292);
 }
 else {
 {
-s_Channel * t19285 = t19236;
-s_TimeValue const * t19286 = &(t19254);
-int64_t t19287 = (int64_t)(uintptr_t)(t19286);
-s_CConstPtr t19288 = (s_CConstPtr)(uintptr_t)(t19287);
-f_publishChannel(t19285, t19288);
+s_Channel * t19293 = t19244;
+s_TimeValue const * t19294 = &(t19262);
+int64_t t19295 = (int64_t)(uintptr_t)(t19294);
+s_CConstPtr t19296 = (s_CConstPtr)(uintptr_t)(t19295);
+f_publishChannel(t19293, t19296);
 }
 }
 }
@@ -38169,89 +38193,89 @@ f_publishChannel(t19285, t19288);
 
 static void f_expireAlarms(void) {
 {
-int64_t t19289 = g_alarmCount;
-bool t19290 = t19289 == INT64_C(0);
-if (t19290)
+int64_t t19297 = g_alarmCount;
+bool t19298 = t19297 == INT64_C(0);
+if (t19298)
 {
 return;
 }
-int64_t t19291 = f_runRuntimeMonotonicNanos();
-int64_t t19292 = t19291;
+int64_t t19299 = f_runRuntimeMonotonicNanos();
+int64_t t19300 = t19299;
 for (;;) {
-int64_t t19293 = g_alarmCount;
-bool t19294 = t19293 != INT64_C(0);
-if (!(t19294)) break;
+int64_t t19301 = g_alarmCount;
+bool t19302 = t19301 != INT64_C(0);
+if (!(t19302)) break;
 {
-s_Alarm * t19295 = f_alarmAt(INT64_C(1));
-s_Alarm * t19296 = t19295;
-s_Alarm * t19297 = t19296;
-int64_t t19298 = ((*t19297)).deadline;
-int64_t t19299 = t19292;
-bool t19300 = t19298 > t19299;
-if (t19300)
+s_Alarm * t19303 = f_alarmAt(INT64_C(1));
+s_Alarm * t19304 = t19303;
+s_Alarm * t19305 = t19304;
+int64_t t19306 = ((*t19305)).deadline;
+int64_t t19307 = t19300;
+bool t19308 = t19306 > t19307;
+if (t19308)
 {
 break;
 }
-s_Alarm * t19301 = t19296;
-bool t19302 = f_removeAlarm(t19301);
-(void)(t19302);
-s_Alarm * t19303 = t19296;
-s_CGoroutine * t19304 = ((*t19303)).task;
-int64_t t19305 = (int64_t)(uintptr_t)(t19304);
-bool t19306 = t19305 != INT64_C(0);
-if (t19306)
+s_Alarm * t19309 = t19304;
+bool t19310 = f_removeAlarm(t19309);
+(void)(t19310);
+s_Alarm * t19311 = t19304;
+s_CGoroutine * t19312 = ((*t19311)).task;
+int64_t t19313 = (int64_t)(uintptr_t)(t19312);
+bool t19314 = t19313 != INT64_C(0);
+if (t19314)
 {
-int32_t t19307 = g_woken;
-int64_t t19308 = (int64_t)((uint64_t)(t19307) + (uint64_t)(INT64_C(1)));
-int32_t t19309 = (int32_t)(t19308);
-g_woken = t19309;
-s_Alarm * t19310 = t19296;
-s_CGoroutine * t19311 = ((*t19310)).task;
-f_runGReady(t19311);
+int32_t t19315 = g_woken;
+int64_t t19316 = (int64_t)((uint64_t)(t19315) + (uint64_t)(INT64_C(1)));
+int32_t t19317 = (int32_t)(t19316);
+g_woken = t19317;
+s_Alarm * t19318 = t19304;
+s_CGoroutine * t19319 = ((*t19318)).task;
+f_runGReady(t19319);
 }
 else {
 {
-s_Alarm * t19312 = t19296;
-f_deliverTime(t19312);
-s_Alarm * t19313 = t19296;
-int64_t t19314 = ((*t19313)).period;
-bool t19315 = t19314 > INT64_C(0);
-bool t19316 = t19315;
-if (t19316) {
-int64_t t19317 = t19292;
-int64_t t19318 = g_lastDeadline;
-bool t19319 = t19317 < t19318;
-t19316 = t19319; }
-if (t19316)
+s_Alarm * t19320 = t19304;
+f_deliverTime(t19320);
+s_Alarm * t19321 = t19304;
+int64_t t19322 = ((*t19321)).period;
+bool t19323 = t19322 > INT64_C(0);
+bool t19324 = t19323;
+if (t19324) {
+int64_t t19325 = t19300;
+int64_t t19326 = g_lastDeadline;
+bool t19327 = t19325 < t19326;
+t19324 = t19327; }
+if (t19324)
 {
-s_Alarm * t19320 = t19296;
-int64_t t19321 = ((*t19320)).period;
-int64_t t19322 = t19292;
-s_Alarm * t19323 = t19296;
-int64_t t19324 = ((*t19323)).deadline;
-int64_t t19325 = (int64_t)((uint64_t)(t19322) - (uint64_t)(t19324));
-s_Alarm * t19326 = t19296;
-int64_t t19327 = ((*t19326)).period;
-int64_t t19328 = (int64_t)(t19327);
-if (t19328 == 0) { run_check_divisor(0); __builtin_unreachable(); }
-int64_t t19329 = (t19328 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t19325) % t19328));
-int64_t t19330 = (int64_t)((uint64_t)(t19321) - (uint64_t)(t19329));
-int64_t t19331 = t19330;
-s_Alarm * t19332 = t19296;
-int64_t t19333 = t19292;
-int64_t t19334 = t19331;
-int64_t t19335 = f_deadlineAfter(t19333, t19334);
-((*t19332)).deadline = t19335;
-s_Alarm * t19336 = t19296;
-f_addAlarm(t19336);
+s_Alarm * t19328 = t19304;
+int64_t t19329 = ((*t19328)).period;
+int64_t t19330 = t19300;
+s_Alarm * t19331 = t19304;
+int64_t t19332 = ((*t19331)).deadline;
+int64_t t19333 = (int64_t)((uint64_t)(t19330) - (uint64_t)(t19332));
+s_Alarm * t19334 = t19304;
+int64_t t19335 = ((*t19334)).period;
+int64_t t19336 = (int64_t)(t19335);
+if (t19336 == 0) { run_check_divisor(0); __builtin_unreachable(); }
+int64_t t19337 = (t19336 == -1 ? INT64_C(0) : (int64_t)((int64_t)(t19333) % t19336));
+int64_t t19338 = (int64_t)((uint64_t)(t19329) - (uint64_t)(t19337));
+int64_t t19339 = t19338;
+s_Alarm * t19340 = t19304;
+int64_t t19341 = t19300;
+int64_t t19342 = t19339;
+int64_t t19343 = f_deadlineAfter(t19341, t19342);
+((*t19340)).deadline = t19343;
+s_Alarm * t19344 = t19304;
+f_addAlarm(t19344);
 }
 }
 }
 }
 }
-int64_t t19337 = g_alarmCount;
-bool t19338 = t19337 == INT64_C(0);
-if (t19338)
+int64_t t19345 = g_alarmCount;
+bool t19346 = t19345 == INT64_C(0);
+if (t19346)
 {
 f_publishWaiters();
 }
@@ -38262,69 +38286,69 @@ static s_CPtr f_mapPages(s_CSize p0, bool p1) {
 {
 #if defined(_WIN32)
 {
-int64_t t19339 = (int64_t)(MEM_RESERVE);
-int64_t t19340 = t19339;
-int64_t t19341 = (int64_t)(PAGE_NOACCESS);
-int64_t t19342 = t19341;
-bool t19343 = p1;
-if (t19343)
+int64_t t19347 = (int64_t)(MEM_RESERVE);
+int64_t t19348 = t19347;
+int64_t t19349 = (int64_t)(PAGE_NOACCESS);
+int64_t t19350 = t19349;
+bool t19351 = p1;
+if (t19351)
 {
-int64_t t19344 = t19340;
-int64_t t19345 = (int64_t)(MEM_COMMIT);
-int64_t t19346 = (int64_t)((uint64_t)(t19344) | (uint64_t)(t19345));
-t19340 = t19346;
-int64_t t19347 = (int64_t)(PAGE_READWRITE);
-t19342 = t19347;
+int64_t t19352 = t19348;
+int64_t t19353 = (int64_t)(MEM_COMMIT);
+int64_t t19354 = (int64_t)((uint64_t)(t19352) | (uint64_t)(t19353));
+t19348 = t19354;
+int64_t t19355 = (int64_t)(PAGE_READWRITE);
+t19350 = t19355;
 }
-s_CPtr t19348 = (s_CPtr)(uintptr_t)(INT64_C(0));
-s_CSize t19349 = p0;
-int64_t t19350 = t19340;
-int64_t t19351 = t19342;
-s_CPtr t19352 = f__VirtualAlloc(t19348, t19349, t19350, t19351);
-return t19352;
+s_CPtr t19356 = (s_CPtr)(uintptr_t)(INT64_C(0));
+s_CSize t19357 = p0;
+int64_t t19358 = t19348;
+int64_t t19359 = t19350;
+s_CPtr t19360 = f__VirtualAlloc(t19356, t19357, t19358, t19359);
+return t19360;
 }
 #else
 #if defined(__wasi__)
 {
-s_CSize t19353 = p0;
-s_CPtr t19354 = f_malloc(t19353);
-return t19354;
+s_CSize t19361 = p0;
+s_CPtr t19362 = f_malloc(t19361);
+return t19362;
 }
 #else
 {
-int64_t t19355 = (int64_t)(MAP_PRIVATE);
-int64_t t19356 = (int64_t)(MAP_ANONYMOUS);
-int64_t t19357 = (int64_t)((uint64_t)(t19355) | (uint64_t)(t19356));
-int64_t t19358 = t19357;
-int64_t t19359 = (int64_t)(PROT_NONE);
-int64_t t19360 = t19359;
-bool t19361 = p1;
-if (t19361)
+int64_t t19363 = (int64_t)(MAP_PRIVATE);
+int64_t t19364 = (int64_t)(MAP_ANONYMOUS);
+int64_t t19365 = (int64_t)((uint64_t)(t19363) | (uint64_t)(t19364));
+int64_t t19366 = t19365;
+int64_t t19367 = (int64_t)(PROT_NONE);
+int64_t t19368 = t19367;
+bool t19369 = p1;
+if (t19369)
 {
-int64_t t19362 = (int64_t)(PROT_READ);
-int64_t t19363 = (int64_t)(PROT_WRITE);
-int64_t t19364 = (int64_t)((uint64_t)(t19362) | (uint64_t)(t19363));
-t19360 = t19364;
+int64_t t19370 = (int64_t)(PROT_READ);
+int64_t t19371 = (int64_t)(PROT_WRITE);
+int64_t t19372 = (int64_t)((uint64_t)(t19370) | (uint64_t)(t19371));
+t19368 = t19372;
 }
-s_CPtr t19365 = (s_CPtr)(uintptr_t)(INT64_C(0));
-s_CSize t19366 = p0;
-int64_t t19367 = t19360;
-int64_t t19368 = t19358;
-int32_t t19369 = (int32_t)(INT64_C(-1));
-s_CPtr t19370 = f_mmap(t19365, t19366, t19367, t19368, t19369, INT64_C(0));
-s_CPtr t19371 = t19370;
-s_CPtr t19372 = t19371;
-int64_t t19373 = (int64_t)(uintptr_t)(t19372);
-s_CPtr t19374 = (MAP_FAILED);
-int64_t t19375 = (int64_t)(uintptr_t)(t19374);
-bool t19376 = t19373 == t19375;
-if (t19376)
+s_CPtr t19373 = (s_CPtr)(uintptr_t)(INT64_C(0));
+s_CSize t19374 = p0;
+int64_t t19375 = t19368;
+int64_t t19376 = t19366;
+int32_t t19377 = (int32_t)(INT64_C(-1));
+s_CPtr t19378 = f_mmap(t19373, t19374, t19375, t19376, t19377, INT64_C(0));
+s_CPtr t19379 = t19378;
+s_CPtr t19380 = t19379;
+int64_t t19381 = (int64_t)(uintptr_t)(t19380);
+s_CPtr t19382 = (MAP_FAILED);
+int64_t t19383 = (int64_t)(uintptr_t)(t19382);
+bool t19384 = t19381 == t19383;
+if (t19384)
 {
-s_CPtr t19377 = (s_CPtr)(uintptr_t)(INT64_C(0));
-return t19377;
+s_CPtr t19385 = (s_CPtr)(uintptr_t)(INT64_C(0));
+return t19385;
 }
-s_CPtr t19378 = t19371;
-return t19378;
+s_CPtr t19386 = t19379;
+return t19386;
 }
 #endif
 #endif
@@ -38333,17 +38357,17 @@ return t19378;
 
 s_CPtr run_vmem_alloc(s_CSize p0) {
 {
-s_CSize t19379 = p0;
-s_CPtr t19380 = f_mapPages(t19379, true);
-return t19380;
+s_CSize t19387 = p0;
+s_CPtr t19388 = f_mapPages(t19387, true);
+return t19388;
 }
 }
 
 s_CPtr run_vmem_reserve(s_CSize p0) {
 {
-s_CSize t19381 = p0;
-s_CPtr t19382 = f_mapPages(t19381, false);
-return t19382;
+s_CSize t19389 = p0;
+s_CPtr t19390 = f_mapPages(t19389, false);
+return t19390;
 }
 }
 
@@ -38351,24 +38375,24 @@ void run_vmem_free(s_CPtr p0, s_CSize p1) {
 {
 #if defined(_WIN32)
 {
-s_CPtr t19383 = p0;
-s_CSize t19384 = (s_CSize)(uintptr_t)(INT64_C(0));
-int64_t t19385 = (int64_t)(MEM_RELEASE);
-int32_t t19386 = f__VirtualFree(t19383, t19384, t19385);
-(void)(t19386);
+s_CPtr t19391 = p0;
+s_CSize t19392 = (s_CSize)(uintptr_t)(INT64_C(0));
+int64_t t19393 = (int64_t)(MEM_RELEASE);
+int32_t t19394 = f__VirtualFree(t19391, t19392, t19393);
+(void)(t19394);
 }
 #else
 #if defined(__wasi__)
 {
-s_CPtr t19387 = p0;
-f_free(t19387);
+s_CPtr t19395 = p0;
+f_free(t19395);
 }
 #else
 {
-s_CPtr t19388 = p0;
-s_CSize t19389 = p1;
-int32_t t19390 = f_munmap(t19388, t19389);
-(void)(t19390);
+s_CPtr t19396 = p0;
+s_CSize t19397 = p1;
+int32_t t19398 = f_munmap(t19396, t19397);
+(void)(t19398);
 }
 #endif
 #endif
@@ -38379,29 +38403,29 @@ void run_vmem_release(s_CPtr p0, s_CSize p1) {
 {
 #if defined(_WIN32)
 {
-s_CPtr t19391 = p0;
-s_CSize t19392 = p1;
-int64_t t19393 = (int64_t)(MEM_DECOMMIT);
-int32_t t19394 = f__VirtualFree(t19391, t19392, t19393);
-(void)(t19394);
+s_CPtr t19399 = p0;
+s_CSize t19400 = p1;
+int64_t t19401 = (int64_t)(MEM_DECOMMIT);
+int32_t t19402 = f__VirtualFree(t19399, t19400, t19401);
+(void)(t19402);
 }
 #else
 #if defined(__APPLE__)
 {
-s_CPtr t19395 = p0;
-s_CSize t19396 = p1;
-int64_t t19397 = (int64_t)(MADV_FREE);
-int32_t t19398 = f_madvise(t19395, t19396, t19397);
-(void)(t19398);
+s_CPtr t19403 = p0;
+s_CSize t19404 = p1;
+int64_t t19405 = (int64_t)(MADV_FREE);
+int32_t t19406 = f_madvise(t19403, t19404, t19405);
+(void)(t19406);
 }
 #else
 #if defined(MADV_DONTNEED)
 {
-s_CPtr t19399 = p0;
-s_CSize t19400 = p1;
-int64_t t19401 = (int64_t)(MADV_DONTNEED);
-int32_t t19402 = f_madvise(t19399, t19400, t19401);
-(void)(t19402);
+s_CPtr t19407 = p0;
+s_CSize t19408 = p1;
+int64_t t19409 = (int64_t)(MADV_DONTNEED);
+int32_t t19410 = f_madvise(t19407, t19408, t19409);
+(void)(t19410);
 }
 #endif
 #endif
@@ -38413,26 +38437,26 @@ s_CSize run_vmem_page_size(void) {
 {
 #if defined(_WIN32)
 {
-s_CSystemInfo t19403 = {0};
-s_CSystemInfo * t19404 = &(t19403);
-f__GetSystemInfo(t19404);
-uint32_t t19405 = (t19403).dwPageSize;
-int64_t t19406 = (int64_t)(t19405);
-s_CSize t19407 = (s_CSize)(uintptr_t)(t19406);
-return t19407;
+s_CSystemInfo t19411 = {0};
+s_CSystemInfo * t19412 = &(t19411);
+f__GetSystemInfo(t19412);
+uint32_t t19413 = (t19411).dwPageSize;
+int64_t t19414 = (int64_t)(t19413);
+s_CSize t19415 = (s_CSize)(uintptr_t)(t19414);
+return t19415;
 }
 #else
 #if defined(__wasi__)
 {
-s_CSize t19408 = (s_CSize)(uintptr_t)(INT64_C(65536));
-return t19408;
+s_CSize t19416 = (s_CSize)(uintptr_t)(INT64_C(65536));
+return t19416;
 }
 #else
 {
-int64_t t19409 = (int64_t)(_SC_PAGESIZE);
-int64_t t19410 = f_sysconf(t19409);
-s_CSize t19411 = (s_CSize)(uintptr_t)(t19410);
-return t19411;
+int64_t t19417 = (int64_t)(_SC_PAGESIZE);
+int64_t t19418 = f_sysconf(t19417);
+s_CSize t19419 = (s_CSize)(uintptr_t)(t19418);
+return t19419;
 }
 #endif
 #endif
@@ -38443,93 +38467,93 @@ void run_vmem_protect(s_CPtr p0, s_CSize p1, int32_t p2) {
 {
 #if defined(_WIN32)
 {
-int64_t t19412 = (int64_t)(PAGE_NOACCESS);
-int64_t t19413 = t19412;
-int32_t t19414 = p2;
-int64_t t19415 = (int64_t)(t19414);
-int64_t t19416 = g_pageReadWrite;
-int64_t t19417 = g_pageRead;
-int64_t t19418 = (int64_t)((uint64_t)(t19416) - (uint64_t)(t19417));
-int64_t t19419 = (int64_t)((uint64_t)(t19415) & (uint64_t)(t19418));
-bool t19420 = t19419 != INT64_C(0);
-if (t19420)
-{
-int64_t t19421 = (int64_t)(PAGE_READWRITE);
-t19413 = t19421;
-}
-else {
+int64_t t19420 = (int64_t)(PAGE_NOACCESS);
+int64_t t19421 = t19420;
 int32_t t19422 = p2;
 int64_t t19423 = (int64_t)(t19422);
-int64_t t19424 = g_pageRead;
-int64_t t19425 = (int64_t)((uint64_t)(t19423) & (uint64_t)(t19424));
-bool t19426 = t19425 != INT64_C(0);
-if (t19426)
+int64_t t19424 = g_pageReadWrite;
+int64_t t19425 = g_pageRead;
+int64_t t19426 = (int64_t)((uint64_t)(t19424) - (uint64_t)(t19425));
+int64_t t19427 = (int64_t)((uint64_t)(t19423) & (uint64_t)(t19426));
+bool t19428 = t19427 != INT64_C(0);
+if (t19428)
 {
-int64_t t19427 = (int64_t)(PAGE_READONLY);
-t19413 = t19427;
+int64_t t19429 = (int64_t)(PAGE_READWRITE);
+t19421 = t19429;
+}
+else {
+int32_t t19430 = p2;
+int64_t t19431 = (int64_t)(t19430);
+int64_t t19432 = g_pageRead;
+int64_t t19433 = (int64_t)((uint64_t)(t19431) & (uint64_t)(t19432));
+bool t19434 = t19433 != INT64_C(0);
+if (t19434)
+{
+int64_t t19435 = (int64_t)(PAGE_READONLY);
+t19421 = t19435;
 }
 }
-int64_t t19428 = t19413;
-int64_t t19429 = (int64_t)(PAGE_NOACCESS);
-bool t19430 = t19428 != t19429;
-bool t19431 = t19430;
-if (t19431) {
-s_CPtr t19432 = p0;
-s_CSize t19433 = p1;
-int64_t t19434 = (int64_t)(MEM_COMMIT);
-int64_t t19435 = t19413;
-s_CPtr t19436 = f__VirtualAlloc(t19432, t19433, t19434, t19435);
-int64_t t19437 = (int64_t)(uintptr_t)(t19436);
-bool t19438 = t19437 != INT64_C(0);
-t19431 = t19438; }
-if (t19431)
+int64_t t19436 = t19421;
+int64_t t19437 = (int64_t)(PAGE_NOACCESS);
+bool t19438 = t19436 != t19437;
+bool t19439 = t19438;
+if (t19439) {
+s_CPtr t19440 = p0;
+s_CSize t19441 = p1;
+int64_t t19442 = (int64_t)(MEM_COMMIT);
+int64_t t19443 = t19421;
+s_CPtr t19444 = f__VirtualAlloc(t19440, t19441, t19442, t19443);
+int64_t t19445 = (int64_t)(uintptr_t)(t19444);
+bool t19446 = t19445 != INT64_C(0);
+t19439 = t19446; }
+if (t19439)
 {
 return;
 }
-s_CDword t19439 = {0};
-s_CPtr t19440 = p0;
-s_CSize t19441 = p1;
-int64_t t19442 = t19413;
-s_CDword * t19443 = &(t19439);
-int32_t t19444 = f__VirtualProtect(t19440, t19441, t19442, t19443);
-(void)(t19444);
+s_CDword t19447 = {0};
+s_CPtr t19448 = p0;
+s_CSize t19449 = p1;
+int64_t t19450 = t19421;
+s_CDword * t19451 = &(t19447);
+int32_t t19452 = f__VirtualProtect(t19448, t19449, t19450, t19451);
+(void)(t19452);
 }
 #else
 #if defined(PROT_NONE)
 {
-int64_t t19445 = (int64_t)(PROT_NONE);
-int64_t t19446 = t19445;
-int32_t t19447 = p2;
-int64_t t19448 = (int64_t)(t19447);
-int64_t t19449 = g_pageReadWrite;
-int64_t t19450 = g_pageRead;
-int64_t t19451 = (int64_t)((uint64_t)(t19449) - (uint64_t)(t19450));
-int64_t t19452 = (int64_t)((uint64_t)(t19448) & (uint64_t)(t19451));
-bool t19453 = t19452 != INT64_C(0);
-if (t19453)
-{
-int64_t t19454 = (int64_t)(PROT_READ);
-int64_t t19455 = (int64_t)(PROT_WRITE);
-int64_t t19456 = (int64_t)((uint64_t)(t19454) | (uint64_t)(t19455));
-t19446 = t19456;
-}
-else {
-int32_t t19457 = p2;
-int64_t t19458 = (int64_t)(t19457);
-int64_t t19459 = g_pageRead;
-int64_t t19460 = (int64_t)((uint64_t)(t19458) & (uint64_t)(t19459));
+int64_t t19453 = (int64_t)(PROT_NONE);
+int64_t t19454 = t19453;
+int32_t t19455 = p2;
+int64_t t19456 = (int64_t)(t19455);
+int64_t t19457 = g_pageReadWrite;
+int64_t t19458 = g_pageRead;
+int64_t t19459 = (int64_t)((uint64_t)(t19457) - (uint64_t)(t19458));
+int64_t t19460 = (int64_t)((uint64_t)(t19456) & (uint64_t)(t19459));
 bool t19461 = t19460 != INT64_C(0);
 if (t19461)
 {
 int64_t t19462 = (int64_t)(PROT_READ);
-t19446 = t19462;
+int64_t t19463 = (int64_t)(PROT_WRITE);
+int64_t t19464 = (int64_t)((uint64_t)(t19462) | (uint64_t)(t19463));
+t19454 = t19464;
+}
+else {
+int32_t t19465 = p2;
+int64_t t19466 = (int64_t)(t19465);
+int64_t t19467 = g_pageRead;
+int64_t t19468 = (int64_t)((uint64_t)(t19466) & (uint64_t)(t19467));
+bool t19469 = t19468 != INT64_C(0);
+if (t19469)
+{
+int64_t t19470 = (int64_t)(PROT_READ);
+t19454 = t19470;
 }
 }
-s_CPtr t19463 = p0;
-s_CSize t19464 = p1;
-int64_t t19465 = t19446;
-int32_t t19466 = f_mprotect(t19463, t19464, t19465);
-(void)(t19466);
+s_CPtr t19471 = p0;
+s_CSize t19472 = p1;
+int64_t t19473 = t19454;
+int32_t t19474 = f_mprotect(t19471, t19472, t19473);
+(void)(t19474);
 }
 #endif
 #endif
@@ -38538,432 +38562,432 @@ int32_t t19466 = f_mprotect(t19463, t19464, t19465);
 
 static s_CProcessor * f_acquireProcessor(void) {
 {
-s_CMutex * t19467 = &(g_processorLock);
-s_CMutex * t19468 = t19467;
-s_CMutex * t19469 = t19468;
-f_runMutexLock(t19469);
-int64_t t19470 = g_idleProcessors;
-bool t19471 = t19470 == INT64_C(0);
-if (t19471)
+s_CMutex * t19475 = &(g_processorLock);
+s_CMutex * t19476 = t19475;
+s_CMutex * t19477 = t19476;
+f_runMutexLock(t19477);
+int64_t t19478 = g_idleProcessors;
+bool t19479 = t19478 == INT64_C(0);
+if (t19479)
 {
-s_CMutex * t19472 = t19468;
-f_runMutexUnlock(t19472);
-s_CProcessor * t19473 = f_noProcessor();
-return t19473;
+s_CMutex * t19480 = t19476;
+f_runMutexUnlock(t19480);
+s_CProcessor * t19481 = f_noProcessor();
+return t19481;
 }
-int64_t t19474 = g_idleProcessors;
-int64_t t19475 = (int64_t)((uint64_t)(t19474) - (uint64_t)(INT64_C(1)));
-g_idleProcessors = t19475;
-uint32_t * t19476 = g_idleIndices;
-int64_t t19477 = g_idleProcessors;
-uint32_t * t19478 = ((t19476) + (t19477));
-uint32_t * t19479 = t19478;
-uint32_t t19480 = (*t19479);
-uint32_t t19481 = t19480;
-s_CMutex * t19482 = t19468;
-f_runMutexUnlock(t19482);
-s_CProcessor * t19483 = g_processors;
-uint32_t t19484 = t19481;
-int64_t t19485 = (int64_t)(t19484);
-s_CProcessor * t19486 = ((t19483) + (t19485));
-s_CProcessor * t19487 = t19486;
-s_CProcessor * t19488 = t19487;
-int32_t t19489 = g_runningProcessor;
-((*t19488)).status = t19489;
-s_CProcessor * t19490 = t19487;
-return t19490;
+int64_t t19482 = g_idleProcessors;
+int64_t t19483 = (int64_t)((uint64_t)(t19482) - (uint64_t)(INT64_C(1)));
+g_idleProcessors = t19483;
+uint32_t * t19484 = g_idleIndices;
+int64_t t19485 = g_idleProcessors;
+uint32_t * t19486 = ((t19484) + (t19485));
+uint32_t * t19487 = t19486;
+uint32_t t19488 = (*t19487);
+uint32_t t19489 = t19488;
+s_CMutex * t19490 = t19476;
+f_runMutexUnlock(t19490);
+s_CProcessor * t19491 = g_processors;
+uint32_t t19492 = t19489;
+int64_t t19493 = (int64_t)(t19492);
+s_CProcessor * t19494 = ((t19491) + (t19493));
+s_CProcessor * t19495 = t19494;
+s_CProcessor * t19496 = t19495;
+int32_t t19497 = g_runningProcessor;
+((*t19496)).status = t19497;
+s_CProcessor * t19498 = t19495;
+return t19498;
 }
 }
 
 static bool f_hasIdleProcessor(void) {
 {
-s_CMutex * t19491 = &(g_processorLock);
-s_CMutex * t19492 = t19491;
-s_CMutex * t19493 = t19492;
-f_runMutexLock(t19493);
-int64_t t19494 = g_idleProcessors;
-bool t19495 = t19494 > INT64_C(0);
-bool t19496 = t19495;
-s_CMutex * t19497 = t19492;
-f_runMutexUnlock(t19497);
-bool t19498 = t19496;
-return t19498;
+s_CMutex * t19499 = &(g_processorLock);
+s_CMutex * t19500 = t19499;
+s_CMutex * t19501 = t19500;
+f_runMutexLock(t19501);
+int64_t t19502 = g_idleProcessors;
+bool t19503 = t19502 > INT64_C(0);
+bool t19504 = t19503;
+s_CMutex * t19505 = t19500;
+f_runMutexUnlock(t19505);
+bool t19506 = t19504;
+return t19506;
 }
 }
 
 static void f_releaseProcessor(s_CProcessor * p0, int32_t p1) {
 {
-s_CProcessor * t19499 = p0;
-int32_t t19500 = p1;
-((*t19499)).status = t19500;
-s_CProcessor * t19501 = p0;
-s_CMachine * t19502 = f_noMachine();
-((*t19501)).bound_m = t19502;
-s_CMutex * t19503 = &(g_processorLock);
-s_CMutex * t19504 = t19503;
-s_CMutex * t19505 = t19504;
-f_runMutexLock(t19505);
-uint32_t * t19506 = g_idleIndices;
-int64_t t19507 = g_idleProcessors;
-uint32_t * t19508 = ((t19506) + (t19507));
-uint32_t * t19509 = t19508;
-s_CProcessor * t19510 = p0;
-uint32_t t19511 = ((*t19510)).id;
-(*t19509) = t19511;
-int64_t t19512 = g_idleProcessors;
-int64_t t19513 = (int64_t)((uint64_t)(t19512) + (uint64_t)(INT64_C(1)));
-g_idleProcessors = t19513;
-s_CMutex * t19514 = t19504;
-f_runMutexUnlock(t19514);
+s_CProcessor * t19507 = p0;
+int32_t t19508 = p1;
+((*t19507)).status = t19508;
+s_CProcessor * t19509 = p0;
+s_CMachine * t19510 = f_noMachine();
+((*t19509)).bound_m = t19510;
+s_CMutex * t19511 = &(g_processorLock);
+s_CMutex * t19512 = t19511;
+s_CMutex * t19513 = t19512;
+f_runMutexLock(t19513);
+uint32_t * t19514 = g_idleIndices;
+int64_t t19515 = g_idleProcessors;
+uint32_t * t19516 = ((t19514) + (t19515));
+uint32_t * t19517 = t19516;
+s_CProcessor * t19518 = p0;
+uint32_t t19519 = ((*t19518)).id;
+(*t19517) = t19519;
+int64_t t19520 = g_idleProcessors;
+int64_t t19521 = (int64_t)((uint64_t)(t19520) + (uint64_t)(INT64_C(1)));
+g_idleProcessors = t19521;
+s_CMutex * t19522 = t19512;
+f_runMutexUnlock(t19522);
 }
 }
 
 static void f_bindProcessor(s_CMachine * p0, s_CProcessor * p1) {
 {
-s_CMachine * t19515 = p0;
-s_CProcessor * t19516 = p1;
-((*t19515)).current_p = t19516;
-s_CProcessor * t19517 = p1;
-s_CMachine * t19518 = p0;
-((*t19517)).bound_m = t19518;
+s_CMachine * t19523 = p0;
+s_CProcessor * t19524 = p1;
+((*t19523)).current_p = t19524;
+s_CProcessor * t19525 = p1;
+s_CMachine * t19526 = p0;
+((*t19525)).bound_m = t19526;
 }
 }
 
 void run_global_queue_push(s_CGoroutine * p0) {
 {
-s_CMutex * t19519 = &(g_queueLock);
-s_CMutex * t19520 = t19519;
-s_CMutex * t19521 = t19520;
-f_runMutexLock(t19521);
-s_CQueue * t19522 = &(g_globalQueue);
-s_CGoroutine * t19523 = p0;
-f_runGQueuePush(t19522, t19523);
-s_CMutex * t19524 = t19520;
-f_runMutexUnlock(t19524);
+s_CMutex * t19527 = &(g_queueLock);
+s_CMutex * t19528 = t19527;
+s_CMutex * t19529 = t19528;
+f_runMutexLock(t19529);
+s_CQueue * t19530 = &(g_globalQueue);
+s_CGoroutine * t19531 = p0;
+f_runGQueuePush(t19530, t19531);
+s_CMutex * t19532 = t19528;
+f_runMutexUnlock(t19532);
 }
 }
 
 s_CGoroutine * run_global_queue_pop(void) {
 {
-s_CMutex * t19525 = &(g_queueLock);
-s_CMutex * t19526 = t19525;
-s_CMutex * t19527 = t19526;
-f_runMutexLock(t19527);
-s_CQueue * t19528 = &(g_globalQueue);
-s_CGoroutine * t19529 = f_runGQueuePop(t19528);
-s_CGoroutine * t19530 = t19529;
-s_CMutex * t19531 = t19526;
-f_runMutexUnlock(t19531);
-s_CGoroutine * t19532 = t19530;
-return t19532;
+s_CMutex * t19533 = &(g_queueLock);
+s_CMutex * t19534 = t19533;
+s_CMutex * t19535 = t19534;
+f_runMutexLock(t19535);
+s_CQueue * t19536 = &(g_globalQueue);
+s_CGoroutine * t19537 = f_runGQueuePop(t19536);
+s_CGoroutine * t19538 = t19537;
+s_CMutex * t19539 = t19534;
+f_runMutexUnlock(t19539);
+s_CGoroutine * t19540 = t19538;
+return t19540;
 }
 }
 
 uint32_t run_global_queue_len(void) {
 {
-s_CMutex * t19533 = &(g_queueLock);
-s_CMutex * t19534 = t19533;
-s_CMutex * t19535 = t19534;
-f_runMutexLock(t19535);
-uint32_t t19536 = (g_globalQueue).len;
-uint32_t t19537 = t19536;
-s_CMutex * t19538 = t19534;
-f_runMutexUnlock(t19538);
-uint32_t t19539 = t19537;
-return t19539;
+s_CMutex * t19541 = &(g_queueLock);
+s_CMutex * t19542 = t19541;
+s_CMutex * t19543 = t19542;
+f_runMutexLock(t19543);
+uint32_t t19544 = (g_globalQueue).len;
+uint32_t t19545 = t19544;
+s_CMutex * t19546 = t19542;
+f_runMutexUnlock(t19546);
+uint32_t t19547 = t19545;
+return t19547;
 }
 }
 
 static inline __attribute__((always_inline)) void f_pushLocal(s_CProcessor * p0, s_CGoroutine * p1) {
 {
-s_CProcessor * t19540 = p0;
-s_CDeque * t19541 = &(((*t19540)).local_queue);
-s_CGoroutine * t19542 = p1;
-bool t19543 = f_runLocalQueuePush(t19541, t19542);
-bool t19544 = !(t19543);
-if (t19544)
+s_CProcessor * t19548 = p0;
+s_CDeque * t19549 = &(((*t19548)).local_queue);
+s_CGoroutine * t19550 = p1;
+bool t19551 = f_runLocalQueuePush(t19549, t19550);
+bool t19552 = !(t19551);
+if (t19552)
 {
-s_CGoroutine * t19545 = p1;
-f_runGlobalQueuePush(t19545);
+s_CGoroutine * t19553 = p1;
+f_runGlobalQueuePush(t19553);
 }
 }
 }
 
 static int64_t f_zeroAlloc(int64_t p0) {
 {
-s_CSize t19546 = (s_CSize)(uintptr_t)(INT64_C(1));
-int64_t t19547 = p0;
-s_CSize t19548 = (s_CSize)(uintptr_t)(t19547);
-s_CPtr t19549 = f_calloc(t19546, t19548);
-int64_t t19550 = (int64_t)(uintptr_t)(t19549);
-int64_t t19551 = t19550;
-int64_t t19552 = t19551;
-bool t19553 = t19552 == INT64_C(0);
-if (t19553)
+s_CSize t19554 = (s_CSize)(uintptr_t)(INT64_C(1));
+int64_t t19555 = p0;
+s_CSize t19556 = (s_CSize)(uintptr_t)(t19555);
+s_CPtr t19557 = f_calloc(t19554, t19556);
+int64_t t19558 = (int64_t)(uintptr_t)(t19557);
+int64_t t19559 = t19558;
+int64_t t19560 = t19559;
+bool t19561 = t19560 == INT64_C(0);
+if (t19561)
 {
 f_failRuntime(((s_CString){.ptr="out of memory", .len=13}));
 }
-int64_t t19554 = t19551;
-return t19554;
+int64_t t19562 = t19559;
+return t19562;
 }
 }
 
 static s_CMachine * f_newWorker(void) {
 {
-int64_t t19555 = sizeof(s_CMachine);
-int64_t t19556 = f_zeroAlloc(t19555);
-s_CMachine * t19557 = (s_CMachine *)(uintptr_t)(t19556);
-s_CMachine * t19558 = t19557;
-s_CMachine * t19559 = t19558;
-s_CMutex * t19560 = &(((*t19559)).park_mutex);
-f_runMutexInit(t19560);
-s_CMachine * t19561 = t19558;
-s_CCond * t19562 = &(((*t19561)).park_cond);
-f_runCondInit(t19562);
-bool t19563 = f_abiWasi();
-bool t19564 = !(t19563);
-if (t19564)
+int64_t t19563 = sizeof(s_CMachine);
+int64_t t19564 = f_zeroAlloc(t19563);
+s_CMachine * t19565 = (s_CMachine *)(uintptr_t)(t19564);
+s_CMachine * t19566 = t19565;
+s_CMachine * t19567 = t19566;
+s_CMutex * t19568 = &(((*t19567)).park_mutex);
+f_runMutexInit(t19568);
+s_CMachine * t19569 = t19566;
+s_CCond * t19570 = &(((*t19569)).park_cond);
+f_runCondInit(t19570);
+bool t19571 = f_abiWasi();
+bool t19572 = !(t19571);
+if (t19572)
 {
-int64_t t19565 = sizeof(s_CGoroutine);
-int64_t t19566 = f_zeroAlloc(t19565);
-s_CGoroutine * t19567 = (s_CGoroutine *)(uintptr_t)(t19566);
-s_CGoroutine * t19568 = t19567;
-s_CGoroutine * t19569 = t19568;
-((*t19569)).stack_size = INT64_C(262144);
-s_CGoroutine * t19570 = t19568;
-s_CGoroutine * t19571 = t19568;
-int64_t t19572 = ((*t19571)).stack_size;
-s_CSize t19573 = (s_CSize)(uintptr_t)(t19572);
-s_CPtr t19574 = f_runVmemAlloc(t19573);
-((*t19570)).stack_base = t19574;
-s_CGoroutine * t19575 = t19568;
-s_CPtr t19576 = ((*t19575)).stack_base;
-int64_t t19577 = (int64_t)(uintptr_t)(t19576);
-bool t19578 = t19577 == INT64_C(0);
-if (t19578)
+int64_t t19573 = sizeof(s_CGoroutine);
+int64_t t19574 = f_zeroAlloc(t19573);
+s_CGoroutine * t19575 = (s_CGoroutine *)(uintptr_t)(t19574);
+s_CGoroutine * t19576 = t19575;
+s_CGoroutine * t19577 = t19576;
+((*t19577)).stack_size = INT64_C(262144);
+s_CGoroutine * t19578 = t19576;
+s_CGoroutine * t19579 = t19576;
+int64_t t19580 = ((*t19579)).stack_size;
+s_CSize t19581 = (s_CSize)(uintptr_t)(t19580);
+s_CPtr t19582 = f_runVmemAlloc(t19581);
+((*t19578)).stack_base = t19582;
+s_CGoroutine * t19583 = t19576;
+s_CPtr t19584 = ((*t19583)).stack_base;
+int64_t t19585 = (int64_t)(uintptr_t)(t19584);
+bool t19586 = t19585 == INT64_C(0);
+if (t19586)
 {
 f_failRuntime(((s_CString){.ptr="failed to allocate scheduler stack", .len=34}));
 }
-s_CGoroutine * t19579 = t19568;
-int32_t t19580 = g_running;
-f_storeStatus(t19579, t19580);
-s_CMachine * t19581 = t19558;
-s_CGoroutine * t19582 = t19568;
-((*t19581)).g0 = t19582;
+s_CGoroutine * t19587 = t19576;
+int32_t t19588 = g_running;
+f_storeStatus(t19587, t19588);
+s_CMachine * t19589 = t19566;
+s_CGoroutine * t19590 = t19576;
+((*t19589)).g0 = t19590;
 }
-s_CMutex * t19583 = &(g_machineLock);
-s_CMutex * t19584 = t19583;
-s_CMutex * t19585 = t19584;
-f_runMutexLock(t19585);
-s_CMachine * t19586 = t19558;
-uint64_t t19587 = g_machineId;
-((*t19586)).id = t19587;
-uint64_t t19588 = g_machineId;
-int64_t t19589 = (int64_t)((uint64_t)(t19588) + (uint64_t)(INT64_C(1)));
-uint64_t t19590 = (uint64_t)(t19589);
-g_machineId = t19590;
-int64_t t19591 = g_machineCount;
-int64_t t19592 = (int64_t)((uint64_t)(t19591) + (uint64_t)(INT64_C(1)));
-g_machineCount = t19592;
-s_CMachine * t19593 = t19558;
-s_CMachine * t19594 = g_machines;
-((*t19593)).all_next = t19594;
-s_CMachine * t19595 = t19558;
-g_machines = t19595;
-s_CMutex * t19596 = t19584;
-f_runMutexUnlock(t19596);
-s_CMachine * t19597 = t19558;
-return t19597;
+s_CMutex * t19591 = &(g_machineLock);
+s_CMutex * t19592 = t19591;
+s_CMutex * t19593 = t19592;
+f_runMutexLock(t19593);
+s_CMachine * t19594 = t19566;
+uint64_t t19595 = g_machineId;
+((*t19594)).id = t19595;
+uint64_t t19596 = g_machineId;
+int64_t t19597 = (int64_t)((uint64_t)(t19596) + (uint64_t)(INT64_C(1)));
+uint64_t t19598 = (uint64_t)(t19597);
+g_machineId = t19598;
+int64_t t19599 = g_machineCount;
+int64_t t19600 = (int64_t)((uint64_t)(t19599) + (uint64_t)(INT64_C(1)));
+g_machineCount = t19600;
+s_CMachine * t19601 = t19566;
+s_CMachine * t19602 = g_machines;
+((*t19601)).all_next = t19602;
+s_CMachine * t19603 = t19566;
+g_machines = t19603;
+s_CMutex * t19604 = t19592;
+f_runMutexUnlock(t19604);
+s_CMachine * t19605 = t19566;
+return t19605;
 }
 }
 
 static void f_freeWorker(s_CMachine * p0) {
 {
-s_CMutex * t19598 = &(g_machineLock);
-s_CMutex * t19599 = t19598;
-s_CMutex * t19600 = t19599;
-f_runMutexLock(t19600);
-s_CMachine * * t19601 = &(g_machines);
-s_CMachine * * t19602 = t19601;
+s_CMutex * t19606 = &(g_machineLock);
+s_CMutex * t19607 = t19606;
+s_CMutex * t19608 = t19607;
+f_runMutexLock(t19608);
+s_CMachine * * t19609 = &(g_machines);
+s_CMachine * * t19610 = t19609;
 for (;;) {
-s_CMachine * * t19603 = t19602;
-s_CMachine * t19604 = (*t19603);
-int64_t t19605 = (int64_t)(uintptr_t)(t19604);
-s_CMachine * t19606 = p0;
-int64_t t19607 = (int64_t)(uintptr_t)(t19606);
-bool t19608 = t19605 != t19607;
-if (!(t19608)) break;
+s_CMachine * * t19611 = t19610;
+s_CMachine * t19612 = (*t19611);
+int64_t t19613 = (int64_t)(uintptr_t)(t19612);
+s_CMachine * t19614 = p0;
+int64_t t19615 = (int64_t)(uintptr_t)(t19614);
+bool t19616 = t19613 != t19615;
+if (!(t19616)) break;
 {
-s_CMachine * * t19609 = t19602;
-s_CMachine * t19610 = (*t19609);
-s_CMachine * t19611 = t19610;
-s_CMachine * t19612 = t19611;
-s_CMachine * * t19613 = &(((*t19612)).all_next);
-t19602 = t19613;
+s_CMachine * * t19617 = t19610;
+s_CMachine * t19618 = (*t19617);
+s_CMachine * t19619 = t19618;
+s_CMachine * t19620 = t19619;
+s_CMachine * * t19621 = &(((*t19620)).all_next);
+t19610 = t19621;
 }
 }
-s_CMachine * * t19614 = t19602;
-s_CMachine * t19615 = p0;
-s_CMachine * t19616 = ((*t19615)).all_next;
-(*t19614) = t19616;
-int64_t t19617 = g_machineCount;
-int64_t t19618 = (int64_t)((uint64_t)(t19617) - (uint64_t)(INT64_C(1)));
-g_machineCount = t19618;
-s_CMutex * t19619 = t19599;
-f_runMutexUnlock(t19619);
-s_CMachine * t19620 = p0;
-s_CGoroutine * t19621 = ((*t19620)).g0;
-s_CGoroutine * t19622 = t19621;
-s_CGoroutine * t19623 = t19622;
-s_CPtr t19624 = ((*t19623)).stack_base;
-s_CGoroutine * t19625 = t19622;
-int64_t t19626 = ((*t19625)).stack_size;
-s_CSize t19627 = (s_CSize)(uintptr_t)(t19626);
-f_runVmemFree(t19624, t19627);
-s_CGoroutine * t19628 = t19622;
-int64_t t19629 = (int64_t)(uintptr_t)(t19628);
-s_CPtr t19630 = (s_CPtr)(uintptr_t)(t19629);
-f_free(t19630);
-s_CMachine * t19631 = p0;
-s_CCond * t19632 = &(((*t19631)).park_cond);
-f_runCondDestroy(t19632);
-s_CMachine * t19633 = p0;
-s_CMutex * t19634 = &(((*t19633)).park_mutex);
-f_runMutexDestroy(t19634);
-s_CMachine * t19635 = p0;
-int64_t t19636 = (int64_t)(uintptr_t)(t19635);
-s_CPtr t19637 = (s_CPtr)(uintptr_t)(t19636);
-f_free(t19637);
+s_CMachine * * t19622 = t19610;
+s_CMachine * t19623 = p0;
+s_CMachine * t19624 = ((*t19623)).all_next;
+(*t19622) = t19624;
+int64_t t19625 = g_machineCount;
+int64_t t19626 = (int64_t)((uint64_t)(t19625) - (uint64_t)(INT64_C(1)));
+g_machineCount = t19626;
+s_CMutex * t19627 = t19607;
+f_runMutexUnlock(t19627);
+s_CMachine * t19628 = p0;
+s_CGoroutine * t19629 = ((*t19628)).g0;
+s_CGoroutine * t19630 = t19629;
+s_CGoroutine * t19631 = t19630;
+s_CPtr t19632 = ((*t19631)).stack_base;
+s_CGoroutine * t19633 = t19630;
+int64_t t19634 = ((*t19633)).stack_size;
+s_CSize t19635 = (s_CSize)(uintptr_t)(t19634);
+f_runVmemFree(t19632, t19635);
+s_CGoroutine * t19636 = t19630;
+int64_t t19637 = (int64_t)(uintptr_t)(t19636);
+s_CPtr t19638 = (s_CPtr)(uintptr_t)(t19637);
+f_free(t19638);
+s_CMachine * t19639 = p0;
+s_CCond * t19640 = &(((*t19639)).park_cond);
+f_runCondDestroy(t19640);
+s_CMachine * t19641 = p0;
+s_CMutex * t19642 = &(((*t19641)).park_mutex);
+f_runMutexDestroy(t19642);
+s_CMachine * t19643 = p0;
+int64_t t19644 = (int64_t)(uintptr_t)(t19643);
+s_CPtr t19645 = (s_CPtr)(uintptr_t)(t19644);
+f_free(t19645);
 }
 }
 
 static void f_parkWorker(s_CMachine * p0) {
 {
-s_CAtomicCounter * t19638 = &(g_parks);
-int64_t t19639 = atomic_fetch_add_explicit(t19638, INT64_C(1), memory_order_relaxed);
-(void)(t19639);
-bool t19640 = g_traceEnabled;
-if (t19640)
+s_CAtomicCounter * t19646 = &(g_parks);
+int64_t t19647 = atomic_fetch_add_explicit(t19646, INT64_C(1), memory_order_relaxed);
+(void)(t19647);
+bool t19648 = g_traceEnabled;
+if (t19648)
 {
-s_CMachine * t19641 = p0;
-uint64_t t19642 = ((*t19641)).id;
-int64_t t19643 = (int64_t)(t19642);
-f_traceQueues(INT64_C(0), t19643, INT64_C(0));
+s_CMachine * t19649 = p0;
+uint64_t t19650 = ((*t19649)).id;
+int64_t t19651 = (int64_t)(t19650);
+f_traceQueues(INT64_C(0), t19651, INT64_C(0));
 }
-s_CMachine * t19644 = p0;
-s_CMutex * t19645 = &(((*t19644)).park_mutex);
-f_runMutexLock(t19645);
-s_CMachine * t19646 = p0;
-((*t19646)).parked = true;
-s_CMutex * t19647 = &(g_idleLock);
-s_CMutex * t19648 = t19647;
-s_CMutex * t19649 = t19648;
-f_runMutexLock(t19649);
-int64_t t19650 = f_runSchedulerGoroutineCount();
-bool t19651 = t19650 == INT64_C(0);
-bool t19652 = t19651;
-if (!t19652) {
-bool t19653 = f_hasIdleProcessor();
-bool t19654 = t19653;
-if (t19654) {
-uint32_t t19655 = f_runGlobalQueueLen();
-bool t19656 = t19655 != INT64_C(0);
-bool t19657 = t19656;
-if (!t19657) {
-int64_t t19658 = f_localQueueCount();
-bool t19659 = t19658 != INT64_C(0);
-t19657 = t19659; }
-t19654 = t19657; }
-t19652 = t19654; }
-if (t19652)
+s_CMachine * t19652 = p0;
+s_CMutex * t19653 = &(((*t19652)).park_mutex);
+f_runMutexLock(t19653);
+s_CMachine * t19654 = p0;
+((*t19654)).parked = true;
+s_CMutex * t19655 = &(g_idleLock);
+s_CMutex * t19656 = t19655;
+s_CMutex * t19657 = t19656;
+f_runMutexLock(t19657);
+int64_t t19658 = f_runSchedulerGoroutineCount();
+bool t19659 = t19658 == INT64_C(0);
+bool t19660 = t19659;
+if (!t19660) {
+bool t19661 = f_hasIdleProcessor();
+bool t19662 = t19661;
+if (t19662) {
+uint32_t t19663 = f_runGlobalQueueLen();
+bool t19664 = t19663 != INT64_C(0);
+bool t19665 = t19664;
+if (!t19665) {
+int64_t t19666 = f_localQueueCount();
+bool t19667 = t19666 != INT64_C(0);
+t19665 = t19667; }
+t19662 = t19665; }
+t19660 = t19662; }
+if (t19660)
 {
-s_CMachine * t19660 = p0;
-((*t19660)).parked = false;
+s_CMachine * t19668 = p0;
+((*t19668)).parked = false;
 }
 else {
 {
-s_CMachine * t19661 = p0;
-s_CMachine * t19662 = g_idleMachines;
-((*t19661)).idle_next = t19662;
-s_CMachine * t19663 = p0;
-g_idleMachines = t19663;
-}
-}
-s_CMutex * t19664 = t19648;
-f_runMutexUnlock(t19664);
-for (;;) {
-s_CMachine * t19665 = p0;
-bool t19666 = ((*t19665)).parked;
-if (!(t19666)) break;
-{
-s_CMachine * t19667 = p0;
-s_CCond * t19668 = &(((*t19667)).park_cond);
 s_CMachine * t19669 = p0;
-s_CMutex * t19670 = &(((*t19669)).park_mutex);
-f_runCondWait(t19668, t19670);
-}
-}
+s_CMachine * t19670 = g_idleMachines;
+((*t19669)).idle_next = t19670;
 s_CMachine * t19671 = p0;
-s_CMutex * t19672 = &(((*t19671)).park_mutex);
+g_idleMachines = t19671;
+}
+}
+s_CMutex * t19672 = t19656;
 f_runMutexUnlock(t19672);
+for (;;) {
+s_CMachine * t19673 = p0;
+bool t19674 = ((*t19673)).parked;
+if (!(t19674)) break;
+{
+s_CMachine * t19675 = p0;
+s_CCond * t19676 = &(((*t19675)).park_cond);
+s_CMachine * t19677 = p0;
+s_CMutex * t19678 = &(((*t19677)).park_mutex);
+f_runCondWait(t19676, t19678);
+}
+}
+s_CMachine * t19679 = p0;
+s_CMutex * t19680 = &(((*t19679)).park_mutex);
+f_runMutexUnlock(t19680);
 }
 }
 
 static void f_wakeWorker(s_CMachine * p0) {
 {
-s_CAtomicCounter * t19673 = &(g_unparks);
-int64_t t19674 = atomic_fetch_add_explicit(t19673, INT64_C(1), memory_order_relaxed);
-(void)(t19674);
-bool t19675 = g_traceEnabled;
-if (t19675)
+s_CAtomicCounter * t19681 = &(g_unparks);
+int64_t t19682 = atomic_fetch_add_explicit(t19681, INT64_C(1), memory_order_relaxed);
+(void)(t19682);
+bool t19683 = g_traceEnabled;
+if (t19683)
 {
-s_CMachine * t19676 = p0;
-uint64_t t19677 = ((*t19676)).id;
-int64_t t19678 = (int64_t)(t19677);
-f_traceQueues(INT64_C(1), t19678, INT64_C(0));
-}
-s_CMachine * t19679 = p0;
-s_CMutex * t19680 = &(((*t19679)).park_mutex);
-f_runMutexLock(t19680);
-s_CMachine * t19681 = p0;
-((*t19681)).parked = false;
-s_CMachine * t19682 = p0;
-s_CCond * t19683 = &(((*t19682)).park_cond);
-f_runCondSignal(t19683);
 s_CMachine * t19684 = p0;
-s_CMutex * t19685 = &(((*t19684)).park_mutex);
-f_runMutexUnlock(t19685);
+uint64_t t19685 = ((*t19684)).id;
+int64_t t19686 = (int64_t)(t19685);
+f_traceQueues(INT64_C(1), t19686, INT64_C(0));
+}
+s_CMachine * t19687 = p0;
+s_CMutex * t19688 = &(((*t19687)).park_mutex);
+f_runMutexLock(t19688);
+s_CMachine * t19689 = p0;
+((*t19689)).parked = false;
+s_CMachine * t19690 = p0;
+s_CCond * t19691 = &(((*t19690)).park_cond);
+f_runCondSignal(t19691);
+s_CMachine * t19692 = p0;
+s_CMutex * t19693 = &(((*t19692)).park_mutex);
+f_runMutexUnlock(t19693);
 }
 }
 
 static void f_wakeAllWorkers(void) {
 {
-s_CMutex * t19686 = &(g_idleLock);
-s_CMutex * t19687 = t19686;
-s_CMutex * t19688 = t19687;
-f_runMutexLock(t19688);
-s_CMachine * t19689 = g_idleMachines;
-s_CMachine * t19690 = t19689;
-s_CMachine * t19691 = f_noMachine();
-g_idleMachines = t19691;
-s_CMutex * t19692 = t19687;
-f_runMutexUnlock(t19692);
-for (;;) {
-s_CMachine * t19693 = t19690;
-int64_t t19694 = (int64_t)(uintptr_t)(t19693);
-bool t19695 = t19694 != INT64_C(0);
-if (!(t19695)) break;
-{
-s_CMachine * t19696 = t19690;
-s_CMachine * t19697 = ((*t19696)).idle_next;
+s_CMutex * t19694 = &(g_idleLock);
+s_CMutex * t19695 = t19694;
+s_CMutex * t19696 = t19695;
+f_runMutexLock(t19696);
+s_CMachine * t19697 = g_idleMachines;
 s_CMachine * t19698 = t19697;
-s_CMachine * t19699 = t19690;
-s_CMachine * t19700 = f_noMachine();
-((*t19699)).idle_next = t19700;
-s_CMachine * t19701 = t19690;
-f_wakeWorker(t19701);
-s_CMachine * t19702 = t19698;
-t19690 = t19702;
+s_CMachine * t19699 = f_noMachine();
+g_idleMachines = t19699;
+s_CMutex * t19700 = t19695;
+f_runMutexUnlock(t19700);
+for (;;) {
+s_CMachine * t19701 = t19698;
+int64_t t19702 = (int64_t)(uintptr_t)(t19701);
+bool t19703 = t19702 != INT64_C(0);
+if (!(t19703)) break;
+{
+s_CMachine * t19704 = t19698;
+s_CMachine * t19705 = ((*t19704)).idle_next;
+s_CMachine * t19706 = t19705;
+s_CMachine * t19707 = t19698;
+s_CMachine * t19708 = f_noMachine();
+((*t19707)).idle_next = t19708;
+s_CMachine * t19709 = t19698;
+f_wakeWorker(t19709);
+s_CMachine * t19710 = t19706;
+t19698 = t19710;
 }
 }
 }
@@ -38971,130 +38995,130 @@ t19690 = t19702;
 
 void run_wake_m(void) {
 {
-bool t19703 = f_abiWasi();
-if (t19703)
+bool t19711 = f_abiWasi();
+if (t19711)
 {
 return;
 }
-s_CProcessor * t19704 = f_acquireProcessor();
-s_CProcessor * t19705 = t19704;
-s_CProcessor * t19706 = t19705;
-int64_t t19707 = (int64_t)(uintptr_t)(t19706);
-bool t19708 = t19707 == INT64_C(0);
-if (t19708)
-{
-return;
-}
-s_CMutex * t19709 = &(g_idleLock);
-s_CMutex * t19710 = t19709;
-s_CMutex * t19711 = t19710;
-f_runMutexLock(t19711);
-s_CMachine * t19712 = g_idleMachines;
-s_CMachine * t19713 = t19712;
-s_CMachine * t19714 = t19713;
+s_CProcessor * t19712 = f_acquireProcessor();
+s_CProcessor * t19713 = t19712;
+s_CProcessor * t19714 = t19713;
 int64_t t19715 = (int64_t)(uintptr_t)(t19714);
-bool t19716 = t19715 != INT64_C(0);
+bool t19716 = t19715 == INT64_C(0);
 if (t19716)
 {
-s_CMachine * t19717 = t19713;
-s_CMachine * t19718 = ((*t19717)).idle_next;
-g_idleMachines = t19718;
-s_CMachine * t19719 = t19713;
-s_CMachine * t19720 = f_noMachine();
-((*t19719)).idle_next = t19720;
+return;
 }
-s_CMutex * t19721 = t19710;
-f_runMutexUnlock(t19721);
-s_CMachine * t19722 = t19713;
+s_CMutex * t19717 = &(g_idleLock);
+s_CMutex * t19718 = t19717;
+s_CMutex * t19719 = t19718;
+f_runMutexLock(t19719);
+s_CMachine * t19720 = g_idleMachines;
+s_CMachine * t19721 = t19720;
+s_CMachine * t19722 = t19721;
 int64_t t19723 = (int64_t)(uintptr_t)(t19722);
 bool t19724 = t19723 != INT64_C(0);
 if (t19724)
 {
-s_CMachine * t19725 = t19713;
-s_CProcessor * t19726 = t19705;
-f_bindProcessor(t19725, t19726);
-s_CMachine * t19727 = t19713;
-f_wakeWorker(t19727);
-return;
+s_CMachine * t19725 = t19721;
+s_CMachine * t19726 = ((*t19725)).idle_next;
+g_idleMachines = t19726;
+s_CMachine * t19727 = t19721;
+s_CMachine * t19728 = f_noMachine();
+((*t19727)).idle_next = t19728;
 }
-s_CMutex * t19728 = &(g_machineLock);
-s_CMutex * t19729 = t19728;
-s_CMutex * t19730 = t19729;
-f_runMutexLock(t19730);
-int64_t t19731 = g_machineCount;
-int64_t t19732 = t19731;
-s_CMutex * t19733 = t19729;
-f_runMutexUnlock(t19733);
-int64_t t19734 = t19732;
-bool t19735 = t19734 >= INT64_C(10000);
-if (t19735)
+s_CMutex * t19729 = t19718;
+f_runMutexUnlock(t19729);
+s_CMachine * t19730 = t19721;
+int64_t t19731 = (int64_t)(uintptr_t)(t19730);
+bool t19732 = t19731 != INT64_C(0);
+if (t19732)
 {
-s_CProcessor * t19736 = t19705;
-int32_t t19737 = g_idleProcessor;
-f_releaseProcessor(t19736, t19737);
+s_CMachine * t19733 = t19721;
+s_CProcessor * t19734 = t19713;
+f_bindProcessor(t19733, t19734);
+s_CMachine * t19735 = t19721;
+f_wakeWorker(t19735);
 return;
 }
-s_CMachine * t19738 = f_newWorker();
-t19713 = t19738;
-s_CMachine * t19739 = t19713;
-s_CProcessor * t19740 = t19705;
-f_bindProcessor(t19739, t19740);
-f_prepareSignalStack();
-s_CMachine * t19741 = t19713;
-bool t19742 = f_runHostStartWorker(t19741);
-bool t19743 = !(t19742);
+s_CMutex * t19736 = &(g_machineLock);
+s_CMutex * t19737 = t19736;
+s_CMutex * t19738 = t19737;
+f_runMutexLock(t19738);
+int64_t t19739 = g_machineCount;
+int64_t t19740 = t19739;
+s_CMutex * t19741 = t19737;
+f_runMutexUnlock(t19741);
+int64_t t19742 = t19740;
+bool t19743 = t19742 >= INT64_C(10000);
 if (t19743)
 {
-s_CProcessor * t19744 = t19705;
+s_CProcessor * t19744 = t19713;
 int32_t t19745 = g_idleProcessor;
 f_releaseProcessor(t19744, t19745);
-s_CMachine * t19746 = t19713;
-f_freeWorker(t19746);
+return;
+}
+s_CMachine * t19746 = f_newWorker();
+t19721 = t19746;
+s_CMachine * t19747 = t19721;
+s_CProcessor * t19748 = t19713;
+f_bindProcessor(t19747, t19748);
+f_prepareSignalStack();
+s_CMachine * t19749 = t19721;
+bool t19750 = f_runHostStartWorker(t19749);
+bool t19751 = !(t19750);
+if (t19751)
+{
+s_CProcessor * t19752 = t19713;
+int32_t t19753 = g_idleProcessor;
+f_releaseProcessor(t19752, t19753);
+s_CMachine * t19754 = t19721;
+f_freeWorker(t19754);
 }
 }
 }
 
 s_CPtr run_m_thread_entry(s_CPtr p0) {
 {
-s_CPtr t19747 = p0;
-int64_t t19748 = (int64_t)(uintptr_t)(t19747);
-s_CMachine * t19749 = (s_CMachine *)(uintptr_t)(t19748);
-s_CMachine * t19750 = t19749;
-s_CMachine * t19751 = t19750;
-f_runHostBind(t19751);
-s_CPtr t19752 = {0};
-#if defined(RUN_POSIX_SIGNALS)
-{
-s_CPtr t19753 = f_runHostSignalStack();
-t19752 = t19753;
-}
-#endif
-s_CMachine * t19754 = t19750;
-s_CProcessor * t19755 = ((*t19754)).current_p;
+s_CPtr t19755 = p0;
 int64_t t19756 = (int64_t)(uintptr_t)(t19755);
-bool t19757 = t19756 != INT64_C(0);
-if (t19757)
-{
-s_CMachine * t19758 = t19750;
-s_CProcessor * t19759 = ((*t19758)).current_p;
-uint32_t t19760 = ((*t19759)).numa_node;
-int32_t t19761 = f_runNumaBindThread(t19760);
-(void)(t19761);
-}
-s_CMachine * t19762 = t19750;
-f_registeredLoop(t19762);
+s_CMachine * t19757 = (s_CMachine *)(uintptr_t)(t19756);
+s_CMachine * t19758 = t19757;
+s_CMachine * t19759 = t19758;
+f_runHostBind(t19759);
+s_CPtr t19760 = {0};
 #if defined(RUN_POSIX_SIGNALS)
 {
-s_CPtr t19763 = t19752;
-f_runHostReleaseStack(t19763);
+s_CPtr t19761 = f_runHostSignalStack();
+t19760 = t19761;
 }
 #endif
-s_CMachine * t19764 = f_noMachine();
-f_runHostBind(t19764);
-s_CMachine * t19765 = t19750;
-f_freeWorker(t19765);
-s_CPtr t19766 = (s_CPtr)(uintptr_t)(INT64_C(0));
-return t19766;
+s_CMachine * t19762 = t19758;
+s_CProcessor * t19763 = ((*t19762)).current_p;
+int64_t t19764 = (int64_t)(uintptr_t)(t19763);
+bool t19765 = t19764 != INT64_C(0);
+if (t19765)
+{
+s_CMachine * t19766 = t19758;
+s_CProcessor * t19767 = ((*t19766)).current_p;
+uint32_t t19768 = ((*t19767)).numa_node;
+int32_t t19769 = f_runNumaBindThread(t19768);
+(void)(t19769);
+}
+s_CMachine * t19770 = t19758;
+f_registeredLoop(t19770);
+#if defined(RUN_POSIX_SIGNALS)
+{
+s_CPtr t19771 = t19760;
+f_runHostReleaseStack(t19771);
+}
+#endif
+s_CMachine * t19772 = f_noMachine();
+f_runHostBind(t19772);
+s_CMachine * t19773 = t19758;
+f_freeWorker(t19773);
+s_CPtr t19774 = (s_CPtr)(uintptr_t)(INT64_C(0));
+return t19774;
 }
 }
 #undef s_Table

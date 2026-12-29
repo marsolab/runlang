@@ -30,6 +30,11 @@ jobs:
       - name: Test
         run: zig build test
 
+      - name: Check packed SIMD and partial transfers against native, scalar and C results
+        run: |
+          python3 tests/bootstrap/simd_coverage.py --comparison-prefix zig-out/comparison
+          python3 tests/bootstrap/simd_partial.py --comparison-prefix zig-out/comparison
+
       - name: Verify direct machine code and native compiler self-hosting
         run: zig build -Doptimize=ReleaseFast -p .zig-cache/native-ci bootstrap-native bootstrap-sdk test-native-corpus
 
@@ -124,6 +129,7 @@ jobs:
           python3 tests/bootstrap/semantic_check.py
           python3 tests/bootstrap/simd_parity.py
           python3 tests/bootstrap/simd_codegen.py
+          python3 tests/bootstrap/simd_wasm.py
           python3 tests/bootstrap/ir.py --frontend zig-out/bin/run --corpus
 
       - name: Verify generated C and binary reproducibility

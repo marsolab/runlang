@@ -461,7 +461,7 @@ fun x64Procedure(image &MachineImage, f &MachineFunction) {
             "literal", "literal_table", "addr" :: {
                 x64Relocate(image, ins.value, 2)
             }
-            "vload", "vstore", "vadd", "vsub", "vmul", "vdiv" :: {
+            "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv", "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
                 x64Packed(out, ins, base)
             }
             "assembly" :: {

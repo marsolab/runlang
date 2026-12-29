@@ -137,14 +137,21 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
         }
         // Packed arithmetic combines register r and r+1 into r. Memory
         // operands are checked lane addresses in ordinary scalar slots.
-        "vload", "vstore", "vadd", "vsub", "vmul", "vdiv" :: {
+        "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv", "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
             ins.name = machineToken(r)
             ins.value = machineNumber(r)
-            if ins.name != "v4f32" and ins.name != "v2f64" { machineFatal("invalid native vector type") }
-            if ins.value < 0 or ins.value > 3 or (ins.value == 3 and op != "vload") {
-                machineFatal("invalid native vector register")
+            lanes := simdPartLanes(ins.name)
+            if lanes == 0 { machineFatal("invalid native vector type") }
+            memory := op == "vload" or op == "vstore" or op == "vload_mask" or op == "vstore_mask"
+            last := if memory :: 3 else (if op == "vselect" :: 1 else 2)
+            if ins.value < 0 or ins.value > last { machineFatal("invalid native vector register") }
+            if memory {
+                ins.lhs = machineSlot(r, slots)
+                ins.first = machineNumber(r)
+                if ins.first != 0 and (ins.first != lanes or simdLanes(ins.name) != lanes * 2) {
+                    machineFatal("invalid native vector offset")
+                }
             }
-            if op == "vload" or op == "vstore" { ins.lhs = machineSlot(r, slots) }
         }
         "call", "indirect", "atomic", "assembly" :: {
             if op == "indirect" {

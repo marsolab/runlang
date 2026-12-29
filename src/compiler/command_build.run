@@ -25,6 +25,7 @@ type CliBuild struct {
     debug bool
     noDce bool
     scalarSimd bool
+    wasmSimd bool
     nativeCode bool
     freestanding bool
     unsafeAbi bool
@@ -114,6 +115,8 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
         }
         if arg == "--linker=run" { opts.runLinker = true
             continue }
+        if arg == "--wasm-simd" { opts.wasmSimd = true
+            continue }
         if arg == "--scalar-simd" { opts.scalarSimd = true
             continue }
         if arg == "--no-dce" { opts.noDce = true
@@ -182,6 +185,12 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
     }
     if opts.runtimeSource != "" { opts.nativeCode = true
         opts.runLinker = true }
+    if opts.wasmSimd {
+        if opts.scalarSimd { return "--wasm-simd and --scalar-simd are mutually exclusive" }
+        if opts.target != "wasm32-wasi" or not opts.nativeCode or opts.freestanding or opts.unsafeAbi {
+            return "--wasm-simd requires a hosted --target wasm32-wasi build"
+        }
+    }
     if opts.runtimeSource != "" and opts.objectOnly { return "--runtime-source requires a linked output" }
     if opts.prototypes and (not opts.objectOnly or (not opts.unsafeAbi and not opts.freestanding)) {
         return "--emit-c-prototypes requires -c and --unsafe-c-abi or --freestanding"
@@ -439,6 +448,12 @@ fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
             if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
                 return 1 }
             generatedSource = result.code
+        }
+        if opts.wasmSimd {
+            features := sdkFeatures(prefix)
+            if not features.simdCells { fmt.eprintln("--wasm-simd requires an SDK with simd-cells-v1")
+                return 1 }
+            graph.sdk.simdCells = true
         }
         if opts.scalarSimd { graph.sdk.simdCells = false }
         graph.freestanding = opts.freestanding

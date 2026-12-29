@@ -601,7 +601,9 @@ The compiler recognizes these `simd.*` builtins:
 - `simd.load(ptr)` — aligned load from a pointer-to-vector
 - `simd.loadUnaligned(ptr)` — unaligned load from a pointer-to-vector
 - `simd.store(ptr, v)` — aligned store through a mutable pointer-to-vector
-- `simd.width()` — available fast-path width in the compiled binary (`256` with AVX-enabled builds, `128` with SSE/NEON builds, otherwise `0`)
+- `simd.loadPartial(T, src)` — load up to one numeric vector of type `T` from a slice and zero-fill missing lanes
+- `simd.storePartial(dst, v)` — write the lanes that fit in the destination slice and return the number written as an `int`
+- `simd.width()` — available fast-path width in bits, or `0` if unavailable
 
 ### Memory and Alignment
 
@@ -616,6 +618,19 @@ let loaded = simd.load(ptr)
 simd.store(ptr, loaded)
 ```
 
+Use partial transfers for a slice whose length may be smaller than a
+vector. The slice element type must match the numeric lane type exactly.
+Each call starts at index zero and accesses at most one vector. An empty
+input produces an all-zero vector. An empty destination receives no writes.
+Stores require a writable slice. The usual slice lifetime checks apply.
+
+```run
+src := []f32{1, 2, 3}
+dst := []f32{0, 0, 0}
+x := simd.loadPartial(v4f32, src) // {1, 2, 3, 0}
+n := simd.storePartial(dst, x + x) // n is 3, dst contains {2, 4, 6}
+```
+
 SIMD types are automatically aligned to their natural boundary:
 - 128-bit types: 16-byte aligned
 - 256-bit types: 32-byte aligned
@@ -626,13 +641,28 @@ SIMD alignment for these types.
 
 ### Platform Mapping
 
-With the current SDK, the native compiler emits packed instructions for
-`+`, `-`, `*` and `/` on `v4f32` and `v2f64`. It uses NEON on ARM64 and
-SSE2 on x86-64. For example, `(a + b) * b` keeps the sum in a vector
-register and rounds each operation at the declared precision. Other
-vector types, operations and targets use scalar lowering. Use
-`run build --scalar-simd` to exercise the scalar path. `simd.width()`
-reports the runtime capability regardless of this compiler option.
+With the current SDK, the compiler uses NEON on ARM64 and SSE2 on
+x86-64. For WebAssembly, `run build --target wasm32-wasi --wasm-simd`
+requires an engine with SIMD128. The default WASI build uses scalar
+instructions. The following mapping applies to all ten numeric types.
+
+| Operation | NEON, SSE2 and SIMD128 |
+| --- | --- |
+| `+`, `-`, `*`, six comparisons, numeric `simd.select` | Packed |
+| `/` on floating-point vectors | Packed |
+| `/` on integer vectors | Scalar with a divisor check |
+| Other builtins, including partial transfers and reductions | Scalar |
+
+The compiler splits 256-bit values into two 128-bit parts. Each operand
+is evaluated once. Integer arithmetic wraps at the lane width. A floating
+point comparison involving NaN is false except for `!=`. A stored mask
+uses boolean lanes and can select between vectors of any numeric type
+with the matching lane count.
+
+Use `run build --scalar-simd` to force scalar lowering. This option leaves
+the native runtime capability reported by `simd.width()` unchanged. WASI
+reports `128` with `--wasm-simd` and `0` otherwise. The two flags are
+mutually exclusive.
 
 The C export uses SSE or AVX intrinsics on x86-64 and NEON intrinsics
 on ARM64, with scalar helpers where needed.

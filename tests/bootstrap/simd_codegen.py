@@ -50,6 +50,11 @@ pub fun main() {
     dst := []v4f32{y}
     args := os.args()
     if len(args) > 1 {
+        if args[1] == "divide" {
+            values := simd.broadcast(v8i32, 12)
+            divisors := v8i32{1,2,3,4,5,6,7,0}
+            fmt.println((values / divisors)[0])
+        }
         if args[1] == "read" { apply(a, a, dst, 1) }
         if args[1] == "write" { apply(dst, a, b, 1) }
         if args[1] == "stale-read" or args[1] == "stale-write" {
@@ -202,6 +207,7 @@ def verify(compiler, prefix, work):
         build(exe, "app.run")
         for args, expected in (
             ([], (0, EXPECTED, "")),
+            (["divide"], (-signal.SIGABRT, "", "run: division by zero\n")),
             (["read"], (-signal.SIGABRT, "", BOUNDS)),
             (["write"], (-signal.SIGABRT, "", BOUNDS)),
             (["stale-read"], (-signal.SIGABRT, "", STALE)),
@@ -230,7 +236,14 @@ def verify(compiler, prefix, work):
                    capture_output=True, timeout=90)
     if obj.read_bytes() != (work / "scalar-x86_64.o").read_bytes():
         raise AssertionError("SDK without simd-cells-v1 did not use the scalar path")
-    print("PASS scalar fallback with previous SDK capabilities")
+    wasm = subprocess.run([compiler, "build", "--runtime-prefix", old, "--target", "wasm32-wasi",
+                           "--wasm-simd", "-c", "-o", obj, "probe.run"], cwd=work, env=env,
+                          capture_output=True, timeout=90)
+    if wasm.returncode != 1 or b"requires an SDK with simd-cells-v1" not in wasm.stderr:
+        raise AssertionError(f"explicit Wasm SIMD128 with old SDK: {wasm.stderr!r}")
+    if obj.read_bytes() != (work / "scalar-x86_64.o").read_bytes():
+        raise AssertionError("failed Wasm build replaced existing object")
+    print("PASS scalar fallback and explicit Wasm SIMD diagnostic with previous SDK capabilities")
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ fun irSimd(b &Backend, m &IrModule, id int, name string) int {
     count := listCount(b, n.rhs)
     ty := irExprType(b, id)
     if name == "width" { return irCall(m, "call", "run_simd_width", "int64_t", "", false, 0, 0) }
+    if name == "loadPartial" or name == "storePartial" { return irSimdPartial(b, m, id, name == "storePartial") }
     var operandTy = ty
     var start = 0
     var op = name
@@ -60,4 +61,43 @@ fun irSimdAlignment(ctype string) int {
     if elem == "i32" or elem == "f32" { bytes = 4 }
     if elem == "f64" { bytes = 8 }
     return bytes * simdLanes(ty)
+}
+
+fun irSimdPartial(b &Backend, m &IrModule, id int, store bool) int {
+    args := b.nodes[id].rhs
+    second := b.extra[args + 1]
+    src := if store :: b.extra[args] else second
+    addr := irTempAddress(m, "_slice", "run_slice_t", irExpr(b, m, src))
+    ty := irExprType(b, if store :: second else id)
+    elem := irType(b, simdElement(ty))
+    vector := irTempSlot(m, "_vector", irType(b, ty))
+    if store { irSet(m, vector, irExpr(b, m, second)) }
+    else { irEmit(m, "local_zero", 0, vector, 0) }
+    length := irCall(m, "call", "run_slice_len", "int64_t", irArg(addr), false, 0, 0)
+    index := irTempSlot(m, "_lane", "int64_t")
+    irSet(m, index, irConstant(m, "const_int", 0))
+    cond := irBlock(m)
+    body := irBlock(m)
+    end := irBlock(m)
+    irBranch(m, cond)
+    m.block = cond
+    i := irGet(m, index)
+    inSlice := irValue(m, "lt", i, length)
+    inVector := irValue(m, "lt", i, irConstant(m, "const_int", simdLanes(ty)))
+    irChoose(m, irValue(m, "log_and", inSlice, inVector), body, end)
+    m.block = body
+    get := if store :: "run_slice_get_mut" else "run_slice_get"
+    ptr := irCall(m, "call", get, "void*", irArg(addr) + irArg(i), false, 0, 0)
+    lanes := irArg(irGet(m, vector)) + irArg(i)
+    if store {
+        value := irCall(m, "call", "run_simd_" + ty + "_get_lane", elem, lanes, false, 0, 0)
+        irEmit(m, "ptr_store_value", value, ptr, irTypeId(m, elem))
+    } else {
+        value := irValue(m, "ptr_load_value", ptr, irTypeId(m, elem))
+        irSet(m, vector, irCall(m, "call", "run_simd_" + ty + "_set_lane", irType(b, ty), lanes + irArg(value), false, 0, 0))
+    }
+    irSet(m, index, irValue(m, "add", i, irConstant(m, "const_int", 1)))
+    irBranch(m, cond)
+    m.block = end
+    return irGet(m, if store :: index else vector)
 }

@@ -55,10 +55,24 @@ pub fun runRuntimeGcDisable() { abiEnableChecks(false) }
 pub fun runRuntimeGcEnable() { abiEnableChecks(true) }
 pub fun runRuntimeYield() { runYield() }
 
-pub fun runNativeDiv(a int, b int) int { return a / b }
-pub fun runNativeRem(a int, b int) int { return a % b }
-pub fun runNativeUdiv(a int, b int) int { return u64(a) / u64(b) }
-pub fun runNativeUrem(a int, b int) int { return u64(a) % u64(b) }
+// Raw runtime arithmetic traps at the machine instruction on a zero
+// divisor. Report the same diagnostic for scalar and vector lanes first.
+pub fun runNativeDiv(a int, b int) int {
+    if b == 0 { runCheckDivisor(0) }
+    return a / b
+}
+pub fun runNativeRem(a int, b int) int {
+    if b == 0 { runCheckDivisor(0) }
+    return a % b
+}
+pub fun runNativeUdiv(a int, b int) int {
+    if b == 0 { runCheckDivisor(0) }
+    return u64(a) / u64(b)
+}
+pub fun runNativeUrem(a int, b int) int {
+    if b == 0 { runCheckDivisor(0) }
+    return u64(a) % u64(b)
+}
 
 type CEntry = fun()
 

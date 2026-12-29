@@ -7,6 +7,21 @@ fun checkSimd(b &Backend,id int,name string) string {
         if count != 0 { return checkFail(b,id,"wrong argument count for simd.width") }
         return "int"
     }
+    if name == "loadPartial" or name == "storePartial" {
+        if count != 2 { return checkFail(b,id,"wrong argument count for simd." + name) }
+        first := b.extra[n.rhs]
+        second := b.extra[n.rhs+1]
+        store := name == "storePartial"
+        slice := if store :: first else second
+        var ty = ""
+        if store { ty = checkExpr(b,second,"") }
+        else if b.nodes[first].tag == "ident" { ty = backendText(b,b.nodes[first].mainToken) }
+        elem := simdElement(ty)
+        if elem == "" or elem == "bool" { return checkFail(b,id,"simd." + name + " expects a numeric vector" + (if store :: "" else " type")) }
+        if checkExpr(b,slice,"") != "[]" + elem { return checkFail(b,slice,"simd." + name + " expects []" + elem) }
+        if store and readOnlyPath(b,slice) { return checkFail(b,slice,"cannot store into a read-only slice") }
+        return if store :: "int" else ty
+    }
     if count == 0 { return checkFail(b,id,"wrong argument count for simd." + name) }
     arg := b.extra[n.rhs]
     if name == "broadcast" {

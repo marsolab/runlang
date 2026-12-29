@@ -1,4 +1,4 @@
-"""Measure scalar and v4f32 Run slice kernels. Run on an idle host.
+"""Measure scalar and four-lane Run slice kernels. Run on an idle host.
 
 python3 benchmarks/simd/run.py zig-out/bin/run --revision "$(git rev-parse HEAD)"
 """
@@ -27,6 +27,7 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--revision", required=True, help="source revision of this installed compiler")
     parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--element", choices=("f32", "i32"), default="f32")
     parser.add_argument("--scalar-simd", action="store_true", help="force scalar vector lowering")
     args = parser.parse_args()
     if args.rounds < 1:
@@ -38,6 +39,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         app = Path(tmp) / "kernels"
         source = Path(__file__).with_name("kernels.run")
+        if args.element == "i32":
+            # The same exact integer inputs fit both types. Change the
+            # scalar and vector declarations together, keeping both loops.
+            integer = Path(tmp) / "integer.run"
+            integer.write_text(source.read_text().replace("f32", "i32"))
+            source = integer
         subprocess.run([args.compiler, "build", *flags, "-o", app, source], check=True,
                        stdout=subprocess.DEVNULL)
         for i in range(args.rounds):
@@ -63,7 +70,7 @@ def main():
         row["speedup"] = median(row["scalar_ns"]) / median(row["vector_ns"])
     print(json.dumps(dict(cpu=cpu(), host=platform.platform(), revision=args.revision,
                           compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest(),
-                          flags=flags, results=results), indent=2))
+                          flags=flags, element=args.element, results=results), indent=2))
 
 
 if __name__ == "__main__":
