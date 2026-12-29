@@ -6,15 +6,18 @@ on:
     paths:
       - '.github/workflows/runtime-ci.yml'
       - 'README.md'
-      - 'run/benchmarks/runtime/**'
-      - 'run/build.zig'
-      - 'run/build.zig.zon'
-      - 'run/bootstrap/**'
-      - 'run/tests/native_codegen/**'
-      - 'run/src/runtime/**'
-      - 'run/src/compiler/**'
-      - 'run/src/library/unsafe/**'
-      - 'run/tests/runtime_policy/**'
+      - 'benchmarks/runtime/**'
+      - 'build.zig'
+      - 'build.zig.zon'
+      - 'bootstrap/**'
+      - 'tests/native_codegen/**'
+      - 'src/runtime/**'
+      - 'stage0/reference/**'
+      - 'stage0/runtime/**'
+      - 'tests/runtime/**'
+      - 'src/compiler/**'
+      - 'src/library/unsafe/**'
+      - 'tests/runtime_policy/**'
       - 'ecosystem/tools/build_mobile_runtime.py'
       - 'ecosystem/tools/decimal_powers.py'
       - 'ecosystem/tools/runtime_headers.py'
@@ -23,15 +26,18 @@ on:
     paths:
       - '.github/workflows/runtime-ci.yml'
       - 'README.md'
-      - 'run/benchmarks/runtime/**'
-      - 'run/build.zig'
-      - 'run/build.zig.zon'
-      - 'run/bootstrap/**'
-      - 'run/tests/native_codegen/**'
-      - 'run/src/runtime/**'
-      - 'run/src/compiler/**'
-      - 'run/src/library/unsafe/**'
-      - 'run/tests/runtime_policy/**'
+      - 'benchmarks/runtime/**'
+      - 'build.zig'
+      - 'build.zig.zon'
+      - 'bootstrap/**'
+      - 'tests/native_codegen/**'
+      - 'src/runtime/**'
+      - 'stage0/reference/**'
+      - 'stage0/runtime/**'
+      - 'tests/runtime/**'
+      - 'src/compiler/**'
+      - 'src/library/unsafe/**'
+      - 'tests/runtime_policy/**'
       - 'ecosystem/tools/build_mobile_runtime.py'
       - 'ecosystem/tools/decimal_powers.py'
       - 'ecosystem/tools/runtime_headers.py'
@@ -46,7 +52,6 @@ env:
 defaults:
   run:
     shell: bash
-    working-directory: run
 
 jobs:
   runtime:
@@ -95,6 +100,6 @@ jobs:
         with:
           name: runtime-benchmarks-${{ matrix.artifact }}
           path: |
-            run/bench-results.json
-            run/runtime-benchmarks.txt
+            bench-results.json
+            runtime-benchmarks.txt
           if-no-files-found: error

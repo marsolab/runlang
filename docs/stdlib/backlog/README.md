@@ -10,11 +10,11 @@ The [original audit](https://github.com/marsolab/runlang/blob/c97d0985a12ff6ef4b
 [decisions shared across packages](https://github.com/marsolab/runlang/blob/c97d0985a12ff6ef4b084a3fde8b9694a6934a32/docs/stdlib/backlog/README.md#findings-that-cut-across-packages).
 
 To check a package on the current compiler, build it and run the import
-probes from the `run/` directory.
+probes from the repository root.
 
 ```sh
 zig build
-python3 ../ecosystem/tools/stdlib_audit.py --package encoding/base64
+python3 ecosystem/tools/stdlib_audit.py --package encoding/base64
 ```
 
 The probes check whether calls compile. Run the behavior tests listed in

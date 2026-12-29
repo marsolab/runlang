@@ -8,7 +8,7 @@ Thanks for your interest in contributing to Run! This document covers how to get
 2. Clone the repository:
    ```bash
    git clone https://github.com/marsolab/runlang.git
-   cd runlang/run
+   cd runlang
    ```
 3. Build the compiler:
    ```bash
@@ -19,19 +19,21 @@ Thanks for your interest in contributing to Run! This document covers how to get
    zig build test
    ```
 
-From the repository root, `make build` and `make test` run the same commands in `run/`.
+Run these commands from the repository root. You can also use `make build` and `make test`.
+Check the compiler package with `./zig-out/bin/run check src/compiler`.
 For the website, start in `website/` and use `bun install`, `bun run build` and `bun run test`.
 
 ## Making Changes
 
 1. Fork the repository and create a branch from `main`
 2. Make your changes
-3. Add a regression test in `run/tests/`, `run/src/runtime/tests/` or the relevant standard library package
+3. Add a regression test under `tests/` or in the relevant package under `src/library/`. Runtime C tests live in `tests/runtime/`
 4. Run `zig build test` and make sure all tests pass
 5. Run `zig build` to verify the project compiles cleanly
 
 ## Code Style
 
+- Use `.clang-format` and `.clang-tidy` for runtime C code
 - Follow Zig's standard naming conventions
 - Use `kw_` prefix for keyword tokens
 - Use `_stmt`, `_decl`, `_literal` suffixes for AST node tags
@@ -58,7 +60,7 @@ Open an issue on GitHub with:
 
 ## Project Architecture
 
-See the [README](README.md) for an overview of the compiler pipeline and project structure. The [Language Specification](run/SPEC.md) covers the language design.
+See the [README](README.md) for an overview of the compiler pipeline and project structure. The [Language Specification](SPEC.md) covers the language design.
 
 ## License
 

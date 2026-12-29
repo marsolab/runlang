@@ -31,7 +31,7 @@ def main():
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--runtime-prefix", required=True, type=Path)
     parser.add_argument("--project", type=Path, default=ECOSYSTEM)
-    parser.add_argument("--sources", type=Path, default=ECOSYSTEM.parent / "run/src/compiler")
+    parser.add_argument("--sources", type=Path, default=ECOSYSTEM.parent / "src/compiler")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.resolve()

@@ -195,7 +195,7 @@ def declarations(build, source, output, mode):
         docs = []
 
 
-def generate(build, runtime, work):
+def generate(build, runtime, work, output_dir):
     groups = {key: [] for key in GROUPS}
     layouts = {key: [] for key in GROUPS}
     types = {name: key for key, names in TYPES.items() for name in names.split()}
@@ -275,5 +275,5 @@ def generate(build, runtime, work):
             lines.extend(["", "#ifdef RUN_BUILD_RUNTIME", "#include <run_simd_live.h>", "#else",
                           '#include "run_simd_snapshot.h"', "#endif"])
         output.write_text("\n".join([*lines, "", "#endif", ""]))
-        results[runtime / output.name] = output
+        results[output_dir / output.name] = output
     return results

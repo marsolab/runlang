@@ -2,11 +2,11 @@
 
 Status: **decided (2026-12-23)**. §0 records the decision and the
 implementation. §1–§8 are the original analysis that led to it.
-Source paths below are relative to [`run/`](../../run/).
+Source paths below are relative to the [repository root](../../).
 
 ## 0. Decision (ADR)
 
-**Context.** SPEC.md promises "full closures" without defining capture
+**Context.** [The specification](../../SPEC.md) promises "full closures" without defining capture
 semantics. The memory model forbids GC and reference counting.
 
 **Decision (project owner, 2026-12-23).**

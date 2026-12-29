@@ -2,7 +2,7 @@
 #
 # create-release-tarball.sh
 #
-# Packages the output of zig build distribution in run/ into a release tarball.
+# Packages the output of zig build distribution into a release tarball.
 #
 # Usage:
 #   ./scripts/create-release-tarball.sh \
@@ -18,7 +18,7 @@ OS=""
 ARCH=""
 OUTPUT_DIR="."
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-PREFIX="$SCRIPT_DIR/../run/zig-out"
+PREFIX="$SCRIPT_DIR/../zig-out"
 
 usage() {
     cat <<EOF
@@ -29,7 +29,7 @@ Arguments:
   --os OS             Target OS: linux or darwin [required]
   --arch ARCH         Target arch: amd64 or arm64 [required]
   --output-dir DIR    Directory to write the tarball (default: .)
-  --prefix DIR        Distribution built by Run (default: run/zig-out)
+  --prefix DIR        Distribution built by Run (default: zig-out)
 EOF
     exit 1
 }

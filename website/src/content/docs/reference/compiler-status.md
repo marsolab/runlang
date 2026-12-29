@@ -5,7 +5,7 @@ sidebar:
 ---
 
 :::note[Development preview]
-This page describes the self-hosted compiler in development. Source paths and Zig build commands are relative to the [`run/` directory](https://github.com/marsolab/runlang/tree/main/run) in the repository. For the public toolchain, see [Installation](/getting-started/installation/).
+This page describes the self-hosted compiler in development. Source paths and Zig commands are relative to the [repository root](https://github.com/marsolab/runlang). For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
 Run builds applications, libraries and its own compiler package using a native backend and linker written in Run. A host C compiler builds the initial executable from `bootstrap/run.c`. Subsequent builds compile the runtime from the installed Run sources. See the [bootstrap procedure](/reference/self-hosting-plan/).
@@ -61,7 +61,7 @@ run build --target wasm32-wasi -o app.wasm main.run
 run link --target wasm32-freestanding -o module.wasm funcs.o
 ```
 
-A normal desktop executable includes the Run runtime and imports the platform libraries. The WASI command imports Preview 1 functions. For C clients, `run install --runtime-only --target aarch64-linux-gnu --prefix sdk/linux-arm64 .` creates libraries and headers from a source checkout. The optional shared runtime must be distributed with applications explicitly linked to it.
+A normal desktop executable includes the Run runtime and imports the platform libraries. The WASI command imports Preview 1 functions. To create libraries and headers for C clients, run `run install --runtime-only --target aarch64-linux-gnu --prefix sdk/linux-arm64 .` from the repository root. The optional shared runtime must be distributed with applications explicitly linked to it.
 
 ### Libraries for mobile applications
 
@@ -127,9 +127,9 @@ Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKD
 
 ## Compiler source
 
-The [compiler package](https://github.com/marsolab/runlang/tree/main/run/src/compiler) lives alongside the runtime in `run/src/`. From `run/`, use `run check src/compiler` to check the whole package.
+The [compiler package](https://github.com/marsolab/runlang/tree/main/src/compiler) lives alongside the runtime in `src/`. From the repository root, use `run check src/compiler` to check the whole package.
 
-| Path under `run/` | Responsibility |
+| Repository path | Responsibility |
 | --- | --- |
 | `src/compiler/main.run`, `src/compiler/command_*.run` | Public commands and argument handling |
 | `src/compiler/lexer.run`, `src/compiler/parser*.run` | Tokens, syntax trees and parse errors |
@@ -146,7 +146,10 @@ The [compiler package](https://github.com/marsolab/runlang/tree/main/run/src/com
 | `src/library/` | Standard library packages and the `packages.txt` manifest |
 | `src/runtime/` | Scheduler, channels, memory management, target layouts and OS bindings |
 | `bootstrap/run.c` | Self-contained initial compiler snapshot |
-| `tests/reference/` | Historical Zig comparison tools and C compilation driver |
+| `stage0/compiler/` | Historical Zig frontend |
+| `stage0/reference/` | Zig comparison tools and C compilation driver |
+| `stage0/runtime/` | SDK headers, generated translations and bootstrap assembly |
+| `tests/runtime/` | C tests for the public runtime interface |
 
 ## Diagnostics
 

@@ -5,3 +5,21 @@
 /.rally/
 /skills-lock.json
 .DS_Store
+
+# Build, bootstrap and test outputs
+/.zig-cache/
+/bootstrap/.seed-*/
+/zig-out/
+/run-out/
+/bench-results.json
+/bench-comparison-results.json
+/main
+/main.o
+/run
+/test
+/root
+/runner
+/tmp-*-XXXXXX
+/dap-*-XXXXXX
+/lsp-*-XXXXXX
+__pycache__/

@@ -5,29 +5,28 @@ sidebar:
 ---
 
 :::note[Development preview]
-This page describes the self-hosted compiler in development. The repository's `run/` directory contains the compiler in `src/compiler/` and the snapshot in `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
+This page describes the self-hosted compiler in development. The compiler lives in `src/compiler/` and the snapshot in `bootstrap/run.c`. For the public toolchain, see [Installation](/getting-started/installation/).
 :::
 
 The compiler and runtime are written in Run. This page records how to reproduce the self-hosting check for [issue #188](https://github.com/marsolab/runlang/issues/188) and preserves the earlier migration plan.
 
 ## Building the self-hosted compiler
 
-On macOS or Linux, start at the root of a clean checkout and stay in `run/` after the first command. A C compiler builds the initial generation from a snapshot that includes its own runtime.
+On macOS or Linux, run these commands from the root of a clean checkout. A C compiler builds the initial generation from a snapshot that includes its own runtime.
 
 ```sh
-cd run
 mkdir -p run-out/bin
 cc -O1 -fno-inline-functions -fno-stack-protector -pthread \
   bootstrap/run.c -ldl -lm -o run-out/bin/run-seed
-PATH="" ./run-out/bin/run-seed install --prefix run-out
+PATH="" ./run-out/bin/run-seed install --prefix run-out .
 PATH="" ./run-out/bin/run build -o run-out/bin/gen3 src/compiler
 cmp run-out/bin/run run-out/bin/gen3
-PATH="" ./run-out/bin/gen3 run ../examples/hello
+PATH="" ./run-out/bin/gen3 run examples/hello
 ```
 
-The seed installs the standard library from `src/library/` into `share/run/stdlib/`. It compiles `src/compiler/`, the runtime and its platform bindings to produce generation 2. The resulting compiler rebuilds them for generation 3. The native writer and linker run inside the compiler.
+The final `.` on the install command selects the current checkout. The seed installs the standard library from `src/library/` into `share/run/stdlib/`. It compiles `src/compiler/`, the runtime and its platform bindings to produce generation 2. The resulting compiler rebuilds them for generation 3. The native writer and linker run inside the compiler.
 
-A relocated installation needs `bin/run` and `share/run`. With a current compiler, use `run install --prefix next .` from `run/` to create a new installation. If you have `v0.1.0-alpha.1`, follow the [upgrade instructions](/getting-started/installation/#upgrading-from-alpha-1).
+A relocated installation needs `bin/run` and `share/run`. With a current compiler, use `run install --prefix next .` from the repository root to create a new installation. If you have `v0.1.0-alpha.1`, follow the [upgrade instructions](/getting-started/installation/#upgrading-from-alpha-1).
 
 ## Direct bootstrap
 
@@ -42,7 +41,7 @@ The first command compiles the seed and runs `tests/native_codegen/source_bootst
 
 The [compiler status](/reference/compiler-status/) lists the available targets. The production suite tests object creation, cross-linking and execution separately. The standard library check validates every shipped source and attempts standalone object compilation with dead-code elimination disabled. Some packages contain declarations for APIs still under development.
 
-`zig build update-seed` first regenerates the runtime compatibility snapshots. Two native generations export C, which must match before the compiler, runtime and required assembly are combined into `bootstrap/run.c`. `zig build verify-seed` checks the result and its SHA-256 digest. `zig build bootstrap test-stage1-parity` exercises the separate comparison toolchain under `tests/reference/`. The former Zig frontend lives under `archive/stage0/`.
+`zig build update-seed` first regenerates the compatibility headers and translations in `stage0/runtime/`. Two native generations export C, which must match before the compiler, runtime and required assembly are combined into `bootstrap/run.c`. `zig build verify-seed` checks the result and its SHA-256 digest. `zig build bootstrap test-stage1-parity` exercises the separate comparison toolchain under `stage0/reference/`. The former Zig frontend lives under `stage0/compiler/`.
 
 ## Migration history
 

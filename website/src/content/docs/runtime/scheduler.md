@@ -74,7 +74,7 @@ record valid until the operation has finished.
 The native compiler emits the context switch for the target calling
 convention. It saves and restores the required registers, stack pointer and
 return address. The initial bootstrap and comparison builds use the assembly
-in `run/src/runtime/run_context_*.S`. The declarations in `headers/scheduler.run`
+in `stage0/runtime/run_context_*.S`. The declarations in `headers/scheduler.run`
 check the corresponding register offsets.
 
 A switch through the scheduler records stack usage and lets the runtime

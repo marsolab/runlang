@@ -78,7 +78,6 @@ jobs:
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build
-        working-directory: run
         run: zig build distribution -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe
 
       - name: Import signing certificate
@@ -99,10 +98,10 @@ jobs:
         env:
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
-          if [[ -f run/zig-out/lib/librunrt-link.dylib ]]; then
-            ./scripts/codesign-macos.sh sign --identity "$MACOS_SIGNING_IDENTITY" --file run/zig-out/lib/librunrt-link.dylib
+          if [[ -f zig-out/lib/librunrt-link.dylib ]]; then
+            ./scripts/codesign-macos.sh sign --identity "$MACOS_SIGNING_IDENTITY" --file zig-out/lib/librunrt-link.dylib
           fi
-          ./scripts/codesign-macos.sh sign --identity "$MACOS_SIGNING_IDENTITY" --file run/zig-out/bin/run
+          ./scripts/codesign-macos.sh sign --identity "$MACOS_SIGNING_IDENTITY" --file zig-out/bin/run
 
       - name: Package tarball
         run: |
@@ -117,12 +116,12 @@ jobs:
         env:
           TARBALL: dist/run-${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
         run: |
-          mv run/zig-out "$RUNNER_TEMP/build-prefix"
+          mv zig-out "$RUNNER_TEMP/build-prefix"
           flags=()
           case "$(uname -m)/${{ matrix.arch }}" in
             x86_64/amd64|arm64/arm64|aarch64/arm64) flags+=(--native) ;;
           esac
-          python3 run/tests/release/installation.py "$TARBALL" "${flags[@]}"
+          python3 tests/release/installation.py "$TARBALL" "${flags[@]}"
 
       - name: Clean up keychain
         if: matrix.os == 'darwin' && always()

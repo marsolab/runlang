@@ -14,7 +14,7 @@ instructions.
 
 ### Layer 1 — Runtime
 
-| Component | Run source under `run/src/runtime/` | Responsibility |
+| Component | Run source under `src/runtime/` | Responsibility |
 | --- | --- | --- |
 | Allocator | `system/alloc.run`, `system/ownership.run` | Generations, recycling and ownership transfers |
 | Green threads | `system/scheduler.run`, `system/workers.run`, `system/stacks.run` | Work queues, workers and stack lifetime |
@@ -35,8 +35,8 @@ context switches.
 
 ### Layer 3 — Standard Library (Run)
 
-The [`run/src/library/` tree](https://github.com/marsolab/runlang/tree/main/run/src/library) contains packages such as `strings`, `bytes`,
-`runtime`, `fmt`, `os` and `time`. The manifest in `run/src/library/packages.txt`
+The [`src/library/` tree](https://github.com/marsolab/runlang/tree/main/src/library) contains packages such as `strings`, `bytes`,
+`runtime`, `fmt`, `os` and `time`. The manifest in `src/library/packages.txt`
 identifies packages that the compiler loads directly from source.
 An installation keeps these sources under `share/run/stdlib/`.
 Other packages supply declarations for compiler-recognized functions.
@@ -70,9 +70,9 @@ The same implementation serves the compiler, hosted applications and SDK clients
 ## Platform boundary
 
 An initial compiler can be built from the self-contained
-`run/bootstrap/run.c` snapshot. The working compiler builds subsequent
+`bootstrap/run.c` snapshot. The working compiler builds subsequent
 generations, applications and the runtime from Run sources. Generated C
-headers and translations support interoperability, snapshot updates and
+headers and translations in `stage0/runtime/` support interoperability, snapshot updates and
 comparisons. See the [runtime architecture](/runtime/architecture/).
 
 ## Implementation Priority
@@ -87,7 +87,7 @@ Matches the stdlib-designer agent priorities and M4 milestone:
 
 ## Verification
 
-From the repository’s `run/` directory, run `zig build` to install the compiler
+From the repository root, run `zig build` to install the compiler
 under `zig-out/`, then run `python3 tests/e2e/test_stdlib_checks.py`.
 The script checks each shipped source and tests package builds
 both natively and with an explicit C export. The [compiler status](/reference/compiler-status/)

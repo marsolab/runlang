@@ -33,7 +33,7 @@ The channel lifetime is reference-counted. When a channel with managed
 elements loses its final reference, the runtime visits unread elements
 and releases their resources.
 
-The implementation lives in `run/src/runtime/system/channels.run` and
+The implementation lives in `src/runtime/system/channels.run` and
 `native_channels.run`. The OS signal dispatcher also uses a nonblocking
 send so a full notification channel cannot park the dispatcher thread.
 
@@ -76,5 +76,5 @@ another task acquires the lock first. A writer on `sync.RwMutex` closes
 admission to new readers and waits for existing readers to leave. The last
 reader wakes the writer and any readers waiting on the same count.
 
-See `run/src/library/sync/sync.run` for the acquisition loops and
-`run/src/runtime/system/atomic.run` for the word operations and wait lists.
+See `src/library/sync/sync.run` for the acquisition loops and
+`src/runtime/system/atomic.run` for the word operations and wait lists.

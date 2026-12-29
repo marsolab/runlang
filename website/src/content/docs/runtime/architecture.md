@@ -32,7 +32,7 @@ sidebar:
 ```
 
 The native backend uses words and checked handles for managed values.
-The modules under `run/src/runtime/system/native_*` implement these handles,
+The modules under `src/runtime/system/native_*` implement these handles,
 ownership transfers and calls into the shared runtime. Public entry points
 in library builds use the target calling convention. The optional C
 export uses the same operations through declarations in `include/run/`.
@@ -58,9 +58,9 @@ host can link only the services it needs.
 
 ## Memory, strings and slices
 
-Both backends use the Run package in `run/src/runtime/core/` for checked
+Both backends use the Run package in `src/runtime/core/` for checked
 lengths, ranges, UTF-8 decoding and slice growth. The hosted package in
-`run/src/runtime/system/` owns descriptors, allocation, lifetime checks and
+`src/runtime/system/` owns descriptors, allocation, lifetime checks and
 destruction. When append grows a slice, it copies the visible range and any
 aliased new element before releasing the old buffer. See
 [Memory](/runtime/memory/) for the ownership rules.
@@ -71,7 +71,7 @@ target. The same Run source also works in a freestanding package.
 
 ## Building the runtime from source
 
-The initial compiler comes from the single snapshot `run/bootstrap/run.c`.
+The initial compiler comes from the single snapshot `bootstrap/run.c`.
 Every later generation compiles the runtime from Run sources and the
 platform ABI description. This also works for cross-compilation.
 
@@ -80,10 +80,11 @@ platform ABI description. This also works for cross-compilation.
 | `core/`, `scalar.run`, `unsafe/memory` | Freestanding kernels without hosted runtime calls |
 | `system/`, `entry.run`, target units and `native/` | Native code for the runtime, application startup and platform services |
 | `headers/`, `abi/<target>.abi` | Declarations, calling conventions, constants, sizes and offsets |
-| `run/src/compiler/raw_*.run` | Unsafe operations, foreign calls, TLS, atomics and register transitions |
+| `stage0/runtime/` | Generated SDK headers, C translations and bootstrap assembly |
+| `src/compiler/raw_*.run` | Unsafe operations, foreign calls, TLS, atomics and register transitions |
 | `simd/*.run.in`, `simd/host.run` | Templates and Run implementations of vector operations |
 
-Run the build commands from the repository’s `run/` directory.
+Run the build commands from the repository root.
 Use `run build-runtime -o runtime.o src/runtime` for a standalone object.
 Add `--archive` or `--shared` for a library. The target ABI is checked
 against independent clients and platform headers by `zig build test-source-runtime`.

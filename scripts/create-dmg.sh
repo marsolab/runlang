@@ -5,9 +5,9 @@
 # Usage:
 #   ./scripts/create-dmg.sh \
 #       --version 0.1.0 \
-#       --binary-path run/zig-out/bin/run \
-#       --lib-path run/zig-out/lib/librunrt.a \
-#       --include-dir run/zig-out/include/run \
+#       --binary-path zig-out/bin/run \
+#       --lib-path zig-out/lib/librunrt.a \
+#       --include-dir zig-out/include/run \
 #       --output-dir dist/
 #
 

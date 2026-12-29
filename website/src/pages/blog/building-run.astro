@@ -8,8 +8,8 @@ import Article from "../../layouts/Article.astro";
   description="Follow a source build from the C snapshot to a working Run compiler, then compare two generations of output."
 >
   <p>
-    The self-hosted compiler is working in development. The repository’s
-    <code>run/</code> directory contains <code>src/compiler/</code> and <code>bootstrap/run.c</code>.
+    The self-hosted compiler is working in development. Its sources live in
+    <code>src/compiler/</code> and the build starts in <code>build.zig</code>.
   </p>
   <p>
     The Run files in <code>src/compiler/</code> implement the compiler that reads
@@ -19,11 +19,9 @@ import Article from "../../layouts/Article.astro";
   <h2>Start with a snapshot</h2>
   <p>
     The repository includes <code>bootstrap/run.c</code>, a C snapshot of the
-    compiler. With Zig 0.16.0 on your path, start at the repository root
-    and stay in <code>run/</code> after the first command.
+    compiler. With Zig 0.16.0 on your path, run these commands from the repository root.
   </p>
-  <pre><code>{`cd run
-zig build
+  <pre><code>{`zig build
 ./zig-out/bin/run check src/compiler`}</code></pre>
   <p>
     Zig compiles the snapshot once. That first generation reads
@@ -40,7 +38,7 @@ zig build
   </p>
   <pre><code>{`PATH="" ./zig-out/bin/run build -o zig-out/bin/gen3 src/compiler
 cmp zig-out/bin/run zig-out/bin/gen3
-PATH="" ./zig-out/bin/gen3 run ../examples/hello`}</code></pre>
+PATH="" ./zig-out/bin/gen3 run examples/hello`}</code></pre>
   <p>
     The third generation should reproduce every byte of the second. The
     empty search path keeps external build tools out of the process. The

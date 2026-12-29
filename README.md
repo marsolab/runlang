@@ -51,27 +51,27 @@ Run's compiler and runtime are written in Run. Start with a host C compiler on m
 
 ### Build from Source
 
-Run the compiler commands below from the `run/` directory. From the repository root, `make build` and `make test` enter that directory for you.
+Clone the repository, then run the build and test commands from its root.
 
 ```bash
 git clone https://github.com/marsolab/runlang.git
-cd runlang/run
+cd runlang
 python3 bootstrap/native.py --prefix run-out
 export PATH="$PWD/run-out/bin:$PATH"
 ```
 
-The wrapper verifies and compiles `bootstrap/run.c` once. Run builds the installed compiler from source with an empty `PATH`. See [the standalone instructions](run/bootstrap/README.md) for a build without Python or Zig.
+The wrapper verifies and compiles `bootstrap/run.c` once. Run builds the installed compiler from source with an empty `PATH`. See [the standalone instructions](bootstrap/README.md) for a build without Python or Zig.
 
-If you have `v0.1.0-alpha.1`, its `run install` command expects the old `stage1/` and `stdlib/` directories. Use the wrapper above or [build the new compiler with the installed release](run/bootstrap/README.md#upgrading-from-alpha-1).
+If you have `v0.1.0-alpha.1`, use the wrapper above or [build the new compiler with the installed release](bootstrap/README.md#upgrading-from-alpha-1). A compiler built from `ba011be` can run `run install --prefix next .` directly.
 
 ### Usage
 
 ```bash
-run run ../examples/hello
-run build -o hello ../examples/hello
-run check ../examples/hello
-run tokens ../examples/hello/main.run
-run ast ../examples/hello/main.run
+run run examples/hello
+run build -o hello examples/hello
+run check examples/hello
+run tokens examples/hello/main.run
+run ast examples/hello/main.run
 run install --prefix next .
 ```
 
@@ -84,7 +84,7 @@ zig build test
 ## Learn the Language
 
 - **[Language Tour](https://runlang.dev/tour/00-introduction/)** — a 40-part progressive tutorial covering everything from hello world to concurrency and memory management
-- **[Language Specification](run/SPEC.md)** — complete reference for Run's syntax, type system, memory model, and standard library design
+- **[Language Specification](SPEC.md)** — complete reference for Run's syntax, type system, memory model, and standard library design
 
 ## Current Status
 
@@ -99,7 +99,7 @@ zig build test-source-runtime test-source-corpus test-source-wasm test-source-wi
 zig build bootstrap verify-seed test-stage1-parity
 ```
 
-The native bootstrap checks byte-for-byte agreement between generations 2 and 3, each rebuilt in isolation. The C and Zig comparison tools live under `tests/reference/`. See [the migration audit](run/bootstrap/MIGRATION.md) for the initial dependencies and verification results.
+The native bootstrap checks byte-for-byte agreement between generations 2 and 3, each rebuilt in isolation. The C and Zig comparison tools live under [`stage0/reference/`](stage0/reference/). See [the migration audit](bootstrap/MIGRATION.md) for the initial dependencies and verification results.
 
 | Component | Status |
 |---|---|
@@ -119,7 +119,11 @@ This is a great time to get involved — the language design is taking shape, an
 
 | Directory | Contents | Commands from the repository root |
 |---|---|---|
-| [run/](run/) | Language specification, compiler, runtime, standard library, tests and benchmarks | `make build`, `make test` |
+| [src/](src/) | Compiler, runtime and standard library sources | `run check src/compiler` |
+| [bootstrap/](bootstrap/) | Compiler snapshot and source installation | `make build` |
+| [stage0/](stage0/) | Historical Zig frontend, comparison tools, SDK headers and bootstrap runtime inputs | `zig build comparison-sdk` |
+| [benchmarks/](benchmarks/) | Compiler and runtime measurements | `zig build -Doptimize=ReleaseFast bench-runtime` |
+| [tests/](tests/) | Compiler tests, runtime C tests and cross-platform fixtures | `make test`, `make test-e2e` |
 | [ecosystem/](ecosystem/) | [Editor integrations](ecosystem/editors/) and [tools](ecosystem/tools/) for the playground, SDK and standard library | `make wasm` |
 | [examples/](examples/) | Sample programs | `run run examples/hello` |
 | [packaging/](packaging/) | Linux package definitions for Arch, Debian, RPM and Snap | — |
@@ -127,9 +131,9 @@ This is a great time to get involved — the language design is taking shape, an
 | [docs/](docs/) | [Language design notes](docs/design/closures.md) and the [standard library issue directory](docs/stdlib/backlog/README.md) | — |
 | [website/](website/) | Documentation, Playground, blog deployment and design guide | `make website-install`, `make website-dev` |
 
-The [compiler](run/src/compiler/) starts from a [C snapshot](run/bootstrap/) and builds the
-[runtime](run/src/runtime/) from source. The [standard library](run/src/library/),
-[examples](examples/) and [test suites](run/tests/) use the same toolchain.
+The [compiler](src/compiler/) starts from a [C snapshot](bootstrap/) and builds the
+[runtime](src/runtime/) from source. The [standard library](src/library/),
+[examples](examples/) and [test suites](tests/) use the same toolchain.
 
 ## Contributing
 

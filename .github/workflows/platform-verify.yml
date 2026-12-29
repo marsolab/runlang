@@ -2,7 +2,7 @@ name: Platform verification
 
 # Executes Run on platforms the maintainers' Apple Silicon host cannot run:
 # macOS x86-64 (Intel runner), the iOS Simulator and native Windows on x64 and
-# Arm64. Every job writes a JSON receipt (run/tests/platforms/receipt.py). The
+# Arm64. Every job writes a JSON receipt (tests/platforms/receipt.py). The
 # existing Runtime CI already runs the Windows x64 steps below on
 # windows-latest; they are repeated here only so one receipt per platform
 # exists. Windows Arm64, Intel macOS and the simulator are covered nowhere else.
@@ -13,14 +13,17 @@ on:
     branches: ['**']
     paths:
       - '.github/workflows/platform-verify.yml'
-      - 'run/bootstrap/**'
-      - 'run/src/compiler/**'
-      - 'run/src/runtime/**'
-      - 'run/src/library/**'
-      - 'run/tests/platforms/**'
-      - 'run/tests/native_codegen/**'
-      - 'run/tests/e2e/test_macho_*.py'
-      - 'run/tests/linker/**'
+      - 'bootstrap/**'
+      - 'src/compiler/**'
+      - 'src/runtime/**'
+      - 'stage0/reference/**'
+      - 'stage0/runtime/**'
+      - 'tests/runtime/**'
+      - 'src/library/**'
+      - 'tests/platforms/**'
+      - 'tests/native_codegen/**'
+      - 'tests/e2e/test_macho_*.py'
+      - 'tests/linker/**'
       - 'ecosystem/tools/build_mobile_runtime.py'
 
 permissions:
@@ -38,7 +41,6 @@ env:
 defaults:
   run:
     shell: bash
-    working-directory: run
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -69,7 +71,7 @@ jobs:
             codesign --verify run-out/bin/run
             env PATH= ./run-out/bin/run build -o run-out/bin/gen3 src/compiler
             cmp run-out/bin/run run-out/bin/gen3
-            env PATH= ./run-out/bin/gen3 run ../examples/hello
+            env PATH= ./run-out/bin/gen3 run examples/hello
             shasum -a 256 run-out/bin/run'
 
       - name: Source-only fixed point (empty PATH, both generations, byte comparison)
@@ -101,7 +103,7 @@ jobs:
         if: always()
         with:
           name: receipt-macos-x86_64-native
-          path: run/receipts/*.json
+          path: receipts/*.json
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -126,7 +128,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: x86_64-macos-handoff
-          path: run/handoff-download
+          path: handoff-download
 
       - name: Unpack the cross-linked output
         run: |
@@ -152,7 +154,7 @@ jobs:
             echo "native    $native"; echo "cross     $cross"; echo "rebuilt   $rebuilt"
             test "$native" = "$cross"
             test "$native" = "$rebuilt"
-            env PATH= ./cross-next/bin/run run ../examples/hello'
+            env PATH= ./cross-next/bin/run run examples/hello'
 
       - name: Receipt
         if: always()
@@ -165,7 +167,7 @@ jobs:
         if: always()
         with:
           name: receipt-macos-x86_64-run-crosslinked
-          path: run/receipts/*.json
+          path: receipts/*.json
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -221,7 +223,7 @@ jobs:
         if: always()
         with:
           name: receipt-${{ matrix.name }}
-          path: run/receipts/*.json
+          path: receipts/*.json
           if-no-files-found: error
 
       - name: Cross-build the x86-64 programs and compiler for the Intel runner
@@ -248,13 +250,13 @@ jobs:
         if: ${{ always() && matrix.cross }}
         with:
           name: receipt-macos-arm64-cross-build
-          path: run/receipts-cross/*.json
+          path: receipts-cross/*.json
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ matrix.cross && !cancelled() }}
         with:
           name: x86_64-macos-handoff
-          path: run/x86_64-macos-handoff.tar
+          path: x86_64-macos-handoff.tar
           if-no-files-found: error
           retention-days: 3
 
@@ -283,7 +285,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-arm64-seed
-          path: run/run-seed.exe
+          path: run-seed.exe
           if-no-files-found: error
           retention-days: 3
 
@@ -309,7 +311,6 @@ jobs:
       # bootstrap/run.c is verified against a SHA-256 of its LF bytes.
       # Git for Windows converts to CRLF by default, which fails that check.
       - name: Check out with LF line endings
-        working-directory: .
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -367,7 +368,7 @@ jobs:
         if: ${{ matrix.cross_seed }}
         with:
           name: windows-arm64-seed
-          path: run/seed-download
+          path: seed-download
 
       - name: Bootstrap from bootstrap/run.c (Zig cc builds generation 1)
         id: boot
@@ -452,7 +453,7 @@ jobs:
         if: always()
         with:
           name: receipt-${{ matrix.name }}
-          path: run/receipts/*.json
+          path: receipts/*.json
           if-no-files-found: error
 
   summary:
@@ -465,7 +466,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: receipt-*
-          path: run/all-receipts
+          path: all-receipts
           merge-multiple: true
       - name: Tabulate receipts
         # A job that never got a runner (macOS Arm64 capacity) uploads no receipt;

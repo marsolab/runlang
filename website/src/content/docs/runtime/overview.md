@@ -11,8 +11,11 @@ when embedding Run in an external application.
 
 The library is written in Run. Its external interface uses the target's C
 calling convention so that programs, native objects and existing C clients
-can link against the same SDK. Generated headers and bootstrap translations
-live beside the Run sources in [`run/src/runtime/`](https://github.com/marsolab/runlang/tree/main/run/src/runtime).
+can link against the same SDK. The Run sources live in
+[`src/runtime/`](https://github.com/marsolab/runlang/tree/main/src/runtime).
+Generated headers, bootstrap translations and assembly live in
+[`stage0/runtime/`](https://github.com/marsolab/runlang/tree/main/stage0/runtime).
+The C tests live in [`tests/runtime/`](https://github.com/marsolab/runlang/tree/main/tests/runtime).
 
 ## Inside the runtime
 

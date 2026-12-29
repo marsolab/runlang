@@ -1,7 +1,7 @@
 # Issue #472 on an x86-64 Android emulator with KVM. The Docker Bionic
-# guests in run/tests/native_codegen run without an Android system or kernel.
+# guests in tests/native_codegen run without an Android system or kernel.
 # This job repeats the same regression on Android itself and uploads the
-# JSON receipt written by run/tests/native_codegen/android_device.py.
+# JSON receipt written by tests/native_codegen/android_device.py.
 name: Android device
 
 on:
@@ -20,16 +20,14 @@ on:
   push:
     paths:
       - '.github/workflows/android-device.yml'
-      - 'run/src/runtime/**'
-      - 'run/tests/native_codegen/android_device.py'
-      - 'run/tests/native_codegen/matrix_bionic64.py'
+      - 'src/runtime/**'
+      - 'stage0/runtime/**'
+      - 'tests/runtime/**'
+      - 'tests/native_codegen/android_device.py'
+      - 'tests/native_codegen/matrix_bionic64.py'
 
 permissions:
   contents: read
-
-defaults:
-  run:
-    working-directory: run
 
 jobs:
   x86_64:
@@ -65,7 +63,7 @@ jobs:
           cores: 4
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: python3 run/tests/native_codegen/android_device.py run --out run/device --repeat "$REPEAT" --receipt run/device/receipt.json
+          script: python3 tests/native_codegen/android_device.py run --out device --repeat "$REPEAT" --receipt device/receipt.json
 
       - name: Upload the receipt
         if: always()
@@ -73,6 +71,6 @@ jobs:
         with:
           name: android-device-x86_64-api${{ env.API_LEVEL }}
           path: |
-            run/device/receipt.json
-            run/device/manifest.json
+            device/receipt.json
+            device/manifest.json
           if-no-files-found: warn

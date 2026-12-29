@@ -4,42 +4,42 @@
 
 # Compiler
 build:
-	cd run && zig build
+	zig build
 
 self-hosted:
-	cd run && python3 bootstrap/native.py
+	python3 bootstrap/native.py
 
 test:
-	cd run && zig build test
+	zig build test
 
 test-runtime:
-	cd run && zig build test-runtime
+	zig build test-runtime
 
 test-e2e:
-	cd run && zig build test-e2e
+	zig build test-e2e
 
 test-examples:
-	cd run && zig build test-examples
+	zig build test-examples
 
 test-all: test test-runtime test-e2e test-examples
 
 bench:
-	cd run && zig build bench
+	zig build bench
 
 fuzz-lexer:
-	cd run && zig build fuzz-lexer
+	zig build fuzz-lexer
 
 fuzz-parser:
-	cd run && zig build fuzz-parser
+	zig build fuzz-parser
 
 fuzz-pipeline:
-	cd run && zig build fuzz-pipeline
+	zig build fuzz-pipeline
 
 wasm:
-	cd run && zig build wasm
+	zig build wasm
 
 clean:
-	cd run && rm -rf zig-out zig-cache .zig-cache
+	rm -rf zig-out zig-cache .zig-cache
 
 # Website
 website-dev:
@@ -57,8 +57,8 @@ website-install:
 # Help
 help:
 	@echo "Compiler:"
-	@echo "  make build          - Install Run under run/zig-out using Zig for the seed"
-	@echo "  make self-hosted    - Install Run under run/run-out from a single host C invocation"
+	@echo "  make build          - Install Run under zig-out using Zig for the seed"
+	@echo "  make self-hosted    - Install Run under run-out from a single host C invocation"
 	@echo "  make test           - Run compiler and runtime tests"
 	@echo "  make test-runtime   - Run runtime tests"
 	@echo "  make test-e2e       - Run end-to-end compiler tests"

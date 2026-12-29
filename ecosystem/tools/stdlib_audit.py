@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit the standard library for stubs and functions that native code cannot call.
 
-For every package in run/src/library/packages.txt the script
+For every package in src/library/packages.txt the script
 
 1. enumerates public declarations (functions, methods, types, globals) with
    file:line,
@@ -17,14 +17,14 @@ For every package in run/src/library/packages.txt the script
 The probes only need to compile. Nothing is executed. The compiler resolves
 `use` paths against its own installed copy (`<prefix>/share/run/stdlib`), so
 pass the `--run` built from the checkout being audited (`make build` refreshes
-`run/zig-out/share/run/stdlib`).
+`zig-out/share/run/stdlib`).
 
 Usage from the repository root:
-    python3 ecosystem/tools/stdlib_audit.py [--run run/zig-out/bin/run] [--out DIR]
+    python3 ecosystem/tools/stdlib_audit.py [--root REPO] [--run zig-out/bin/run] [--out DIR]
         [--jobs 4] [--package encoding/base64 ...] [--no-probe] [--markdown FILE]
 
 The JSON report is written to DIR/stdlib_audit.json (default
-run/.zig-cache/stdlib_audit). Per-function statuses:
+.zig-cache/stdlib_audit). Per-function statuses:
 
     implemented    probe compiles and no heuristic flag
     stub           body ignores its inputs or returns a constant/empty value
@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2] / "run"
+ROOT = Path(__file__).resolve().parents[2]
 STDLIB = ROOT / "src/library"
 
 
@@ -524,19 +524,19 @@ def summarize(packages: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", default=str(ROOT / "zig-out/bin/run"))
-    ap.add_argument("--out", default=str(ROOT / ".zig-cache/stdlib_audit"))
+    ap.add_argument("--run", type=Path)
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--package", action="append", default=[])
-    ap.add_argument("--root", help="language directory containing src/library/ (default: this one)")
+    ap.add_argument("--root", type=Path, help="repository containing src/ and build.zig (default: this one)")
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--markdown", help="also write the per-package summary table here")
     args = ap.parse_args()
 
     if args.root:
-        set_root(Path(args.root).resolve())
-    run = Path(args.run).resolve()
-    out = Path(args.out)
+        set_root(args.root.resolve())
+    run = (args.run or ROOT / "zig-out/bin/run").resolve()
+    out = args.out or ROOT / ".zig-cache/stdlib_audit"
     out.mkdir(parents=True, exist_ok=True)
     entries = [e for e in catalog() if not args.package or e[0] in args.package]
     scanned = {}

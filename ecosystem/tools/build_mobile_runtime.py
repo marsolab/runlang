@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[2] / "run"
+ROOT = Path(__file__).resolve().parents[2]
 IOS = {
     "ios-arm64": "aarch64-ios",
     "ios-simulator-arm64": "aarch64-ios-simulator",
