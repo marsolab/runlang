@@ -1,0 +1,90 @@
+package main
+
+use "fmt"
+use "os"
+use "time"
+
+fun scalar(dst []f32, a []f32, b []f32, transform bool) {
+    if transform {
+        for i in 0..len(dst) { dst[i] = (a[i] + b[i]) * b[i] }
+    } else {
+        for i in 0..len(dst) { dst[i] = a[i] + b[i] }
+    }
+}
+
+fun vector(dst []v4f32, a []v4f32, b []v4f32, transform bool) {
+    if transform {
+        for i in 0..len(dst) { dst[i] = (a[i] + b[i]) * b[i] }
+    } else {
+        for i in 0..len(dst) { dst[i] = a[i] + b[i] }
+    }
+}
+
+fun pack(a []f32) []v4f32 {
+    var out = alloc([]v4f32, len(a) / 4)
+    for i in 0..(len(a) / 4) {
+        j := 4 * i
+        out = append(out, v4f32{a[j], a[j+1], a[j+2], a[j+3]})
+    }
+    return out
+}
+
+// All values are exact in f32. Check each lane against integer arithmetic.
+fun verify(dst []f32, packed []v4f32, transform bool, seed int) {
+    for i in 0..len(dst) {
+        x := (i + seed) % 127 - 63
+        y := (i + seed) % 17 + 2
+        want := if transform :: (x + y) * y else x + y
+        if dst[i] != f32(want) or packed[i/4][i%4] != f32(want) {
+            fmt.println("mismatch", i, want, dst[i], packed[i/4][i%4])
+            os.exit(1)
+        }
+    }
+}
+
+fun measure(n int, seed int) {
+    var a = alloc([]f32, n)
+    var b = alloc([]f32, n)
+    var dst = alloc([]f32, n)
+    for i in 0..n {
+        a = append(a, f32((i + seed) % 127 - 63))
+        b = append(b, f32((i + seed) % 17 + 2))
+        dst = append(dst, f32(0))
+    }
+    va := pack(a)
+    vb := pack(b)
+    vd := pack(dst)
+    // Hold total work constant for the short and large slices.
+    repeats := 65536 / n
+    for transform in []bool{false, true} {
+        scalar(dst, a, b, transform)
+        vector(vd, va, vb, transform)
+        verify(dst, vd, transform, seed)
+        // Poison the outputs so a missing write cannot reuse the warmup.
+        for i in 0..n { dst[i] = f32(9999) }
+        for i in 0..len(vd) { vd[i] = v4f32{9999,9999,9999,9999} }
+
+        var nsScalar = 0
+        var nsVector = 0
+        for mode in 0..2 {
+            if (mode + seed) % 2 == 0 {
+                start := time.monotonicNanos()
+                for i in 0..repeats { scalar(dst, a, b, transform) }
+                nsScalar = time.monotonicNanos() - start
+            } else {
+                start := time.monotonicNanos()
+                for i in 0..repeats { vector(vd, va, vb, transform) }
+                nsVector = time.monotonicNanos() - start
+            }
+        }
+        verify(dst, vd, transform, seed)
+        op := if transform :: "transform" else "add"
+        fmt.println(op, n, repeats, nsScalar, nsVector)
+    }
+}
+
+pub fun main() {
+    seed := len(os.args())
+    measure(64, seed)
+    measure(65536, seed)
+}

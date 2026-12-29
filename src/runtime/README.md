@@ -165,6 +165,10 @@ missing entry selects the older lowering for that operation.
   reference. A map, slice, call result or queued task holding a retained
   copy therefore keeps its old bytes. The slot releases its reference at
   replacement or frame close. Full ranges retain the original handle.
+* `simd-cells-v1` exposes checked lane addresses to the 64-bit native
+  backends. Each lane occupies one 16-byte `CCell`, with its value in the
+  second word. The borrow ends at the packed store. A missing capability
+  or `run build --scalar-simd` selects the scalar arithmetic loop.
 * `unsigned-conditions-v1` permits direct unsigned comparisons, including
   the range check before a byte load. The failed check uses the runtime
   diagnostic with the original index and length.

@@ -556,17 +556,24 @@ x := a[0]                     // read lane
 a[2] = 9.0                    // write lane on a mutable local/parameter
 ```
 
-Comparisons on matching vector types produce the mask type with the same lane
-count. Lane indexing returns the corresponding scalar element type.
+The operands of `+`, `-`, `*`, `/` and comparisons must have the same numeric
+vector type. Arithmetic preserves that type. Comparisons produce the mask
+type with the same lane count. Masks can select lanes with `simd.select`.
+Arithmetic and comparisons on masks, and `%` on any vector, are invalid.
+Lane indexing returns the corresponding scalar element type.
 
 ### Builtins
 
 The compiler recognizes these `simd.*` builtins:
 
-- `simd.hadd(v)` — horizontal reduction to the scalar lane type
-- `simd.dot(a, b)` — dot product of matching vector types
+- `simd.broadcast(T, x)` — fill every lane of vector type `T` with scalar `x`
+- `simd.hadd(v)` — horizontal sum of a numeric vector, returning the scalar lane type
+- `simd.dot(a, b)` — dot product of matching numeric vectors, returning the scalar lane type
 - `simd.shuffle(v, idx0, ..., idxN)` — lane permutation; indices must be integer literals, and the call must provide exactly one index per lane
-- `simd.min(a, b)`, `simd.max(a, b)` — element-wise minimum/maximum
+- `simd.min(a, b)`, `simd.max(a, b)`, `simd.clamp(v, lo, hi)` — element-wise operations on matching numeric vectors
+- `simd.abs(v)`, `simd.sqrt(v)`, `simd.floor(v)`, `simd.ceil(v)`, `simd.round(v)` — element-wise operations on `f32` or `f64` vectors, preserving the vector type
+- `simd.fma(a, b, c)` — multiply and add lanes of three matching floating-point vectors, preserving the vector type
+- `simd.i32ToF32(v)`, `simd.f32ToI32(v)` — convert between `i32` and `f32` vectors in the named direction, preserving the lane count
 - `simd.select(mask, a, b)` — choose lanes from `a` or `b` using the matching mask type
 - `simd.load(ptr)` — aligned load from a pointer-to-vector
 - `simd.loadUnaligned(ptr)` — unaligned load from a pointer-to-vector
@@ -597,10 +604,16 @@ SIMD alignment for these types.
 
 ### Platform Mapping
 
-The native backend lowers general vector operations lane by lane. Raw
-memory kernels can use target-specific block operations. The C export
-uses SSE or AVX intrinsics on x86-64 and NEON intrinsics on ARM64, with
-scalar fallback helpers where needed.
+With the current SDK, the native compiler emits packed instructions for
+`+`, `-`, `*` and `/` on `v4f32` and `v2f64`. It uses NEON on ARM64 and
+SSE2 on x86-64. For example, `(a + b) * b` keeps the sum in a vector
+register and rounds each operation at the declared precision. Other
+vector types, operations and targets use scalar lowering. Use
+`run build --scalar-simd` to exercise the scalar path. `simd.width()`
+reports the runtime capability regardless of this compiler option.
+
+The C export uses SSE or AVX intrinsics on x86-64 and NEON intrinsics
+on ARM64, with scalar helpers where needed.
 
 SIMD types do **not** require the `unsafe` package — they are safe, first-class types.
 For operations not covered by the built-in functions, use inline assembly (see Assembly Language).

@@ -16,6 +16,26 @@ fun runSimdProductLane(x f32, y f32, z f32, lanes int) f32
 fun runSimdConvertLane(x f32, lanes int) i32
 fun abiVector256() bool { return unsafe.defined(__AVX__) }
 
+/// Borrow the first lane word for a straight-line packed expression. The
+/// native emitter steps by sizeof(CCell) and only writes the word field.
+pub fun runNativeSimdData(value int, lanes int) int {
+    obj := objectAt(value)
+    if obj.count != lanes { failRuntime(CString("invalid SIMD lane count")) }
+    first := field(obj, 0)
+    return unsafe.address(&first.word)
+}
+
+/// Access slice elements through the same bounds, generation and mutability
+/// checks as a scalar read or assignment. No user code can run during a borrow.
+pub fun runNativeSimdSlice(src int, index int, lanes int, write int) int {
+    item := box(src)
+    if item.kind != objectElement { failRuntime(CString("expected a vector slice")) }
+    var ptr CPtr
+    if write != 0 { ptr = runSliceGetMut(&item.slice, elementIndex(index)) }
+    else { ptr = runSliceGet(&item.slice, elementIndex(index)) }
+    return runNativeSimdData(unsafe.loadWord(int(ptr)), lanes)
+}
+
 /// Single-lane math entry points. Arguments and results use the native
 /// backend's i64 slots, with f32 values in the low 32 bits.
 pub fun runNativeSimdSqrtF32(x int) int { return singleWord(sqrtf(asSingle(x))) }

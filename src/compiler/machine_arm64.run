@@ -409,6 +409,9 @@ fun armProcedure(image &MachineImage, f &MachineFunction) {
             "literal", "literal_table", "addr" :: {
                 armAddress(image, ins.value)
             }
+            "vload", "vstore", "vadd", "vsub", "vmul", "vdiv" :: {
+                armPacked(out, ins, base)
+            }
             "assembly" :: {
                 machineAssembly(out, f, ins, base, true)
             }

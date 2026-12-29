@@ -1,0 +1,96 @@
+package main
+
+// simd-cells-v1 supplies the address of the first word. Lane words have
+// a 16-byte stride. Leave the intervening kind fields untouched and zero
+// the high half of each stored f32, as scalar operations do.
+fun armPacked(out &MachineBytes, ins MachineInstruction, base int) {
+    reg := ins.value
+    single := ins.name == "v4f32"
+    if ins.op == "vload" or ins.op == "vstore" {
+        armLoad(out, 0, base + ins.lhs)
+        if single and ins.op == "vstore" {
+            for lane in 0..4 {
+                machineWord(out, 0x0e043c01 + lane * 0x80000 + reg * 32) // umov w1, vN.s[lane]
+                machineWord(out, 0xf9000001 + lane * 2048) // str x1, [x0, #16*lane]
+            }
+            return
+        }
+        armImmediate(out, 1, 16)
+        // LD1/ST1 single lane with a post-index stride in x1.
+        if single {
+            machineWord(out, 0x0dc18000 + reg)
+            machineWord(out, 0x0dc19000 + reg)
+            machineWord(out, 0x4dc18000 + reg)
+            machineWord(out, 0x4dc19000 + reg)
+        } else {
+            code := if ins.op == "vload" :: 0x0dc18400 else 0x0d818400
+            machineWord(out, code + reg)
+            machineWord(out, code + 0x40000000 + reg)
+        }
+        return
+    }
+    var code = 0
+    switch ins.op {
+        "vadd" :: { code = 0x4e20d400 }
+        "vsub" :: { code = 0x4ea0d400 }
+        "vmul" :: { code = 0x6e20dc00 }
+        "vdiv" :: { code = 0x6e20fc00 }
+    }
+    if not single { code = code + 0x400000 }
+    machineWord(out, code + (reg + 1) * 65536 + reg * 32 + reg)
+}
+
+// SSE2 is part of the x86-64 baseline. No AVX state or optional SSE4
+// instructions are needed. Gather two lane words into one XMM register.
+fun x64PackedPair(out &MachineBytes, reg int, offset int) {
+    machineHex(out, "f30f7e") // movq xmm, [rax + offset]
+    x64Operand(out, reg, 0, offset)
+    machineHex(out, "0f16") // movhps xmm, [rax + offset + 16]
+    x64Operand(out, reg, 0, offset + 16)
+}
+
+fun x64Packed(out &MachineBytes, ins MachineInstruction, base int) {
+    reg := ins.value
+    single := ins.name == "v4f32"
+    if ins.op == "vload" {
+        x64Load(out, 0, base + ins.lhs)
+        x64PackedPair(out, reg, 0)
+        if single {
+            x64PackedPair(out, 4, 32)
+            machineHex(out, "0fc6") // shufps xmmN, xmm4, 0x88
+            machineByte(out, 0xc4 + reg * 8)
+            machineByte(out, 0x88)
+        }
+        return
+    }
+    if ins.op == "vstore" {
+        x64Load(out, 1, base + ins.lhs)
+        if single {
+            for lane in 0..4 {
+                machineHex(out, "660f7e") // movd eax, xmmN
+                machineByte(out, 0xc0 + reg * 8)
+                x64Memory(out, false, 0, 1, lane * 16, 8, false)
+                if lane < 3 {
+                    machineHex(out, "660f73") // psrldq xmmN, 4
+                    machineByte(out, 0xd8 + reg)
+                    machineByte(out, 4)
+                }
+            }
+        } else {
+            machineHex(out, "0f13") // movlps [rcx], xmmN
+            x64Operand(out, reg, 1, 0)
+            machineHex(out, "0f17") // movhps [rcx + 16], xmmN
+            x64Operand(out, reg, 1, 16)
+        }
+        return
+    }
+    if not single { machineByte(out, 0x66) }
+    machineByte(out, 0x0f)
+    switch ins.op {
+        "vadd" :: { machineByte(out, 0x58) }
+        "vsub" :: { machineByte(out, 0x5c) }
+        "vmul" :: { machineByte(out, 0x59) }
+        "vdiv" :: { machineByte(out, 0x5e) }
+    }
+    machineByte(out, 0xc0 + reg * 8 + reg + 1)
+}

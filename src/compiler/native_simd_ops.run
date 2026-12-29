@@ -3,15 +3,19 @@ package main
 fun nativeSimdBinary(b &Backend,m &NativeLower,id int,op string) int {
     n := b.nodes[id]
     ty := nativeValueType(b,n.lhs)
-    if ty != nativeValueType(b,n.rhs) or simdElement(ty) == "bool" {
+    if ty != nativeValueType(b,n.rhs) {
         backendError(b,id,"SIMD operation requires matching vector operands")
         return -1
     }
-    code := irOpcode(op)
-    if code == "" or code == "mod" {
-        backendError(b,id,"invalid SIMD operator " + op)
+    rule := simdRule(op,ty)
+    if rule.diagnostic != "" {
+        backendError(b,id,rule.diagnostic)
         return -1
     }
+    if rule.packed and b.sdk.simdCells {
+        return nativePackedExpr(b,m,id,ty,0)
+    }
+    code := irOpcode(op)
     left := nativeExpr(b,m,n.lhs)
     right := nativeExpr(b,m,n.rhs)
     return nativeSimdLoop(b,m,id,code,ty,left,right,-1)
@@ -72,8 +76,6 @@ fun nativeSimdLane(b &Backend,m &NativeLower,id int,op string,elem string,width 
         "i32ToF32" :: { return nativeFloatConvert(b,m,a,"i32","f32") }
         "f32ToI32" :: { return nativeInvoke(b,m,"run_native_simd_f32_to_i32",true,[]int{a,width}) }
         "abs","sqrt","floor","ceil","round","fma" :: {
-            if not isFloat(elem) { backendError(b,id,"expected floating point vector")
-                return -1 }
             if op == "abs" {
                 mask := if elem == "f32" :: 2147483647 else 9223372036854775807
                 return nativeBinary(b,m,"bit_and",a,nativeConst(b,m,mask))

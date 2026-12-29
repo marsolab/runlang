@@ -1,0 +1,78 @@
+package main
+
+fun simdElement(ty string) string {
+    if len(ty) < 5 or ty[0] != 118 { return "" }
+    switch ty {
+        "v2bool", "v4bool", "v8bool", "v16bool", "v32bool" :: { return "bool" }
+        "v4f32", "v8f32" :: { return "f32" }
+        "v2f64", "v4f64" :: { return "f64" }
+        "v4i32", "v8i32" :: { return "i32" }
+        "v8i16", "v16i16" :: { return "i16" }
+        "v16i8", "v32i8" :: { return "i8" }
+    }
+    return ""
+}
+
+fun simdLanes(ty string) int {
+    var lanes = 0
+    for i in 1..len(ty) {
+        if not isDigit(ty[i]) { break }
+        lanes = lanes * 10 + ty[i] - 48
+    }
+    return lanes
+}
+
+fun simdMask(ty string) string {
+    return ty[0..len(ty)-len(simdElement(ty))] + "bool"
+}
+
+type SimdRule struct {
+    arity int
+    result string
+    diagnostic string
+    packed bool
+}
+
+// Numeric operands share one vector type. Operators use their source spelling.
+// A legal operation with no packed implementation still has scalar lowering.
+// The backend also checks target features before choosing packed instructions.
+fun simdRule(op string, ty string) SimdRule {
+    elem := simdElement(ty)
+    rule := SimdRule{arity: 1, result: ty, diagnostic: "", packed: false}
+    switch op {
+        "+", "-", "*", "/" :: {
+            rule.arity = 2
+            rule.packed = ty == "v4f32" or ty == "v2f64"
+        }
+        "==", "!=", "<", ">", "<=", ">=" :: {
+            rule.arity = 2
+            rule.result = simdMask(ty)
+        }
+        "%", "and", "or" :: {
+            rule.arity = 2
+            rule.diagnostic = "invalid SIMD operator " + op
+        }
+        "min", "max" :: { rule.arity = 2 }
+        "clamp" :: { rule.arity = 3 }
+        "hadd", "dot" :: {
+            if op == "dot" { rule.arity = 2 }
+            rule.result = elem
+        }
+        "sqrt", "abs", "floor", "ceil", "round", "fma" :: {
+            if op == "fma" { rule.arity = 3 }
+            if not isFloat(elem) { rule.diagnostic = "expected floating point vector" }
+        }
+        "i32ToF32", "f32ToI32" :: {
+            if op == "i32ToF32" and elem == "i32" { rule.result = ty[0..len(ty)-3] + "f32" }
+            else if op == "f32ToI32" and elem == "f32" { rule.result = ty[0..len(ty)-3] + "i32" }
+            else { rule.diagnostic = "invalid SIMD conversion" }
+        }
+        _ :: {
+            rule.arity = 0
+            rule.diagnostic = "unknown SIMD operation " + op
+            return rule
+        }
+    }
+    if elem == "" or elem == "bool" { rule.diagnostic = "expected a numeric SIMD vector" }
+    return rule
+}

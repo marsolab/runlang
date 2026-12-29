@@ -135,6 +135,17 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
             }
             ins.value = machineNumber(r)
         }
+        // Packed arithmetic combines register r and r+1 into r. Memory
+        // operands are checked lane addresses in ordinary scalar slots.
+        "vload", "vstore", "vadd", "vsub", "vmul", "vdiv" :: {
+            ins.name = machineToken(r)
+            ins.value = machineNumber(r)
+            if ins.name != "v4f32" and ins.name != "v2f64" { machineFatal("invalid native vector type") }
+            if ins.value < 0 or ins.value > 3 or (ins.value == 3 and op != "vload") {
+                machineFatal("invalid native vector register")
+            }
+            if op == "vload" or op == "vstore" { ins.lhs = machineSlot(r, slots) }
+        }
         "call", "indirect", "atomic", "assembly" :: {
             if op == "indirect" {
                 ins.lhs = machineSlot(r, slots)

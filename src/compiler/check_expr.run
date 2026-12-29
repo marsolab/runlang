@@ -68,7 +68,7 @@ fun checkElement(ty string) string {
     if ty == "string" { return "byte" }
     if isMap(ty) { return ty[mapSplit(ty)+1..] }
     if isChannel(ty) { return ty[5..len(ty)-1] }
-    return checkVectorElement(ty)
+    return simdElement(ty)
 }
 
 fun checkMethod(b &Backend,id int,ty string,name string) int {
@@ -239,8 +239,13 @@ fun checkExprValue(b &Backend,id int,expected string) string {
             a := checkExpr(b,n.lhs,"")
             z := checkExpr(b,n.rhs,a)
             op := backendText(b,n.mainToken)
+            if simdElement(a) != "" or simdElement(z) != "" {
+                if a != z { return checkFail(b,id,"SIMD operator " + op + " requires matching vector operands") }
+                rule := simdRule(op,a)
+                if rule.diagnostic != "" { return checkFail(b,id,rule.diagnostic) }
+                return rule.result
+            }
             if op == "==" or op == "!=" {
-                if a == z and checkVectorElement(a) != "" { return checkMask(a) }
                 if (a == "null" and z != "any" and not isNullable(z)) or (z == "null" and a != "any" and not isNullable(a)) {
                     return checkFail(b,id,"null comparison requires a nullable operand and == or !=")
                 }
@@ -252,11 +257,6 @@ fun checkExprValue(b &Backend,id int,expected string) string {
                 return "bool"
             }
             if op == "+" and a == "string" and z == "string" { return a }
-            if checkVectorElement(a) != "" or checkVectorElement(z) != "" {
-                if a != z { return checkFail(b,id,"SIMD operator " + op + " requires matching vector operands") }
-                if op == "<" or op == "<=" or op == ">" or op == ">=" { return checkMask(a) }
-                return a
-            }
             if op == "<" or op == "<=" or op == ">" or op == ">=" {
                 if not isNumber(a) or not isNumber(z) { return checkFail(b,id,"ordering comparison '" + op + "' requires numeric operands, got '" + a + "' and '" + z + "'") }
                 return "bool"
@@ -339,7 +339,7 @@ fun checkExprValue(b &Backend,id int,expected string) string {
         "simd_literal","array_literal","tuple_literal" :: {
             if n.tag == "simd_literal" {
                 ty = backendText(b,b.nodes[n.lhs].mainToken)
-                if checkVectorElement(ty) == "" {
+                if simdElement(ty) == "" {
                     t := checkExpr(b,n.lhs,"")
                     if len(t) <= 6 or t[0..6] != "#type:" or b.records[t[6..]] == 0 or listCount(b,n.rhs) != 0 { return checkFail(b,id,"expected record literal") }
                     return t[6..]
@@ -356,7 +356,7 @@ fun checkExprValue(b &Backend,id int,expected string) string {
             if ty == "" and elem != "" { return "[]" + elem }
             if elem == "" { return checkFail(b,id,"missing array element type") }
             if isFixedArray(ty) and listCount(b,n.rhs) > arrayLength(arrayLengthText(ty)) { return checkFail(b,id,"too many elements in fixed array literal") }
-            if n.tag == "simd_literal" and listCount(b,n.rhs) != checkLaneCount(ty) { return checkFail(b,id,"wrong SIMD lane count") }
+            if n.tag == "simd_literal" and listCount(b,n.rhs) != simdLanes(ty) { return checkFail(b,id,"wrong SIMD lane count") }
             return ty
         }
         "asm_expr" :: {

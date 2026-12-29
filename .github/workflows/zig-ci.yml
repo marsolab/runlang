@@ -122,6 +122,8 @@ jobs:
         run: |
           python3 tests/bootstrap/cli.py
           python3 tests/bootstrap/semantic_check.py
+          python3 tests/bootstrap/simd_parity.py
+          python3 tests/bootstrap/simd_codegen.py
           python3 tests/bootstrap/ir.py --frontend zig-out/bin/run --corpus
 
       - name: Verify generated C and binary reproducibility

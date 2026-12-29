@@ -1,0 +1,93 @@
+package main
+
+use "fmt"
+
+// A packed block has no branches or calls. Evaluate leaf expressions into
+// ordinary slots in source order, then issue the vector instructions together.
+// Registers 0..3 are volatile on both targets. The SSE2 pack uses xmm4.
+type PackedBlock struct {
+    ty string
+    lanes int
+    borrow bool
+    code []string
+}
+
+fun packedBinary(b &Backend, id int, ty string) bool {
+    n := b.nodes[id]
+    if n.tag != "binary_op" or nativeValueType(b, n.lhs) != ty { return false }
+    rule := simdRule(backendText(b, n.mainToken), ty)
+    return rule.packed
+}
+
+// Restrict borrowing to plain local slices and simple indices. More complex
+// expressions must take snapshots before evaluating a potentially mutating
+// call or index. All loads precede the store, including when slices alias.
+fun packedLocal(b &Backend, m &NativeLower, id int) bool {
+    n := b.nodes[id]
+    if n.tag != "ident" { return false }
+    local := lookupLocal(b, backendText(b, n.mainToken))
+    return local >= 0 and m.cells[local] == 0 and m.refCells[local] == 0
+}
+
+fun packedSlice(b &Backend, m &NativeLower, id int, ty string) bool {
+    n := b.nodes[id]
+    if n.tag != "index_access" or nativeValueType(b, n.lhs) != "[]" + ty { return false }
+    return packedLocal(b, m, n.lhs) and (b.nodes[n.rhs].tag == "int_literal" or packedLocal(b, m, n.rhs))
+}
+
+fun packedBorrowable(b &Backend, m &NativeLower, id int, ty string, reg int) bool {
+    if not packedBinary(b, id, ty) { return packedSlice(b, m, id, ty) }
+    n := b.nodes[id]
+    return reg < 3 and packedBorrowable(b, m, n.lhs, ty, reg) and packedBorrowable(b, m, n.rhs, ty, reg+1)
+}
+
+fun nativePackedAssign(b &Backend, m &NativeLower, dst int, src int, ty string) bool {
+    if not packedBinary(b, src, ty) or not packedSlice(b, m, dst, ty) or not packedBorrowable(b, m, src, ty, 0) {
+        return false
+    }
+    nativePackedExpr(b, m, src, ty, dst)
+    return true
+}
+
+fun packedSliceData(b &Backend, m &NativeLower, id int, lanes int, write int) int {
+    n := b.nodes[id]
+    src := nativeExpr(b, m, n.lhs)
+    index := nativeExpr(b, m, n.rhs)
+    flag := nativeConst(b, m, write)
+    return nativeInvoke(b, m, "run_native_simd_slice", true, []int{src, index, lanes, flag})
+}
+
+fun packedTree(b &Backend, m &NativeLower, p &PackedBlock, id int, reg int) {
+    if reg < 3 and packedBinary(b, id, p.ty) {
+        n := b.nodes[id]
+        packedTree(b, m, p, n.lhs, reg)
+        packedTree(b, m, p, n.rhs, reg+1)
+        op := irOpcode(backendText(b, n.mainToken))
+        p.code = append(p.code, fmt.sprintf("v%s %s %d", op, p.ty, reg))
+        return
+    }
+    var data = -1
+    if p.borrow { data = packedSliceData(b, m, id, p.lanes, 0) }
+    else {
+        // Materialize deeper subtrees at the register limit.
+        value := nativeExpr(b, m, id)
+        data = nativeInvoke(b, m, "run_native_simd_data", true, []int{value, p.lanes})
+    }
+    p.code = append(p.code, fmt.sprintf("vload %s %d %d", p.ty, reg, data))
+}
+
+fun nativePackedExpr(b &Backend, m &NativeLower, id int, ty string, dst int) int {
+    lanes := nativeConst(b, m, simdLanes(ty))
+    block := PackedBlock{ty: ty, lanes: lanes, borrow: dst != 0, code: alloc([]string, 8)}
+    packedTree(b, m, &block, id, 0)
+    var result = -1
+    var data = -1
+    if dst != 0 { data = packedSliceData(b, m, dst, lanes, 1) }
+    else {
+        result = nativeObjectNew(b, m, simdLanes(ty))
+        data = nativeInvoke(b, m, "run_native_simd_data", true, []int{result, lanes})
+    }
+    for line in block.code { backendLine(b, line) }
+    backendLine(b, fmt.sprintf("vstore %s 0 %d", ty, data))
+    return result
+}
