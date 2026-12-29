@@ -41,18 +41,6 @@ fun checkCommand(args []string) int {
     return 0
 }
 
-fun checkVectorElement(ty string) string {
-    switch ty {
-        "v2bool","v4bool","v8bool","v16bool","v32bool" :: { return "bool" }
-        "v4f32","v8f32" :: { return "f32" }
-        "v2f64","v4f64" :: { return "f64" }
-        "v4i32","v8i32" :: { return "i32" }
-        "v8i16","v16i16" :: { return "i16" }
-        "v16i8","v32i8" :: { return "i8" }
-    }
-    return ""
-}
-
 fun checkDecl(b &Backend, id int) int {
     var cur = id
     if b.nodes[cur].tag == "inline_decl" { cur = b.nodes[cur].lhs }

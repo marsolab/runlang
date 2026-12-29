@@ -112,6 +112,11 @@ fun nativeSimdCall(b &Backend,m &NativeLower,id int,name string) int {
         return out
     }
     if name == "select" { ty = nativeValueType(b,b.extra[args+1]) }
+    else {
+        rule := simdRule(name,ty)
+        if rule.diagnostic != "" { backendError(b,id,rule.diagnostic)
+            return -1 }
+    }
     var second = -1
     var third = -1
     count := listCount(b,args)

@@ -24,6 +24,7 @@ type CliBuild struct {
     prototypes bool
     debug bool
     noDce bool
+    scalarSimd bool
     nativeCode bool
     freestanding bool
     unsafeAbi bool
@@ -112,6 +113,8 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
             continue
         }
         if arg == "--linker=run" { opts.runLinker = true
+            continue }
+        if arg == "--scalar-simd" { opts.scalarSimd = true
             continue }
         if arg == "--no-dce" { opts.noDce = true
             continue }
@@ -329,6 +332,7 @@ type SdkFeatures struct {
     loopPollV2 bool
     armAtomics bool
     unsignedConditions bool
+    simdCells bool
 }
 
 fun sdkFeatures(prefix string) SdkFeatures {
@@ -347,6 +351,7 @@ fun sdkFeatures(prefix string) SdkFeatures {
                     "loop-poll-v1" :: { features.loopPoll = true }
                     "loop-poll-v2" :: { features.loopPollV2 = true }
                     "arm-atomic-dispatch-v1" :: { features.armAtomics = true }
+                    "simd-cells-v1" :: { features.simdCells = true }
                     "unsigned-conditions-v1" :: { features.unsignedConditions = true }
                 }
                 start = i + 1
@@ -435,6 +440,7 @@ fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
                 return 1 }
             generatedSource = result.code
         }
+        if opts.scalarSimd { graph.sdk.simdCells = false }
         graph.freestanding = opts.freestanding
         graph.nativeTarget = if opts.target == "" :: "native" else opts.target
         if opts.target == "" and opts.runtimeSource != "" { graph.nativeTarget = os.hostTarget() }

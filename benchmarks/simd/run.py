@@ -1,0 +1,70 @@
+"""Measure scalar and v4f32 Run slice kernels. Run on an idle host.
+
+python3 benchmarks/simd/run.py zig-out/bin/run --revision "$(git rev-parse HEAD)"
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import platform
+from statistics import median
+import subprocess
+import tempfile
+
+
+def cpu():
+    if platform.system() == "Darwin":
+        return subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+    if Path("/proc/cpuinfo").exists():
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    return platform.processor() or platform.machine()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--revision", required=True, help="source revision of this installed compiler")
+    parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--scalar-simd", action="store_true", help="force scalar vector lowering")
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("expected at least one round")
+    flags = ["--backend=native"]
+    if args.scalar_simd:
+        flags.append("--scalar-simd")
+    results = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "kernels"
+        source = Path(__file__).with_name("kernels.run")
+        subprocess.run([args.compiler, "build", *flags, "-o", app, source], check=True,
+                       stdout=subprocess.DEVNULL)
+        for i in range(args.rounds):
+            # Vary argc to alternate which kernel runs first.
+            run = subprocess.run([app] + ["reverse"] * (i % 2), stdout=subprocess.PIPE, text=True)
+            if run.returncode:
+                raise SystemExit(f"benchmark failed ({run.returncode}) {run.stdout}")
+            for line in run.stdout.splitlines():
+                op, n, repeats, scalar, vector = line.split()
+                row = results.setdefault(f"{op}/{n}", dict(elements=int(n), repeats=int(repeats),
+                                                           scalar_ns=[], vector_ns=[]))
+                row["scalar_ns"].append(int(scalar))
+                row["vector_ns"].append(int(vector))
+    if set(results) != {f"{op}/{n}" for op in ("add", "transform") for n in (64, 65536)}:
+        raise ValueError("unexpected set of benchmark cases")
+    for row in results.values():
+        count = row["elements"] * row["repeats"]
+        for mode in ("scalar", "vector"):
+            times = row[f"{mode}_ns"]
+            if len(times) != args.rounds or min(times) <= 0:
+                raise ValueError(f"invalid {mode} timings {times}")
+            row[f"{mode}_million_elements_s"] = 1000 * count / median(times)
+        row["speedup"] = median(row["scalar_ns"]) / median(row["vector_ns"])
+    print(json.dumps(dict(cpu=cpu(), host=platform.platform(), revision=args.revision,
+                          compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest(),
+                          flags=flags, results=results), indent=2))
+
+
+if __name__ == "__main__":
+    main()

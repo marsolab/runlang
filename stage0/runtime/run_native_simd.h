@@ -4,6 +4,14 @@
 
 #include <stdint.h>
 
+/// Borrow the first lane word for a straight-line packed expression. The
+/// native emitter steps by sizeof(CCell) and only writes the word field.
+int64_t run_native_simd_data(int64_t p_value, int64_t p_lanes);
+
+/// Access slice elements through the same bounds, generation and mutability
+/// checks as a scalar read or assignment. No user code can run during a borrow.
+int64_t run_native_simd_slice(int64_t p_src, int64_t p_index, int64_t p_lanes, int64_t p_write);
+
 /// Single-lane math entry points. Arguments and results use the native
 /// backend's i64 slots, with f32 values in the low 32 bits.
 int64_t run_native_simd_sqrt_f32(int64_t p_x);

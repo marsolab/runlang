@@ -13,6 +13,11 @@ fun nativeAddresses(b &Backend, body int) map[string]bool {
         n := b.nodes[i]
         if n.tag == "fn_decl" { break }
         if n.mainToken <= first { continue }
+        // A projected lane needs a stable parent for assignments and borrows.
+        if n.tag == "index_access" and simdElement(b.irTypes[n.lhs]) != "" {
+            owner := b.nodes[n.lhs]
+            if owner.tag == "ident" { names[backendText(b,owner.mainToken)] = true }
+        }
         if n.tag == "addr_of" or n.tag == "addr_of_const" or n.tag == "field_access" {
             base := b.nodes[n.lhs]
             if base.tag == "ident" { names[backendText(b,base.mainToken)] = true }
@@ -25,7 +30,7 @@ fun nativeCellRequired(b &Backend,m &NativeLower,name string,ty string) bool {
     if name == "_" { return false }
     // Indexed stores project a reference into the original array. Without
     // a stable cell nativeAddress would project into a temporary copy.
-    if simdElement(ty) != "" or isFixedArray(ty) { return true }
+    if isFixedArray(ty) { return true }
     return m.addressTaken[name] and (not isRef(ty) or b.records[ty] != 0)
 }
 
@@ -230,6 +235,7 @@ fun nativeAssign(b &Backend,m &NativeLower,id int) {
         if isMap(pointee(ty)) { nativeMapAssign(b,m,id,ty)
             return }
         if nativeSliceType(b,ty) {
+            if b.sdk.simdCells and simdElement(ty[2..]) != "" and nativePackedAssign(b,m,n.lhs,n.rhs,ty[2..]) { return }
             value := nativeExpectedValue(b,m,n.rhs,ty[2..])
             src := nativeExpr(b,m,lhs.lhs)
             index := nativeExpr(b,m,lhs.rhs)

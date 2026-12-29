@@ -22,7 +22,9 @@ run build --target wasm32-freestanding -o math.wasm math/
 run build --shared --target aarch64-ios -o libmath.dylib math/
 ```
 
-The native backend generates objects for every target below. It supports integer and floating-point arithmetic, vector operations lowered to individual lanes, functions and callbacks, globals, records, tagged values, checked references, strings, slices, maps, channels and tasks. Method calls through [interfaces](/tour/18-interfaces/) select an implementation at runtime. Both value and reference receivers work with local, imported and SDK contracts.
+The native backend generates objects for every target below. It supports integer and floating-point arithmetic, vector operations, functions and callbacks, globals, records, tagged values, checked references, strings, slices, maps, channels and tasks. Method calls through [interfaces](/tour/18-interfaces/) select an implementation at runtime. Both value and reference receivers work with local, imported and SDK contracts.
+
+For `v4f32` and `v2f64`, native addition, subtraction, multiplication and division use NEON on ARM64 and SSE2 on x86-64. Other vector operations use scalar instructions. Use `--scalar-simd` to compare the two paths on the same inputs.
 
 Use `--freestanding -c` to generate a native object without Run runtime calls. It implies `--backend=native` and exports `run_<package>__<function>` symbols. For example, `pub fun twice(n int) int` in `package mathbox` exports `int64_t run_mathbox__twice(int64_t)`. The caller supplies the stack. These functions have no scheduler polls, so keep their stack use and execution time bounded. Calls outside the module fail with `FreestandingExternalCall`. Managed strings and collections require runtime helpers.
 

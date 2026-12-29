@@ -5,3 +5,4 @@ atomic-cells-v1
 loop-poll-v1
 loop-poll-v2
 unsigned-conditions-v1
+simd-cells-v1
