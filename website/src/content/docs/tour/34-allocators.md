@@ -4,11 +4,13 @@ sidebar:
   order: 34
 ---
 
-Run uses a default global allocator for heap allocations. For performance-critical or specialized use cases, `alloc` supports a named custom allocator argument.
+Run uses the default global allocator. Use `alloc` to choose the type of
+storage and, for a slice, map or channel, an optional integer capacity.
 
-## The default allocator
+## Choosing a capacity
 
-Most code uses the default allocator without thinking about it. Collection allocations can be explicit with `alloc(...)` and still default to the global allocator.
+A slice starts empty. Reserving space for three names gives the first three
+calls to `append` room to store their values.
 
 ```go
 package main
@@ -20,68 +22,30 @@ pub fun main() {
     names = append(names, "Alice")
     names = append(names, "Bob")
     names = append(names, "Charlie")
-    fmt.println(names[0])
+    fmt.println(names[0]) // Alice
 }
 ```
 
-## Custom allocators
+| Expression | Result |
+| --- | --- |
+| `alloc([]int)` | Empty slice with zero initial capacity |
+| `alloc(map[string]int, 32)` | Empty map with a capacity hint of 32 entries |
+| `alloc(chan[string], 8)` | Channel with room for eight buffered messages |
+| `alloc([16]byte)` | Reference to a zero-initialized 16-byte array |
 
-When you need control over how memory is allocated — for example, using an arena for batch allocations or a pool for fixed-size objects — pass a named allocator argument to `alloc`: `allocator: your_allocator`.
+Omitting the capacity gives a [map](/tour/15-maps/) its default bucket count
+and creates an unbuffered [channel](/tour/25-channels/). Fixed arrays already
+specify a length, so `alloc([16]byte, 16)` fails type checking.
 
-```go
-package main
+## Proposed custom allocators
 
-use "fmt"
-use "mem"
+The parser reserves the named argument `allocator:` for a future allocator
+API. Both `run check` and `run build` reject the argument today. If you see
+`unsupported allocator`, remove the named argument and keep any capacity
+you need. For example, change `alloc([]byte, 256, allocator: arena)` to
+`alloc([]byte, 256)`. The resulting slice uses the global allocator.
 
-pub fun main() {
-    arena := mem.arena_allocator(1024 * 1024)  // 1 MB arena
-    defer arena.deinit()
-
-    // allocations from the arena are freed all at once
-    data := alloc([]byte, 256, allocator: arena)
-    jobs := alloc(map[string]int, allocator: arena)
-    queue := alloc(chan[string], 128, allocator: arena)
-    process(data)
-    _ = jobs
-    _ = queue
-}
-```
-
-## When to use custom allocators
-
-- **Arena allocators** — for request-scoped or phase-scoped work where all allocations can be freed together
-- **Pool allocators** — for many small, same-sized allocations
-- **Tracking allocators** — for debugging memory usage during development
-
-Most programs never need custom allocators. The default allocator works well for general use. Custom allocators are a tool for optimization once you understand your program's allocation patterns.
-
-## Create your own allocator
-
-Implement the `Allocator` interface to create a custom allocator.
-
-```go
-package main
-
-use "fmt"
-use "mem"
-
-pub type MyAllocator struct {
-    implements (mem.Allocator)
-    // ...
-}
-
-pub fun (a &MyAllocator) alloc(size: int) &byte {
-    // ...
-}
-
-pub fun (a &MyAllocator) free(ptr: &byte, size: int) {
-    // ...
-}
-
-pub fun main() {
-    my_alloc := MyAllocator{}
-    data := alloc([]byte, 1024, allocator: my_alloc)
-    _ = data
-}
-```
+The proposal would let an allocator provide its own allocation and release
+operations. An arena could release a request's allocations together, a pool
+could reuse storage for objects of the same size, and a tracking allocator
+could record memory use.

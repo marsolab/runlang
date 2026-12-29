@@ -16,7 +16,7 @@ borrow checker or garbage collector.
 - Non-owning references store a **remembered generation**
 - On dereference, a runtime generation check verifies the object is still alive
 - Owning references auto-free when they go out of scope (deterministic destruction)
-- Default global allocator; collection allocations can optionally specify a custom allocator
+- Collections use the default global allocator. The syntax for custom allocators is reserved.
 - No borrow checker, no GC, no reference counting
 
 ### Pointer Types
@@ -34,23 +34,30 @@ m := alloc(map[string]string, 32)
 c := alloc(chan[int])
 ```
 
-Valid allocation targets are:
+Valid allocation targets are
 - slices (`[]T`)
 - maps (`map[K]V`)
 - channels (`chan T` or `chan[T]`)
+- fixed arrays (`[N]T`), which return a reference to a zero-initialized array
+
+Map keys must be `int`, `string` or `any`. A map cannot store a direct
+`&T` or `@T` reference as its value, including through a named type.
+The checker enforces these rules in declarations and nested types as well
+as in calls to `alloc`.
 
 `alloc` arguments:
 - `alloc(type)` — use type defaults
-- `alloc(type, capacity)` — set initial capacity/buffer
-- `alloc(type, capacity, allocator: expr)` — custom allocator
-- `alloc(type, allocator: expr)` — custom allocator with default capacity
+- `alloc(type, capacity)` — set initial capacity or buffer size with an integer.
+  A fixed array already declares its length and takes no capacity argument.
 
 Default behavior when capacity is omitted:
 - slice: empty slice with capacity 0 (grows on append)
 - map: map with runtime default buckets
 - channel: unbuffered channel
 
-Custom allocators in `alloc` are **named** via `allocator:` for readability and to avoid positional ambiguity.
+The parser recognizes `allocator: expr` with or without a capacity argument.
+`run check` and `run build` reject explicit allocators until the runtime
+supports them. Omit the named argument to use the default allocator.
 
 
 ## Variables
@@ -189,6 +196,11 @@ try save("output.txt")
 - Error sets are **inferred by the compiler**
 - No generics needed — `!T` is a built-in language construct
 - Bare `!` is equivalent to an error union with a void success type
+
+In a native application, use `errors.new("message")` where an error union
+is expected or as the payload of `.err(...)`. The compiler lowers it to the
+message carried by the error result. It cannot construct a standalone
+`errors.Error` value with this call.
 
 ### Error Context
 
@@ -429,7 +441,7 @@ var off int = unsafe.offsetof(MyStruct, "field")  // field byte offset
 - `unsafe.ptr(p)` — convert a typed pointer to `unsafe.Pointer`
 - `unsafe.cast(&T, p)` — convert `unsafe.Pointer` back to a typed pointer
 - `unsafe.sizeof(T)` — size of type `T` in bytes
-- `unsafe.alignof(T)` — alignment of type `T`
+- `unsafe.alignof(T)` — alignment of a SIMD vector or mask type `T`
 - `unsafe.offsetof(T, field)` — byte offset of a field within a struct
 - `unsafe.slice(p, len)` — create a slice from a raw pointer and length
 
@@ -672,6 +684,11 @@ use "math"
 v := math.Vec3{ x: 1.0, y: 2.0, z: 3.0 }
 ```
 
+When checking an application (`package main`), `run check` checks direct
+SDK function and method calls in the application and its local imports
+against the native implementations. Standalone libraries can be checked
+against SDK declarations alone. See the [type-checking tests](docs/design/type-checking.md).
+
 ## No Generics
 
 Deliberate choice for simplicity. Built-in types (slices, channels, maps) have
@@ -691,9 +708,10 @@ language-level support without requiring user-facing generics.
 
 ## Testing
 
-Run has first-class testing built into the language via the `test` and `bench` keywords.
-Tests combine Zig's `test` blocks with Go's explicit test context and a composable
-operator system.
+The current `run test` command discovers and type-checks functions named
+`test_*`, such as `fun test_addition() { ... }`. It does not execute them.
+The following sections describe the proposed block syntax. The compiler
+reports a named `test` block as unsupported and points to the declaration.
 
 ### Test Blocks
 

@@ -5,7 +5,7 @@ package main
 fun nativeMapType(b &Backend, ty string) bool {
     key := ty[4..mapSplit(ty)]
     elem := checkElement(ty)
-    return (key == "int" or key == "string" or key == "any") and not isRef(elem) and nativeSupported(b,elem)
+    return mapKeySupported(key) and not mapValueIsReference(b,elem) and nativeSupported(b,elem)
 }
 
 fun nativeMapNew(b &Backend, m &NativeLower, id int, ty string) int {

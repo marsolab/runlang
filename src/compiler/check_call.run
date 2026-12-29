@@ -2,7 +2,23 @@ package main
 
 use "fmt"
 
-fun checkCall(b &Backend,id int) string {
+fun unsupportedSdkCall(b &Backend,id int,reason string) string {
+    token := b.nodes[b.nodes[id].lhs].mainToken+1
+    name := backendText(b,token)
+    checkReportToken(b,token,"unsupported external function in native code: " + name,"","help",reason)
+    return "invalid"
+}
+
+// errors.new is lowered directly to a message in a result, not an
+// independently constructed errors.Error. This also applies without an import.
+fun checkErrorConstruction(b &Backend,id int,expected string,result string) string {
+    if b.contracts.program and not isResult(expected) {
+        return unsupportedSdkCall(b,id,"use errors.new in an error union or as the payload of .err(...)")
+    }
+    return result
+}
+
+fun checkCall(b &Backend,id int,expected string) string {
     n := b.nodes[id]
     c := b.nodes[n.lhs]
     count := listCount(b,n.rhs)
@@ -38,8 +54,11 @@ fun checkCall(b &Backend,id int) string {
             if count != 1 { return checkFail(b,id,"alignof expects one argument") }
             arg := b.nodes[b.extra[n.rhs]]
             ty := backendText(b,arg.mainToken)
-            if arg.tag != "ident" or (checkVectorElement(ty) == "" and not isNumber(ty) and ty != "bool" and ty != "string") {
+            if arg.tag != "ident" or (simdElement(ty) == "" and not isNumber(ty) and ty != "bool" and ty != "string") {
                 checkExpr(b,b.extra[n.rhs],"")
+            }
+            if b.contracts.program and simdElement(ty) == "" {
+                return unsupportedSdkCall(b,id,"unsafe.alignof requires a SIMD type")
             }
             return "int"
         }
@@ -54,7 +73,9 @@ fun checkCall(b &Backend,id int) string {
                 if ty != "[]byte" { return checkFail(b,id,"unsafe.sliceData requires []byte, got " + ty) }
                 return "int"
             }
-            if pkg == "errors" and member == "new" and imported == 0 { return checkIntrinsicCall(b,id,"string #error") }
+            if pkg == "errors" and member == "new" and imported == 0 {
+                return checkErrorConstruction(b,id,expected,checkIntrinsicCall(b,id,"string #error"))
+            }
             native := checkNativeCli(b,id,pkg,member,imported)
             if native != "" { return native }
             sig := checkIntrinsic(pkg+"."+member)
@@ -71,6 +92,10 @@ fun checkCall(b &Backend,id int) string {
             }
         }
     }
+    // Function types are interned by signature. Keep the actual declaration
+    // for SDK availability, even when a local function has the same type.
+    var declaration = 0
+    if c.tag == "field_access" and key != "" { declaration = b.functions[key] }
     var callee = ""
     if c.tag == "field_access" and key == "" {
         base := checkExpr(b,c.lhs,"")
@@ -89,6 +114,7 @@ fun checkCall(b &Backend,id int) string {
         fid := checkMethod(b,id,ty,member)
         if fid != 0 {
             if b.nodes[fid].tag == "fn_decl" {
+                declaration = fid
                 recv := receiverId(b,fid)
                 wants := backendType(b,b.nodes[recv].lhs)
                 if isRef(wants) and not constRef(wants) {
@@ -127,6 +153,12 @@ fun checkCall(b &Backend,id int) string {
             if not checkCompatible(b,ty,got) { checkTypeMismatch(b,b.extra[n.rhs+i],fmt.sprintf("argument %d type mismatch",i+1),ty,got)
                 return "invalid" }
         }
+    }
+    // Standalone libraries may be checked against SDK declarations alone.
+    // In an application the called function needs a native implementation.
+    if declaration != 0 and b.contracts.program and b.contracts.packages[backendPackage(b,declaration)] {
+        if nativeErrorConstructor(b,id) { return checkErrorConstruction(b,id,expected,functionResult(b,fid)) }
+        if not nativeContractBody(b,declaration) { return unsupportedSdkCall(b,id,"") }
     }
     return functionResult(b,fid)
 }

@@ -11,6 +11,8 @@ type ContractDeclaration struct {
 // compilation keeps runtime imports intrinsic, loading only the contracts
 // whose types are used. Their files get distinct negative package IDs.
 type RuntimeContracts struct {
+    packages map[int]bool
+    program bool
     catalog map[string]int
     paths map[int]string
     loaded map[string]int
@@ -18,7 +20,8 @@ type RuntimeContracts struct {
 }
 
 fun newRuntimeContracts(graph &PackageGraph) RuntimeContracts {
-    return RuntimeContracts{catalog: graph.catalog, paths: alloc(map[int]string),
+    return RuntimeContracts{packages: graph.contracts, program: graph.names[0] == "main",
+        catalog: graph.catalog, paths: alloc(map[int]string),
         loaded: alloc(map[string]int), declarations: alloc(map[string]ContractDeclaration)}
 }
 

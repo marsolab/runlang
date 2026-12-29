@@ -226,6 +226,20 @@ fun skipNewlines(parser &Parser) {
     }
 }
 
+// Consume a braced block without interpreting its contents. Return the
+// closing brace's token index, or the file's EOF for an incomplete block.
+fun skipBracedBlock(parser &Parser) int {
+    advance(parser)
+    var depth = 1
+    for not isAtEnd(parser) {
+        if peekTag(parser) == "l_brace" { depth = depth + 1 }
+        if peekTag(parser) == "r_brace" { depth = depth - 1 }
+        advance(parser)
+        if depth == 0 { return parser.pos - 1 }
+    }
+    return parser.pos
+}
+
 fun recoverLoopProgress(parser &Parser, startPos int) {
     if parser.pos == startPos and not isAtEnd(parser) {
         advance(parser)

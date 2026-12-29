@@ -103,16 +103,8 @@ fun parseAsmBody(parser &Parser) int {
                 break
             }
 
-            advance(parser)
-            bodyStart := parser.pos
-            var depth = 1
-            for depth > 0 and not isAtEnd(parser) {
-                if peekTag(parser) == "l_brace" { depth = depth + 1 }
-                if peekTag(parser) == "r_brace" { depth = depth - 1 }
-                if depth > 0 { advance(parser) }
-            }
-            bodyEnd := parser.pos
-            if peekTag(parser) == "r_brace" { advance(parser) }
+            bodyStart := parser.pos + 1
+            bodyEnd := skipBracedBlock(parser)
 
             srcStart := if bodyStart < len(parser.tokens) :: parser.tokens[bodyStart].start else 0
             srcEnd := if bodyEnd < len(parser.tokens) :: parser.tokens[bodyEnd].start else srcStart

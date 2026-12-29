@@ -50,7 +50,7 @@ fun nativeVariantExpected(b &Backend,m &NativeLower,id int,want string) int {
     if got == want or b.nodes[id].tag == "if_expr" { return nativeExprContext(b,m,id,want) }
     inner := want[1..]
     if isResult(want) {
-        if nativeImplicitError(b,m,id,want,got) {
+        if nativeImplicitError(b,id,want,got) {
             return nativeTagged(b,m,1,"string",nativeErrorMessage(b,m,id))
         }
         if inner == "void" {
