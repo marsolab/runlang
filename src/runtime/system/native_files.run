@@ -70,6 +70,24 @@ pub fun runNativeOsReadDirFileNames(path int) int { return namesResult(runOsRead
 pub fun runNativeOsReadDirDirectoryNames(path int) int { return namesResult(runOsReadDirDirectoryNames(textView(path))) }
 pub fun runNativeOsReadDirSpecialNames(path int) int { return namesResult(runOsReadDirSpecialNames(textView(path))) }
 pub fun runNativeOsCwd() int { return pathResult(runOsCwd()) }
+
+// The compiler reads its cache and profile settings through syscall.getenv.
+// Both native and comparison SDKs need this optional string result.
+pub fun runNativeSysGetenv(key int) int {
+    var error i32
+    name := copyPath(textView(key), &error)
+    if error != 0 { return tagged(0, wordKind, 0) }
+    runMutexLock(&envMutex)
+    value := getenv(name)
+    present := int(value) != 0
+    var text int
+    if present { text = runNativeStrFromBytes(value, CSize(strlen(value))) }
+    runMutexUnlock(&envMutex)
+    free(CPtr(int(name)))
+    if not present { return tagged(0, wordKind, 0) }
+    return tagged(1, stringKind, text)
+}
+
 pub fun runNativeOsMkdir(path int) int { return voidResult(runOsMkdir(textView(path))) }
 pub fun runNativeOsRemove(path int) int { return voidResult(runOsRemove(textView(path))) }
 pub fun runNativeOsWriteTempFile(text int) int { return pathResult(runOsWriteTempFile(textView(text))) }
