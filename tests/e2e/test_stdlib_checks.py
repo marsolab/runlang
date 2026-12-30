@@ -2002,6 +2002,15 @@ class StdlibChecks(unittest.TestCase):
                 obj = {payload: [rng.randrange(-2**63, 2**63), None, False, [], {"text": payload}]}
                 corpus.append((json.dumps(obj, ensure_ascii=False, separators=(",", ":")), obj))
             batch("json", corpus)
+            # Check values independently of the emitter's preferred style.
+            # Nested block scalars must preserve indentation and trailing LFs.
+            batch("json", [
+                ("- text: |2-\n    first\n      second\n  tail: '1e4'\n",
+                 [{"text": "first\n  second", "tail": "1e4"}]),
+                ("a: |+\n  last\n\n\nb: |-\n  end\n", {"a": "last\n\n\n", "b": "end"}),
+                ("a: >-\n  one\n  two\n\n  three\n", {"a": "one two\nthree"}),
+                ("a: |+\n\nb: '01'\n", {"a": "\n", "b": "01"}),
+            ])
             self.check_document_mutations(binary, [
                 "- &f\n  k: value\n- *f\n", "---\nfoo: ['42', null, true]\n...\n",
                 "x: |\n  alpha\n  beta\n", '!!str "hello"\n', "{a: 2, b: [1, 3,],}",
@@ -2039,10 +2048,12 @@ class StdlibChecks(unittest.TestCase):
         # Seeded generated documents exercise sorting, array values and
         # independent Python integer/string formatting even without tomllib.
         rng = random.Random(523)
+        generated_start = len(valid)
         for _ in range(500):
             n = rng.randrange(-2**63, 2**63)
             text = json.dumps(rng.choice(["abc", "ø", "a.b", '"', "\\", ""]), ensure_ascii=False)
             valid.append((f"z=[{n},{text}]\n[a]\ny={n}\nx=true", f"z = [{n}, {text}]\n[a]\nx = true\ny = {n}\n"))
+        generated_end = len(valid)
         deep = "[" * 256 + "42" + "]" * 256
         valid.append(("x=" + deep, "x = " + deep + "\n"))
         large = "x" * (1024 * 1024)
@@ -2076,6 +2087,12 @@ class StdlibChecks(unittest.TestCase):
             self.assertEqual(len(lines), len(corpus))
             for (data, expected), actual in zip(corpus, lines):
                 self.assertEqual(actual, expected, data[:200])
+            if sys.version_info >= (3, 11):
+                import tomllib
+                for i in range(generated_start, generated_end):
+                    source = valid[i][0]
+                    emitted = bytes.fromhex(lines[i]).decode()
+                    self.assertEqual(tomllib.loads(source), tomllib.loads(emitted), source)
             self.document_suite(root / "toml", "tagged",
                                 "fdbed6583493d4fceb88376c33187a3ba6f81fe6a7ea6693637b8becf4c8b3ab", 679, 474)
             self.check_document_mutations(root / "toml", [
