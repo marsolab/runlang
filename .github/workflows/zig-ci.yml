@@ -331,7 +331,8 @@ jobs:
 
       - name: Compare SDK call diagnostics with native compilation
         if: steps.changes.outputs.should_run == 'true'
-        run: python3 tests/bootstrap/sdk_call_parity.py --require-callable --out .zig-cache/stdlib_audit/stdlib_calls.json
+        # Leave CPU time for large HTTP builds within the per-call timeout.
+        run: python3 tests/bootstrap/sdk_call_parity.py --jobs 2 --require-callable --out .zig-cache/stdlib_audit/stdlib_calls.json
 
       - name: Check the installed public API against the original inventory
         if: steps.changes.outputs.should_run == 'true'
