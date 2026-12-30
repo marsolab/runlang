@@ -101,7 +101,8 @@ jobs:
           python-version: '3.13'
 
       - name: Install independent HTTP/2 and gRPC peers and the math oracle
-        run: python3 -m pip install --only-binary=:all: -r tests/e2e/stdlib/protocol-requirements.txt gmpy2==2.3.2
+        run: |
+          python3 -m pip install --only-binary=:all: -r tests/e2e/stdlib/protocol-requirements.txt gmpy2==2.3.2
 
       - name: Select Go for h2spec
         uses: actions/setup-go@v6
