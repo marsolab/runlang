@@ -273,7 +273,10 @@ fun serve() !void {
     if args[1] == "secure" { try http.listenAndServeTls(args[2], args[3], args[4], router)
         return }
     server = http.newServer(args[2], router)
-    server.readTimeout = time.Duration(800 * time.millisecond)
+    // The framing test expects a 408 for an incomplete plaintext request.
+    // In TLS mode the read deadline also covers the handshake while four
+    // clients connect concurrently on a shared runner.
+    server.readTimeout = time.Duration(if args[1] == "tls" :: 5 * time.second else 800 * time.millisecond)
     server.writeTimeout = time.Duration(3 * time.second)
     server.idleTimeout = time.Duration(600 * time.millisecond)
     server.maxHeaderBytes = 12000
