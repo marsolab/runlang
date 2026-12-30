@@ -25,6 +25,8 @@ type SimdMapLoop struct {
     y int
     count int
     index int
+    splats map[int]int
+    reduction string
 }
 
 fun nativeMapMin(b &Backend, m &NativeLower, x int, y int) int {
@@ -46,18 +48,28 @@ fun nativeSimdMap(b &Backend, m &NativeLower, id int) int {
     nx := nativeInvoke(b,m,"run_native_slice_len",true,[]int{x})
     ny := nativeInvoke(b,m,"run_native_slice_len",true,[]int{y})
     count := nativeMapMin(b,m,nd,nativeMapMin(b,m,nx,ny))
-    loop := SimdMapLoop{kernel: k, dst: dst, x: x, y: y, count: count, index: nativeConst(b,m,0)}
+    var loop SimdMapLoop
+    loop.kernel = k
+    loop.dst = dst
+    loop.x = x
+    loop.y = y
+    loop.count = count
+    loop.index = nativeConst(b,m,0)
+    nativeMapVariants(b,m,&loop)
+    nativeMapScalar(b,m,&loop)
+    return count
+}
+
+fun nativeMapVariants(b &Backend, m &NativeLower, loop &SimdMapLoop) {
     limit := nativeSimdCeiling(b,m)
     if limit == 256 {
         fallback := nativeJump(b,nativeInvoke(b,m,"run_native_simd_avx2",true,[]int{}))
-        nativeMapPacked(b,m,&loop,256)
+        nativeMapPacked(b,m,loop,256)
         tail := nativeJump(b,-1)
         nativeTarget(b,fallback,nativeHere(b,m))
-        nativeMapPacked(b,m,&loop,128)
+        nativeMapPacked(b,m,loop,128)
         nativeTarget(b,tail,nativeHere(b,m))
-    } else if limit == 128 { nativeMapPacked(b,m,&loop,128) }
-    nativeMapScalar(b,m,&loop)
-    return count
+    } else if limit == 128 { nativeMapPacked(b,m,loop,128) }
 }
 
 // The scalar path also handles a short final group. Evaluate the same
@@ -114,26 +126,55 @@ fun nativeMapPacked(b &Backend, m &NativeLower, loop &SimdMapLoop, width int) {
     nativeLoopPoll(b,m)
     stop := nativeMapMin(b,m,last,nativeBinary(b,m,"add",loop.index,chunk))
     x := nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.x,loop.index,read})
-    y := nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.y,loop.index,read})
-    dst := nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.dst,loop.index,write})
-    aliasX := nativeJump(b,nativeMapIndependent(b,m,dst,x,stride))
-    aliasY := nativeJump(b,nativeMapIndependent(b,m,dst,y,stride))
+    var y = -1
+    var dst = -1
+    var aliasX = -1
+    var aliasY = -1
+    reduce := loop.reduction != ""
+    if reduce {
+        // No call may clobber the accumulator before its horizontal fold.
+        seed := if loop.reduction == "sum" :: read else loop.dst
+        backendLine(b,fmt.sprintf("%ssplat %s 0 %d",prefix,ty,seed))
+    } else {
+        if loop.y >= 0 { y = nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.y,loop.index,read}) }
+        dst = nativeInvoke(b,m,"run_native_simd_words",true,[]int{loop.dst,loop.index,write})
+        aliasX = nativeJump(b,nativeMapIndependent(b,m,dst,x,stride))
+        if y >= 0 { aliasY = nativeJump(b,nativeMapIndependent(b,m,dst,y,stride)) }
+    }
 
     start := nativeHere(b,m)
-    for step in loop.kernel.steps {
-        if step.op == "x" or step.op == "y" {
-            addr := if step.op == "x" :: x else y
-            backendLine(b,fmt.sprintf("%sload_words %s %d %d",prefix,ty,step.reg,addr))
-        } else { backendLine(b,fmt.sprintf("%s%s %s %d",prefix,step.op,ty,step.reg)) }
+    if reduce {
+        backendLine(b,fmt.sprintf("%sload_words %s 1 %d",prefix,ty,x))
+        if loop.reduction == "sum" { backendLine(b,prefix+"add "+ty+" 0") }
+        else { backendLine(b,prefix+loop.reduction+"_i32") }
+    } else {
+        for step in loop.kernel.steps {
+            if step.op == "x" or step.op == "y" {
+                addr := if step.op == "x" :: x else y
+                backendLine(b,fmt.sprintf("%sload_words %s %d %d",prefix,ty,step.reg,addr))
+            } else if step.op == "splat" {
+                backendLine(b,fmt.sprintf("%ssplat %s %d %d",prefix,ty,step.reg,loop.splats[step.expr]))
+            } else { backendLine(b,fmt.sprintf("%s%s %s %d",prefix,step.op,ty,step.reg)) }
+        }
+        backendLine(b,fmt.sprintf("%sstore_words %s 0 %d",prefix,ty,dst))
     }
-    backendLine(b,fmt.sprintf("%sstore_words %s 0 %d",prefix,ty,dst))
-    for slot in []int{x,y,dst} { nativeCopy(b,slot,nativeBinary(b,m,"add",slot,stride)) }
+    for slot in []int{x,y,dst} {
+        if slot >= 0 { nativeCopy(b,slot,nativeBinary(b,m,"add",slot,stride)) }
+    }
     nativeCopy(b,loop.index,nativeBinary(b,m,"add",loop.index,lanes))
     nativeTarget(b,nativeJump(b,nativeBinary(b,m,"gt",loop.index,stop)),start)
+    if reduce {
+        var result = nativeSlot(m)
+        backendLine(b,fmt.sprintf("%sfold_%s %d",prefix,loop.reduction,result))
+        if loop.reduction == "sum" {
+            result = nativeNarrow(b,m,elem,nativeBinary(b,m,"add",loop.dst,result))
+        }
+        nativeCopy(b,loop.dst,result)
+    }
     if width == 256 { backendLine(b,"wend") }
     nativeTarget(b,nativeJump(b,-1),outer)
     end := nativeHere(b,m)
-    nativeTarget(b,aliasX,end)
-    nativeTarget(b,aliasY,end)
+    if aliasX >= 0 { nativeTarget(b,aliasX,end) }
+    if aliasY >= 0 { nativeTarget(b,aliasY,end) }
     nativeTarget(b,done,end)
 }

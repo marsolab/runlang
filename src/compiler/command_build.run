@@ -25,6 +25,7 @@ type CliBuild struct {
     debug bool
     noDce bool
     scalarSimd bool
+    reportSimd bool
     wasmSimd bool
     simdLimit int
     nativeCode bool
@@ -124,6 +125,8 @@ fun cliBuildArgs(args []string, start int, execute bool, opts &CliBuild) string 
             continue
         }
         if arg == "--wasm-simd" { opts.wasmSimd = true
+            continue }
+        if arg == "--report-simd" { opts.reportSimd = true
             continue }
         if arg == "--scalar-simd" { opts.scalarSimd = true
             continue }
@@ -352,6 +355,7 @@ type SdkFeatures struct {
     unsignedConditions bool
     simdCells bool
     simdMap bool
+    reportSimd bool
     byteCount bool
     simdAvx2 bool
 }
@@ -480,6 +484,7 @@ fun cliBuildParsed(args []string, execute bool, opts &CliBuild) int {
             graph.sdk.simdMap = features.simdMap
         }
         if opts.scalarSimd { graph.sdk.simdCells = false }
+        graph.sdk.reportSimd = opts.reportSimd
         // Only source-built runtimes include the CPUID/XGETBV query.
         graph.sdk.simdAvx2 = opts.simdLimit != 128 and (opts.runtimeSource != "" or driverSourceRoot(prefix) != "")
         graph.freestanding = opts.freestanding

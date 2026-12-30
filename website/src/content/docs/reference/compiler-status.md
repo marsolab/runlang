@@ -37,6 +37,39 @@ can use AVX2 when both CPU and OS support it, falling back to SSE2.
 Use `--simd-width=128` to omit the AVX2 loop. ARM64 uses NEON and
 WASI supports the same opt-in SIMD128 mode as fixed-width vectors.
 
+### Automatic loop vectorization
+
+The native compiler can vectorize ordinary range loops over numeric
+slices. No import or vector type is required.
+
+```go
+fun transform(dst []f32, a []f32, b []f32) {
+    for i in 0..len(dst) {
+        dst[i] = (a[i] + b[i]) * b[i]
+    }
+}
+```
+
+The range must start at zero. The loop can read up to two local slices
+and write one, all indexed by the loop variable with the same element
+type (`i8`, `i16`, `i32`, `f32` or `f64`). The compiler can broadcast a
+constant or a stable local scalar. It also recognizes `i32` sums and
+conditional minimum and maximum updates. It preserves scalar evaluation
+for calls, indirect indexing, floating-point reductions and expressions
+whose intermediate precision could change.
+
+The loop still runs up to the original upper bound. A short slice raises
+the usual bounds error at the first invalid index. The compiler switches
+to scalar execution for trailing elements and overlapping slices that
+require sequential updates.
+
+Use `run build --report-simd` to see the decision for each numeric range
+loop on stderr. A vectorized loop may still take its scalar path at
+runtime. Use `--scalar-simd` for a reference build or `--simd-width=128`
+to omit AVX2. WASI requires `--wasm-simd` for vector instructions.
+
+### Freestanding objects
+
 Use `--freestanding -c` to generate a native object without Run runtime calls. It implies `--backend=native` and exports `run_<package>__<function>` symbols. For example, `pub fun twice(n int) int` in `package mathbox` exports `int64_t run_mathbox__twice(int64_t)`. The caller supplies the stack. These functions have no scheduler polls, so keep their stack use and execution time bounded. Calls outside the module fail with `FreestandingExternalCall`. Managed strings and collections require runtime helpers.
 
 Freestanding integer division and remainder use native instructions on x86-64, AArch64 and WebAssembly. On 32-bit Android they use a 64-step division loop. Signed division truncates toward zero. Dividing the minimum signed integer by −1 wraps to that same integer with remainder zero. A constant zero divisor fails compilation. A dynamic zero divisor traps without a runtime diagnostic.

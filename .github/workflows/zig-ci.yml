@@ -37,8 +37,7 @@ jobs:
           python3 tests/bootstrap/count_byte.py --comparison-prefix zig-out/comparison --wasm
           python3 tests/bootstrap/simd_dispatch.py --comparison-prefix zig-out/comparison --wasm
 
-      - name: Measure native portable SIMD kernels
-        if: github.event_name == 'push'
+      - name: Measure ordinary loops and portable SIMD kernels
         run: |
           for element in f32 i32; do
             python3 benchmarks/simd/run.py zig-out/bin/run --portable --element "$element" \
@@ -167,6 +166,7 @@ jobs:
       - name: Verify Apple linker platforms and architectures
         if: runner.os == 'macOS'
         run: |
+          python3 tests/bootstrap/simd_auto.py --wasm
           python3 tests/e2e/test_macho_x86_64.py
           python3 tests/e2e/test_macho_ios.py
 
@@ -176,6 +176,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y llvm llvm-dev qemu-user
           python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
+          python3 tests/bootstrap/simd_auto.py --wasm --qemu qemu-x86_64
           export PATH="$(llvm-config --bindir):$PATH"
           python3 tests/e2e/test_elf_link.py
           python3 tests/linker/pe.py

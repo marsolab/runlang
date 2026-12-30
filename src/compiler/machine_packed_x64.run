@@ -152,6 +152,21 @@ fun x64Packed(out &MachineBytes, ins MachineInstruction, base int) {
     lanes := simdPartLanes(ins.name)
     width := if lanes == 16 :: 0 else if lanes == 8 :: 1 else if lanes == 4 :: 2 else 3
     switch ins.op {
+        "vsplat" :: {
+            machineHex(out, "f30f7e") // movq xmmN, [rsp + slot]
+            x64Operand(out, reg, 4, (base + ins.lhs) * 8)
+            // Replicate the low byte or word to fill the low dword.
+            if width == 0 { x64PackedOp(out, 0x60, reg, reg) } // punpcklbw
+            if width < 2 { x64PackedOp(out, 0x61, reg, reg) } // punpcklwd
+            if width == 3 { x64PackedOp(out, 0x6c, reg, reg) } // punpcklqdq
+            else { x64PackedImm(out, 0x70, reg, reg, 0) } // pshufd
+        }
+        "wsplat" :: {
+            // VPBROADCASTB/W/D/Q copies raw bits directly from a scalar slot.
+            machineHex(out, "c4e27d")
+            machineByte(out, if width < 2 :: 0x78 + width else 0x58 + width - 2)
+            x64Operand(out, reg, 4, (base + ins.lhs) * 8)
+        }
         "vload_words", "wload_words" :: {
             x64Load(out, 0, base + ins.lhs)
             if ins.op == "wload_words" { x64WideLoad(out, reg, 0, width) }

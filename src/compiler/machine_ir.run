@@ -135,11 +135,15 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
             }
             ins.value = machineNumber(r)
         }
+        "vmin_i32", "vmax_i32", "wmin_i32", "wmax_i32" :: {}
+        "vfold_sum", "vfold_min", "vfold_max", "wfold_sum", "wfold_min", "wfold_max" :: {
+            ins.dst = machineSlot(r, slots)
+        }
         "wend" :: {} // End an AVX2 group before a call or a scalar tail.
         // Packed arithmetic combines register r and r+1 into r. Memory
         // operands are checked lane addresses in ordinary scalar slots.
-        "vload_words", "vstore_words",
-            "wload_words", "wstore_words", "wadd", "wsub", "wmul", "wdiv",
+        "vsplat", "vload_words", "vstore_words",
+            "wsplat", "wload_words", "wstore_words", "wadd", "wsub", "wmul", "wdiv",
             "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv",
             "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
             ins.name = machineToken(r)
@@ -148,12 +152,13 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
             if lanes == 0 { machineFatal("invalid native vector type") }
             words := op == "vload_words" or op == "vstore_words" or op == "wload_words" or op == "wstore_words"
             if op[0] == 'w' and simdLanes(ins.name) != lanes*2 { machineFatal("invalid wide vector type") }
-            memory := words or op == "vload" or op == "vstore" or op == "vload_mask" or op == "vstore_mask"
-            last := if memory :: 3 else (if op == "vselect" :: 1 else 2)
+            offset := op == "vload" or op == "vstore" or op == "vload_mask" or op == "vstore_mask"
+            slot := words or offset or op == "vsplat" or op == "wsplat"
+            last := if slot :: 3 else (if op == "vselect" :: 1 else 2)
             if ins.value < 0 or ins.value > last { machineFatal("invalid native vector register") }
-            if memory {
-                ins.lhs = machineSlot(r, slots)
-                if not words { ins.first = machineNumber(r) }
+            if slot { ins.lhs = machineSlot(r, slots) }
+            if offset {
+                ins.first = machineNumber(r)
                 if ins.first != 0 and (ins.first != lanes or simdLanes(ins.name) != lanes * 2) {
                     machineFatal("invalid native vector offset")
                 }

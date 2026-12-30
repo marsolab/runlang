@@ -1,0 +1,190 @@
+package main
+
+use "fmt"
+
+// Match only locals whose values cannot be changed through a reference,
+// a captured binding or the loop index itself. Slot zero is valid.
+fun autoLocal(b &Backend, m &NativeLower, id int, index string) int {
+    n := b.nodes[id]
+    if n.tag != "ident" { return -1 }
+    name := backendText(b,n.mainToken)
+    if name == index { return -1 }
+    local := lookupLocal(b,name)
+    if local < 0 or m.cells[local] != 0 or m.refCells[local] != 0 { return -1 }
+    return local
+}
+
+fun autoSlice(b &Backend, m &NativeLower, id int, index string) int {
+    n := b.nodes[id]
+    if n.tag != "index_access" { return -1 }
+    sub := b.nodes[n.rhs]
+    if sub.tag != "ident" or backendText(b,sub.mainToken) != index { return -1 }
+    local := autoLocal(b,m,n.lhs,index)
+    if local < 0 { return -1 }
+    switch b.locals[local].value.ty {
+        "[]i8", "[]i16", "[]i32", "[]f32", "[]f64" :: { return local }
+    }
+    return -1
+}
+
+// Build a plan without emitting any instructions. First-use order is also
+// the order in which the packed loop must check its borrowed addresses.
+fun autoExpression(b &Backend, m &NativeLower, loop &SimdMapLoop, index string, id int, reg int, depth int) string {
+    n := b.nodes[id]
+    elem := loop.kernel.elem
+    var op = ""
+    if n.tag == "binary_op" {
+        if reg >= 3 { return "expression needs more than four vector registers" }
+        name := backendText(b,n.mainToken)
+        if name != "+" and name != "-" and name != "*" and not (name == "/" and isFloat(elem)) {
+            return "unsupported arithmetic operator"
+        }
+        // An ordinary f32 operation rounds and then widens to f64. A final
+        // product of two widened f32 values is exact in f64. Longer chains
+        // can observe the extra precision, unlike explicit map2 kernels.
+        nested := b.nodes[n.lhs].tag == "binary_op" or b.nodes[n.rhs].tag == "binary_op"
+        if elem == "f32" and (depth > 1 or (depth == 0 and name != "*" and nested)) {
+            return "preserve promoted f32 arithmetic"
+        }
+        left := autoExpression(b,m,loop,index,n.lhs,reg,depth+1)
+        if left != "" { return left }
+        right := autoExpression(b,m,loop,index,n.rhs,reg+1,depth+1)
+        if right != "" { return right }
+        op = irOpcode(name)
+    } else if n.tag == "index_access" {
+        local := autoSlice(b,m,id,index)
+        if local < 0 { return "input must be a stable local slice indexed by the loop variable" }
+        if b.locals[local].value.ty != "[]"+elem { return "different input and output element types" }
+        slot := m.locals[local]
+        if loop.x < 0 { loop.x = slot }
+        if slot == loop.x { op = "x" }
+        else {
+            if loop.y < 0 { loop.y = slot }
+            if slot != loop.y { return "more than two input slices" }
+            op = "y"
+        }
+    } else {
+        var literal = n.tag == "int_literal" or n.tag == "float_literal"
+        if n.tag == "unary_op" and backendText(b,n.mainToken) == "-" {
+            literal = b.nodes[n.lhs].tag == "int_literal" or b.nodes[n.lhs].tag == "float_literal"
+        }
+        if not literal and autoLocal(b,m,id,index) < 0 { return "operand may vary or have side effects" }
+        ty := nativeValueType(b,id)
+        if isFloat(elem) {
+            if ty != elem { return "scalar conversion may change floating-point precision" }
+        } else if not nativeNumeric(ty) { return "expected an integer scalar" }
+        op = "splat"
+    }
+    loop.kernel.steps = append(loop.kernel.steps,SimdKernelStep{op: op, reg: reg, expr: id})
+    return ""
+}
+
+// An i32 sum wraps modulo 2^32, so each lane may accumulate independently.
+// Floating-point reductions require the original left-to-right order.
+fun autoReduction(b &Backend, m &NativeLower, loop &SimdMapLoop, index string, id int) bool {
+    n := b.nodes[id]
+    var assign = id
+    var compare = 0
+    if n.tag == "if_stmt" {
+        body := b.nodes[b.extra[n.rhs]]
+        if body.rhs != 1 or b.extra[n.rhs+1] != 0 { return false }
+        compare = n.lhs
+        assign = b.extra[body.lhs]
+    }
+    store := b.nodes[assign]
+    if store.tag != "assign" { return false }
+    acc := autoLocal(b,m,store.lhs,index)
+    if acc < 0 or b.locals[acc].value.ty != "i32" { return false }
+    rhs := b.nodes[store.rhs]
+    var input = -1
+    var op = ""
+    if compare == 0 {
+        if rhs.tag != "binary_op" or backendText(b,rhs.mainToken) != "+" { return false }
+        if autoLocal(b,m,rhs.lhs,index) == acc { input = autoSlice(b,m,rhs.rhs,index) }
+        else if autoLocal(b,m,rhs.rhs,index) == acc { input = autoSlice(b,m,rhs.lhs,index) }
+        op = "sum"
+    } else {
+        cond := b.nodes[compare]
+        if cond.tag != "binary_op" { return false }
+        sign := backendText(b,cond.mainToken)
+        if sign != "<" and sign != ">" { return false }
+        input = autoSlice(b,m,store.rhs,index)
+        if autoLocal(b,m,cond.rhs,index) == acc and autoSlice(b,m,cond.lhs,index) == input {
+            op = if sign == "<" :: "min" else "max"
+        } else if autoLocal(b,m,cond.lhs,index) == acc and autoSlice(b,m,cond.rhs,index) == input {
+            op = if sign == ">" :: "min" else "max"
+        }
+    }
+    if op == "" or input < 0 or b.locals[input].value.ty != "[]i32" { return false }
+    loop.kernel.elem = "i32"
+    loop.dst = m.locals[acc]
+    loop.x = m.locals[input]
+    loop.reduction = op
+    return true
+}
+
+fun autoPlan(b &Backend, m &NativeLower, loop &SimdMapLoop, id int) string {
+    n := b.nodes[id]
+    binding := b.extra[n.lhs]
+    index := backendText(b,b.nodes[binding].mainToken)
+    bounds := b.nodes[b.extra[n.lhs+2]]
+    start := b.nodes[bounds.lhs]
+    if start.tag != "int_literal" or backendText(b,start.mainToken) != "0" { return "range must start at zero" }
+    if index == "_" or capturedDecl(b,binding) or m.addressTaken[index] { return "unstable loop binding" }
+    if m.testLocal >= 0 or b.debug.enabled { return "preserve per-statement checks or debug locations" }
+    body := b.nodes[n.rhs]
+    if body.tag != "block" or body.rhs != 1 { return "expected one statement" }
+    statement := b.extra[body.lhs]
+    store := b.nodes[statement]
+    if store.tag == "if_stmt" or (store.tag == "assign" and b.nodes[store.lhs].tag == "ident") {
+        if autoReduction(b,m,loop,index,statement) { return "" }
+        return "unsupported reduction or conditional"
+    }
+    if store.tag != "assign" { return "expected a slice assignment" }
+    dst := autoSlice(b,m,store.lhs,index)
+    if dst < 0 { return "destination must be a stable local slice indexed by the loop variable" }
+    loop.dst = m.locals[dst]
+    loop.kernel.elem = b.locals[dst].value.ty[2..]
+    loop.kernel.steps = alloc([]SimdKernelStep,8)
+    reason := autoExpression(b,m,loop,index,store.rhs,0,0)
+    if reason != "" { return reason }
+    if loop.x < 0 { return "no input slice" }
+    return ""
+}
+
+fun nativeAutoRange(b &Backend, m &NativeLower, id int, counter int, limit int) {
+    width := nativeSimdCeiling(b,m)
+    var loop SimdMapLoop
+    loop.x = -1
+    loop.y = -1
+    loop.index = counter
+    loop.count = limit
+    var reason = "packed SIMD unavailable or disabled"
+    if width > 0 { reason = autoPlan(b,m,&loop,id) }
+    if b.sdk.reportSimd {
+        where := packageTokenLocation(b,b.nodes[id].mainToken)
+        if reason == "" {
+            kind := if loop.reduction == "" :: "map" else loop.reduction
+            fmt.eprintln(fmt.sprintf("%s: SIMD: vectorized %s %s up to %d bits",where,loop.kernel.elem,kind,width))
+        } else { fmt.eprintln(where + ": SIMD: scalar: " + reason) }
+    }
+    if reason != "" { return }
+
+    // Keep an empty or negative range free of slice accesses. A separate
+    // packed bound protects short inputs without discarding scalar traps.
+    empty := nativeJump(b,nativeBinary(b,m,"lt",counter,limit))
+    for step in loop.kernel.steps {
+        if step.op == "splat" {
+            if len(loop.splats) == 0 { loop.splats = alloc(map[int]int) }
+            loop.splats[step.expr] = nativeExpr(b,m,step.expr)
+        }
+    }
+    for slot in []int{loop.x,loop.y,if loop.reduction == "" :: loop.dst else -1} {
+        if slot >= 0 {
+            length := nativeInvoke(b,m,"run_native_slice_len",true,[]int{slot})
+            loop.count = nativeMapMin(b,m,loop.count,length)
+        }
+    }
+    nativeMapVariants(b,m,&loop)
+    nativeTarget(b,empty,nativeHere(b,m))
+}

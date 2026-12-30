@@ -257,6 +257,103 @@ not isolate a change in fixed-width performance. Physical x86-64 and
 WebAssembly throughput remain unmeasured. The Linux and macOS CI jobs
 record native timings on pushes to `main`.
 
+## P3 · Automatic loop vectorization
+
+- [x] Recognize an ordinary range loop with one indexed assignment. Share
+  the packed loop and width selection with `simd.map2`. Keep the original
+  scalar loop for the tail and for dependencies between elements.
+- [x] Accept constants and loop-invariant locals. Preserve promotions,
+  evaluation order, bounds errors, read-only checks and generation checks.
+- [x] Combine signed `i32` sums, minima and maxima in vector registers.
+  Preserve the initial accumulator and fold each block before a poll.
+- [x] Explain accepted and skipped loops with `run build --report-simd`.
+  Check native objects, CPU selection, WASI SIMD128 and scalar execution.
+
+The native compiler can vectorize ordinary range loops over numeric
+slices. No import or vector type is required.
+
+```run
+fun transform(dst []f32, a []f32, b []f32) {
+    for i in 0..len(dst) {
+        dst[i] = (a[i] + b[i]) * b[i]
+    }
+}
+```
+
+The range must start at zero. The loop can read up to two local slices
+and write one, all indexed by the loop variable with the same element
+type (`i8`, `i16`, `i32`, `f32` or `f64`). The compiler can broadcast a
+constant or a stable local scalar. It also recognizes `i32` sums and
+conditional minimum and maximum updates. It preserves scalar evaluation
+for calls, indirect indexing, floating-point reductions and expressions
+whose intermediate precision could change.
+
+The loop still runs up to the original upper bound. A short slice raises
+the usual bounds error at the first invalid index. The compiler switches
+to scalar execution for trailing elements and overlapping slices that
+require sequential updates.
+
+Use `run build --report-simd` to see the decision for each numeric range
+loop on stderr. A vectorized loop may still take its scalar path at
+runtime. Use `--scalar-simd` for a reference build or `--simd-width=128`
+to omit AVX2. WASI requires `--wasm-simd` for vector instructions.
+
+For reductions the initial implementation recognizes these forms with
+`i32` accumulators. Each loop has its own accumulator.
+
+```run
+for i in 0..len(a) { sum = sum + a[i] }
+for i in 0..len(a) { if a[i] < low { low = a[i] } }
+for i in 0..len(a) { if high < a[i] { high = a[i] } }
+```
+
+### Reproducing P3
+
+```sh
+zig build
+zig-out/bin/run build --report-simd -c -o /tmp/loops.o benchmarks/simd/portable.run
+python3 tests/bootstrap/simd_auto.py --wasm
+# Linux with qemu-user and x86-64 glibc
+python3 tests/bootstrap/simd_auto.py --wasm --qemu qemu-x86_64
+for t in f32 i32; do
+    python3 benchmarks/simd/run.py zig-out/bin/run --portable --element "$t" --rounds 11 --builds 3 --revision "$(git rev-parse HEAD)"
+done
+```
+
+### P3 measurements
+
+The benchmark runs the same ordinary loop and explicit `simd.map2`
+on identical inputs. The harness also builds a separate executable with
+`--scalar-simd` to keep the scalar reference independent of loop
+optimization. Each run verifies both results. The JSON fields `scalar_ns`,
+`loop_ns` and `vector_ns` record the reference, ordinary loop and explicit
+kernel respectively.
+
+Median milliseconds for 11 runs on Apple M5 Pro, macOS ARM64,
+`--backend=native`. Before is the ordinary loop on `bac694f`. P3 was measured
+on the same base before the environment ownership fix in `915315d`. The
+compiler had SHA-256 prefix `e952fe22d946` and selected NEON. The last column
+shows ordinary loop throughput in millions of elements per second.
+
+| Type | Expression | Elements × repeats | Before | Forced scalar | P3 loop | Explicit map2 | M elements/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `f32` | `a + b` | 64 × 1,024 | 6.343 | 7.082 | 0.121 | 0.286 | 541.6 |
+| `f32` | `(a + b) * b` | 64 × 1,024 | 7.979 | 8.669 | 0.126 | 0.289 | 520.1 |
+| `f32` | `a + b` | 65,536 × 1 | 6.567 | 7.083 | 0.052 | 0.055 | 1,260.3 |
+| `f32` | `(a + b) * b` | 65,536 × 1 | 8.043 | 8.762 | 0.054 | 0.064 | 1,213.6 |
+| `i32` | `a + b` | 64 × 1,024 | 6.188 | 6.864 | 0.122 | 0.284 | 537.2 |
+| `i32` | `(a + b) * b` | 64 × 1,024 | 7.547 | 8.534 | 0.130 | 0.286 | 504.1 |
+| `i32` | `a + b` | 65,536 × 1 | 6.265 | 7.040 | 0.053 | 0.056 | 1,236.5 |
+| `i32` | `(a + b) * b` | 65,536 × 1 | 7.561 | 8.682 | 0.058 | 0.059 | 1,129.9 |
+
+The gain includes removing per-element runtime calls and sharing checks
+over blocks of up to 1,024 elements. These numbers describe the complete
+loops on this host. Other builds ran concurrently. The linked executables
+occupied 1,546,347 bytes before and after. Median compile and link times
+across three P3 builds were 5.395 s for `f32` and 5.878 s for `i32`.
+Execution under x86-64 emulation checks results and instruction selection
+only. The pull request CI measures the loops on its Linux and macOS hosts.
+
 ## Performance evidence
 
 Benchmark array addition and the transform above before and after each

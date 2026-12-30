@@ -356,7 +356,11 @@ fun wasmProcedure(image &MachineImage, f &MachineFunction) {
                     }
                 }
             }
-            "vload_words", "vstore_words",
+            "vmin_i32", "vmax_i32", "vfold_sum", "vfold_min", "vfold_max" :: {
+                part.vectors = 4
+                wasmPackedReduce(out, ins, part.params + part.locals)
+            }
+            "vsplat", "vload_words", "vstore_words",
             "vload", "vstore", "vload_mask", "vstore_mask", "vadd", "vsub", "vmul", "vdiv",
             "veq", "vne", "vlt", "vle", "vgt", "vge", "vselect" :: {
                 // Packed blocks are call-free. No v128 value is live across
