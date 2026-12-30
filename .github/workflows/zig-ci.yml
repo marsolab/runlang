@@ -115,11 +115,16 @@ jobs:
         run: |
           python3 -m pip install --only-binary=:all: -r tests/e2e/stdlib/protocol-requirements.txt gmpy2==2.3.2
 
-      - name: Select Go for h2spec
+      - name: Select Go for the glob fixture and h2spec
         uses: actions/setup-go@v6
         with:
           go-version-file: tests/e2e/stdlib/h2spec/go.mod
           cache-dependency-path: tests/e2e/stdlib/h2spec/go.sum
+
+      - name: Verify the embed glob fixture against Go path.Match
+        run: |
+          go -C tests/e2e/stdlib run -mod=readonly . > "$RUNNER_TEMP/embed_glob.json"
+          cmp tests/e2e/stdlib/embed_glob.json "$RUNNER_TEMP/embed_glob.json"
 
       - name: Build the independent HTTP/2 conformance tester
         run: |
