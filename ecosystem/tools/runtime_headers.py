@@ -34,7 +34,7 @@ GROUPS = {
     "native_channels": "native_chan_ native_task_ native_spawn",
     "native_globals": "native_globals_",
     "native_maps": "native_map_",
-    "native_os": "native_os_ native_exec_",
+    "native_os": "native_os_ native_exec_ native_sys_",
     "native_simd": "native_simd_",
     "native_slice": "native_slice_",
     "native_string": "native_str_",

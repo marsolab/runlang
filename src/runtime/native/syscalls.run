@@ -243,20 +243,6 @@ pub fun runNativeSysGethostname(buf int, count int) int {
     }
 }
 
-pub fun runNativeSysGetenv(key int) int {
-    var error i32
-    name := copyPath(textView(key), &error)
-    if error != 0 { return tagged(0, wordKind, 0) }
-    runMutexLock(&envMutex)
-    value := getenv(name)
-    var text int
-    if int(value) != 0 { text = runNativeStrFromBytes(value, CSize(strlen(value))) }
-    runMutexUnlock(&envMutex)
-    free(CPtr(int(name)))
-    if int(value) == 0 { return tagged(0, wordKind, 0) }
-    return tagged(1, stringKind, text)
-}
-
 fun changeEnv(key int, value int, clear bool) int {
     if unsafe.defined(__wasi__) { return sysUnsupported() }
     var error i32

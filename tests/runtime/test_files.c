@@ -27,6 +27,19 @@ static void test_owned_environment_value(void) {
     RUN_ASSERT_STR_EQ(b.value.ptr, original);
     run_owner_string_drop(&b.value);
     RUN_ASSERT_STR_EQ(getenv(name), original);
+
+    int64_t native_key = run_native_str_from_bytes(name, strlen(name));
+    int64_t result = run_native_sys_getenv(native_key);
+    run_native_str_drop(native_key);
+    RUN_ASSERT_EQ(run_native_object_get(result, 0), 1);
+    int64_t text = run_native_object_get(result, 1);
+    RUN_ASSERT_EQ(run_native_str_len(text), strlen(original));
+    RUN_ASSERT(!memcmp(run_native_str_bytes(text), original, strlen(original)));
+    run_native_object_drop(result);
+
+    result = run_native_sys_getenv(0);
+    RUN_ASSERT_EQ(run_native_object_get(result, 0), 0);
+    run_native_object_drop(result);
 }
 
 static size_t record_width;

@@ -24,6 +24,7 @@ int64_t run_native_os_read_dir_file_names(int64_t p_path);
 int64_t run_native_os_read_dir_directory_names(int64_t p_path);
 int64_t run_native_os_read_dir_special_names(int64_t p_path);
 int64_t run_native_os_cwd(void);
+int64_t run_native_sys_getenv(int64_t p_key);
 int64_t run_native_os_mkdir(int64_t p_path);
 int64_t run_native_os_remove(int64_t p_path);
 int64_t run_native_os_write_temp_file(int64_t p_text);
