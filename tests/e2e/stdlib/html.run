@@ -1,0 +1,22 @@
+package main
+
+use "html"
+use "os"
+use "fmt"
+
+fun verify(src string, dst string) !void {
+    let raw = try os.readFile(src)
+    let text = html.unescapeString(string(raw))
+    try os.writeFile(dst, text)
+    let sample = "<p a=\"&\">'</p>"
+    fmt.println(html.escapeString(sample))
+    if html.unescapeString(html.escapeString(sample)) != sample { panic("HTML round trip") }
+}
+
+pub fun main() {
+    let args = os.args()
+    switch verify(args[1], args[2]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

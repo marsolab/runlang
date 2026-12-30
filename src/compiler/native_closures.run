@@ -15,6 +15,10 @@ fun nativeFunctionValue(b &Backend,m &NativeLower,fid int) int {
         backendError(b,fid,"function values require the runtime")
         return -1
     }
+    if b.nodes[fid].tag == "fn_decl" and nativeExternal(b,m,fid) {
+        backendError(b,fid,"external function has no native body for a function value")
+        return -1
+    }
     nativeEnqueue(m,fid)
     var code = -1
     var raw = -1

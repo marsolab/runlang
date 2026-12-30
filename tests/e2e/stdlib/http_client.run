@@ -1,0 +1,143 @@
+package main
+
+use "bytes"
+use "context"
+use "fmt"
+use "io"
+use "net/http"
+use "os"
+use "time"
+use "url"
+
+Jar struct {
+    implements { http.CookieJar }
+    name string
+    value string
+}
+
+fun (j &Jar) setCookies(u string, cookies []http.Cookie) {
+    j.name = cookies[0].name
+    j.value = cookies[0].value
+}
+
+fun (j @Jar) cookies(u string) []http.Cookie {
+    if j.name == "" { return []http.Cookie{} }
+    var cookie http.Cookie
+    cookie.name = j.name
+    cookie.value = j.value
+    return []http.Cookie{cookie}
+}
+
+Source struct {
+    implements { io.Reader, io.Closer }
+    done bool
+}
+
+fun (s &Source) read(buf []byte) !int {
+    if s.done { return 0 }
+    s.done = true
+    buf[0] = 120
+    return 1
+}
+
+fun (s &Source) close() !void {}
+
+fun check(req @http.Request, via []@http.Request) !void {
+    fmt.println("redirect", len(via), via[0].url.path, via[len(via) - 1].url.path, req.url.path)
+    if req.url.path == "/denied" { return http.HttpError.requestCancelled }
+}
+
+fun receive(incoming http.Response) !void {
+    var response = incoming
+    defer response.close()
+    let req = __builtin_unwrap(response.request)
+    let body = __builtin_unwrap(response.body)
+    let content = try io.readAll(body)
+    fmt.println(response.status.code(), response.proto, response.contentLength, req.method.string(), req.url.path, response.trailer.get("X-End") + "|" + string(content))
+    try response.close()
+}
+
+let cancellation = context.withCancel(context.empty())
+
+fun cancelSoon() {
+    time.sleep(100 * time.millisecond)
+    var child = cancellation
+    child.cancel()
+}
+
+fun exercise(op string, u string) !void {
+    var c = http.newClient()
+    defer c.closeIdleConnections()
+    var t http.Transport
+    var b bytes.Buffer
+    try b.writeString("body 123")
+    let form = try url.parseQuery("z=%26&foo=good+day")
+    var jar Jar
+    switch op {
+        "package" :: {
+            try receive(try http.get(u))
+            try receive(try http.head(u))
+            try receive(try http.post(u, "test/example", b))
+            try receive(try http.postForm(u, form))
+            http.defaultClient.closeIdleConnections()
+            return
+        },
+        "post" :: { try receive(try c.post(u, "test/example", b))
+            return },
+        "stream" :: { try receive(try c.post(u, "test/stream", Source{}))
+            return },
+        "head" :: { try receive(try c.head(u))
+            return },
+        "form" :: { try receive(try c.postForm(u, form))
+            return },
+        "jar" :: { c.jar = &jar },
+        "check" :: { c.checkRedirect = check },
+        "limit" :: { c.maxRedirects = 2 },
+        "timeout" :: { c.timeout = time.Duration(150 * time.millisecond) },
+        "header" :: { t.responseHeaderTimeout = time.Duration(150 * time.millisecond)
+            c.transport = t },
+        "tls-timeout" :: { t.tlsHandshakeTimeout = time.Duration(150 * time.millisecond)
+            c.transport = t },
+        "cancel", "done" :: {
+            var child = cancellation
+            let req = try http.newRequestWithContext(child.ctx, http.Method.get, u, null)
+            if op == "cancel" { run cancelSoon() }
+            else { child.cancel() }
+            try receive(try c.do(@req))
+            return
+        },
+        "deadline" :: {
+            var child = context.withTimeout(context.empty(), time.Duration(150 * time.millisecond))
+            defer child.cancel()
+            let req = try http.newRequestWithContext(child.ctx, http.Method.get, u, null)
+            try receive(try c.do(@req))
+            return
+        },
+        "get" :: { try receive(try c.get(u))
+            return },
+        "many" :: {
+            c.timeout = time.Duration(2 * time.second)
+            for i in 0..30 { try receive(try c.get(u)) }
+            return
+        },
+    }
+    var req = try http.newRequest(http.Method.get, u, null)
+    req.header = http.newHeader()
+    let cookie = try http.parseCookie("from=request")
+    req.addCookie(@cookie)
+    req.header.set("Authorization", "sensitive")
+    req.header.set("Proxy-Authorization", "sensitive")
+    req.header.set("WWW-Authenticate", "sensitive")
+    try receive(try c.do(@req))
+    if req.header.get("Cookie") != "from=request" or req.header.get("Authorization") != "sensitive" {
+        panic("redirect modified input")
+    }
+}
+
+pub fun main() {
+    let a = os.args()
+    switch exercise(a[1], a[2]) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

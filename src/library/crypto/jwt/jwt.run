@@ -23,29 +23,29 @@ pub type SigningMethod = .hs256
 
 // Header represents the JWT header (JOSE header).
 pub Header struct {
-    alg string
-    typ string
-    kid string
+    pub alg string
+    pub typ string
+    pub kid string
 }
 
 // RegisteredClaims contains the standard JWT claims per RFC 7519.
 pub RegisteredClaims struct {
-    issuer    string      // iss
-    subject   string      // sub
-    audience  []string    // aud
-    expiresAt time.Time   // exp
-    notBefore time.Time   // nbf
-    issuedAt  time.Time   // iat
-    id        string      // jti
+    pub issuer    string      // iss
+    pub subject   string      // sub
+    pub audience  []string    // aud
+    pub expiresAt time.Time   // exp
+    pub notBefore time.Time   // nbf
+    pub issuedAt  time.Time   // iat
+    pub id        string      // jti
 }
 
 // Token represents a parsed or created JWT.
 pub Token struct {
-    header    Header
-    claims    RegisteredClaims
-    raw       string
-    signature []byte
-    valid     bool
+    pub header    Header
+    pub claims    RegisteredClaims
+    pub raw       string
+    pub signature []byte
+    pub valid     bool
 }
 
 // JwtError represents JWT-related errors.
@@ -58,7 +58,7 @@ pub type JwtError = .malformedToken
     | .invalidKey
 
 // The byte-key API accepts HMAC only. The asymmetric API accepts
-// Ed25519 only. Never treat a public key as an HMAC secret.
+// RSA, ECDSA or Ed25519 with matching key type and curve.
 fun algorithm(method SigningMethod) !string {
     if method == SigningMethod.hs256 { return "HS256" }
     if method == SigningMethod.hs384 { return "HS384" }
@@ -86,9 +86,9 @@ pub fun sign(claims RegisteredClaims, method SigningMethod, key []byte) !string 
 }
 
 pub fun signWithKey(claims RegisteredClaims, method SigningMethod, key crypto.PrivateKey) !string {
-    if method != SigningMethod.edDSA { return JwtError.unsupportedAlgorithm }
-    input := try signingInput(claims, "EdDSA")
-    sig := try crypto.sign(key, input)
+    alg := try asymmetric(method)
+    input := try signingInput(claims, alg)
+    sig := try signInput(alg, input, key)
     return input + "." + encode(sig)
 }
 
@@ -134,8 +134,7 @@ pub fun parse(tokenString string, key []byte) !Token {
 pub fun parseWithKey(tokenString string, key crypto.PublicKey) !Token {
     parts := try split(tokenString)
     t := parts.token
-    if t.header.alg != "EdDSA" { return JwtError.unsupportedAlgorithm }
-    ok := try crypto.verify(key, parts.input, t.signature)
+    ok := try verifyInput(t.header.alg, parts.input, key, t.signature)
     if not ok { return JwtError.invalidSignature }
     try t.validate()
     t.valid = true

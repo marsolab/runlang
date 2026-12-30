@@ -1,0 +1,207 @@
+package zstd
+
+use "unsafe"
+
+// Store absolute positions plus one, so a zero-filled index is empty.
+// Links in the bounded chain are distances and survive window compaction.
+Index struct {
+    heads []byte
+    links []byte
+    origin int
+    next int
+    shift int
+    mask int
+    probes int
+    lazy int
+}
+
+fun (idx &Index) prepare(level int, amount int) {
+    var log = 10
+    let maxLog = if level < 3 :: 15 else if level < 10 :: 17 else 19
+    for log < maxLog and power(log) < amount { log = log + 1 }
+    idx.shift = 32 - log
+    idx.heads = buffer(8 * power(log))
+    idx.probes = 1
+    idx.lazy = 0
+    if level >= 3 {
+        idx.probes = level - 1
+        idx.lazy = 1
+        if level >= 10 {
+            idx.lazy = 2
+            idx.probes = 8 + (level - 9) * (level - 9)
+        }
+        idx.mask = power(log + 1) - 1
+        idx.links = buffer(4 * (idx.mask + 1))
+    }
+}
+
+inline fun hashAt(base int, pos int, shift int) int {
+    let word = unsafe.load32(base + pos)
+    return unsafe.shiftRight(unsafe.bitAnd(word * 2654435761, 0xffffffff), shift) * 8
+}
+
+inline fun common(base int, a int, b int, limit int) int {
+    var i = 0
+    for i + 8 <= limit {
+        let diff = unsafe.bitXor(unsafe.loadWord(base + a + i), unsafe.loadWord(base + b + i))
+        if diff != 0 { return i + unsafe.trailingZeros(diff) / 8 }
+        i = i + 8
+    }
+    for i < limit and unsafe.loadByte(base + a + i) == unsafe.loadByte(base + b + i) { i = i + 1 }
+    return i
+}
+
+fun (idx &Index) insertTo(base int, end int) {
+    let heads = unsafe.sliceData(idx.heads)
+    let links = unsafe.sliceData(idx.links)
+    let origin = idx.origin
+    let mask = idx.mask
+    let shift = idx.shift
+    var i = idx.next
+    for i < end {
+        let slot = heads + hashAt(base, i, shift)
+        let stamp = origin + i + 1
+        if mask != 0 {
+            let prev = unsafe.loadWord(slot)
+            let link = links + unsafe.bitAnd(stamp, mask) * 4
+            let delta = stamp - prev
+            unsafe.store32(link, if delta > mask :: 0 else delta)
+        }
+        unsafe.storeWord(slot, stamp)
+        i = i + 1
+    }
+    idx.next = i
+}
+
+Match struct {
+    length int
+    distance int
+}
+
+fun (idx &Index) find(base int, pos int, end int, window int, recent int) Match {
+    var best Match
+    let limit = end - pos
+    if recent <= pos and recent <= window {
+        best.length = common(base, pos, pos - recent, limit)
+        if best.length >= 3 {
+            best.distance = recent
+            if best.length == limit { return best }
+        } else { best.length = 0 }
+    }
+    let heads = unsafe.sliceData(idx.heads)
+    let links = unsafe.sliceData(idx.links)
+    let origin = idx.origin
+    let mask = idx.mask
+    var stamp = unsafe.loadWord(heads + hashAt(base, pos, idx.shift))
+    var i = 0
+    for stamp > origin and i < idx.probes {
+        let candidate = stamp - origin - 1
+        let distance = pos - candidate
+        if distance <= 0 or distance > window { break }
+        if unsafe.load32(base + pos) == unsafe.load32(base + candidate) {
+            let n = common(base, pos, candidate, limit)
+            if n > best.length and (n > 4 or distance <= 65536) {
+                best.length = n
+                best.distance = distance
+                if n == limit or n >= 256 { break }
+            }
+        }
+        if mask == 0 or pos + origin + 1 - stamp > mask { break }
+        let delta = unsafe.load32(links + unsafe.bitAnd(stamp, mask) * 4)
+        if delta <= 0 { break }
+        stamp = stamp - delta
+        i = i + 1
+    }
+    return best
+}
+
+Sequence struct {
+    literals int
+    length int
+    value int
+    lc int
+    mc int
+    oc int
+}
+
+fun lengthCode(n int, bases []int) int {
+    var lo = 0
+    var hi = len(bases)
+    for lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if n < bases[mid] { hi = mid }
+        else { lo = mid }
+    }
+    return lo
+}
+
+fun (ctx @Entropy) offsetCode(distance int, n int) int {
+    if n > 0 {
+        if distance == ctx.recent { return 1 }
+        if distance == ctx.second { return 2 }
+        if distance == ctx.third { return 3 }
+    } else {
+        if distance == ctx.second { return 1 }
+        if distance == ctx.third { return 2 }
+        if distance == ctx.recent - 1 { return 3 }
+    }
+    return distance + 3
+}
+
+// Look ahead by one or two positions at higher levels. Avoid indexing
+// the middle of long matches at fast levels. Keep the final positions
+// for matches straddling the following block.
+fun (idx &Index) parse(data []byte, start int, end int, window int, ctx &Entropy) ![]Sequence {
+    let base = unsafe.sliceData(data)
+    var sequences = alloc([]Sequence, 0)
+    var pos = start
+    var anchor = pos
+    for pos + 4 <= end {
+        idx.insertTo(base, pos)
+        var hit = idx.find(base, pos, end, window, ctx.recent)
+        if hit.length < 3 {
+            // Long runs with no match are usually incompressible. Keep
+            // indexing every position but sample increasingly sparse probes.
+            var stride = 1 + (pos - anchor) / 128
+            if stride > 64 { stride = 64 }
+            pos = pos + stride
+            continue
+        }
+        let initial = pos
+        for pos < initial + idx.lazy and hit.length < 128 and pos + 5 <= end {
+            idx.insertTo(base, pos + 1)
+            let future = idx.find(base, pos + 1, end, window, ctx.recent)
+            if future.length <= hit.length + 1 { break }
+            hit = future
+            pos = pos + 1
+        }
+        let n = pos - anchor
+        let value = ctx.offsetCode(hit.distance, n)
+        try ctx.distance(value, n)
+        sequences = append(sequences, Sequence{
+            literals: n, length: hit.length, value: value, lc: lengthCode(n, literalBase),
+            mc: lengthCode(hit.length, matchBase), oc: log2(value)})
+        pos = pos + hit.length
+        anchor = pos
+        if hit.length > 128 and idx.lazy < 2 { idx.next = pos - 8 }
+    }
+    return .ok(sequences)
+}
+
+fun collectLiterals(data []byte, sequences []Sequence) []byte {
+    if len(sequences) == 0 { return data }
+    var count = len(data)
+    for seq in sequences { count = count - seq.length }
+    var literals = buffer(count)
+    var start = 0
+    var pos = 0
+    for seq in sequences {
+        if seq.literals > 0 {
+            copy(literals[pos..], data[start..start + seq.literals])
+            pos = pos + seq.literals
+        }
+        start = start + seq.literals + seq.length
+    }
+    if start < len(data) { copy(literals[pos..], data[start..]) }
+    return literals
+}

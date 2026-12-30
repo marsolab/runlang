@@ -470,6 +470,10 @@ fun x64Procedure(image &MachineImage, f &MachineFunction) {
             "assembly" :: {
                 machineAssembly(out, f, ins, base, false)
             }
+            "count_bytes" :: {
+                for j in 0..3 { x64Load(out, j, base + f.args[ins.first + j]) }
+                x64CountBytes(out)
+            }
             "atomic" :: {
                 x64Load(out, 1, base + f.args[ins.first])
                 if ins.count > 1 {

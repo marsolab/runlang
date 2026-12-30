@@ -1,0 +1,168 @@
+package main
+
+use "fmt"
+use "os"
+
+// These adapters exist only in the in-memory test graph. The installed
+// testing API stays independent of the compiler's registration protocol.
+fun testBridge() string {
+    return "package testing\nuse \"fmt\"\nuse \"os\"\n" + "pub fun runRegistered(names []string, paths []string, modes []int, shapes []string, invoke Invoke, launch Launch) {\n" + " switch runSuite(names,paths,modes,shapes,invoke,launch) {\n" + " .ok :: {}, .err(e) :: { fmt.eprintln(e)\n os.exit(2) },\n }\n}\n" + "pub fun runWorker(i int, name string, deadline int, verbose bool, events chan string, resume chan bool, invoke Invoke) {\n" + " testWorker(i,name,deadline,verbose,events,resume,invoke)\n}\n"
+}
+
+fun testDriver(pkg &TestPackage) string {
+    var names = "[]string{"
+    var files = "[]string{"
+    var modes = "[]int{"
+    var shapes = "[]string{"
+    var lines = alloc([]string,len(pkg.cases)+4)
+    lines = append(lines, "package " + pkg.name + "\nuse \"testing\"\n" + "fun runTestDispatch(i int, phase int, t &testing.T, b &testing.B, f &testing.F, input []any) !void {\n switch i {\n")
+    for i in 0..len(pkg.cases) {
+        c := pkg.cases[i]
+        names = names + testQuote(c.name) + ","
+        files = files + testQuote(c.file) + ","
+        modes = modes + fmt.sprint(c.mode) + ","
+        shapes = shapes + testQuote(c.shape) + ","
+        call := fmt.sprintf(" %d :: {\n if phase == 0 { %s }\n",i,c.call)
+        for phase in 1..5 {
+            hook := pkg.hooks[c.file+fmt.sprint(phase)]
+            if hook != "" { call = call + fmt.sprintf(" if phase == %d { %s }\n",phase,hook) }
+        }
+        if c.seeds != "" { call = call + " if phase == 5 { " + c.seeds + " }\n" }
+        lines = append(lines,call + " },\n")
+    }
+    args := "(i int, name string, deadline int, verbose bool, events chan string, resume chan bool)"
+    lines = append(lines," _ :: {},\n }\n}\n" + "fun runTestWorker" + args + " {\n testing.runWorker(i,name,deadline,verbose,events,resume,runTestDispatch)\n}\n" + "fun runTestLaunch" + args + " {\n run runTestWorker(i,name,deadline,verbose,events,resume)\n}\n" + "pub fun main() {\n testing.runRegistered(" + names + "}," + files + "}," + modes + "}," + shapes + "},runTestDispatch,runTestLaunch)\n}\n")
+    return toolsJoin(lines,0,len(lines))
+}
+
+fun testBuild(state &CliTestState, pkg &TestPackage, dir string, output string) bool {
+    graph := newPackageGraph(dir,state.prefix,true)
+    graph.testing = true
+    runtime := driverSourceRoot(state.prefix)
+    // The test runner always emits native code. The comparison SDK also
+    // ships the source runtime, whose syscall adapters testing.T uses
+    // to create and clean up temporary directories.
+    if runtime == "" {
+        root := driverJoin(state.prefix,"share/run/runtime")
+        if os.isFile(driverJoin(root,"native/syscalls.run")) { runtime = root }
+    }
+    graph.nativeTarget = if runtime == "" :: "native" else os.hostTarget()
+    graph.sdk = sdkFeatures(state.prefix)
+    loadPackageCatalog(&graph)
+    if graph.diagnostic == "" { loadPackageImport(&graph,"testing","") }
+    if graph.diagnostic == "" {
+        loadPackageInputs(&graph,graph.targets["testing"],[]string{"<test-adapters>"},[]string{testBridge()})
+        pkg.paths = append(pkg.paths,"<test-driver>")
+        pkg.sources = append(pkg.sources,testDriver(pkg))
+        loadPackageInputs(&graph,0,pkg.paths,pkg.sources)
+    }
+    if graph.diagnostic != "" { fmt.eprintln(graph.diagnostic)
+        return false }
+    var issue DriverInputError
+    assembly := cliAssembly(dir,"",&issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
+        return false }
+    paths := alloc([]string,graph.fileCount+len(assembly))
+    for i in 0..graph.fileCount { paths = append(paths,graph.files[i].path) }
+    problem := nativeAssemblyFiles(&graph,assembly,"")
+    if problem != "" { fmt.eprintln(problem)
+        return false }
+    for path in assembly { paths = append(paths,path) }
+    module := analyzePackageIR(paths,&graph,false,false,true,true)
+    if module.diagnostic != "" { fmt.eprintln(module.diagnostic)
+        return false }
+    var opts CliBuild
+    opts.runtimeSource = runtime
+    opts.nativeCode = true
+    opts.runLinker = true
+    opts.output = output
+    opts.adapters = graph.adapters
+    return nativeBuildObject(&opts,module.code,state.prefix) == 0
+}
+
+fun testResults(state &CliTestState, pkg &TestPackage, status []byte) {
+    for i in 0..len(pkg.cases) {
+        switch status[i] {
+            'p' :: { state.passed = state.passed+1 }
+            's' :: { state.skipped = state.skipped+1 }
+            '_' :: {}
+            _ :: { state.failed = state.failed+1 }
+        }
+    }
+}
+
+fun testExecute(state &CliTestState, pkg &TestPackage, binary string, progress string) {
+    count := len(pkg.cases)
+    var status = alloc([]byte,count+1)
+    for i in 0..count+1 { status = append(status,'-') }
+    // A fatal process exit cannot be caught by a Run callback. Retain
+    // completed results and restart only the pending cases, at most once
+    // per case. A timeout terminates the entire package.
+    for attempt in 0..count {
+        switch os.writeFile(progress,status) {
+            .ok :: {},
+            .err(e) :: { fmt.eprintln(e)
+                state.errors = state.errors+1
+                break },
+        }
+        args := []string{progress, if state.verbose :: "1" else "0", fmt.sprint(state.parallel),
+            fmt.sprint(state.timeout),state.bench,fmt.sprint(state.benchTime),state.fuzz,fmt.sprint(state.fuzzTime),string(status)}
+        code := cliExecute(binary,args,0)
+        var record = ""
+        switch os.readFile(progress) {
+            .ok(data) :: { record = data },
+            .err(e) :: { fmt.eprintln(e) },
+        }
+        if len(record) != count+1 { fmt.eprintln("testing: invalid progress record")
+            state.errors = state.errors+1
+            break }
+        status = record
+        if status[count] == '!' {
+            if code != 0 and code != 1 { state.errors = state.errors+1 }
+            break
+        }
+        var seen = false
+        var more = false
+        for i in 0..count {
+            if status[i] == 'r' {
+                seen = true
+                status[i] = 'f'
+                fmt.printf("--- FAIL: %s (test process exited with status %d)\n",pkg.cases[i].name,code)
+            }
+            if status[i] == 'w' { status[i] = '-' }
+            if status[i] == '-' { more = true }
+        }
+        if not seen {
+            fmt.eprintln(fmt.sprintf("testing: package did not complete (status %d)",code))
+            state.errors = state.errors+1
+            break
+        }
+        if not more or code == 124 { break }
+    }
+    testResults(state,pkg,status)
+}
+
+fun testPackage(state &CliTestState, pkg &TestPackage, dir string) {
+    if len(pkg.cases) == 0 { return }
+    var marker = ""
+    switch os.writeTempFile("") {
+        .ok(path) :: { marker = path },
+        .err(e) :: { fmt.eprintln(e)
+            state.errors = state.errors+1
+            return },
+    }
+    defer cliRemoveTemp(marker)
+    work := marker + ".d"
+    switch os.mkdir(work) {
+        .ok :: {},
+        .err(e) :: { fmt.eprintln(e)
+            state.errors = state.errors+1
+            return },
+    }
+    defer cliRemoveTemp(work)
+    binary := driverJoin(work,"test.exe")
+    if testBuild(state,pkg,dir,binary) {
+        testExecute(state,pkg,binary,marker)
+    } else { state.failed = state.failed + len(pkg.cases) }
+    if os.isFile(binary) { cliRemoveTemp(binary) }
+}

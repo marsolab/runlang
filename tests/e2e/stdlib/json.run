@@ -1,0 +1,224 @@
+package main
+
+use "bytes"
+use "encoding/json"
+use "fmt"
+use "io"
+use "os"
+use "strings"
+use "unsafe"
+
+type Stream struct {
+    implements { io.Reader, io.Writer }
+    data bytes.Buffer
+    limit int
+    reads int
+}
+
+fun (s &Stream) read(buf []byte) !int {
+    s.reads = s.reads + 1
+    if s.limit == -1 { return errors.new("input error") }
+    if s.limit == -2 { return len(buf) + 1 }
+    if len(buf) > s.limit { return s.data.read(buf[..s.limit]) }
+    return s.data.read(buf)
+}
+
+fun (s &Stream) write(buf []byte) !int {
+    if s.limit == -1 { return errors.new("output error") }
+    if s.limit == -2 { return len(buf) + 1 }
+    if len(buf) > s.limit { return s.data.write(buf[..s.limit]) }
+    return s.data.write(buf)
+}
+
+fun must(value json.Value?) json.Value {
+    switch value {
+        .some(v) :: { return v },
+        .null :: { panic("expected value") },
+    }
+    return json.Value.null
+}
+
+fun access() !void {
+    let doc = try json.parseString("{\"a\":[null,false,12,0.1,\"x\",{},[]],\"b\":null}")
+    if string(try json.marshal(doc)) != "{\"a\":[null,false,12,0.1,\"x\",{},[]],\"b\":null}" { panic("compact JSON") }
+    let a = must(doc.get("a"))
+    if doc.get("absent") != null or not must(doc.get("b")).isNull() { panic("key") }
+    if a.getIndex(-1) != null or a.getIndex(7) != null { panic("bounds") }
+    let b = must(a.getIndex(1))
+    let i = must(a.getIndex(2))
+    let f = must(a.getIndex(3))
+    let s = must(a.getIndex(4))
+    if not a.isArray() or not doc.isObject() or not b.isBool() or not i.isInt() { panic("kind") }
+    if not f.isFloat() or not s.isString() or f.asInt() != null or i.asFloat() != null { panic("kind") }
+    if a.asArray() == null or doc.asObject() == null or a.asObject() != null or a.asBool() != null { panic("cast") }
+    switch i.asInt() { .some(n) :: { fmt.println(n) }, .null :: { panic("int") } }
+    switch f.asFloat() { .some(n) :: { fmt.println(unsafe.float64Bits(n)) }, .null :: { panic("float") } }
+    switch b.asBool() { .some(n) :: { fmt.println(n) }, .null :: { panic("bool") } }
+    switch s.asString() { .some(n) :: { fmt.println(n) }, .null :: { panic("string") } }
+    var target any = doc
+    switch json.unmarshal("[1,]", &target) {
+        .ok :: { panic("accepted bad JSON") },
+        .err(e) :: { fmt.println(e) },
+    }
+    fmt.println(try json.marshalString(target))
+    try json.unmarshal("true", &target)
+    let tree json.Value = target
+    if not tree.isBool() { panic("expected tree") }
+    var hold any = 99
+    switch json.unmarshal("[]", &hold) {
+        .ok :: { panic("unexpected conversion") },
+        .err(e) :: { fmt.println(e, try json.marshalString(hold)) },
+    }
+    var other any
+    try json.unmarshal("{\"n\":[null,\"x\",123]}", &other)
+    let table map[string]any = other
+    let items []any = table["n"]
+    let missing int? = items[0]
+    let x string = items[1]
+    let n int = items[2]
+    fmt.println(missing == null, x, n)
+    try json.unmarshal("[{}]", &other)
+    try json.unmarshal("null", &other)
+    let empty any? = other
+    if empty != null { panic("null") }
+}
+
+fun scalar(v any) {
+    switch json.marshalString(v) {
+        .ok(s) :: { fmt.println(s) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun types() {
+    var unknown Stream
+    scalar(unknown)
+    scalar(unsafe.float64FromBits(0x7ff8000000000001))
+    scalar(unsafe.float64FromBits(0x7ff0000000000000))
+    scalar(unsafe.float64FromBits(-4503599627370496))
+    scalar(string([]byte{0,8,9,10,12,13,31,34,92,127,255,60,62,38}))
+    scalar([]bool{true, false})
+    scalar([]f64{1.0, 0.000001, 1e-7, 1e20, 1e21, unsafe.float64FromBits(-9223372036854775808)})
+    scalar([]int{-9223372036854775808, 9223372036854775807})
+    scalar([]string{"", "abc"})
+    scalar([]json.Value{json.Value.null, json.Value.bool(true)})
+    var m = alloc(map[string]int)
+    m["ы"] = -7
+    m["a"] = 8
+    scalar(m)
+    var m2 = alloc(map[string]string)
+    m2["s"] = "text"
+    scalar(m2)
+    var m3 = alloc(map[string]json.Value)
+    m3["b"] = json.Value.bool(false)
+    scalar(m3)
+    scalar([]any{i8(-1), i16(-222), i32(-3), i64(-4), byte(255), u16(65535), u32(4000000000), u64(-1)})
+}
+
+fun stream() !void {
+    for step in []int{1, 2, 7, 4096} {
+        var s Stream
+        s.limit = step
+        try s.data.writeString("{\"s\":\"\\\\\\\"{}[\"}{}[3]truefalsenull\"text\"-1.25e-5 36")
+        var decoder = json.newDecoder(&s)
+        for decoder.more() {
+            var value any
+            if not decoder.more() { panic("consumed value") }
+            try decoder.decode(&value)
+            fmt.println(try json.marshalString(value))
+        }
+        var value any
+        switch decoder.decode(&value) {
+            .err(e) :: { fmt.println(e) },
+            .ok :: { panic("expected EOF") },
+        }
+    }
+    var input Stream
+    input.limit = 1
+    try input.data.writeString("  [1,]{}")
+    var damaged = json.newDecoder(&input)
+    if damaged.more() or input.reads != 1 { panic("more blocked") }
+    for i in 0..2 {
+        var value any
+        switch damaged.decode(&value) {
+            .err(e) :: { fmt.println(e) },
+            .ok :: { panic("expected sticky error") },
+        }
+    }
+    for step in []int{-1, -2} {
+        input.limit = step
+        var broken = json.newDecoder(&input)
+        if broken.more() { panic("read error") }
+        var value any
+        switch broken.decode(&value) {
+            .err(e) :: { fmt.println(e) },
+            .ok :: { panic("expected read failure") },
+        }
+    }
+    var output Stream
+    var enc = json.newEncoder(&output)
+    for step in []int{-1, -2, 0} {
+        output.limit = step
+        switch enc.encode("bad") {
+            .err(e) :: { fmt.println(e) },
+            .ok :: { panic("expected write failure") },
+        }
+    }
+    output.limit = 2
+    enc.setIndent(">", "")
+    let object = try json.parseString("{\"a\":[true,2],\"b\":[]}")
+    try enc.encode(object)
+    fmt.print(output.data.string())
+    fmt.println(string(try json.marshalIndent(object, "", "  ")))
+}
+
+fun nested(open string, close string, depth int) !void {
+    let text = strings.repeat(open, depth) + "0" + strings.repeat(close, depth)
+    let value = try json.parseString(text)
+    if (try json.marshalString(value)) != text { panic("depth") }
+    var input bytes.Buffer
+    try input.writeString(text)
+    var dec = json.newDecoder(&input)
+    var other any
+    try dec.decode(&other)
+    if (try json.marshalString(other)) != text or dec.more() { panic("depth stream") }
+    switch json.parseString("[" + text + "]") {
+        .ok(_) :: { panic("missing depth limit") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun one(data []byte) !void {
+    let obj = try json.parse(data)
+    let a = try json.marshalString(obj)
+    var value any
+    try json.unmarshal(data, &value)
+    let b = try json.marshalString(value)
+    if a != b { panic("dynamic mismatch") }
+    fmt.println(a)
+}
+
+fun check(path string) !void {
+    try access()
+    types()
+    try stream()
+    try nested("[", "]", 10000)
+    try nested("{\"v\":", "}", 10000)
+    let data = try os.readFile(path)
+    var start = 0
+    for i in 0..len(data) {
+        if data[i] != 10 { continue }
+        switch one(data[start..i]) {
+            .ok :: {},
+            .err(e) :: { fmt.println(e) },
+        }
+        start = i + 1
+    }
+}
+
+pub fun main() {
+    switch check(os.args()[1]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

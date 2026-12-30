@@ -1,8 +1,4 @@
-"""Native RFC conformance probes. Run without options for every package.
-
-The stdlib gate requires the passing cases with --required. All mismatches,
-crashes and build failures in the selected cases exit nonzero.
-"""
+"""Native RFC conformance probes. Every case is required."""
 import argparse
 import base64
 import hmac
@@ -60,20 +56,12 @@ CASES = {
     ],
 }
 
-# Cases that are known to fail and stay out of the --required CI set.
-PENDING = ()
-
-
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--required", action="store_true", help="run only the CI conformance set")
-    args = parser.parse_args()
-    cases = CASES.copy()
-    if args.required:
-        for pending in PENDING:
-            del cases[pending]
+    parser.add_argument("--required", action="store_true", help="compatibility flag, all cases are required")
+    parser.parse_args()
     failures = 0
-    for package, expected in cases.items():
+    for package, expected in CASES.items():
         fixture = None
         if isinstance(expected, tuple):
             fixture, expected = expected
@@ -92,7 +80,7 @@ def main():
                 continue
             print(f"FAIL {package} expected {expected}, got {actual}")
         failures += 1
-    print(f"{len(cases) - failures} passed, {failures} failed")
+    print(f"{len(CASES) - failures} passed, {failures} failed")
     return int(failures != 0)
 
 

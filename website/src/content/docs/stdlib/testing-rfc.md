@@ -1,9 +1,13 @@
 ---
 title: "Testing Package RFC"
 sidebar:
-  order: 2
+  order: 4
 ---
 
+:::note[Historical proposal]
+This RFC records the original proposal. For supported syntax, commands and
+examples, see the [testing guide](/tour/35-testing/).
+:::
 
 ## Motivation
 

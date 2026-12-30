@@ -1,5 +1,47 @@
 # Crypto implementation notes
 
+The machine-code observations below describe earlier macOS arm64 builds.
+They do not certify a release candidate or a different compiler. Passing
+functional tests and interoperability vectors gives no timing guarantee.
+
+## Signing messages and digests
+
+The RSA and ECDSA implementations of `crypto.Signer.sign` hash their input
+once. RSA uses PSS with SHA-256 and a 32-byte salt. ECDSA uses SHA-256 for
+P-256, SHA-384 for P-384 and SHA-512 for P-521, with DER output. Callers with an existing
+digest should use `signPSS`, `signPKCS1v15` or `signASN1`. The root
+`crypto.sign` and `crypto.verify` convenience functions use Ed25519.
+
+## Certificate verification
+
+Use `Certificate.verify` after parsing. Parsing alone establishes no trust.
+A nonempty DNS name or IP address requires a matching SAN. An empty name
+checks a chain without establishing host identity. Explicit roots replace
+the system pool. A missing configured store fails closed. Files are limited
+to 32 MiB, individual certificates to 1 MiB, chains to ten certificates
+and issuer searches to 100 candidates. The system pool is cached by the
+values of SSL_CERT_FILE and SSL_CERT_DIR. Restart after rotating a file at
+the same path. Only strict DER and positive nonzero serials are accepted.
+Revocation and certificate policy processing are outside this validator.
+OCSP, CRL, AIA and policy extensions are metadata. No URLs are fetched.
+
+## TLS profile
+
+TLS 1.2 uses ECDHE and extended master secret. TLS 1.3 verifies the
+CertificateVerify transcript and both versions require Finished before
+publishing a connection. The supported AEADs are AES-GCM and
+ChaCha20-Poly1305. See `tests/e2e/stdlib/tls_interop.py` for independent
+loopback peers, protocol errors and trust failures. Session tickets are
+discarded. Client authentication, early data, resumption, renegotiation
+and static RSA exchange are not implemented. A caller that enables
+`insecureSkipVerify` loses identity and trust checks.
+
+Only use authenticated peer names and trusted certificate stores in
+production. Private key files must be unencrypted and protected by the
+host. The implementation makes no guarantee of erasing every copy of key
+material. Interoperability tests do not provide an independent security
+review.
+
 ## Curve25519, ChaCha20-Poly1305, Argon2 and JWT
 
 Native RFC vectors test interoperability. For the packages in this section
@@ -27,7 +69,9 @@ The timings from the test drivers measure throughput only.
 - JWT byte keys select HS256/384/512 and must be at least the digest length.
   Use distinct keys per algorithm and check the expected algorithm, issuer,
   audience and required claims before authorizing a request. The typed key
-  API supports Ed25519. RS and ES methods return `unsupportedAlgorithm`.
+  API checks the concrete key type for Ed25519, ES256 (P-256), ES384
+  (P-384) and RS256/384/512 (RSA modulus of at least 2048 bits).
+  JWS ECDSA signatures carry two fixed-width unsigned integers.
   Verified parsing checks expiry and not-before. Unverified parsing makes
   no authenticity claim. The parser rejects duplicate object names,
   unsupported critical headers and padded or noncanonical base64url.
@@ -67,7 +111,7 @@ values. Only the public limb count and input lengths affect them.
   CRT exponentiations. OAEP decryption checks the padding with masks and has a
   single error for every failure.
 
-**Checked in the generated machine code (macOS arm64, this compiler).** The
+**Historical macOS arm64 observations.** The
 unrolled 4- and 6-limb `montMul` contains no conditional branch except the
 stack probe in the prologue. The unrolled 4- and 6-limb `add` and `sub`,
 `carry` and `borrow` contain none at all. `condSub` and `lookup` branch
@@ -133,7 +177,7 @@ matches. GCM recomputes H = AES_K(0) on every call because the GCM record
 has no field for it. CTR, CBC, CFB and OFB only XOR and call the block
 cipher. Counter increments use carries, not data-dependent branches.
 
-**Checked in the generated machine code (macOS arm64, this compiler).**
+**Historical macOS arm64 observations.**
 The AES block encryption and decryption bodies and `subWord` have no
 conditional branch except the stack probe and the round loop counter. The
 GHASH multiplication branches only on its public loop counter (`i < 64`

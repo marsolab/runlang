@@ -1,0 +1,65 @@
+package main
+
+use "fmt"
+use "os"
+use "strconv"
+use "strings"
+use "time"
+
+let layout = "2006-01-02T15:04:05.000000000Z07:00"
+
+fun checkDate(seconds int, nanos int, offset int, d int) !void {
+    let zone = time.Location{name: "fixed", offset: offset}
+    let stamp = time.unix(seconds, nanos)
+    let wall = stamp.inLocation(@zone)
+    let text = wall.format(layout)
+    let parsed = try time.parse(layout, text)
+    if not parsed.equal(stamp) or not wall.equal(stamp) or int(parsed.sub(wall)) != 0 { panic("zone changed instant") }
+    if wall.add(-1).add(1).format(layout) != text { panic("zone lost on add") }
+    let rounded = wall.round(d)
+    let truncated = wall.truncate(d)
+    fmt.printf("%s %d %d %d %d %d %d\n", text, wall.weekday(), stamp.unixSeconds(), truncated.unixSeconds(), int(truncated.sub(time.unix(truncated.unixSeconds(), 0))), rounded.unixSeconds(), int(rounded.sub(time.unix(rounded.unixSeconds(), 0))))
+}
+
+fun test() !void {
+    let args = os.args()
+    if len(args) > 1 {
+        let data = try os.readFile(args[1])
+        for line in strings.split(string(data), "\n") {
+            let v = strings.fields(line)
+            if len(v) == 0 { continue }
+            try checkDate(try strconv.atoi(v[0]), try strconv.atoi(v[1]), try strconv.atoi(v[2]), try strconv.atoi(v[3]))
+        }
+        return
+    }
+    fmt.println(time.local.offset)
+    for value in []string{"2000-02-29", "2024-02-29", "1900-02-29", "2023-02-29", "2000-00-30", "2000-13-00", "2023-04-31", "2023-01-00", "2023-1-1", "2024/01/01", "2a24-01-01", "2024-01-01x"} {
+        switch time.parse("2006-01-02", value) {
+            .ok(d) :: { fmt.println(d.string()) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    for value in []string{"24:00:00", "23:60:00", "22:59:60", "12:34:5x", "12:34", "12:34:56x"} {
+        switch time.parse("15:04:05", value) {
+            .ok(_) :: { panic("invalid clock") },
+            .err(_) :: {},
+        }
+    }
+    let f = "Mon, 02 Jan 2006 15:04:05 GMT"
+    let d = try time.parse(f, "Sun, 06 Nov 1994 08:49:37 GMT")
+    let long = try time.parse("Monday, 02-Jan-06 15:04:05 MST", "Sunday, 06-Nov-94 08:49:37 GMT")
+    let short = try time.parse("Mon Jan _2 15:04:05 2006", "Sun Nov  6 08:49:37 1994")
+    fmt.println(d.format(f), long.equal(d), short.equal(d), d.unixSeconds())
+    fmt.println(time.date(2024, 13, 0, 24, 0, 0, -1, @time.utc).format(layout))
+    let clock = try time.parse("3:04:05.999 pm -0700", "1:59:01.12 pm -0230")
+    fmt.println(clock.string(), clock.inLocation(@time.utc).format(layout))
+    let tick = <-time.after(time.millisecond)
+    fmt.println(tick.unixSeconds() > 0, tick.year() >= 2000, tick.format("Z07:00"))
+}
+
+pub fun main() {
+    switch test() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

@@ -1,0 +1,162 @@
+package http
+
+use "context"
+use "io"
+use "net"
+use "net/internal/h2"
+use "net/internal/httpwire"
+use "strconv"
+use "strings"
+use "time"
+
+fun fromFields(fields []h2.Field) Header {
+    var headers = newHeader()
+    for f in fields { headers.add(f.name, f.value) }
+    return headers
+}
+
+fun fieldsFor(fields []h2.Field, h @Header) ![]h2.Field {
+    var result = fields
+    for name in h.keys() {
+        if not token(name) { return HttpError.protocolError }
+        let lower = strings.toLower(name)
+        switch lower {
+            "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade" :: { continue },
+            _ :: {},
+        }
+        for value in h.values(name) {
+            if not validValue(value) { return HttpError.protocolError }
+            result = append(result, h2.field(lower, ows(value)))
+        }
+    }
+    return .ok(result)
+}
+
+fun sendHead(stream h2.Stream, status Status, h @Header) !void {
+    let start = []h2.Field{h2.field(":status", strconv.itoa(status.code()))}
+    try stream.sendHeaders(try fieldsFor(start, h), false, false)
+}
+
+fun (w &ResponseWriter) commitH2() !void {
+    for line in w.fields.values("Trailer") {
+        for item in strings.split(line, ",") {
+            let name = canonical(ows(item))
+            if not token(name) or forbiddenTrailer(name) { return HttpError.protocolError }
+            w.announced = append(w.announced, name)
+            w.fields.del(name)
+        }
+    }
+    try sendHead(__builtin_unwrap(w.stream), w.status, @w.fields)
+}
+
+fun (w &ResponseWriter) finishH2() !void {
+    let stream = __builtin_unwrap(w.stream)
+    if len(w.announced) == 0 {
+        try stream.send([]byte{}, true)
+        return
+    }
+    var fields = newHeader()
+    for name in w.announced {
+        for value in w.pending.values(name) { fields.add(name, value) }
+    }
+    try stream.sendHeaders(try fieldsFor([]h2.Field{}, @fields), true, true)
+}
+
+fun h2RequestBody(stream h2.Stream) io.ReadCloser {
+    let open = alloc(chan bool, 1)
+    open <- true
+    let access = fun(data []byte, closing bool) !int {
+        let active = <-open
+        open <- (active and not closing)
+        if closing { return 0 }
+        if not active { return io.IoError.closed }
+        return try stream.read(data)
+    }
+    return InputBody{access: access}
+}
+
+fun dispatchH2(handler Handler, remote string, stream h2.Stream, head h2.Head, ctx context.Context) !void {
+    var r Request
+    r.proto = "HTTP/2.0"
+    r.ctx = ctx
+    r.host = head.authority
+    r.remoteAddr = remote
+    switch parseMethod(head.method) {
+        .ok(m) :: { r.method = m },
+        .err(_) :: {
+            try stream.sendHeaders([]h2.Field{h2.field(":status", "501")}, true, false)
+            return
+        },
+    }
+    r.requestUri = if r.method == Method.connect :: r.host else head.path
+    switch requestTarget(r.method, r.requestUri) {
+        .ok(u) :: { r.url = u },
+        .err(_) :: {
+            try stream.sendHeaders([]h2.Field{h2.field(":status", "400")}, true, false)
+            return
+        },
+    }
+    r.header = fromFields(head.fields)
+    r.header.del("Host")
+    r.formInput = formInput()
+    r.contentLength = head.length
+    r.body = h2RequestBody(stream)
+    var w = writerFor(@r, null)
+    w.stream = stream
+    if r.header.has("Expect") {
+        if not equalASCII(r.header.get("Expect"), "100-continue") {
+            errorResponse(&w, "Expectation Failed", Status.expectationFailed)
+            try w.finish()
+            return
+        }
+        try w.interim(Status.continue)
+    }
+    if r.method == Method.options and r.requestUri == "*" {
+        w.setHeader("Content-Length", "0")
+        w.writeHeader(Status.ok)
+    } else { handler.serveHttp(&w, @r) }
+    // A buffered success must not race validation of a pending request
+    // body. Drain the stream even if the handler closed its view.
+    // Flushed responses, errors and large uploads support early replies.
+    if not w.sent and w.status.isSuccess() and head.length <= drainLimit and r.method != Method.connect {
+        let buf []byte = block
+        var left = drainLimit + 1
+        for left > 0 {
+            let size = if left < len(buf) :: left else len(buf)
+            let n = try stream.read(buf[..size])
+            if n == 0 { break }
+            left = left - n
+        }
+    }
+    try w.finish()
+}
+
+fun (s &Server) serveH2(number int, conn net.Conn, cursor &httpwire.Cursor) !void {
+    var options h2.Options
+    options.maxStreams = int(s.maxConcurrentStreams)
+    options.maxFrame = int(s.maxReadFrameSize)
+    options.maxList = s.maxHeaderBytes
+    options.idle = int(s.idleTimeout)
+    options.readTimeout = int(s.readTimeout)
+    options.writeTimeout = int(s.writeTimeout)
+    options.parent = s.baseContext
+    var zero time.Time
+    try conn.setDeadline(zero)
+    let addr = conn.remoteAddr()
+    let remote = addr.string()
+    let handler = s.handler
+    let session = try h2.server(conn, options, fun(stream h2.Stream, head h2.Head, ctx context.Context) !void {
+        try dispatchH2(handler, remote, stream, head, ctx)
+    })
+    defer session.close()
+    lifeLock.lock()
+    if s.state[0].closed {
+        lifeLock.unlock()
+        return
+    }
+    var peer = s.state[0].peers[number]
+    peer.session = session
+    s.state[0].peers[number] = peer
+    lifeLock.unlock()
+    try session.serve(cursor)
+}

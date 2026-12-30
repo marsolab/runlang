@@ -1,0 +1,244 @@
+package x509
+
+use "crypto/internal/der"
+use "strings"
+use "unsafe"
+use "url"
+
+Constraint struct {
+    excluded bool
+    tag int
+    text string
+    address []byte
+    mask []byte
+}
+
+fun (c &Certificate) basicConstraints(r &der.Reader) !void {
+    var seq = try r.sequence()
+    c.basic = true
+    if seq.peek() == 1 {
+        c.isCA = try seq.boolean()
+        if not c.isCA { return CertError.malformedCertificate }
+    }
+    if seq.more() {
+        if not c.isCA { return CertError.malformedCertificate }
+        c.pathLimit = try seq.number()
+    }
+    try seq.end()
+}
+
+fun (c &Certificate) usages(r &der.Reader) !void {
+    let bits = try r.take(3)
+    if not der.validBits(bits) or len(bits) < 2 or len(bits) > 3 { return CertError.malformedCertificate }
+    let n = (len(bits) - 1) * 8 - int(bits[0])
+    if n < 1 or n > 9 or int(bits[len(bits) - 1]) % unsafe.shiftLeft(1, int(bits[0]) + 1) == 0 {
+        return CertError.malformedCertificate
+    }
+    c.usageSet = true
+    let keys = []KeyUsage{KeyUsage.digitalSignature, KeyUsage.contentCommitment, KeyUsage.keyEncipherment,
+        KeyUsage.dataEncipherment, KeyUsage.keyAgreement, KeyUsage.certSign, KeyUsage.crlSign,
+        KeyUsage.encipherOnly, KeyUsage.decipherOnly}
+    for i in 0..n {
+        if unsafe.shiftRight(int(bits[1 + i / 8]), 7 - i % 8) % 2 != 0 {
+            c.keyUsage = append(c.keyUsage, keys[i])
+        }
+    }
+}
+
+fun (c &Certificate) extendedUsages(r &der.Reader) !void {
+    var seq = try r.sequence()
+    if not seq.more() { return CertError.malformedCertificate }
+    c.extendedSet = true
+    for seq.more() {
+        let id = try seq.oid()
+        switch id {
+            "2.5.29.37.0" :: { c.anyUsage = true },
+            "1.3.6.1.5.5.7.3.1" :: { c.extKeyUsage = append(c.extKeyUsage, ExtKeyUsage.serverAuth) },
+            "1.3.6.1.5.5.7.3.2" :: { c.extKeyUsage = append(c.extKeyUsage, ExtKeyUsage.clientAuth) },
+            "1.3.6.1.5.5.7.3.3" :: { c.extKeyUsage = append(c.extKeyUsage, ExtKeyUsage.codeSigning) },
+            "1.3.6.1.5.5.7.3.4" :: { c.extKeyUsage = append(c.extKeyUsage, ExtKeyUsage.emailProtection) },
+            "1.3.6.1.5.5.7.3.8" :: { c.extKeyUsage = append(c.extKeyUsage, ExtKeyUsage.timeStamping) },
+            "1.3.6.1.5.5.7.3.9" :: { c.extKeyUsage = append(c.extKeyUsage, ExtKeyUsage.ocspSigning) },
+            _ :: {},
+        }
+    }
+}
+
+fun (c &Certificate) names(r &der.Reader, critical bool) !void {
+    var seq = try r.sequence()
+    if not seq.more() { return CertError.malformedCertificate }
+    for seq.more() {
+        let item = try seq.next()
+        if len(item.data) == 0 { return CertError.malformedCertificate }
+        switch item.tag {
+            129 :: {
+                let text = try ascii(item.data)
+                if not strings.contains(text, "@") { return CertError.malformedCertificate }
+                c.emailAddresses = append(c.emailAddresses, text)
+            },
+            130 :: { c.dnsNames = append(c.dnsNames, try ascii(item.data)) },
+            134 :: {
+                let text = try ascii(item.data)
+                let uri = try url.parse(text)
+                if uri.scheme == "" { return CertError.malformedCertificate }
+                c.uris = append(c.uris, text)
+            },
+            135 :: {
+                if len(item.data) != 4 and len(item.data) != 16 { return CertError.malformedCertificate }
+                c.ipAddresses = append(c.ipAddresses, item.data)
+            },
+            160, 163, 164, 165, 136 :: { if critical { c.unhandled = true } },
+            _ :: { return CertError.malformedCertificate },
+        }
+    }
+}
+
+fun contiguous(mask []byte) bool {
+    var zero = false
+    for b in mask {
+        for j in 0..8 {
+            if unsafe.shiftRight(b, 7 - j) % 2 == 0 { zero = true }
+            else if zero { return false }
+        }
+    }
+    return true
+}
+
+fun (c &Certificate) subtrees(seq &der.Reader, excluded bool) !void {
+    if not seq.more() { return CertError.malformedCertificate }
+    for seq.more() {
+        var tree = try seq.sequence()
+        let base = try tree.next()
+        try tree.end()
+        var x Constraint
+        x.excluded = excluded
+        x.tag = base.tag
+        if x.tag == 135 {
+            let n = len(base.data) / 2
+            if len(base.data) != 8 and len(base.data) != 32 { return CertError.malformedCertificate }
+            x.address = base.data[..n]
+            x.mask = base.data[n..]
+            if not contiguous(x.mask) { return CertError.malformedCertificate }
+        } else if x.tag == 129 or x.tag == 130 or x.tag == 134 {
+            x.text = try ascii(base.data)
+            if x.text == "" or strings.contains(x.text, "*") { return CertError.malformedCertificate }
+        } else {
+            c.unhandled = true
+            continue
+        }
+        c.constraints = append(c.constraints, x)
+    }
+}
+
+fun (c &Certificate) nameConstraints(r &der.Reader) !void {
+    var seq = try r.sequence()
+    if not seq.more() { return CertError.malformedCertificate }
+    if seq.peek() == 160 {
+        var allow = try seq.child(160)
+        try c.subtrees(&allow, false)
+    }
+    if seq.peek() == 161 {
+        var deny = try seq.child(161)
+        try c.subtrees(&deny, true)
+    }
+    try seq.end()
+}
+
+fun (c &Certificate) authority(r &der.Reader) !void {
+    var seq = try r.sequence()
+    if seq.peek() == 128 { c.authorityKeyId = try seq.take(128) }
+    if seq.peek() == 161 { try seq.take(161) }
+    if seq.peek() == 130 { try seq.take(130) }
+    try seq.end()
+}
+
+fun (c &Certificate) access(r &der.Reader) !void {
+    var descriptions = try r.sequence()
+    for descriptions.more() {
+        var d = try descriptions.sequence()
+        let method = try d.oid()
+        let location = try d.next()
+        try d.end()
+        if location.tag == 134 {
+            let uri = try ascii(location.data)
+            if method == "1.3.6.1.5.5.7.48.1" { c.ocspServers = append(c.ocspServers, uri) }
+            if method == "1.3.6.1.5.5.7.48.2" { c.issuingCertificateUrls = append(c.issuingCertificateUrls, uri) }
+        }
+    }
+}
+
+fun (c &Certificate) distribution(r &der.Reader) !void {
+    var points = try r.sequence()
+    for points.more() {
+        var point = try points.sequence()
+        if point.peek() == 160 {
+            var full = try point.child(160)
+            if full.peek() == 160 {
+                var names = try full.child(160)
+                for names.more() {
+                    let name = try names.next()
+                    if name.tag == 134 { c.crlDistributionPoints = append(c.crlDistributionPoints, try ascii(name.data)) }
+                }
+            } else { try full.take(161) }
+            try full.end()
+        }
+        if point.peek() == 129 { try point.take(129) }
+        if point.peek() == 162 { try point.take(162) }
+        try point.end()
+    }
+}
+
+fun (c &Certificate) policyIdentifiers(r &der.Reader) !void {
+    var seq = try r.sequence()
+    if not seq.more() { return CertError.malformedCertificate }
+    for seq.more() {
+        var p = try seq.sequence()
+        let id = try p.oid()
+        for other in c.policies { if id == other { return CertError.malformedCertificate } }
+        c.policies = append(c.policies, id)
+        if p.more() { try p.take(48) }
+        try p.end()
+    }
+}
+
+fun (c &Certificate) extension(id string, data []byte, critical bool) !void {
+    var r = der.input(data)
+    switch id {
+        "2.5.29.19" :: { try c.basicConstraints(&r) },
+        "2.5.29.15" :: { try c.usages(&r) },
+        "2.5.29.37" :: { try c.extendedUsages(&r) },
+        "2.5.29.17" :: { try c.names(&r, critical) },
+        "2.5.29.14" :: { c.subjectKeyId = try r.take(4) },
+        "2.5.29.35" :: { try c.authority(&r) },
+        "2.5.29.30" :: { try c.nameConstraints(&r) },
+        "2.5.29.32" :: { try c.policyIdentifiers(&r) },
+        "2.5.29.31" :: { try c.distribution(&r) },
+        "1.3.6.1.5.5.7.1.1" :: { try c.access(&r) },
+        _ :: {
+            if critical { c.unhandled = true }
+            return
+        },
+    }
+    try r.end()
+    try der.validate(data)
+}
+
+fun (c &Certificate) readExtensions(list der.Reader) !void {
+    var seen = alloc(map[string]bool)
+    var seq = list
+    if not seq.more() { return CertError.malformedCertificate }
+    for seq.more() {
+        var field = try seq.sequence()
+        let id = try field.oid()
+        if hasKey(seen, id) { return CertError.malformedCertificate }
+        seen[id] = true
+        var critical = false
+        if field.peek() == 1 {
+            critical = try field.boolean()
+            if not critical { return CertError.malformedCertificate }
+        }
+        let data = try field.take(4)
+        try field.end()
+        try c.extension(id, data, critical)
+    }
+}

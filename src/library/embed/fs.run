@@ -1,0 +1,127 @@
+package embed
+
+use "io/fs"
+use "path"
+use "sort"
+use "strings"
+
+// fsys exposes the same bytes through the hierarchical io/fs interfaces.
+// A path is relative to the root ".". FileInfo and DirEntry use basenames.
+pub fun (d @Dir) fsys() fs.ReadDirFS { return Tree{dir:d.*} }
+
+type Tree struct {
+    implements { fs.FS, fs.ReadDirFS }
+    dir Dir
+}
+
+fun (t @Tree) entry(name string) !EmbedDirEntry {
+    if not fs.validPath(name) { return fs.FsError.invalid_path }
+    let f = t.dir.lookup(name)
+    if f != null { return EmbedDirEntry{file:__builtin_unwrap(f), directory:false} }
+    if name != "." {
+        let prefix = name + "/"
+        let i = t.dir.lowerBound(prefix)
+        if i == t.dir.count() or not strings.hasPrefix(t.dir.pathAt(i), prefix) { return fs.FsError.not_found }
+    }
+    return EmbedDirEntry{file:File{filename:name, data:[]byte{}}, directory:true}
+}
+
+fun (t @Tree) open(name string) !fs.File {
+    let e = try t.entry(name)
+    return EmbedFile{file:e.file, directory:e.directory, pos:0}
+}
+
+fun (t @Tree) readDir(name string) ![]fs.DirEntry {
+    let parent = try t.entry(name)
+    if not parent.directory { return fs.FsError.not_directory }
+    let prefix = if name == "." :: "" else name + "/"
+    var names = alloc([]string, 0)
+    var seen = alloc(map[string]bool)
+    for i in t.dir.lowerBound(prefix)..t.dir.count() {
+        let filename = t.dir.pathAt(i)
+        if not strings.hasPrefix(filename, prefix) { break }
+        var end = len(prefix)
+        for end < len(filename) and filename[end] != 47 { end = end + 1 }
+        let child = filename[..end]
+        if not seen[child] {
+            seen[child] = true
+            names = append(names, child)
+        }
+    }
+    sort.stringsSort(names)
+    var entries = alloc([]fs.DirEntry, len(names))
+    for child in names {
+        let item fs.DirEntry = try t.entry(child)
+        entries = append(entries, item)
+    }
+    return entries
+}
+
+// Each open has an independent cursor. Closing an immutable file is a no-op.
+pub EmbedFile struct {
+    implements { fs.File }
+    file File
+    directory bool
+    pos int
+}
+
+pub fun (ef @EmbedFile) stat() !fs.FileInfo {
+    return EmbedFileInfo{file:ef.file, directory:ef.directory}
+}
+
+pub fun (ef &EmbedFile) read(buf []byte) !int {
+    if ef.directory { return fs.FsError.invalid_path }
+    if ef.pos >= len(ef.file.data) { return 0 }
+    let n = copy(buf, ef.file.data[ef.pos..])
+    ef.pos = ef.pos + n
+    return n
+}
+
+pub fun (ef @EmbedFile) close() !void {}
+
+pub EmbedFileInfo struct {
+    implements { fs.FileInfo }
+    file File
+    directory bool
+}
+
+pub fun (i @EmbedFileInfo) name() string { return path.base(i.file.filename) }
+
+pub fun (i @EmbedFileInfo) size() int { return len(i.file.data) }
+
+pub fun (i @EmbedFileInfo) mode() fs.FileMode {
+    if i.directory { return .directory }
+    return .regular
+}
+
+// No host timestamps are stored in a reproducible embedded image.
+pub fun (i @EmbedFileInfo) modTime() int { return 0 }
+
+pub fun (i @EmbedFileInfo) isDir() bool { return i.directory }
+
+pub fun (i @EmbedFileInfo) mod_time() int { return i.modTime() }
+
+pub fun (i @EmbedFileInfo) is_dir() bool { return i.isDir() }
+
+pub EmbedDirEntry struct {
+    implements { fs.DirEntry }
+    file File
+    directory bool
+}
+
+pub fun (e @EmbedDirEntry) name() string { return path.base(e.file.filename) }
+
+pub fun (e @EmbedDirEntry) isDir() bool { return e.directory }
+
+pub fun (e @EmbedDirEntry) typeMode() fs.FileMode {
+    if e.directory { return .directory }
+    return .regular
+}
+
+pub fun (e @EmbedDirEntry) info() !fs.FileInfo {
+    return EmbedFileInfo{file:e.file, directory:e.directory}
+}
+
+pub fun (e @EmbedDirEntry) is_dir() bool { return e.isDir() }
+
+pub fun (e @EmbedDirEntry) type_mode() fs.FileMode { return e.typeMode() }

@@ -634,6 +634,66 @@ static bool timer_in_range(int64_t start, int64_t seconds, int64_t nanos) {
     return stamp - (uint64_t)start <= (uint64_t)end - (uint64_t)start;
 }
 
+/* A signal can outlive the Context which created it. Dropping the final
+ * reference and cancelling a chain both have bounded stack use. */
+static void test_context_signals(void) {
+    RUN_ASSERT(!run_poller_has_waiters());
+    run_chan_t *root = run_chan_new(1, 0);
+    run_runtime_context_init(root, NULL, NULL, INT64_MAX, 0);
+    run_chan_t *leaf = run_chan_retain(root);
+    for (int i = 0; i < 20000; ++i) {
+        run_chan_t *child = run_chan_new(1, 0);
+        run_runtime_context_init(child, leaf, NULL, i % 127 == 0 ? INT64_MAX : -1, 0);
+        run_chan_release(leaf);
+        leaf = child;
+    }
+    RUN_ASSERT(run_poller_has_waiters());
+    run_runtime_context_cancel(root);
+    RUN_ASSERT_EQ(run_runtime_context_cause(leaf), 1);
+    RUN_ASSERT(!run_poller_has_waiters());
+    run_chan_release(root);
+    run_chan_release(leaf);
+
+    root = run_chan_new(1, 0);
+    run_runtime_context_init(root, NULL, NULL, INT64_MAX, 0);
+    leaf = run_chan_new(1, 0);
+    run_runtime_context_init(leaf, root, NULL, -1, 0);
+    run_chan_release(root);
+    RUN_ASSERT(run_poller_has_waiters());
+    run_chan_release(leaf);
+    RUN_ASSERT(!run_poller_has_waiters());
+
+    /* A user-defined parent may close an ordinary channel. Cancelled and
+     * abandoned siblings must already have been removed from its list. */
+    root = run_chan_new(1, 0);
+    leaf = run_chan_new(1, 0);
+    run_runtime_context_init(leaf, root, NULL, INT64_MAX, 0);
+    for (int i = 0; i < 300; ++i) {
+        run_chan_t *peer = run_chan_new(1, 0);
+        run_runtime_context_init(peer, root, NULL, INT64_MAX, 0);
+        if (i % 2 == 0)
+            run_runtime_context_cancel(peer);
+        run_chan_release(peer);
+    }
+    run_chan_close(root);
+    RUN_ASSERT_EQ(run_runtime_context_cause(leaf), 3);
+    run_runtime_context_cancel(leaf);
+    RUN_ASSERT_EQ(run_runtime_context_cause(leaf), 3);
+    run_chan_release(leaf);
+    run_chan_release(root);
+    RUN_ASSERT(!run_poller_has_waiters());
+
+    root = run_chan_new(1, 0);
+    leaf = run_chan_new(1, 0);
+    run_runtime_context_init(root, NULL, NULL, 1, 0);
+    run_runtime_context_init(leaf, root, NULL, -1, 0);
+    while (run_poller_has_waiters())
+        run_poller_poll();
+    RUN_ASSERT_EQ(run_runtime_context_cause(leaf), 2);
+    run_chan_release(leaf);
+    run_chan_release(root);
+}
+
 static void test_timer_queue(void) {
     enum { count = 1031 };
     run_chan_t *timers[count];
@@ -734,6 +794,7 @@ void run_test_poller(void) {
     RUN_TEST(test_poller_pipe_read_delayed);
     RUN_TEST(test_poller_multiple_fds);
     RUN_TEST(test_poller_shared_observers);
+    RUN_TEST(test_context_signals);
     RUN_TEST(test_timer_queue);
     RUN_TEST(test_timer_native_ownership);
     RUN_TEST(test_timer_wakes_poller);

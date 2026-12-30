@@ -1,0 +1,213 @@
+package http
+
+use "bytes"
+use "context"
+use "io"
+use "time"
+use "url"
+
+// timeout spans all redirects and reading the final response body.
+pub Client struct {
+    pub timeout time.Duration
+    pub transport Transport?
+    pub jar CookieJar?
+    pub checkRedirect (fun(req @Request, via []@Request) !void)?
+    pub maxRedirects int
+    fallback Transport
+}
+
+pub var defaultClient = newClient()
+
+pub fun newClient() Client {
+    var c Client
+    c.maxRedirects = 10
+    return c
+}
+
+fun (c &Client) connectionPool() Transport {
+    initLock.lock()
+    defer initLock.unlock()
+    switch c.transport {
+        .some(value) :: {
+            var t = value
+            if len(t.pool) == 0 {
+                t.init()
+                c.transport = t
+            }
+            return t
+        },
+        .null :: {
+            if len(c.fallback.pool) == 0 {
+                c.fallback.maxIdleConns = 100
+                c.fallback.idleConnTimeout = time.Duration(90 * time.second)
+                c.fallback.dialTimeout = time.Duration(30 * time.second)
+                c.fallback.tlsHandshakeTimeout = time.Duration(10 * time.second)
+                c.fallback.init()
+            }
+            return c.fallback
+        },
+    }
+}
+
+pub fun (c &Client) closeIdleConnections() {
+    var t = c.connectionPool()
+    t.closeIdleConnections()
+}
+
+fun redirectStatus(s Status) bool {
+    return s == Status.movedPermanently or s == Status.found or s == Status.seeOther or s == Status.temporaryRedirect or s == Status.permanentRedirect
+}
+
+fun redirected(previous @Request, location string, status Status) !Request {
+    let ref = try parseUrl(location)
+    var next = previous.clone()
+    next.url = previous.url.resolveReference(@ref)
+    next.host = authority(@next.url)
+    let before = try endpoint(@previous.url)
+    let after = try endpoint(@next.url)
+    if previous.url.scheme != next.url.scheme or not equalASCII(before, after) {
+        for key in []string{"Authorization", "Cookie", "Proxy-Authorization", "Www-Authenticate"} {
+            next.header.del(key)
+        }
+    }
+    next.header.del("Referer")
+    if previous.url.scheme != "https" or next.url.scheme != "http" {
+        next.header.set("Referer", previous.url.scheme + "://" + authority(@previous.url) + previous.url.requestUri())
+    }
+    if status == Status.temporaryRedirect or status == Status.permanentRedirect {
+        try next.rewind()
+    } else {
+        if next.method != Method.head { next.method = Method.get }
+        next.body = null
+        next.replay = null
+        next.contentLength = 0
+        next.transferEncoding = []string{}
+        for key in []string{"Content-Length", "Transfer-Encoding", "Content-Type", "Content-Encoding", "Expect"} {
+            next.header.del(key)
+        }
+    }
+    return next
+}
+
+fun (c &Client) follow(first Request) !Response {
+    var current = first
+    var transport = c.connectionPool()
+    var history = alloc([]Response, 0)
+    var limit = c.maxRedirects
+    if limit <= 0 { limit = 10 }
+    for {
+        var outgoing = current.clone()
+        let target = outgoing.url.string()
+        switch c.jar {
+            .some(jar) :: {
+                for cookie in jar.cookies(target) { outgoing.addCookie(@cookie) }
+            },
+            .null :: {},
+        }
+        var response = try transport.roundTrip(@outgoing)
+        switch c.jar {
+            .some(jar) :: {
+                let cookies = response.cookies()
+                if len(cookies) > 0 { jar.setCookies(target, cookies) }
+            },
+            .null :: {},
+        }
+        let location = response.header.get("Location")
+        if not redirectStatus(response.status) or location == "" { return response }
+        try response.close()
+        if len(history) >= limit { return HttpError.tooManyRedirects }
+        let next = try redirected(@current, location, response.status)
+        history = append(history, response)
+        switch c.checkRedirect {
+            .some(check) :: {
+                var via = alloc([]@Request, len(history))
+                for item in history { via = append(via, __builtin_unwrap(item.request)) }
+                try check(@next, via)
+            },
+            .null :: {},
+        }
+        current = next
+    }
+}
+
+TimedBody struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    body io.ReadCloser
+    timer context.CancelResult
+}
+
+fun (b &TimedBody) read(data []byte) !int {
+    switch b.body.read(data) {
+        .ok(n) :: {
+            if n == 0 and len(data) > 0 { b.timer.cancel() }
+            return n
+        },
+        .err(e) :: {
+            b.timer.cancel()
+            return .err(e)
+        },
+    }
+}
+
+fun (b &TimedBody) close() !void {
+    defer b.timer.cancel()
+    try b.body.close()
+}
+
+// do follows redirects without mutating the caller's headers. It transfers
+// ownership of the final response body to the caller, including on 4xx/5xx.
+pub fun (c &Client) do(req @Request) !Response {
+    var current = req.clone()
+    if int(c.timeout) <= 0 { return try c.follow(current) }
+    var parent = context.empty()
+    switch req.ctx {
+        .some(p) :: { parent = p },
+        .null :: {},
+    }
+    var timer = context.withTimeout(parent, c.timeout)
+    current.ctx = timer.ctx
+    switch c.follow(current) {
+        .err(e) :: {
+            timer.cancel()
+            return .err(e)
+        },
+        .ok(response) :: {
+            var result = response
+            switch response.body {
+                .some(body) :: {
+                    let timed io.ReadCloser = TimedBody{body: body, timer: timer}
+                    result.body = timed
+                },
+                .null :: { timer.cancel() },
+            }
+            return result
+        },
+    }
+}
+
+pub fun (c &Client) get(u string) !Response {
+    let req = try newRequest(Method.get, u, null)
+    return try c.do(@req)
+}
+
+pub fun (c &Client) post(u string, contentType string, body io.Reader) !Response {
+    var req = try newRequest(Method.post, u, body)
+    req.header.set("Content-Type", contentType)
+    return try c.do(@req)
+}
+
+pub fun (c &Client) head(u string) !Response {
+    let req = try newRequest(Method.head, u, null)
+    return try c.do(@req)
+}
+
+pub fun (c &Client) postForm(u string, data url.Values) !Response {
+    var body bytes.Buffer
+    try body.writeString(data.encode())
+    return try c.post(u, contentTypeForm, body)
+}
+
+pub fun get(u string) !Response { return try defaultClient.get(u) }
+pub fun post(u string, contentType string, body io.Reader) !Response { return try defaultClient.post(u, contentType, body) }
+pub fun head(u string) !Response { return try defaultClient.head(u) }
+pub fun postForm(u string, data url.Values) !Response { return try defaultClient.postForm(u, data) }

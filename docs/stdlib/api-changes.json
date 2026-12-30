@@ -1,0 +1,192 @@
+{
+  "bufio.scanBytes": {
+    "original": ["", ["[]byte", "bool"], "struct { advance int, token []byte, err bool }"],
+    "current": ["", ["[]byte", "bool"], "struct { pub advance int, pub token []byte, pub err bool }"],
+    "change": "public fields"
+  },
+  "bufio.scanLines": {
+    "original": ["", ["[]byte", "bool"], "struct { advance int, token []byte, err bool }"],
+    "current": ["", ["[]byte", "bool"], "struct { pub advance int, pub token []byte, pub err bool }"],
+    "change": "public fields"
+  },
+  "bufio.scanRunes": {
+    "original": ["", ["[]byte", "bool"], "struct { advance int, token []byte, err bool }"],
+    "current": ["", ["[]byte", "bool"], "struct { pub advance int, pub token []byte, pub err bool }"],
+    "change": "public fields"
+  },
+  "bufio.scanWords": {
+    "original": ["", ["[]byte", "bool"], "struct { advance int, token []byte, err bool }"],
+    "current": ["", ["[]byte", "bool"], "struct { pub advance int, pub token []byte, pub err bool }"],
+    "change": "public fields"
+  },
+  "cli.Command.findCommand": {
+    "original": ["@Command", ["[]string"], "struct { cmd (&Command)?, remaining []string }"],
+    "current": ["&Command", ["[]string"], "struct { pub cmd (&Command)?, pub remaining []string }"],
+    "change": "existing"
+  },
+  "cli.Command.parent": {
+    "original": ["@Command", [], "(&Command)?"],
+    "current": ["Command", [], "(&Command)?"],
+    "change": "existing"
+  },
+  "cli.Command.root": {
+    "original": ["@Command", [], "(&Command)?"],
+    "current": ["Command", [], "(&Command)?"],
+    "change": "existing"
+  },
+  "encoding/toml.Value.get": {
+    "original": ["Value", ["string"], "Value"],
+    "current": ["Value", ["string"], "Value?"],
+    "change": "#523"
+  },
+  "encoding/toml.Value.getArray": {
+    "original": ["Value", ["string"], "[]Value"],
+    "current": ["Value", ["string"], "([]Value)?"],
+    "change": "#523"
+  },
+  "encoding/toml.Value.getBool": {
+    "original": ["Value", ["string"], "bool"],
+    "current": ["Value", ["string"], "bool?"],
+    "change": "#523"
+  },
+  "encoding/toml.Value.getFloat": {
+    "original": ["Value", ["string"], "f64"],
+    "current": ["Value", ["string"], "f64?"],
+    "change": "#523"
+  },
+  "encoding/toml.Value.getInt": {
+    "original": ["Value", ["string"], "int"],
+    "current": ["Value", ["string"], "int?"],
+    "change": "#523"
+  },
+  "encoding/toml.Value.getString": {
+    "original": ["Value", ["string"], "string"],
+    "current": ["Value", ["string"], "string?"],
+    "change": "#523"
+  },
+  "encoding/toml.Value.getTable": {
+    "original": ["Value", ["string"], "Value"],
+    "current": ["Value", ["string"], "Value?"],
+    "change": "#523"
+  },
+  "flag.FlagSet.command": {
+    "original": ["@FlagSet", [], "(&FlagSet)?"],
+    "current": ["FlagSet", [], "(&FlagSet)?"],
+    "change": "existing"
+  },
+  "hash/fnv.new128": {
+    "original": ["", [], "hash.Fnv64"],
+    "current": ["", [], "hash.Fnv128"],
+    "change": "#529"
+  },
+  "hash/fnv.new128a": {
+    "original": ["", [], "hash.Fnv64"],
+    "current": ["", [], "hash.Fnv128"],
+    "change": "#529"
+  },
+  "io.pipe": {
+    "original": ["", [], "struct { reader PipeReader, writer PipeWriter }"],
+    "current": ["", [], "struct { pub reader PipeReader, pub writer PipeWriter }"],
+    "change": "public fields"
+  },
+  "log.JsonHandler.handle": {
+    "original": ["@JsonHandler", ["Level", "string", "[]Attr"], "!void"],
+    "current": ["JsonHandler", ["Level", "string", "[]Attr"], "!void"],
+    "change": "existing"
+  },
+  "log.Logger.debug": {
+    "original": ["@Logger", ["string", "...Attr"], ""],
+    "current": ["Logger", ["string", "...Attr"], ""],
+    "change": "existing"
+  },
+  "log.Logger.error": {
+    "original": ["@Logger", ["string", "...Attr"], ""],
+    "current": ["Logger", ["string", "...Attr"], ""],
+    "change": "existing"
+  },
+  "log.Logger.info": {
+    "original": ["@Logger", ["string", "...Attr"], ""],
+    "current": ["Logger", ["string", "...Attr"], ""],
+    "change": "existing"
+  },
+  "log.Logger.warn": {
+    "original": ["@Logger", ["string", "...Attr"], ""],
+    "current": ["Logger", ["string", "...Attr"], ""],
+    "change": "existing"
+  },
+  "log.Logger.with": {
+    "original": ["@Logger", ["...Attr"], "Logger"],
+    "current": ["Logger", ["...Attr"], "Logger"],
+    "change": "existing"
+  },
+  "log.TextHandler.handle": {
+    "original": ["@TextHandler", ["Level", "string", "[]Attr"], "!void"],
+    "current": ["TextHandler", ["Level", "string", "[]Attr"], "!void"],
+    "change": "existing"
+  },
+  "metrics.Set.newGauge": {
+    "original": ["&Set", ["string", "fun() f64"], "&Gauge"],
+    "current": ["&Set", ["string", "(fun() f64)?"], "&Gauge"],
+    "change": "existing"
+  },
+  "net.IpMask.size": {
+    "original": ["@IpMask", [], "struct { ones int, bits int }"],
+    "current": ["@IpMask", [], "struct { pub ones int, pub bits int }"],
+    "change": "public fields"
+  },
+  "net.Resolver.lookupSrv": {
+    "original": ["@Resolver", ["string", "string", "string"], "!struct { cname string, addrs []SrvRecord }"],
+    "current": ["@Resolver", ["string", "string", "string"], "!struct { pub cname string, pub addrs []SrvRecord }"],
+    "change": "public fields"
+  },
+  "net.UdpConn.readFrom": {
+    "original": ["&UdpConn", ["[]byte"], "!struct { n int, addr UdpAddr }"],
+    "current": ["&UdpConn", ["[]byte"], "!struct { pub n int, pub addr UdpAddr }"],
+    "change": "public fields"
+  },
+  "net.dialTcp": {
+    "original": ["", ["string", "@TcpAddr?", "@TcpAddr"], "!TcpConn"],
+    "current": ["", ["string", "(@TcpAddr)?", "@TcpAddr"], "!TcpConn"],
+    "change": "existing"
+  },
+  "net.dialUdp": {
+    "original": ["", ["string", "@UdpAddr?", "@UdpAddr"], "!UdpConn"],
+    "current": ["", ["string", "(@UdpAddr)?", "@UdpAddr"], "!UdpConn"],
+    "change": "existing"
+  },
+  "net.dialUnix": {
+    "original": ["", ["string", "@UnixAddr?", "@UnixAddr"], "!UnixConn"],
+    "current": ["", ["string", "(@UnixAddr)?", "@UnixAddr"], "!UnixConn"],
+    "change": "existing"
+  },
+  "net.lookupSrv": {
+    "original": ["", ["string", "string", "string"], "!struct { cname string, addrs []SrvRecord }"],
+    "current": ["", ["string", "string", "string"], "!struct { pub cname string, pub addrs []SrvRecord }"],
+    "change": "public fields"
+  },
+  "net.splitHostPort": {
+    "original": ["", ["string"], "!struct { host string, port string }"],
+    "current": ["", ["string"], "!struct { pub host string, pub port string }"],
+    "change": "public fields"
+  },
+  "net/http.Request.basicAuth": {
+    "original": ["@Request", [], "struct { username string, password string, ok bool }"],
+    "current": ["@Request", [], "struct { pub username string, pub password string, pub ok bool }"],
+    "change": "public fields"
+  },
+  "os.splitPath": {
+    "original": ["", ["string"], "struct { dir string, file string }"],
+    "current": ["", ["string"], "struct { pub dir string, pub file string }"],
+    "change": "public fields"
+  },
+  "os/signal.notifyContext": {
+    "original": ["", ["...Signal"], "struct { done chan struct {}, cancel fun() }"],
+    "current": ["", ["...Signal"], "Notification"],
+    "change": "#512"
+  },
+  "text/template.must": {
+    "original": ["", ["Template"], "Template"],
+    "current": ["", ["!Template"], "Template"],
+    "change": "#540"
+  }
+}

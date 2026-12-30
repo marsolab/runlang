@@ -103,7 +103,7 @@ fun leafExpand(p &MachineLeaf, functions []MachineFunction, names map[string]int
                 }
                 continue
             }
-            "loc", "assembly", "indirect", "atomic", "literal", "literal_table", "addr" :: {
+            "loc", "assembly", "indirect", "atomic", "count_bytes", "literal", "literal_table", "addr" :: {
                 return false
             }
             "jump", "imm" :: {}

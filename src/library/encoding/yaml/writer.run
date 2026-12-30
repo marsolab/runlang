@@ -1,0 +1,258 @@
+package yaml
+
+use "encoding/base64"
+use "sort"
+use "strconv"
+use "strings"
+use "unicode/utf8"
+
+// Convert dynamic containers without guessing a schema for user records.
+// An unsupported child rejects the document before the first byte is sent.
+fun toValue(v any, depth int) !Value {
+    if depth > maxDepth { return YamlError.syntax_error }
+    let fields (map[string]any)? = v
+    switch fields {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = try toValue(child, depth + 1) }
+            return .ok(Value.mapping(result))
+        },
+        .null :: {},
+    }
+    let list ([]any)? = v
+    switch list {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, try toValue(child, depth + 1)) }
+            return .ok(Value.sequence(result))
+        },
+        .null :: {},
+    }
+    return valueOf(v)
+}
+
+// Keep nonrecursive type selection out of the traversal stack.
+fun valueOf(v any) !Value {
+    let present any? = v
+    if present == null { return .ok(Value.null) }
+    let tree Value? = v
+    switch tree { .some(x) :: { return .ok(x) }, .null :: {} }
+    let number int? = v
+    switch number { .some(x) :: { return .ok(Value.int(x)) }, .null :: {} }
+    let text string? = v
+    switch text { .some(x) :: { return .ok(Value.string(x)) }, .null :: {} }
+    let real f64? = v
+    switch real { .some(x) :: { return .ok(Value.float(x)) }, .null :: {} }
+    let flag bool? = v
+    switch flag { .some(x) :: { return .ok(Value.bool(x)) }, .null :: {} }
+    let entries (map[string]Value)? = v
+    switch entries { .some(x) :: { return .ok(Value.mapping(x)) }, .null :: {} }
+    let items ([]Value)? = v
+    switch items { .some(x) :: { return .ok(Value.sequence(x)) }, .null :: {} }
+    let listint ([]int)? = v
+    switch listint {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.int(child)) }
+            return .ok(Value.sequence(result))
+        },
+        .null :: {},
+    }
+    let mapint (map[string]int)? = v
+    switch mapint {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.int(child) }
+            return .ok(Value.mapping(result))
+        },
+        .null :: {},
+    }
+    let listfloat ([]f64)? = v
+    switch listfloat {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.float(child)) }
+            return .ok(Value.sequence(result))
+        },
+        .null :: {},
+    }
+    let mapfloat (map[string]f64)? = v
+    switch mapfloat {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.float(child) }
+            return .ok(Value.mapping(result))
+        },
+        .null :: {},
+    }
+    let liststring ([]string)? = v
+    switch liststring {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.string(child)) }
+            return .ok(Value.sequence(result))
+        },
+        .null :: {},
+    }
+    let mapstring (map[string]string)? = v
+    switch mapstring {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.string(child) }
+            return .ok(Value.mapping(result))
+        },
+        .null :: {},
+    }
+    let listbool ([]bool)? = v
+    switch listbool {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.bool(child)) }
+            return .ok(Value.sequence(result))
+        },
+        .null :: {},
+    }
+    let mapbool (map[string]bool)? = v
+    switch mapbool {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.bool(child) }
+            return .ok(Value.mapping(result))
+        },
+        .null :: {},
+    }
+    return YamlError.type_mismatch
+}
+
+fun keysOf(entries map[string]Value) []string {
+    var keys = alloc([]string, len(entries))
+    for k, _ in entries { keys = append(keys, k) }
+    sort.stringsSort(keys)
+    return keys
+}
+
+
+fun plainText(text string) bool {
+    if len(text) == 0 or space(text[0]) or space(text[len(text) - 1]) { return false }
+    if strings.hasPrefix(text, "...") or strings.hasPrefix(text, "---") { return false }
+    let c = text[0]
+    if flowMark(c) or c == '-' or c == '?' or c == ':' or c == '#' or c == '&' or c == '*' or c == '!' or c == '|' or c == '>' or c == 34 or c == 39 or c == '%' or c == '@' or c == 96 { return false }
+    if text[len(text) - 1] == ':' or strings.contains(text, ": ") or strings.contains(text, " #") { return false }
+    let value = resolve(text)
+    return value.isString()
+}
+
+fun escaped(out &strings.Builder, text string) {
+    let hex = "0123456789abcdef"
+    out.writeByte(34)
+    for i in 0..len(text) {
+        let c = text[i]
+        if c == 34 or c == 92 {
+            out.writeByte(92)
+            out.writeByte(c)
+        } else if c < 32 or c == 127 {
+            out.writeString("\\x")
+            out.writeByte(hex[int(c) / 16])
+            out.writeByte(hex[int(c) % 16])
+        } else { out.writeByte(c) }
+    }
+    out.writeByte(34)
+}
+
+fun writeText(out &strings.Builder, text string, indent int, key bool) !void {
+    if not utf8.validString(text) or not printable(text) {
+        if key { return YamlError.type_mismatch }
+        out.writeString("!!binary \"")
+        out.writeString(base64.stdEncoding.encode(text))
+        out.writeByte(34)
+        return
+    }
+    if strings.contains(text, "\r") or strings.contains(text, "\t") or strings.hasSuffix(text, "\n\n") {
+        escaped(out, text)
+    } else if strings.contains(text, "\n") {
+        if key or text == "\n" {
+            escaped(out, text)
+            return
+        }
+        let clip = strings.hasSuffix(text, "\n")
+        out.writeString(if clip :: "|2" else "|2-")
+        let prefix = strings.repeat(" ", indent + 2)
+        let lines = strings.split(text, "\n")
+        let count = if clip :: len(lines) - 1 else len(lines)
+        for i in 0..count {
+            out.writeByte(10)
+            out.writeString(prefix)
+            out.writeString(lines[i])
+        }
+    } else if plainText(text) { out.writeString(text) }
+    else {
+        out.writeByte(39)
+        out.writeString(strings.replace(text, "'", "''"))
+        out.writeByte(39)
+    }
+}
+
+fun nonempty(v Value) bool {
+    switch v {
+        .sequence(items) :: { return len(items) > 0 },
+        .mapping(entries) :: { return len(entries) > 0 },
+        _ :: { return false },
+    }
+}
+
+fun writeChild(out &strings.Builder, v Value, indent int, depth int) !void {
+    if nonempty(v) {
+        out.writeByte(10)
+        try writeValue(out, v, indent + 2, depth + 1)
+    } else {
+        out.writeByte(32)
+        try writeValue(out, v, indent, depth + 1)
+    }
+}
+
+fun writeValue(out &strings.Builder, v Value, indent int, depth int) !void {
+    if depth > maxDepth { return YamlError.syntax_error }
+    switch v {
+        .null :: { out.writeString("null") },
+        .bool(b) :: { out.writeString(strconv.formatBool(b)) },
+        .int(n) :: { out.writeString(strconv.itoa(n)) },
+        .float(x) :: { out.writeString(floatText(x)) },
+        .string(s) :: { try writeText(out, s, indent, false) },
+        .sequence(items) :: {
+            if len(items) == 0 { out.writeString("[]") }
+            let prefix = strings.repeat(" ", indent) + "-"
+            for i in 0..len(items) {
+                if i > 0 { out.writeByte(10) }
+                out.writeString(prefix)
+                try writeChild(out, items[i], indent, depth)
+            }
+        },
+        .mapping(entries) :: {
+            if len(entries) == 0 { out.writeString("{}") }
+            let keys = keysOf(entries)
+            let prefix = strings.repeat(" ", indent)
+            for i in 0..len(keys) {
+                if i > 0 { out.writeByte(10) }
+                out.writeString(prefix)
+                try writeText(out, keys[i], indent, true)
+                out.writeByte(':')
+                try writeChild(out, entries[keys[i]], indent, depth)
+            }
+        },
+    }
+}
+
+// Emit one deterministic document with sorted keys and two-space indents.
+pub fun marshalString(v any) !string {
+    let value = try toValue(v, 0)
+    var out strings.Builder
+    try writeValue(&out, value, 0, 0)
+    out.writeByte(10)
+    return .ok(out.string())
+}
+
+pub fun marshal(v any) ![]byte {
+    let text = try marshalString(v)
+    let data []byte = text
+    return .ok(data)
+}

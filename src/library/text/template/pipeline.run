@@ -1,0 +1,185 @@
+package template
+
+use "strconv"
+use "strings"
+use "unicode"
+use "unicode/utf8"
+
+type TermKind = .constant | .dot | .variable | .function | .group
+
+Term struct {
+    kind TermKind
+    word string
+    fields []string
+    value any
+    nested int
+}
+
+Command struct {
+    terms []Term
+}
+
+Pipeline struct {
+    commands []Command
+    bind []string
+    assign bool
+}
+
+Expression struct {
+    tokens []string
+    pos int
+}
+
+fun (e @Expression) peek() string {
+    if e.pos >= len(e.tokens) { return "" }
+    return e.tokens[e.pos]
+}
+
+fun identifier(name string) bool {
+    if name == "" { return false }
+    let raw []byte = name
+    var i = 0
+    for i < len(raw) {
+        let r = utf8.decode(raw[i..])
+        if r.rune != 95 and not unicode.isLetter(r.rune) and (i == 0 or not unicode.isNumber(r.rune)) {
+            return false
+        }
+        i = i + r.size
+    }
+    return true
+}
+
+fun (p @Parser) known(name string) bool {
+    for i in p.scope..len(p.names) { if name == p.names[i] { return true } }
+    return false
+}
+
+fun unquote(text string) !string {
+    switch strconv.unquote(text) {
+        .ok(value) :: { return .ok(value) },
+        .err(_) :: { return TemplateError.parse_error },
+    }
+}
+
+fun literal(text string) !any {
+    var result any
+    if text == "nil" { return .ok(result) }
+    if text == "true" or text == "false" {
+        result = text == "true"
+        return .ok(result)
+    }
+    if quoted(text[0]) {
+        let s = try unquote(text)
+        if text[0] == 39 {
+            let r = utf8.decodeString(s)
+            if r.size == 0 or r.size != len(s) { return TemplateError.parse_error }
+            result = r.rune
+        } else { result = s }
+        return .ok(result)
+    }
+    switch strconv.parseInt(text, 0) {
+        .ok(n) :: { result = n
+            return .ok(result) },
+        .err(_) :: {},
+    }
+    if strings.contains(text, ".") or strings.contains(text, "e") or strings.contains(text, "E") or strings.contains(text, "p") or strings.contains(text, "P") {
+        switch strconv.parseFloat(text) {
+            .ok(f) :: { result = f
+                return .ok(result) },
+            .err(_) :: {},
+        }
+    }
+    return TemplateError.parse_error
+}
+
+fun (p &Parser) term(e &Expression, depth int) !Term {
+    let word = e.peek()
+    if word == "" { return TemplateError.parse_error }
+    e.pos = e.pos + 1
+    var term Term
+    if word == "(" {
+        term.kind = TermKind.group
+        term.nested = try p.commands(e, depth + 1)
+        if e.peek() != ")" { return TemplateError.parse_error }
+        e.pos = e.pos + 1
+        if strings.hasPrefix(e.peek(), ").") {
+            let parts = strings.split(e.peek(), ".")
+            for i in 1..len(parts) {
+                if not identifier(parts[i]) { return TemplateError.parse_error }
+                term.fields = append(term.fields, parts[i])
+            }
+            e.pos = e.pos + 1
+        }
+    } else if word[0] == '$' or (word[0] == '.' and (len(word) == 1 or word[1] < '0' or word[1] > '9')) {
+        let parts = strings.split(word, ".")
+        if word[0] == '$' {
+            term.kind = TermKind.variable
+            term.word = parts[0]
+            if not p.known(term.word) { return TemplateError.undefined_variable }
+        } else { term.kind = TermKind.dot }
+        if word != "." {
+            for i in 1..len(parts) {
+                if not identifier(parts[i]) { return TemplateError.parse_error }
+                term.fields = append(term.fields, parts[i])
+            }
+        }
+    } else if word != "nil" and word != "true" and word != "false" and identifier(word) {
+        if word == "if" or word == "range" or word == "with" or word == "end" or word == "else" or word == "break" or word == "continue" or word == "define" or word == "template" or word == "block" { return TemplateError.parse_error }
+        term.kind = TermKind.function
+        term.word = word
+    } else {
+        term.kind = TermKind.constant
+        term.value = try literal(word)
+    }
+    return .ok(term)
+}
+
+fun (p &Parser) commands(e &Expression, depth int) !int {
+    if depth > 100 { return TemplateError.parse_error }
+    var cmds = alloc([]Command, 0)
+    for {
+        var cmd Command
+        for e.peek() != "" and e.peek() != ")" and e.peek() != "|" {
+            let term = try p.term(e, depth)
+            cmd.terms = append(cmd.terms, term)
+        }
+        if len(cmd.terms) == 0 { return TemplateError.parse_error }
+        cmds = append(cmds, cmd)
+        if e.peek() != "|" { break }
+        e.pos = e.pos + 1
+    }
+    let index = len(p.pipes)
+    p.pipes = append(p.pipes, Pipeline{commands: cmds, bind: []string{}, assign: false})
+    return index
+}
+
+fun (p &Parser) pipeline(tokens []string, maxVars int) !int {
+    var e = Expression{tokens: tokens, pos: 0}
+    var names = alloc([]string, 0)
+    var assign = false
+    if len(tokens) >= 2 and (tokens[1] == ":=" or tokens[1] == "=" or tokens[1] == ",") {
+        for {
+            let name = e.peek()
+            if len(names) >= maxVars or len(name) < 2 or name[0] != '$' or not identifier(name[1..]) {
+                return TemplateError.parse_error
+            }
+            names = append(names, name)
+            e.pos = e.pos + 1
+            if e.peek() != "," { break }
+            e.pos = e.pos + 1
+        }
+        assign = e.peek() == "="
+        if not assign and e.peek() != ":=" { return TemplateError.parse_error }
+        e.pos = e.pos + 1
+    }
+    let index = try p.commands(&e, 0)
+    if e.pos != len(tokens) { return TemplateError.parse_error }
+    for name in names {
+        if assign {
+            if not p.known(name) { return TemplateError.undefined_variable }
+        } else { p.names = append(p.names, name) }
+    }
+    p.pipes[index].assign = assign
+    p.pipes[index].bind = names
+    return index
+}

@@ -1,0 +1,153 @@
+package h2
+
+use "bytes"
+use "net"
+use "net/internal/httpwire"
+
+// RFC 9113 sections 3, 4 and 6. Stream IDs and window increments have
+// a reserved high bit, error codes and SETTINGS values are full uint32.
+pub let preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+let maxWindow = 2147483647
+let initialWindow = 65535
+let normalFrame = 16384
+let largestFrame = 16777215
+
+Frame struct {
+    kind int
+    flags int
+    sid int
+    payload []byte
+}
+
+fun bit(flags int, mask int) bool { return flags / mask % 2 != 0 }
+
+fun uint(data []byte, pos int) int {
+    return ((int(data[pos]) * 256 + int(data[pos+1])) * 256 + int(data[pos+2])) * 256 + int(data[pos+3])
+}
+
+fun idAt(data []byte, pos int) int { return uint(data, pos) % 2147483648 }
+
+fun word(n int) []byte {
+    return []byte{byte(n / 16777216), byte(n / 65536 % 256), byte(n / 256 % 256), byte(n % 256)}
+}
+
+fun addFrame(out &bytes.Buffer, kind int, flags int, sid int, payload []byte) {
+    let n = len(payload)
+    out.write([]byte{byte(n / 65536), byte(n / 256 % 256), byte(n % 256), byte(kind), byte(flags)})
+    out.write(word(sid))
+    out.write(payload)
+}
+
+fun frame(kind int, flags int, sid int, payload []byte) []byte {
+    var out bytes.Buffer
+    addFrame(&out, kind, flags, sid, payload)
+    return out.bytes()
+}
+
+fun setting(out &bytes.Buffer, id int, n int) {
+    out.write([]byte{0, byte(id)})
+    out.write(word(n))
+}
+
+// Send HEADERS and every CONTINUATION in a single write lease.
+fun headerFrames(sid int, data []byte, end bool, maximum int) []byte {
+    var out bytes.Buffer
+    var flags = if end :: 1 else 0
+    var pos = 0
+    var kind = 1
+    for {
+        let last = len(data) - pos <= maximum
+        if last { flags = flags + 4 }
+        let next = if last :: len(data) else pos + maximum
+        addFrame(&out, kind, flags, sid, data[pos..next])
+        if last { return out.bytes() }
+        flags = 0
+        kind = 9
+        pos = next
+    }
+}
+
+// Sniff just enough bytes to identify a possible prior-knowledge
+// connection. Preserve the entire HTTP/1 request, even across reads.
+pub fun detect(c &httpwire.Cursor, conn net.Conn) !bool {
+    var prefix = ""
+    for len(prefix) < len(preface) {
+        if c.pos >= len(c.data) { try c.fill(conn) }
+        if c.data[c.pos] != preface[len(prefix)] {
+            c.data = prefix + c.data[c.pos..]
+            c.pos = 0
+            return false
+        }
+        c.pos = c.pos + 1
+        prefix = preface[..len(prefix) + 1]
+    }
+    return true
+}
+
+fun exact(c &httpwire.Cursor, conn net.Conn, n int) ![]byte {
+    var out bytes.Buffer
+    var left = n
+    for left > 0 {
+        if c.pos >= len(c.data) { try c.fill(conn) }
+        let available = len(c.data) - c.pos
+        let size = if available > left :: left else available
+        let part []byte = c.data[c.pos..c.pos + size]
+        try out.write(part)
+        c.pos = c.pos + size
+        left = left - size
+    }
+    return .ok(out.bytes())
+}
+
+fun nextFrame(c &httpwire.Cursor, conn net.Conn, maximum int) !Frame {
+    let h = try exact(c, conn, 9)
+    let n = uint(h, 0) / 256
+    if n > maximum { return Http2Error.frameSizeError }
+    let kind = int(h[3])
+    let flags = int(h[4])
+    let sid = idAt(h, 5)
+    if (kind <= 3 or kind == 5 or kind == 9) and sid == 0 { return Http2Error.protocolError }
+    if (kind == 4 or kind == 6 or kind == 7) and sid != 0 { return Http2Error.protocolError }
+    if (kind == 3 or kind == 8) and n != 4 { return Http2Error.frameSizeError }
+    if kind == 4 and (n % 6 != 0 or (bit(flags, 1) and n != 0)) { return Http2Error.frameSizeError }
+    if (kind == 6 and n != 8) or (kind == 7 and n < 8) { return Http2Error.frameSizeError }
+    return Frame{kind: kind, flags: flags, sid: sid, payload: try exact(c, conn, n)}
+}
+
+fun (f @Frame) content(selfDependency &bool) ![]byte {
+    var start = 0
+    var end = len(f.payload)
+    if bit(f.flags, 8) {
+        if end == 0 { return Http2Error.frameSizeError }
+        start = 1
+        end = end - int(f.payload[0])
+        if end < start { return Http2Error.protocolError }
+    }
+    if f.kind == 1 and bit(f.flags, 32) {
+        if len(f.payload) - start < 5 { return Http2Error.frameSizeError }
+        if idAt(f.payload, start) == f.sid { selfDependency.* = true }
+        start = start + 5
+        if start > end { return Http2Error.protocolError }
+    }
+    return .ok(f.payload[start..end])
+}
+
+fun headerBlock(first Frame, c &httpwire.Cursor, conn net.Conn, maximum int, maxList int, selfDependency &bool) ![]byte {
+    var encoded bytes.Buffer
+    try encoded.write(try first.content(selfDependency))
+    // Bound both compressed data and empty continuations. A Huffman
+    // symbol is at most 30 bits. Table updates need only a few bytes.
+    let limit = maxList * 4 + 64
+    var more = not bit(first.flags, 4)
+    var count = 0
+    for more {
+        count = count + 1
+        if count > 1024 or encoded.len() > limit { return Http2Error.enhanceYourCalm }
+        let f = try nextFrame(c, conn, maximum)
+        if f.kind != 9 or f.sid != first.sid { return Http2Error.protocolError }
+        try encoded.write(f.payload)
+        more = not bit(f.flags, 4)
+    }
+    if encoded.len() > limit { return Http2Error.compressionError }
+    return .ok(encoded.bytes())
+}

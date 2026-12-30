@@ -1,10 +1,12 @@
-package scrypt
+package main
+
+use "crypto/scrypt"
 
 use "fmt"
 
 // RFC 7914 section 12.
 fun derive(password []byte, salt []byte, n int, r int, p int) {
-    switch key(password, salt, n, r, p, 64) {
+    switch scrypt.key(password, salt, n, r, p, 64) {
         .ok(data) :: { show(data) },
         .err(e) :: { fmt.println(e) },
     }

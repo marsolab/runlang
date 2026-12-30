@@ -10,6 +10,8 @@ type PackageFile struct {
 }
 
 type PackageGraph struct {
+    reuse CheckCache
+    testing bool = false
     checkStyle CheckStyle
     debug bool
     checking bool
@@ -28,6 +30,7 @@ type PackageGraph struct {
     // opening directories or falling back to the caller's filesystem.
     embeddedPaths []string
     embeddedFiles map[string]string
+    assetInputs []string
     targets map[string]int
     active map[string]int
     names map[int]string
@@ -89,12 +92,18 @@ fun loadPackageImport(g &PackageGraph, path string, location string) {
         return
     }
     kind := g.catalog[path]
-    if g.active[path] != 0 and not (g.checking and g.contracts[g.targets[path]]) {
+    // Crypto contracts refer to the interfaces in crypto, whose convenience
+    // constructors import their implementations. Both backends need their
+    // Run bodies. Keep this exception confined to installed SDK contracts.
+    cryptoSource := kind < 0 and not g.checking and (path == "crypto" or (len(path) > 7 and path[..7] == "crypto/"))
+    if g.active[path] != 0 and not (g.checking and g.contracts[g.targets[path]]) and not cryptoSource {
         g.diagnostic = location + "import cycle through '" + path + "'"
         return
     }
     if g.targets[path] != 0 { return }
-    if kind < 0 and not g.checking {
+    // FNV constructors expose concrete digest records from hash. A bare
+    // interface contract cannot supply their layout or method bodies.
+    if kind < 0 and not g.checking and not cryptoSource and path != "hash" {
         g.targets[path] = -1
         return
     }
@@ -134,17 +143,48 @@ fun loadPackageFiles(g &PackageGraph, packageId int, paths []string) {
     } else { sources = driverReadSources(paths, &issue) }
     if issue.diagnostic != "" { g.diagnostic = issue.diagnostic
         return }
+    loadPackageInputs(g,packageId,paths,sources)
+}
+
+fun loadPackageInputs(g &PackageGraph, packageId int, paths []string, sources []string) {
     // Discover imports with the same lexer as the parser. Quoted strings and
     // comments cannot introduce a dependency, and the parser diagnoses syntax.
     for i in 0..len(paths) {
         source := sources[i]
+        cached := g.reuse.path != "" and checkSourceInput(&g.reuse,paths[i],source,packageId)
         var offset = 0
+        var site = 0
         for offset < len(source) {
+            if cached {
+                saved := g.reuse.inputs[paths[i]]
+                if site >= len(saved.imports) { break }
+                offset = saved.imports[site]
+                site = site + 1
+            }
             t := nextToken(source, offset)
             offset = t.end
+            // Raw SDK code imports unsafe for machine operations only.
+            // Load its hosted wrappers lazily on a public pointer selector.
+            if not g.checking and g.targets["unsafe"] == -1 and t.tag == "identifier" and t.end-t.start == 6 and source[t.start..t.end] == "unsafe" {
+                dot := nextToken(source,offset)
+                if source[dot.start..dot.end] == "." {
+                    op := nextToken(source,dot.end)
+                    if pointerOperation(source[op.start..op.end]) {
+                        g.targets["unsafe"] = 0
+                        g.catalog["unsafe"] = 1
+                        loadPackageImport(g,"unsafe",checkLocation(paths[i], source, 0, t.start) + ": ")
+                        if g.diagnostic != "" { return }
+                    }
+                }
+            }
             if t.tag == "kw_import" {
                 operand := nextToken(source, offset)
                 if operand.tag == "string_literal" {
+                    if g.reuse.path != "" and not cached {
+                        saved := g.reuse.inputs[paths[i]]
+                        saved.imports = append(saved.imports,t.start)
+                        g.reuse.inputs[paths[i]] = saved
+                    }
                     loadPackageImport(g, source[operand.start + 1..operand.end - 1], checkLocation(paths[i], source, 0, operand.start) + ": ")
                     if g.diagnostic != "" { return }
                     offset = operand.end
@@ -165,7 +205,8 @@ fun loadPackageGraph(input string, prefix string) PackageGraph {
 
 fun newPackageGraph(dir string, prefix string, checking bool) PackageGraph {
     var sdk SdkFeatures
-    g := PackageGraph{embeddedPaths: alloc([]string,0), embeddedFiles: alloc(map[string]string), sourceAbi:false, adapters:"", sdk: sdk, prototypes: false, checkStyle: CheckStyle{rich: false, color: false}, debug: false, nativeTarget: "", freestanding: false, unsafeAbi: false, checking: checking, contracts: alloc(map[int]bool), root: dir, stdlib: driverJoin(prefix, "share/run/stdlib"), catalog: alloc(map[string]int),
+    var reuse CheckCache
+    g := PackageGraph{reuse:reuse,assetInputs:alloc([]string,0),embeddedPaths: alloc([]string,0), embeddedFiles: alloc(map[string]string), sourceAbi:false, adapters:"", sdk: sdk, prototypes: false, checkStyle: CheckStyle{rich: false, color: false}, debug: false, nativeTarget: "", freestanding: false, unsafeAbi: false, checking: checking, contracts: alloc(map[int]bool), root: dir, stdlib: driverJoin(prefix, "share/run/stdlib"), catalog: alloc(map[string]int),
         targets: alloc(map[string]int), active: alloc(map[string]int), names: alloc(map[int]string),
         files: alloc(map[int]PackageFile), fileCount: 0, nextPackage: 1, diagnostic: ""}
     g.names[0] = "main"
@@ -173,8 +214,13 @@ fun newPackageGraph(dir string, prefix string, checking bool) PackageGraph {
 }
 
 fun loadGraphForMode(input string, prefix string, checking bool) PackageGraph {
+    return readPackageGraph(input,prefix,checking,false)
+}
+
+fun readPackageGraph(input string, prefix string, checking bool, incremental bool) PackageGraph {
     dir := if os.isFile(input) :: driverDir(input) else input
     g := newPackageGraph(dir, prefix, checking)
+    if incremental { checkCacheInit(&g.reuse,input,prefix) }
     var issue = DriverInputError{diagnostic: ""}
     paths := driverSourcePaths(input, &issue)
     if issue.diagnostic != "" { g.diagnostic = issue.diagnostic
@@ -217,6 +263,7 @@ fun backendMember(b &Backend, access int) string {
     if target <= 0 { return "" }
     name := backendText(b, n.mainToken + 1)
     key := packageSymbol(target, name)
+    if not b.checking and qualifier == "unsafe" and target == b.targets["unsafe"] and b.exports[key] == 0 { return "" }
     if b.exports[key] < 0 { backendError(b, access, "'" + qualifier + "." + name + "' is private") }
     if b.exports[key] == 0 { backendError(b, access, "package '" + qualifier + "' has no member '" + name + "'") }
     return key

@@ -1,0 +1,238 @@
+package http
+
+use "crypto/rand"
+use "encoding/hex"
+use "html"
+use "io"
+use "mime"
+use "os"
+use "path"
+use "sort"
+use "strconv"
+use "strings"
+use "time"
+use "url"
+
+FileTree struct {
+    implements { Handler }
+    root string
+}
+
+// Serve a trusted, stable directory tree. Reject parent components and
+// symlinks, including symlinks in intermediate directories.
+pub fun fileServer(root string) Handler? {
+    let handler Handler = FileTree{root: path.clean(root)}
+    return handler
+}
+
+fun safeFilePath(name string) bool {
+    if index(name, 0) >= 0 or index(name, '\\') >= 0 or index(name, ':') >= 0 { return false }
+    for part in strings.split(name, "/") { if part == ".." { return false } }
+    return true
+}
+
+fun filePath(root string, name string) !string {
+    if not safeFilePath(name) { return HttpError.invalidUrl }
+    var current = root
+    for part in strings.split(name, "/") {
+        if part == "" or part == "." { continue }
+        current = path.join(current, part)
+        let info = try os.lstat(current)
+        if info.mode == os.FileMode.symlink { return os.FileError.permissionDenied }
+    }
+    return current
+}
+
+fun (tree FileTree) serveHttp(w &ResponseWriter, r @Request) {
+    switch filePath(tree.root, r.url.path) {
+        .ok(name) :: { serveFile(w, r, name) },
+        .err(_) :: { missing(w, r) },
+    }
+}
+
+fun listDirectory(w &ResponseWriter, name string) !void {
+    let entries = try os.readDir(name)
+    var names = alloc([]string, len(entries))
+    for entry in entries {
+        if entry.fileType == os.FileMode.symlink { continue }
+        let suffix = if entry.isDir :: "/" else ""
+        names = append(names, entry.name + suffix)
+    }
+    sort.stringsSort(names)
+    w.setHeader("Content-Type", "text/html; charset=utf-8")
+    try w.writeString("<!doctype html>\n<meta charset=\"utf-8\">\n<pre>\n")
+    for item in names {
+        let link = if strings.hasSuffix(item, "/") :: url.pathEscape(item[..len(item) - 1]) + "/" else url.pathEscape(item)
+        try w.writeString("<a href=\"./" + html.escapeString(link) + "\">" + html.escapeString(item) + "</a>\n")
+    }
+    try w.writeString("</pre>\n")
+}
+
+fun notModified(w &ResponseWriter, r @Request, modified int) bool {
+    let stamp = time.unix(modified, 0)
+    w.setHeader("Last-Modified", stamp.format(httpDate))
+    if r.method != Method.get and r.method != Method.head { return false }
+    let condition = r.header.get("If-Modified-Since")
+    if condition == "" { return false }
+    switch parseDate(condition) {
+        .ok(t) :: {
+            if not stamp.afterTime(t) {
+                w.writeHeader(Status.notModified)
+                return true
+            }
+        },
+        .err(_) :: {},
+    }
+    return false
+}
+
+ByteRange struct {
+    start int
+    length int
+}
+
+fun (part ByteRange) description(size int) string {
+    return "bytes " + strconv.itoa(part.start) + "-" + strconv.itoa(part.start + part.length - 1) + "/" + strconv.itoa(size)
+}
+
+// Use an empty list for the entire representation. Bound multipart
+// overhead and ignore range sets that would amplify the file contents.
+fun ranges(text string, size int) ![]ByteRange {
+    var result = alloc([]ByteRange, 0)
+    if len(text) < 6 or not equalASCII(text[..6], "bytes=") { return result }
+    let parts = strings.split(text[6..], ",")
+    if len(parts) > 16 { return result }
+    var left = size
+    for raw in parts {
+        let pair = ows(raw)
+        let dash = index(pair, '-')
+        if dash < 0 { return HttpError.protocolError }
+        var start = 0
+        var end = size
+        if dash == 0 {
+            let suffix = try unsigned(pair[1..], 10)
+            if suffix == 0 { continue }
+            if suffix < size { start = size - suffix }
+        } else {
+            start = try unsigned(pair[..dash], 10)
+            if dash + 1 < len(pair) {
+                let last = try unsigned(pair[dash + 1..], 10)
+                if last < start { return HttpError.protocolError }
+                if last < size { end = last + 1 }
+            }
+        }
+        if start >= size { continue }
+        let n = end - start
+        if n > left { return []ByteRange{} }
+        left = left - n
+        result = append(result, ByteRange{start: start, length: n})
+    }
+    if len(result) == 0 { return HttpError.protocolError }
+    return result
+}
+
+fun writeRange(w &ResponseWriter, f &os.File, part ByteRange) !void {
+    if w.method == Method.head or part.length == 0 { return }
+    try f.seek(part.start, io.SeekWhence.start)
+    var remaining = part.length
+    let data []byte = block
+    for remaining > 0 {
+        let limit = if remaining > len(data) :: len(data) else remaining
+        let n = try f.read(data[..limit])
+        if n <= 0 or n > limit { return HttpError.unexpectedEof }
+        try w.write(data[..n])
+        remaining = remaining - n
+    }
+}
+
+fun serveRegular(w &ResponseWriter, r @Request, name string, size int) !void {
+    var file = try os.open(name)
+    defer file.close()
+    var kind = mime.typeByExtension(path.ext(name))
+    if kind == "" {
+        let buf []byte = block
+        let n = try file.read(buf[..512])
+        kind = detectContentType(buf[..n])
+    }
+    w.setHeader("Accept-Ranges", "bytes")
+    w.setHeader("Content-Type", kind)
+    var requested = r.header.get("Range")
+    let condition = r.header.get("If-Range")
+    if condition != "" and condition != w.pending.get("Last-Modified") { requested = "" }
+    if r.method != Method.get { requested = "" }
+    var parts = alloc([]ByteRange, 0)
+    switch ranges(requested, size) {
+        .err(_) :: {
+            w.setHeader("Content-Range", "bytes */" + strconv.itoa(size))
+            errorResponse(w, "Requested Range Not Satisfiable", Status.rangeNotSatisfiable)
+            return
+        },
+        .ok(selected) :: { parts = selected },
+    }
+    if len(parts) == 0 {
+        w.setHeader("Content-Length", strconv.itoa(size))
+        w.writeHeader(Status.ok)
+        try writeRange(w, &file, ByteRange{start: 0, length: size})
+    } else if len(parts) == 1 {
+        w.setHeader("Content-Range", parts[0].description(size))
+        w.setHeader("Content-Length", strconv.itoa(parts[0].length))
+        w.writeHeader(Status.partialContent)
+        try writeRange(w, &file, parts[0])
+    } else {
+        let boundary = hex.encode(try rand.bytes(24))
+        var fields = alloc([]string, len(parts))
+        let final = "--" + boundary + "--\r\n"
+        var total = len(final)
+        for part in parts {
+            let field = "--" + boundary + "\r\nContent-Range: " + part.description(size) + "\r\nContent-Type: " + kind + "\r\n\r\n"
+            fields = append(fields, field)
+            if total > 9223372036854775807 - part.length - len(field) - 2 { return HttpError.bodyTooLarge }
+            total = total + len(field) + part.length + 2
+        }
+        w.setHeader("Content-Type", "multipart/byteranges; boundary=" + boundary)
+        w.setHeader("Content-Length", strconv.itoa(total))
+        w.writeHeader(Status.partialContent)
+        for i in 0..len(parts) {
+            try w.writeString(fields[i])
+            try writeRange(w, &file, parts[i])
+            try w.writeString("\r\n")
+        }
+        try w.writeString(final)
+    }
+}
+
+fun servePath(w &ResponseWriter, r @Request, name string) !void {
+    if not safeFilePath(r.url.path) { return HttpError.invalidUrl }
+    var info = try os.lstat(name)
+    var target = name
+    if info.isDir {
+        if not strings.hasSuffix(r.url.path, "/") {
+            let query = if r.url.query == "" :: "" else "?" + r.url.query
+            w.redirect("./" + url.pathEscape(path.base(r.url.path)) + "/" + query, Status.movedPermanently)
+            return
+        }
+        target = path.join(name, "index.html")
+        switch os.lstat(target) {
+            .ok(indexInfo) :: { info = indexInfo },
+            .err(_) :: {
+                if not notModified(w, r, info.modTime) { try listDirectory(w, name) }
+                return
+            },
+        }
+    }
+    if info.mode != os.FileMode.regular or info.size < 0 { return os.FileError.notFound }
+    if notModified(w, r, info.modTime) { return }
+    try serveRegular(w, r, target, info.size)
+}
+
+// The supplied path is a server-side name. Use fileServer to resolve
+// a request relative to a document root.
+pub fun serveFile(w &ResponseWriter, r @Request, path string) {
+    switch servePath(w, r, path) {
+        .ok :: {},
+        .err(_) :: {
+            if not w.written { missing(w, r) }
+            else { w.failed = true }
+        },
+    }
+}

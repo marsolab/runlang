@@ -2,6 +2,8 @@ package rtsystem
 
 use "unsafe"
 
+fun ___asan_unpoison_memory_region(ptr CPtr, size CSize)
+
 fun allocateTask(routine CTask, arg CPtr, node i32) &CGoroutine {
     task := unsafe.pointer(CGoroutine, zeroAlloc(unsafe.sizeOf(CGoroutine)))
     task.id = u64(unsafe.atomicFetchAdd(&nextTask, 1, relaxed) + 1)
@@ -24,6 +26,11 @@ fun finishTask(task &CGoroutine) {
         if remaining <= 0 {
             runPollerWakeup()
             wakeAllWorkers()
+        }
+        // The last runGExit frame never returns. On the scheduler stack
+        // retire its ASan redzones before this address can be mapped again.
+        if unsafe.defined(RUN_ASAN) {
+            ___asan_unpoison_memory_region(task.stackLo, CSize(task.stackCommitted))
         }
         runVmemFree(CPtr(int(task.stackBase) - pageSize), CSize(task.stackSize + pageSize))
     }

@@ -1,0 +1,230 @@
+package h2
+
+// Separate dynamic tables are maintained for the two directions of
+// each connection. The encoder caps memory even if the peer allows more.
+pub Field struct {
+    pub name string
+    pub value string
+    pub never bool
+}
+
+pub fun field(name string, value string) Field {
+    return Field{name: name, value: value, never: false}
+}
+
+fun cost(f Field) int { return 32 + len(f.name) + len(f.value) }
+
+Table struct {
+    entries []Field
+    count int
+    used int
+    capacity int
+}
+
+fun (t &Table) evict(target int) {
+    var n = t.count
+    for n > 0 and t.used > target {
+        n = n - 1
+        t.used = t.used - cost(t.entries[n])
+        t.entries[n] = field("", "")
+    }
+    t.count = n
+}
+
+fun (t &Table) resize(n int) {
+    t.capacity = n
+    t.evict(n)
+}
+
+fun (t &Table) insert(f Field) {
+    let size = cost(f)
+    t.evict(t.capacity - size)
+    if size > t.capacity { return }
+    var i = t.count
+    if i == len(t.entries) { t.entries = append(t.entries, f) }
+    t.count = t.count + 1
+    for i > 0 {
+        t.entries[i] = t.entries[i - 1]
+        i = i - 1
+    }
+    t.entries[0] = f
+    t.used = t.used + size
+}
+
+fun (t @Table) get(idx int) !Field {
+    if idx <= 0 or idx > len(indexedFields) + t.count { return Http2Error.compressionError }
+    if idx <= len(indexedFields) { return indexedFields[idx - 1] }
+    return t.entries[idx - len(indexedFields) - 1]
+}
+
+Block struct {
+    data []byte
+    pos int
+}
+
+// Each continuation contributes seven more low-order bits. Reject an
+// overlong representation even if extra zero digits would still fit.
+fun (b &Block) integer(mask int) !int {
+    if b.pos == len(b.data) { return Http2Error.compressionError }
+    var n = int(b.data[b.pos]) % (mask + 1)
+    b.pos = b.pos + 1
+    if n != mask { return n }
+    var factor = 1
+    for i in 0..5 {
+        if b.pos == len(b.data) { return Http2Error.compressionError }
+        let more = int(b.data[b.pos])
+        b.pos = b.pos + 1
+        n = n + factor * (more % 128)
+        if n > 4294967295 { return Http2Error.compressionError }
+        if more < 128 { return n }
+        factor = factor * 128
+    }
+    return Http2Error.compressionError
+}
+
+fun (b &Block) text(limit int) !string {
+    if limit < 0 or b.pos == len(b.data) { return Http2Error.compressionError }
+    let compressed = b.data[b.pos] >= 128
+    let n = try b.integer(127)
+    if n > len(b.data) - b.pos { return Http2Error.compressionError }
+    let value = b.data[b.pos..b.pos + n]
+    b.pos = b.pos + n
+    if compressed { return try huffmanDecode(value, limit) }
+    if n > limit { return Http2Error.compressionError }
+    return string(value)
+}
+
+pub Decoder struct {
+    table Table
+    limit int
+}
+
+pub fun decoder() Decoder {
+    return Decoder{table: Table{entries: alloc([]Field, 0), count: 0, used: 0, capacity: 4096}, limit: 4096}
+}
+
+// A failed decode invalidates the peer's compression state and MUST
+// terminate the connection, including for otherwise discarded streams.
+pub fun (d &Decoder) decode(data []byte, maxSize int) ![]Field {
+    var block = Block{data: data, pos: 0}
+    var fields = alloc([]Field, 0)
+    var left = maxSize
+    var updates = 0
+    for block.pos < len(data) {
+        let kind = int(data[block.pos])
+        if kind >= 32 and kind < 64 {
+            let n = try block.integer(31)
+            updates = updates + 1
+            if len(fields) != 0 or n > d.limit or updates > 2 or (updates == 2 and n < d.table.capacity) {
+                return Http2Error.compressionError
+            }
+            d.table.resize(n)
+            continue
+        }
+        var f Field
+        if kind >= 128 {
+            f = try d.table.get(try block.integer(127))
+        } else {
+            let idx = try block.integer(if kind >= 64 :: 63 else 15)
+            if idx == 0 { f.name = try block.text(left - 32) }
+            else {
+                let entry = try d.table.get(idx)
+                f.name = entry.name
+            }
+            f.value = try block.text(left - 32 - len(f.name))
+            f.never = kind >= 16 and kind < 32
+            if kind >= 64 { d.table.insert(f) }
+        }
+        left = left - cost(f)
+        if left < 0 { return Http2Error.compressionError }
+        fields = append(fields, f)
+    }
+    return .ok(fields)
+}
+
+Encoding struct { data []byte }
+
+fun (w &Encoding) number(base int, mask int, value int) {
+    if value < mask {
+        w.data = append(w.data, byte(base + value))
+        return
+    }
+    w.data = append(w.data, byte(base + mask))
+    var n = value - mask
+    for n >= 128 {
+        w.data = append(w.data, byte(n % 128 + 128))
+        n = n / 128
+    }
+    w.data = append(w.data, byte(n))
+}
+
+fun (w &Encoding) text(value string) {
+    let compressed = huffmanEncode(value)
+    if len(compressed) != 0 and len(compressed) < len(value) {
+        w.number(128, 127, len(compressed))
+        for b in compressed { w.data = append(w.data, b) }
+    } else {
+        w.number(0, 127, len(value))
+        for i in 0..len(value) { w.data = append(w.data, value[i]) }
+    }
+}
+
+pub Encoder struct {
+    table Table
+    smallest int
+    change bool
+}
+
+pub fun encoder() Encoder { return Encoder{table: Table{entries: alloc([]Field, 0), count: 0, used: 0, capacity: 4096}, smallest: 0, change: false} }
+
+pub fun (e &Encoder) setLimit(size int) {
+    let n = if size > 4096 :: 4096 else size
+    if n == e.table.capacity { return }
+    if not e.change or n < e.smallest { e.smallest = n }
+    e.change = true
+    e.table.resize(n)
+}
+
+fun (e &Encoder) emit(w &Encoding, f Field) {
+    let name = f.name
+    let secret = f.never or name == "authorization" or name == "proxy-authorization" or name == "cookie" or name == "set-cookie"
+    var idx = 0
+    for i in 0..len(indexedFields) {
+        let item = indexedFields[i]
+        if item.name != name { continue }
+        if idx == 0 { idx = i + 1 }
+        if not secret and item.value == f.value {
+            w.number(128, 127, i + 1)
+            return
+        }
+    }
+    for i in 0..e.table.count {
+        let item = e.table.entries[i]
+        if item.name != name { continue }
+        let slot = len(indexedFields) + i + 1
+        if idx == 0 { idx = slot }
+        if not secret and item.value == f.value {
+            w.number(128, 127, slot)
+            return
+        }
+    }
+    if secret { w.number(16, 15, idx) }
+    else if cost(f) > e.table.capacity { w.number(0, 15, idx) }
+    else {
+        w.number(64, 63, idx)
+        e.table.insert(f)
+    }
+    if idx == 0 { w.text(name) }
+    w.text(f.value)
+}
+
+pub fun (e &Encoder) encode(fields []Field) []byte {
+    var w Encoding
+    if e.change {
+        if e.smallest < e.table.capacity { w.number(32, 31, e.smallest) }
+        w.number(32, 31, e.table.capacity)
+        e.change = false
+    }
+    for f in fields { e.emit(&w, f) }
+    return w.data
+}

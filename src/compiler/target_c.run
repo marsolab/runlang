@@ -27,6 +27,7 @@ type DeferredCall struct {
 }
 
 type CallState struct {
+    rawBorrows bool = false
     aliases map[string]int
     aliasState map[string]int
     rawByShape map[string]string
@@ -189,6 +190,21 @@ fun isNumber(ty string) bool { return scalarCType(ty) != "" }
 fun isResult(ty string) bool { return len(ty) > 1 and ty[0] == '!' }
 
 fun backendName(b &Backend, id int, name string, upper bool) {
+    // These SDK methods predate the camelCase rule. Implementations must
+    // keep their original spelling in C exports and IR.
+    fileMethod := name == "is_dir" or name == "mod_time" or name == "type_mode"
+    protoMethod := name == "proto_marshal" or name == "proto_unmarshal" or name == "proto_size"
+    if not upper and (fileMethod or protoMethod) {
+        if b.nodes[id].tag == "method_sig" or (b.nodes[id].tag == "fn_decl" and receiverId(b,id) != 0) { return }
+    }
+    if not upper and name == "int_n" and b.nodes[id].tag == "fn_decl" {
+        pkg := backendPackage(b,id)
+        if (pkg == 0 and b.contracts.rootName == "rand") or (pkg > 0 and pkg == b.targets["math/rand"]) { return }
+    }
+    if not upper and (name == "assert_eq" or name == "assert_ne" or name == "assert_err") and b.nodes[id].tag == "fn_decl" {
+        pkg := backendPackage(b,id)
+        if (pkg == 0 and b.contracts.rootName == "testing") or (pkg > 0 and pkg == b.targets["testing"]) { return }
+    }
     var valid = len(name) > 0
     if valid {
         c := name[0]
@@ -237,12 +253,18 @@ fun backendType(b &Backend, id int) string {
         if simdElement(s) != "" or isNumber(s) or s == "bool" or s == "string" or s == "void" or s == "any" { return s }
         if backendPackage(b, id) < 0 { return contractLocalType(b, id, s) }
         key := backendSymbol(b, id, s)
-        if b.records[key] != 0 or b.interfaces[key] != 0 { return key }
+        if b.records[key] != 0 or b.interfaces[key] != 0 {
+            if b.globals.traceReads { checkRecordRead(b,key) }
+            return key
+        }
         if b.calls.aliases[key] != 0 { return key }
     }
     if n.tag == "field_access" {
         key := backendMember(b, id)
-        if key != "" and (b.records[key] != 0 or b.interfaces[key] != 0 or b.calls.aliases[key] != 0) { return key }
+        if key != "" and (b.records[key] != 0 or b.interfaces[key] != 0 or b.calls.aliases[key] != 0) {
+            if b.globals.traceReads { checkRecordRead(b,key) }
+            return key
+        }
         qualifier := b.nodes[n.lhs]
         if key != "" {
             backendError(b,id,"'" + backendText(b,qualifier.mainToken) + "." + backendText(b,n.mainToken+1) + "' is not a type")
@@ -362,7 +384,7 @@ fun coerceValue(b &Backend, id int, v CValue, ty string) CValue {
 fun coerceTypedValue(b &Backend, id int, v CValue, ty string, argument int) CValue {
     if v.ty == ty and ty != "void" { return v }
     if ty == "any" { return boxedValue(b, id, v) }
-    if (v.ty == "any" or b.interfaces[v.ty] != 0) and dynamicConcrete(b, ty) {
+    if (v.ty == "any" or b.interfaces[v.ty] != 0) and dynamicPayload(b, ty) {
         return dynamicExtraction(b, id, v, ty, false)
     }
     if b.interfaces[ty] != 0 {
@@ -599,6 +621,10 @@ fun backendUnit(b &Backend) {
             if b.functions[name] != 0 or b.records[name] != 0 { backendError(b, id, "duplicate definition of '" + name + "'") }
             if n.tag == "fn_decl" {
                 if n.rhs != 0 { declarationsOnly = false }
+                if exported and n.rhs == 0 and layoutQuery(raw) {
+                    pkg := backendPackage(b,id)
+                    if (pkg == 0 and b.contracts.rootName == "unsafe") or (pkg > 0 and pkg == b.targets["unsafe"]) { continue }
+                }
                 if raw == "(" or (n.rhs == 0 and not b.unsafeAbi) { backendError(b, id, "method or bodyless function unsupported") }
                 if b.unsafeAbi and n.rhs == 0 {
                     if exported or backendPackage(b, id) != 0 { backendError(b,id,"ABI imports must be private root declarations") }
@@ -804,6 +830,8 @@ fun analyzePackageIR(paths []string, graph &PackageGraph, objectOnly bool, noDce
 }
 
 fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, noDce bool, checking bool, irMode bool, raw &RawTarget) BackendResult {
+    var started = -1
+    if not graph.unsafeAbi and not graph.freestanding { started = profileStart() }
     var rootName = ""
     packageIds := alloc([]int, len(paths))
     starts := alloc([]int, len(paths))
@@ -816,13 +844,15 @@ fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, n
         packageIds = append(packageIds, file.packageId)
         offset := len(source)
         starts = append(starts, offset)
-        localTokens := tokenize(part)
+        localTokens := if graph.reuse.selective :: checkTokens(&graph.reuse,part,offset) else tokenize(part)
         for t in localTokens {
             tokens = append(tokens, Token{tag: t.tag, start: t.start + offset, end: t.end + offset})
         }
         ends = append(ends, len(tokens))
         source = source + part + "\n"
     }
+    profileEnd(started,"lex",len(tokens),"tokens")
+    if started >= 0 { started = profileStart() }
     parser := Parser{
         source: source, tokens: tokens, pos: 0, packageNameTok: -1,
         nodes: alloc(map[int]AstNode), extra: alloc(map[int]int), errors: alloc(map[int]ParseError),
@@ -836,6 +866,9 @@ fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, n
         if parser.errorCount != 0 {
             issue := parser.errors[0]
             return BackendResult{code: "", diagnostic: parseFileDiagnostic(paths[i], graph.files[i].source, issue.offset - starts[i], issue)}
+        }
+        if graph.reuse.path != "" and not graph.reuse.selective {
+            checkOutline(&graph.reuse,&parser,root,i,paths[i],graph.files[i].packageId,starts[i],graph.files[i].source,false)
         }
         var hasPackage = false
         for j in 0..root.rhs {
@@ -877,19 +910,33 @@ fun analyzePackageTarget(paths []string, graph &PackageGraph, objectOnly bool, n
         b.memoryPackage = graph.targets["unsafe/memory"]
     }
     if graph.freestanding and graph.nativeTarget == "" { b.kernelPrefix = "run_" + graph.names[0] + "__" }
+    b.globals.assets.virtual = graph.embeddedPaths
+    b.globals.assets.contents = graph.embeddedFiles
     collectPackageNames(&b)
+    profileEnd(started,"parse",parser.nodeCount,"nodes")
+    if started >= 0 { started = profileStart() }
     if graph.unsafeAbi and graph.nativeTarget != "" {
         if b.diagnostic == "" { rawUnit(&b,raw) }
         return BackendResult{code:"", diagnostic:b.diagnostic}
     }
     if checking {
+        b.globals.traceReads = graph.reuse.path != ""
         if b.diagnostic == "" { checkUnit(&b, graph) }
+        graph.assetInputs = b.globals.assets.inputs
         checkRecordError(&b)
         report := checkReportResult(&b)
-        if report == "" and graph.nativeTarget != "" { return nativeLower(&b,graph) }
+        if report == "" and graph.reuse.path != "" { checkRememberReads(&graph.reuse,&b) }
+        profileEnd(started,"check",len(decls),"declarations")
+        if report == "" and graph.nativeTarget != "" {
+            if started >= 0 { started = profileStart() }
+            result := nativeLower(&b,graph)
+            profileEnd(started,"lower",len(result.code),"bytes")
+            return result
+        }
         return BackendResult{code: "", diagnostic: report}
     }
     if b.diagnostic == "" { backendUnit(&b) }
+    graph.assetInputs = b.globals.assets.inputs
     if b.diagnostic == "" {
         if graph.prototypes { emitPublicPrototypes(&b) }
         else if len(b.abiLayouts) > 0 {

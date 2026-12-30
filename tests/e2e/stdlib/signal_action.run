@@ -1,0 +1,25 @@
+package main
+
+use "os/signal"
+use "fmt"
+
+fun subscribe() signal.Notification {
+    return signal.notifyContext(signal.Signal.usr1)
+}
+
+fun normal() {
+    fmt.println("plain")
+}
+
+pub fun main() {
+    let t = subscribe()
+    let copy = t
+    copy.cancel()
+    t.cancel()
+    copy.cancel()
+    let done = t.done
+    <-done
+    let f = normal
+    f()
+    fmt.println("yes")
+}

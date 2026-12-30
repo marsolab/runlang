@@ -1,0 +1,128 @@
+package main
+
+use "encoding/base64"
+use "encoding/hex"
+use "fmt"
+use "os"
+use "time"
+
+fun check64(enc @base64.Encoding, data []byte) !void {
+    text := enc.encode(data)
+    if len(text) != enc.encodedLen(len(data)) { panic("base64 size") }
+    if string(enc.encodeToBytes(data)) != text { panic("base64 byte encoding") }
+    let decoded = try enc.decode(text)
+    if string(decoded) != string(data) { panic("base64 round trip") }
+    let raw = try enc.decodeBytes(text)
+    if string(raw) != string(data) { panic("base64 byte decoding") }
+    fmt.println(text)
+}
+
+fun checkHex(data []byte) !void {
+    text := hex.encode(data)
+    let binary = try hex.decode(text)
+    if string(binary) != string(data) { panic("hex round trip") }
+    var dst = alloc([]byte, len(text) + 1)
+    for i in 0..len(text) + 1 { dst = append(dst, 42) }
+    if hex.encodeToBytes(dst, data) != len(text) { panic("hex byte count") }
+    if string(dst[..len(text)]) != text or dst[len(text)] != 42 { panic("hex bytes") }
+    if try hex.decodeBytes(dst, text) != len(data) { panic("hex decoded count") }
+    if string(dst[..len(data)]) != string(data) { panic("hex byte decoding") }
+    fmt.println(text)
+}
+
+fun decode64(enc @base64.Encoding, s string) {
+    switch enc.decode(s) {
+        .ok(b) :: { fmt.println(hex.encode(b)) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+Input struct { data []byte }
+
+fun checkReadOnly(input @Input) !void {
+    var encoded = base64.stdEncoding.encodeToBytes(input.data)
+    var decoded = try base64.stdEncoding.decodeBytes(input.data)
+    if string(encoded) != "WVdKalpBPT0=" or string(decoded) != "abcd" { panic("read-only input") }
+    encoded[0] = 'Z'
+    decoded[0] = 'A'
+    if string(input.data) != "YWJjZA==" { panic("input alias") }
+}
+
+fun large64(enc @base64.Encoding, data []byte, path string, timed bool) !void {
+    let start = time.monotonicNanos()
+    let text = enc.encode(data)
+    let decoded = try enc.decode(text)
+    let elapsed = time.monotonicNanos() - start
+    if string(decoded) != string(data) { panic("large input") }
+    try os.writeFile(path, text)
+    if timed { fmt.println(elapsed) }
+}
+
+fun exercise(args []string) !void {
+    if len(args) > 1 {
+        let data = try os.readFile(args[1])
+        if len(args) == 4 and args[3] == "mime" {
+            try os.writeFile(args[2], try base64.stdEncoding.decodeBytes(data))
+            return
+        }
+        let timed = len(args) == 4 and args[3] == "bench"
+        try large64(@base64.stdEncoding, data, args[2], timed)
+        if not timed {
+            try large64(@base64.rawStdEncoding, data, args[2] + ".raw", false)
+            try large64(@base64.urlEncoding, data, args[2] + ".url", false)
+            try large64(@base64.rawUrlEncoding, data, args[2] + ".rawurl", false)
+        }
+        return
+    }
+    let field = Input{data: "YWJjZA=="}
+    try checkReadOnly(@field)
+    for s in []string{"", "f", "fo", "foo", "foob", "fooba", "foobar"} {
+        try check64(@base64.stdEncoding, s)
+    }
+    var data = alloc([]byte, 256)
+    for i in 0..256 { data = append(data, (i * 37 + 251) % 256) }
+    for n in 0..65 {
+        try check64(@base64.stdEncoding, data[..n])
+        try check64(@base64.urlEncoding, data[..n])
+        try check64(@base64.rawStdEncoding, data[..n])
+        try check64(@base64.rawUrlEncoding, data[..n])
+        try checkHex(data[..n])
+    }
+    try checkHex(data)
+    for n in 0..101 { lengths(n) }
+    lengths(-1)
+    lengths(2147483648)
+    for s in []string{"Zg=", "Zg===", "Z", "Zm9", "Zg", "=Zg=", "Z===", "Zg==Zg==", "Zm9v!", "Zm9v Zm9v", "-_", "Zh==", "Z\rg=\n=\r\n", "é"} {
+        decode64(@base64.stdEncoding, s)
+    }
+    decode64(@base64.rawStdEncoding, "Zg==")
+    decode64(@base64.rawStdEncoding, "Z")
+    decode64(@base64.urlEncoding, "+/==")
+    decode64(@base64.rawUrlEncoding, "-_8")
+    for s in []string{"0", "z", "aa1", "zz1", "aa?", "aBcdEF"} {
+        switch hex.decode(s) {
+            .ok(b) :: { fmt.println(hex.encode(b)) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    var dst = []byte{0, 0, 0}
+    switch hex.decodeBytes(dst, "fF12z") {
+        .ok(_) :: { panic("invalid hex accepted") },
+        .err(e) :: { fmt.println(e, hex.encode(dst)) },
+    }
+    fmt.print(hex.dump(""))
+    fmt.print(hex.dump(data[..35]))
+}
+
+fun lengths(n int) {
+    fmt.println(base64.stdEncoding.encodedLen(n), base64.stdEncoding.decodedLen(n),
+        base64.rawStdEncoding.encodedLen(n), base64.rawStdEncoding.decodedLen(n),
+        hex.encodedLen(n), hex.decodedLen(n))
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

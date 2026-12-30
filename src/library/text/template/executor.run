@@ -1,0 +1,231 @@
+package template
+
+use "io"
+use "strings"
+
+Loop struct {
+    start int
+    index int
+    count int
+    keys []string
+    data Datum
+    bind []string
+    assign bool
+}
+
+Frame struct {
+    program Program
+    pc int
+    end int
+    dot any
+    mark int
+    previousBase int
+    call bool
+    loop Loop
+}
+
+Machine struct {
+    sink io.Writer
+    funcs map[string]any
+    subs map[string]Program
+    name string
+    root Program
+    frames []Frame
+    variables []Variable
+    base int
+    calls int
+}
+
+fun (m &Machine) write(text string) !void {
+    let bytes []byte = text
+    var pos = 0
+    for pos < len(bytes) {
+        switch m.sink.write(bytes[pos..]) {
+            .err(_) :: { return TemplateError.exec_error },
+            .ok(n) :: {
+                if n <= 0 or n > len(bytes) - pos { return TemplateError.exec_error }
+                pos = pos + n
+            },
+        }
+    }
+}
+
+// A template has a fresh $ scope. Nested control actions keep the caller's
+// scope and discard only their declarations when the frame is popped.
+fun (m &Machine) enter(p Program, dot any) !void {
+    if m.calls >= 1001 { return TemplateError.exec_error }
+    var f Frame
+    f.call = true
+    f.program = p
+    f.pc = p.start
+    f.end = p.end
+    f.dot = dot
+    f.mark = len(m.variables)
+    f.previousBase = m.base
+    m.base = f.mark
+    m.calls = m.calls + 1
+    try m.bind("$", dot, false)
+    m.frames = append(m.frames, f)
+}
+
+fun (m &Machine) pop() {
+    let i = len(m.frames) - 1
+    let f = m.frames[i]
+    m.variables = m.variables[..f.mark]
+    m.frames = m.frames[..i]
+    if f.call {
+        m.base = f.previousBase
+        m.calls = m.calls - 1
+    }
+}
+
+fun (m &Machine) advance(f &Frame) !void {
+    let i = f.loop.index
+    var key any = i
+    switch f.loop.data {
+        .object(obj) :: {
+            let name = f.loop.keys[i]
+            key = name
+            f.dot = obj[name]
+        },
+        .list(a) :: { f.dot = a[i] },
+        .integer(_) :: { f.dot = i },
+        _ :: { return TemplateError.exec_error },
+    }
+    if len(m.variables) != f.mark { m.variables = m.variables[..f.mark] }
+    let names = f.loop.bind
+    if len(names) == 2 { try m.bind(names[0], key, f.loop.assign) }
+    if len(names) != 0 { try m.bind(names[len(names) - 1], f.dot, f.loop.assign) }
+    f.loop.index = i + 1
+    f.pc = f.loop.start
+}
+
+fun (m &Machine) block(p Program, pc int, n Node, dot any, v any) !void {
+    var f Frame
+    f.program = p
+    f.pc = pc + 1
+    f.end = n.alternate
+    f.mark = len(m.variables)
+    f.dot = dot
+    let pipe = p.pipes[n.pipe]
+    var take = false
+    if n.kind == NodeKind.rangeBlock {
+        f.loop.start = pc + 1
+        f.loop.bind = pipe.bind
+        f.loop.assign = pipe.assign
+        f.loop.data = datum(v)
+        switch f.loop.data {
+            .none :: {},
+            .object(obj) :: {
+                f.loop.keys = keys(obj)
+                f.loop.count = len(f.loop.keys)
+            },
+            .list(a) :: { f.loop.count = len(a) },
+            .integer(count) :: {
+                if len(pipe.bind) > 1 { return TemplateError.exec_error }
+                if count > 0 { f.loop.count = count }
+            },
+            _ :: { return TemplateError.exec_error },
+        }
+        take = f.loop.count > 0
+        if take { try m.advance(&f) }
+    } else {
+        take = try truth(v)
+        if n.kind == NodeKind.withBlock and take { f.dot = v }
+    }
+    if f.loop.count == 0 {
+        for name in pipe.bind { try m.bind(name, v, pipe.assign) }
+    }
+    if not take {
+        f.pc = n.alternate
+        f.end = n.next
+    }
+    m.frames = append(m.frames, f)
+}
+
+fun (m &Machine) jump(stop bool) !void {
+    for len(m.frames) > 0 {
+        let i = len(m.frames) - 1
+        if m.frames[i].call { return TemplateError.exec_error }
+        if m.frames[i].loop.count != 0 {
+            if stop { m.pop() }
+            else { m.frames[i].pc = m.frames[i].end }
+            return
+        }
+        m.pop()
+    }
+    return TemplateError.exec_error
+}
+
+fun (m &Machine) print(value any) !void {
+    let text string? = value
+    switch text {
+        .some(s) :: { try m.write(s) },
+        .null :: {
+            var out strings.Builder
+            try display(&out, value, 0)
+            try m.write(out.string())
+        },
+    }
+}
+
+fun (m &Machine) step(f Frame, n Node) !void {
+    let p = f.program
+    switch n.kind {
+        .skip :: {},
+        .breakLoop :: { try m.jump(true) },
+        .continueLoop :: { try m.jump(false) },
+        .invoke :: {
+            let arg = try m.eval(p, n.pipe, f.dot)
+            if n.text == m.name { try m.enter(m.root, arg) }
+            else if hasKey(m.subs, n.text) { try m.enter(m.subs[n.text], arg) }
+            else { return TemplateError.exec_error }
+        },
+        .action :: {
+            let value = try m.eval(p, n.pipe, f.dot)
+            let pipe = p.pipes[n.pipe]
+            if len(pipe.bind) > 0 { try m.bind(pipe.bind[0], value, pipe.assign) }
+            else { try m.print(value) }
+        },
+        _ :: {
+            let value = try m.eval(p, n.pipe, f.dot)
+            try m.block(p, f.pc, n, f.dot, value)
+        },
+    }
+}
+
+// Use an explicit stack so recursive templates hit the language limit
+// independently of the host stack size.
+fun (m &Machine) render(data any) !void {
+    switch datum(data) {
+        .unsupported :: { return TemplateError.exec_error },
+        _ :: {},
+    }
+    try m.enter(m.root, data)
+    for len(m.frames) > 0 {
+        let i = len(m.frames) - 1
+        var f = m.frames[i]
+        // Keep the cursor local across writes and range iterations. Save
+        // it before any operation that can change the frame stack.
+        for {
+            if f.pc == f.end {
+                if f.loop.index == f.loop.count {
+                    m.pop()
+                    break
+                }
+                try m.advance(&f)
+                continue
+            }
+            let n = f.program.code[f.pc]
+            if n.kind == NodeKind.text { try m.write(n.text) }
+            else if n.kind == NodeKind.printDot { try m.print(f.dot) }
+            else {
+                m.frames[i] = f
+                m.frames[i].pc = n.next
+                try m.step(f, n)
+                break
+            }
+            f.pc = n.next
+        }
+    }
+}

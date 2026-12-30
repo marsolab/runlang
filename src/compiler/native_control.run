@@ -17,13 +17,16 @@ fun pendingBranch(list &PendingBranches,offset int) {
 // bindings visible at registration. Later assignments to those slots are live.
 fun nativeEmitDefers(b &Backend,m &NativeLower,mark int) {
     locals := b.localCount
-    var i = b.calls.deferCount
+    count := b.calls.deferCount
+    var i = count
     for i > mark {
         i = i-1
         entry := b.calls.defers[i]
         b.localCount = entry.locals
+        b.calls.deferCount = i
         nativeExpr(b,m,entry.expr)
     }
+    b.calls.deferCount = count
     b.localCount = locals
 }
 

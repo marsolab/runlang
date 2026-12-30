@@ -1,651 +1,458 @@
 package url
 
-// Helper functions for type conversions.
-fun toBytes(s string) []byte { return s }
-fun toString(b []byte) string { return b }
+use "net"
+use "sort"
+use "strings"
 
-// Url represents a parsed URL.
+// Host keeps IPv6 brackets but excludes the port. Path, user, password
+// and fragment are decoded. Query retains the original encoded form.
 pub Url struct {
-    scheme   string
-    host     string
-    port     string
-    path     string
-    rawPath string
-    query    string
-    fragment string
-    user     string
-    password string
+    pub scheme string
+    pub host string
+    pub port string
+    pub path string
+    pub rawPath string
+    pub query string
+    pub fragment string
+    pub user string
+    pub password string
+    pub opaque string
+    pub forceQuery bool
+    authority bool
+    userSet bool
+    passwordSet bool
+    portSet bool
+    rawFragment string
 }
 
-// UrlError represents errors during URL parsing.
 pub type UrlError = .emptyUrl
     | .missingScheme
     | .invalidEscapeSequence
     | .invalidHost
     | .invalidPort
 
-// parse parses a raw URL string into a Url struct.
+fun indexOfChar(s string, ch byte) int {
+    for i in 0..len(s) { if s[i] == ch { return i } }
+    return -1
+}
+
+fun lastIndexOfChar(s string, ch byte) int {
+    var i = len(s)
+    for i > 0 {
+        i = i - 1
+        if s[i] == ch { return i }
+    }
+    return -1
+}
+
+fun alpha(c byte) bool {
+    return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z')
+}
+
+fun digit(c byte) bool { return c >= '0' and c <= '9' }
+
+fun hexValue(c byte) int {
+    if digit(c) { return int(c) - 48 }
+    if c >= 'A' and c <= 'F' { return int(c) - 55 }
+    if c >= 'a' and c <= 'f' { return int(c) - 87 }
+    return -1
+}
+
+fun decodeByte(s string, i int) !int {
+    if i + 2 >= len(s) { return UrlError.invalidEscapeSequence }
+    let hi = hexValue(s[i + 1])
+    let lo = hexValue(s[i + 2])
+    if hi < 0 or lo < 0 { return UrlError.invalidEscapeSequence }
+    return hi * 16 + lo
+}
+
+fun decode(s string, plus bool) !string {
+    if indexOfChar(s, '%') < 0 and (not plus or indexOfChar(s, '+') < 0) { return s }
+    var raw = alloc([]byte, len(s))
+    var i = 0
+    for i < len(s) {
+        if s[i] == '%' {
+            let b = try decodeByte(s, i)
+            raw = append(raw, b)
+            i = i + 2
+        } else if plus and s[i] == '+' { raw = append(raw, ' ') }
+        else { raw = append(raw, s[i]) }
+        i = i + 1
+    }
+    return string(raw)
+}
+
+let queryMode = 0
+let segmentMode = 1
+let pathMode = 2
+let userMode = 3
+let hostMode = 4
+let fragmentMode = 5
+
+fun safe(c byte, mode int) bool {
+    if alpha(c) or digit(c) or c == '-' or c == '_' or c == '.' or c == '~' { return true }
+    if mode == queryMode { return false }
+    if c == '$' or c == '&' or c == '+' or c == '=' { return true }
+    if mode != userMode and (c == ':' or c == '@') { return true }
+    if mode == segmentMode { return false }
+    if c == ',' or c == ';' { return true }
+    if mode == pathMode { return c == '/' }
+    if mode == userMode { return false }
+    if c == '!' or c == '(' or c == ')' or c == '*' { return true }
+    if mode == hostMode { return c == '[' or c == ']' or c == 39 }
+    return c == '/' or c == '?'
+}
+
+fun escape(s string, mode int) string {
+    let hex = "0123456789ABCDEF"
+    var start = 0
+    for start < len(s) and safe(s[start], mode) { start = start + 1 }
+    if start == len(s) { return s }
+    var data = alloc([]byte, len(s) + 8)
+    for i in 0..len(s) {
+        let c = s[i]
+        if mode == queryMode and c == ' ' { data = append(data, '+') }
+        else if safe(c, mode) { data = append(data, c) }
+        else {
+            data = append(data, '%')
+            data = append(data, hex[int(c) / 16])
+            data = append(data, hex[int(c) % 16])
+        }
+    }
+    return string(data)
+}
+
+pub fun pathEscape(s string) string { return escape(s, segmentMode) }
+pub fun pathUnescape(s string) !string { return try decode(s, false) }
+pub fun queryEscape(s string) string { return escape(s, queryMode) }
+pub fun queryUnescape(s string) !string { return try decode(s, true) }
+
+// Preserve valid user-supplied escapes, including the distinction between
+// '/' and '%2f', until the decoded field itself changes.
+fun encoded(raw string, decoded string, mode int) string {
+    if raw != "" {
+        for i in 0..len(raw) {
+            let c = raw[i]
+            if c == '%' or c == 39 or c == '!' or c == '(' or c == ')' or c == '*' or c == '[' or c == ']' or safe(c, mode) { continue }
+            return escape(decoded, mode)
+        }
+        switch pathUnescape(raw) {
+            .ok(value) :: { if value == decoded { return raw } },
+            .err(_) :: {},
+        }
+    }
+    if decoded == "*" and mode == pathMode { return "*" }
+    return escape(decoded, mode)
+}
+
+fun (u @Url) escapedPath() string { return encoded(u.rawPath, u.path, pathMode) }
+
+fun (u &Url) setPath(raw string) !void {
+    u.path = try pathUnescape(raw)
+    u.rawPath = if escape(u.path, pathMode) == raw :: "" else raw
+}
+
+fun schemeEnd(s string) !int {
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == ':' {
+            if i == 0 { return UrlError.missingScheme }
+            return i
+        }
+        if c == '/' { break }
+        if alpha(c) or (i > 0 and (digit(c) or c == '+' or c == '-' or c == '.')) { continue }
+        for j in i..len(s) {
+            if s[j] == '/' { break }
+            if s[j] == ':' { return UrlError.missingScheme }
+        }
+        break
+    }
+    return -1
+}
+
+fun hostName(s string) !string {
+    var i = 0
+    for i < len(s) {
+        let c = s[i]
+        if c == '%' {
+            let code = try decodeByte(s, i)
+            if code < 128 and code != 37 { return UrlError.invalidHost }
+            i = i + 2
+        } else if c < 128 and (not safe(c, hostMode) or c == '@' or c == ':' or c == '[' or c == ']') {
+            return UrlError.invalidHost
+        }
+        i = i + 1
+    }
+    return try pathUnescape(s)
+}
+
+fun bracketHost(s string) !string {
+    var literal = s
+    var zone = ""
+    let pos = indexOfChar(s, '%')
+    if pos >= 0 {
+        if pos + 3 >= len(s) or s[pos..pos + 3] != "%25" { return UrlError.invalidHost }
+        literal = s[..pos]
+        zone = try pathUnescape(s[pos + 3..])
+        for i in 0..len(zone) {
+            let c = zone[i]
+            if not alpha(c) and not digit(c) and indexOfChar("_.- ~", c) < 0 { return UrlError.invalidHost }
+        }
+        zone = "%" + zone
+    }
+    switch net.parseIp(literal) {
+        .ok(ip) :: { if len(ip.data) != 16 { return UrlError.invalidHost } },
+        .err(_) :: { return UrlError.invalidHost },
+    }
+    return "[" + literal + zone + "]"
+}
+
+fun (u &Url) parseAuthority(text string) !void {
+    u.authority = true
+    var host = text
+    let at = lastIndexOfChar(text, '@')
+    if at >= 0 {
+        let info = text[..at]
+        for i in 0..len(info) {
+            let c = info[i]
+            if not safe(c, userMode) and indexOfChar(":@%!()*'", c) < 0 { return UrlError.invalidHost }
+        }
+        u.userSet = true
+        let colon = indexOfChar(info, ':')
+        if colon >= 0 {
+            u.user = try pathUnescape(info[..colon])
+            u.password = try pathUnescape(info[colon + 1..])
+            u.passwordSet = true
+        } else { u.user = try pathUnescape(info) }
+        host = text[at + 1..]
+    }
+    var end = len(host)
+    if len(host) > 0 and host[0] == '[' {
+        let close = indexOfChar(host, ']')
+        if close < 0 { return UrlError.invalidHost }
+        u.host = try bracketHost(host[1..close])
+        end = close + 1
+    } else {
+        let colon = indexOfChar(host, ':')
+        if colon >= 0 { end = colon }
+        u.host = try hostName(host[..end])
+    }
+    if end < len(host) {
+        if host[end] != ':' { return UrlError.invalidHost }
+        u.portSet = true
+        u.port = host[end + 1..]
+        for i in 0..len(u.port) { if not digit(u.port[i]) { return UrlError.invalidPort } }
+    }
+}
+
+// parse keeps the existing emptyUrl error. A zero Url represents the
+// empty relative reference for resolveReference.
 pub fun parse(raw string) !Url {
-    if len(raw) == 0 {
-        return .err(UrlError.emptyUrl)
+    if raw == "" { return UrlError.emptyUrl }
+    for i in 0..len(raw) { if raw[i] < 32 or raw[i] == 127 { return UrlError.invalidHost } }
+    var u Url
+    if raw == "*" {
+        u.path = "*"
+        return u
     }
-
     var rest = raw
-    var scheme = ""
-    var user = ""
-    var password = ""
-    var host = ""
-    var port = ""
-    var path = ""
-    var rawPath = ""
-    var query = ""
-    var fragment = ""
-
-    // Extract fragment (after #).
-    var fragIdx = indexOfChar(rest, 35) // '#'
-    if fragIdx >= 0 {
-        fragment = rest[fragIdx + 1..]
-        rest = rest[0..fragIdx]
+    let hash = indexOfChar(rest, '#')
+    if hash >= 0 {
+        let fragment = rest[hash + 1..]
+        u.fragment = try pathUnescape(fragment)
+        if u.fragment != fragment { u.rawFragment = fragment }
+        rest = rest[..hash]
     }
-
-    // Extract query (after ?).
-    var queryIdx = indexOfChar(rest, 63) // '?'
-    if queryIdx >= 0 {
-        query = rest[queryIdx + 1..]
-        rest = rest[0..queryIdx]
+    let query = indexOfChar(rest, '?')
+    if query >= 0 {
+        u.query = rest[query + 1..]
+        u.forceQuery = u.query == ""
+        rest = rest[..query]
     }
-
-    // Extract scheme (before ://).
-    var colonSlashSlash = indexOfStr(rest, "://")
-    if colonSlashSlash >= 0 {
-        scheme = rest[0..colonSlashSlash]
-        rest = rest[colonSlashSlash + 3..]
-    } else {
-        // Check for scheme without authority (e.g., mailto:user@host).
-        var colonIdx = indexOfChar(rest, 58) // ':'
-        if colonIdx >= 0 {
-            // Validate that everything before colon looks like a scheme (alpha chars).
-            var validScheme = true
-            var si = 0
-            for si < colonIdx {
-                var c = toBytes(rest)[si]
-                if not isAlpha(c) {
-                    if si > 0 {
-                        if not isDigit(c) {
-                            if c != 43 { // '+'
-                                if c != 45 { // '-'
-                                    if c != 46 { // '.'
-                                        validScheme = false
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        validScheme = false
-                    }
-                }
-                si = si + 1
-            }
-            if validScheme {
-                if colonIdx > 0 {
-                    scheme = rest[0..colonIdx]
-                    rest = rest[colonIdx + 1..]
-                }
-            }
+    let colon = try schemeEnd(rest)
+    if colon >= 0 {
+        u.scheme = strings.toLower(rest[..colon])
+        rest = rest[colon + 1..]
+        if not strings.hasPrefix(rest, "/") {
+            u.opaque = rest
+            return u
         }
     }
-
-    // Extract userinfo and host from authority.
-    // At this point rest should be: [userinfo@]host[:port]/path
-    var pathStart = indexOfChar(rest, 47) // '/'
-    var authority = ""
-    if pathStart >= 0 {
-        authority = rest[0..pathStart]
-        rawPath = rest[pathStart..]
-        path = rawPath
-    } else {
-        authority = rest
-        rawPath = ""
-        path = ""
+    if strings.hasPrefix(rest, "//") and (u.scheme != "" or not strings.hasPrefix(rest, "///")) {
+        var slash = 2
+        for slash < len(rest) and rest[slash] != '/' { slash = slash + 1 }
+        if slash > 2 or slash < len(rest) { try u.parseAuthority(rest[2..slash]) }
+        rest = rest[slash..]
     }
-
-    // Extract userinfo (before @).
-    var atIdx = indexOfChar(authority, 64) // '@'
-    if atIdx >= 0 {
-        var userInfo = authority[0..atIdx]
-        authority = authority[atIdx + 1..]
-        // Split userinfo into user:password.
-        var upColon = indexOfChar(userInfo, 58) // ':'
-        if upColon >= 0 {
-            user = userInfo[0..upColon]
-            password = userInfo[upColon + 1..]
-        } else {
-            user = userInfo
-        }
-    }
-
-    // Extract host and port from authority.
-    if len(authority) > 0 {
-        if toBytes(authority)[0] == 91 { // '[' — IPv6
-            var closeBracket = indexOfChar(authority, 93) // ']'
-            if closeBracket >= 0 {
-                host = authority[0..closeBracket + 1]
-                if closeBracket + 1 < len(authority) {
-                    if toBytes(authority)[closeBracket + 1] == 58 { // ':'
-                        port = authority[closeBracket + 2..]
-                    }
-                }
-            } else {
-                host = authority
-            }
-        } else {
-            var portColon = lastIndexOfChar(authority, 58) // ':'
-            if portColon >= 0 {
-                host = authority[0..portColon]
-                port = authority[portColon + 1..]
-            } else {
-                host = authority
-            }
-        }
-    }
-
-    return .ok(Url{
-        scheme: scheme,
-        host: host,
-        port: port,
-        path: path,
-        rawPath: rawPath,
-        query: query,
-        fragment: fragment,
-        user: user,
-        password: password,
-    })
+    try u.setPath(rest)
+    return u
 }
 
-// string reassembles the URL into a valid URL string.
+fun (u @Url) suffix() string {
+    if u.query != "" or u.forceQuery { return "?" + u.query }
+    return ""
+}
+
 pub fun (u @Url) string() string {
-    var result = ""
-    if len(u.scheme) > 0 {
-        result = result + u.scheme + "://"
-    }
-    if len(u.user) > 0 {
-        result = result + u.user
-        if len(u.password) > 0 {
-            result = result + ":" + u.password
+    var text = ""
+    if u.scheme != "" { text = u.scheme + ":" }
+    if u.opaque != "" { text = text + u.opaque }
+    else {
+        if u.authority or u.host != "" or u.user != "" {
+            text = text + "//"
+            if u.userSet or u.user != "" or u.password != "" {
+                text = text + escape(u.user, userMode)
+                if u.passwordSet or u.password != "" { text = text + ":" + escape(u.password, userMode) }
+                text = text + "@"
+            }
+            text = text + escape(u.host, hostMode)
+            if u.port != "" or u.portSet { text = text + ":" + u.port }
         }
-        result = result + "@"
-    }
-    result = result + u.host
-    if len(u.port) > 0 {
-        result = result + ":" + u.port
-    }
-    if len(u.path) > 0 {
-        result = result + u.path
-    } else {
-        if len(u.host) > 0 {
-            if len(u.query) > 0 or len(u.fragment) > 0 {
-                // Ensure path separator before query/fragment if host is present.
+        let path = u.escapedPath()
+        if u.host != "" and path != "" and path[0] != '/' { text = text + "/" }
+        if text == "" {
+            for i in 0..len(path) {
+                if path[i] == '/' { break }
+                if path[i] == ':' {
+                    text = "./"
+                    break
+                }
             }
         }
+        text = text + path
     }
-    if len(u.query) > 0 {
-        result = result + "?" + u.query
-    }
-    if len(u.fragment) > 0 {
-        result = result + "#" + u.fragment
-    }
-    return result
+    text = text + u.suffix()
+    if u.fragment != "" { text = text + "#" + encoded(u.rawFragment, u.fragment, fragmentMode) }
+    return text
 }
 
-// hostname returns the host without the port number.
 pub fun (u @Url) hostname() string {
+    if len(u.host) >= 2 and u.host[0] == '[' and u.host[len(u.host) - 1] == ']' { return u.host[1..len(u.host) - 1] }
     return u.host
 }
 
-// requestUri returns the encoded path?query or opaque?query string
-// suitable for use in an HTTP request.
 pub fun (u @Url) requestUri() string {
-    var result = u.path
-    if len(result) == 0 {
-        result = "/"
+    var path = u.escapedPath()
+    if u.opaque != "" { path = u.opaque }
+    if path == "" { path = "/" }
+    return path + u.suffix()
+}
+
+pub fun (u @Url) isAbs() bool { return u.scheme != "" }
+
+// Remove only literal dot segments. Multiple slashes and trailing empty
+// segments have meaning in a URI and must survive resolution.
+fun removeDots(path string) string {
+    if path == "" { return "" }
+    let pieces = strings.split(path, "/")
+    var stack = alloc([]string, len(pieces))
+    let rooted = path[0] == '/'
+    var count = 0
+    for i in 0..len(pieces) {
+        let piece = pieces[i]
+        if piece == ".." or piece == "." {
+            if piece == ".." and count > (if rooted :: 1 else 0) { count = count - 1 }
+            if i + 1 != len(pieces) { continue }
+        }
+        let value = if piece == "." or piece == ".." :: "" else piece
+        if count == len(stack) { stack = append(stack, value) }
+        else { stack[count] = value }
+        count = count + 1
     }
-    if len(u.query) > 0 {
-        result = result + "?" + u.query
+    return strings.join(stack[..count], "/")
+}
+
+// RFC 3986 section 5.2. Merge escaped paths before decoding the result.
+pub fun (u @Url) resolveReference(ref @Url) Url {
+    var result = ref.*
+    var path = ref.escapedPath()
+    if ref.scheme == "" {
+        result.scheme = u.scheme
+        if not ref.authority and ref.host == "" {
+            result.authority = u.authority
+            result.host = u.host
+            result.port = u.port
+            result.portSet = u.portSet
+            result.user = u.user
+            result.userSet = u.userSet
+            result.password = u.password
+            result.passwordSet = u.passwordSet
+            if path == "" {
+                result.path = u.path
+                result.rawPath = u.rawPath
+                result.opaque = u.opaque
+                if ref.query == "" and not ref.forceQuery {
+                    result.query = u.query
+                    result.forceQuery = u.forceQuery
+                }
+                return result
+            }
+            if path[0] != '/' {
+                let base = u.escapedPath()
+                let slash = lastIndexOfChar(base, '/')
+                if slash >= 0 { path = base[..slash + 1] + path }
+                else if u.authority or u.host != "" { path = "/" + path }
+            }
+        }
+    }
+    // Both escapedPath calls produce valid encoded paths.
+    result.setPath(removeDots(path))
+    return result
+}
+
+// Values holds repeated query and form values in arrival order.
+pub Values struct {
+    pub data map[string][]string
+}
+
+pub fun parseQuery(query string) !Values {
+    var result = Values{data: alloc(map[string][]string)}
+    for pair in strings.split(query, "&") {
+        if len(pair) == 0 { continue }
+        if indexOfChar(pair, ';') >= 0 { return UrlError.invalidEscapeSequence }
+        let eq = indexOfChar(pair, '=')
+        if eq < 0 { result.add(try queryUnescape(pair), "") }
+        else { result.add(try queryUnescape(pair[..eq]), try queryUnescape(pair[eq + 1..])) }
     }
     return result
 }
 
-// isAbs reports whether the URL is absolute (has a scheme).
-pub fun (u @Url) isAbs() bool {
-    return len(u.scheme) > 0
-}
-
-// resolveReference resolves a URI reference to an absolute URI from
-// an absolute base URI.
-pub fun (u @Url) resolveReference(ref @Url) Url {
-    // If the reference has a scheme, it is used as-is.
-    if len(ref.scheme) > 0 {
-        return Url{
-            scheme: ref.scheme,
-            host: ref.host,
-            port: ref.port,
-            path: ref.path,
-            rawPath: ref.rawPath,
-            query: ref.query,
-            fragment: ref.fragment,
-            user: ref.user,
-            password: ref.password,
-        }
-    }
-
-    // If the reference has an authority, use it with the base scheme.
-    if len(ref.host) > 0 {
-        return Url{
-            scheme: u.scheme,
-            host: ref.host,
-            port: ref.port,
-            path: ref.path,
-            rawPath: ref.rawPath,
-            query: ref.query,
-            fragment: ref.fragment,
-            user: ref.user,
-            password: ref.password,
-        }
-    }
-
-    // Use the base scheme and authority.
-    var resultPath = ""
-    var resultQuery = ref.query
-    if len(ref.path) == 0 {
-        resultPath = u.path
-        if len(ref.query) == 0 {
-            resultQuery = u.query
-        }
-    } else {
-        if len(ref.path) > 0 {
-            var refBytes = toBytes(ref.path)
-            if refBytes[0] == 47 { // '/'
-                resultPath = ref.path
-            } else {
-                // Merge: base path directory + reference path.
-                var lastSlash = lastIndexOfChar(u.path, 47) // '/'
-                if lastSlash >= 0 {
-                    resultPath = u.path[0..lastSlash + 1] + ref.path
-                } else {
-                    resultPath = ref.path
-                }
-            }
-        }
-    }
-
-    return Url{
-        scheme: u.scheme,
-        host: u.host,
-        port: u.port,
-        path: resultPath,
-        rawPath: resultPath,
-        query: resultQuery,
-        fragment: ref.fragment,
-        user: u.user,
-        password: u.password,
-    }
-}
-
-// Values is a mapping of string keys to string slices, used for
-// query parameters and form values.
-pub Values struct {
-    data map[string][]string
-}
-
-// parseQuery parses a URL query string into Values.
-pub fun parseQuery(query string) !Values {
-    var data = alloc(map[string][]string)
-    if len(query) == 0 {
-        return .ok(Values{ data: data })
-    }
-
-    var rest = query
-    for len(rest) > 0 {
-        var ampIdx = indexOfChar(rest, 38) // '&'
-        var pair = ""
-        if ampIdx >= 0 {
-            pair = rest[0..ampIdx]
-            rest = rest[ampIdx + 1..]
-        } else {
-            pair = rest
-            rest = ""
-        }
-
-        if len(pair) == 0 {
-            continue
-        }
-
-        var eqIdx = indexOfChar(pair, 61) // '='
-        var key = ""
-        var value = ""
-        if eqIdx >= 0 {
-            key = pair[0..eqIdx]
-            value = pair[eqIdx + 1..]
-        } else {
-            key = pair
-            value = ""
-        }
-
-        // Unescape + to space in both key and value.
-        key = unescapePlus(key)
-        value = unescapePlus(value)
-
-        // Percent-decode key and value.
-        var decodedKey = ""
-        var dkResult = percentDecode(key)
-        switch dkResult {
-            .ok(dk) :: { decodedKey = dk },
-            .err(e) :: { return .err(e) },
-        }
-        key = decodedKey
-        var decodedVal = ""
-        var dvResult = percentDecode(value)
-        switch dvResult {
-            .ok(dv) :: { decodedVal = dv },
-            .err(e) :: { return .err(e) },
-        }
-        value = decodedVal
-
-        if not hasKey(data, key) {
-            var vals = alloc([]string, 0)
-            vals = append(vals, value)
-            data[key] = vals
-        } else {
-            var existing = data[key]
-            existing = append(existing, value)
-            data[key] = existing
-        }
-    }
-
-    return .ok(Values{ data: data })
-}
-
-// get returns the first value associated with the given key, or "".
 pub fun (v @Values) get(key string) string {
-    if not hasKey(v.data, key) {
-        return ""
-    }
-    var vals = v.data[key]
-    if len(vals) == 0 {
-        return ""
-    }
-    return vals[0]
+    if not hasKey(v.data, key) { return "" }
+    let values = v.data[key]
+    return if len(values) == 0 :: "" else values[0]
 }
 
-// set sets the key to a single value, replacing any existing values.
 pub fun (v &Values) set(key string, value string) {
-    var vals = alloc([]string, 0)
-    vals = append(vals, value)
-    v.data[key] = vals
+    if len(v.data) == 0 { v.data = alloc(map[string][]string) }
+    v.data[key] = []string{value}
 }
 
-// add adds the value to key. It appends to any existing values.
 pub fun (v &Values) add(key string, value string) {
     if not hasKey(v.data, key) {
-        var vals = alloc([]string, 0)
-        vals = append(vals, value)
-        v.data[key] = vals
-    } else {
-        var existing = v.data[key]
-        existing = append(existing, value)
-        v.data[key] = existing
+        v.set(key, value)
+        return
     }
+    let values = v.data[key]
+    v.data[key] = append(values, value)
 }
 
-// del deletes the values associated with key.
-pub fun (v &Values) del(key string) {
-    delete(v.data, key)
-}
+pub fun (v &Values) del(key string) { delete(v.data, key) }
 
-// encode encodes the values into URL-encoded form ("foo=bar&baz=qux").
+// encode sorts keys by byte value and preserves order within a key.
 pub fun (v @Values) encode() string {
-    var result = ""
-    var first = true
-    for key, vals in v.data {
-        var i = 0
-        for i < len(vals) {
-            if not first {
-                result = result + "&"
-            }
-            result = result + queryEscape(key) + "=" + queryEscape(vals[i])
-            first = false
-            i = i + 1
+    var keys = alloc([]string, len(v.data))
+    for key, values in v.data { keys = append(keys, key) }
+    sort.stringsSort(keys)
+    var out strings.Builder
+    for key in keys {
+        let encodedKey = queryEscape(key)
+        for value in v.data[key] {
+            if out.len() > 0 { out.writeByte('&') }
+            out.writeString(encodedKey)
+            out.writeByte('=')
+            out.writeString(queryEscape(value))
         }
     }
-    return result
-}
-
-// pathEscape escapes the string so it can be safely placed inside a URL path segment.
-pub fun pathEscape(s string) string {
-    return escape(s, false)
-}
-
-// pathUnescape does the inverse transformation of pathEscape.
-pub fun pathUnescape(s string) !string {
-    return percentDecode(s)
-}
-
-// queryEscape escapes the string so it can be safely placed inside a URL query.
-pub fun queryEscape(s string) string {
-    return escape(s, true)
-}
-
-// queryUnescape does the inverse transformation of queryEscape.
-pub fun queryUnescape(s string) !string {
-    var unplused = unescapePlus(s)
-    return percentDecode(unplused)
-}
-
-// --------------------------------------------------------------------------
-// Internal helpers
-// --------------------------------------------------------------------------
-
-// indexOfChar returns the index of the first occurrence of byte c in s, or -1.
-fun indexOfChar(s string, c byte) int {
-    var data = toBytes(s)
-    var i = 0
-    for i < len(data) {
-        if data[i] == c {
-            return i
-        }
-        i = i + 1
-    }
-    return -1
-}
-
-// lastIndexOfChar returns the index of the last occurrence of byte c in s, or -1.
-fun lastIndexOfChar(s string, c byte) int {
-    var data = toBytes(s)
-    var i = len(data) - 1
-    for i >= 0 {
-        if data[i] == c {
-            return i
-        }
-        i = i - 1
-    }
-    return -1
-}
-
-// indexOfStr returns the index of the first occurrence of substr in s, or -1.
-fun indexOfStr(s string, substr string) int {
-    var sb = toBytes(s)
-    var nb = toBytes(substr)
-    if len(nb) == 0 {
-        return 0
-    }
-    if len(nb) > len(sb) {
-        return -1
-    }
-    var i = 0
-    var limit = len(sb) - len(nb)
-    for i <= limit {
-        var j = 0
-        var match = true
-        for j < len(nb) {
-            if sb[i + j] != nb[j] {
-                match = false
-                break
-            }
-            j = j + 1
-        }
-        if match {
-            return i
-        }
-        i = i + 1
-    }
-    return -1
-}
-
-// isAlpha reports whether c is an ASCII letter.
-fun isAlpha(c byte) bool {
-    if c >= 65 {
-        if c <= 90 {
-            return true
-        }
-    }
-    if c >= 97 {
-        if c <= 122 {
-            return true
-        }
-    }
-    return false
-}
-
-// isDigit reports whether c is an ASCII digit.
-fun isDigit(c byte) bool {
-    return c >= 48 and c <= 57
-}
-
-// isHexDigit reports whether c is a hexadecimal digit.
-fun isHexDigit(c byte) bool {
-    if c >= 48 and c <= 57 {
-        return true
-    }
-    if c >= 65 and c <= 70 {
-        return true
-    }
-    if c >= 97 and c <= 102 {
-        return true
-    }
-    return false
-}
-
-// hexVal returns the numeric value of a hex digit.
-fun hexVal(c byte) byte {
-    if c >= 48 and c <= 57 {
-        return c - 48
-    }
-    if c >= 65 and c <= 70 {
-        return c - 65 + 10
-    }
-    if c >= 97 and c <= 102 {
-        return c - 97 + 10
-    }
-    return 0
-}
-
-// toUpperHex returns the uppercase hex character for a 4-bit value.
-fun toUpperHex(v byte) byte {
-    if v < 10 {
-        return v + 48
-    }
-    return v - 10 + 65
-}
-
-// shouldEscape reports whether the byte should be percent-encoded.
-// If isQuery is true, spaces are encoded as '+'.
-fun shouldEscape(c byte, isQuery bool) bool {
-    // Unreserved characters: ALPHA / DIGIT / "-" / "." / "_" / "~"
-    if isAlpha(c) or isDigit(c) {
-        return false
-    }
-    if c == 45 or c == 46 or c == 95 or c == 126 { // - . _ ~
-        return false
-    }
-    // In query mode, space is special (encoded as +).
-    if isQuery and c == 32 {
-        return true
-    }
-    // Path-safe characters that don't need escaping.
-    if not isQuery {
-        if c == 64 or c == 58 or c == 33 or c == 36 { // @ : ! $
-            return false
-        }
-        if c == 38 or c == 39 or c == 40 or c == 41 { // & ' ( )
-            return false
-        }
-        if c == 42 or c == 43 or c == 44 or c == 59 or c == 61 { // * + , ; =
-            return false
-        }
-    }
-    return true
-}
-
-// escape percent-encodes a string. If isQuery is true, spaces become '+'.
-fun escape(s string, isQuery bool) string {
-    var data = toBytes(s)
-    var buf = alloc([]byte, 0)
-    var i = 0
-    for i < len(data) {
-        var c = data[i]
-        if isQuery and c == 32 {
-            buf = append(buf, 43) // '+'
-        } else {
-            if shouldEscape(c, isQuery) {
-                buf = append(buf, 37) // '%'
-                buf = append(buf, toUpperHex(c / 16))
-                buf = append(buf, toUpperHex(c % 16))
-            } else {
-                buf = append(buf, c)
-            }
-        }
-        i = i + 1
-    }
-    return toString(buf)
-}
-
-// percentDecode decodes a percent-encoded string.
-fun percentDecode(s string) !string {
-    var data = toBytes(s)
-    var buf = alloc([]byte, 0)
-    var i = 0
-    for i < len(data) {
-        if data[i] == 37 { // '%'
-            if i + 2 >= len(data) {
-                return .err(UrlError.invalidEscapeSequence)
-            }
-            if not isHexDigit(data[i + 1]) or not isHexDigit(data[i + 2]) {
-                return .err(UrlError.invalidEscapeSequence)
-            }
-            var hi = hexVal(data[i + 1])
-            var lo = hexVal(data[i + 2])
-            buf = append(buf, hi * 16 + lo)
-            i = i + 3
-        } else {
-            buf = append(buf, data[i])
-            i = i + 1
-        }
-    }
-    return .ok(toString(buf))
-}
-
-// unescapePlus replaces '+' with ' ' in a string.
-fun unescapePlus(s string) string {
-    var data = toBytes(s)
-    var buf = alloc([]byte, 0)
-    var i = 0
-    for i < len(data) {
-        if data[i] == 43 { // '+'
-            buf = append(buf, 32) // ' '
-        } else {
-            buf = append(buf, data[i])
-        }
-        i = i + 1
-    }
-    return toString(buf)
+    return out.string()
 }

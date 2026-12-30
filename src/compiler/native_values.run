@@ -40,12 +40,21 @@ fun nativeResult(b &Backend,m &NativeLower,ty string,slot int) int {
     if isSlice(ty) { return nativeSliceAdopt(b,m,slot) }
     kind := nativeKind(b,ty)
     if kind >= 3 { return nativeAdopt(b,m,kind,slot) }
+    return nativeLoadedWord(b,m,ty,slot)
+}
+
+// The top bytes in a scalar cell can be stale after writing its low bytes
+// through a raw pointer. Reconstruct the signed value at the read boundary.
+fun nativeLoadedWord(b &Backend,m &NativeLower,ty string,slot int) int {
+    if not b.calls.rawBorrows { return slot }
+    base := nativeScalarBase(b,ty)
+    if base == "i8" or base == "i16" or base == "i32" { return nativeNarrow(b,m,base,slot) }
     return slot
 }
 
 fun nativeSnapshot(b &Backend,m &NativeLower,ty string,slot int,readOnly bool) int {
     kind := nativeKind(b,ty)
-    if kind == 0 { return slot }
+    if kind == 0 { return nativeLoadedWord(b,m,ty,slot) }
     tag := nativeConst(b,m,kind)
     qualifier := nativeConst(b,m,if readOnly :: 1 else 0)
     copy := nativeInvoke(b,m,"run_native_value_copy",true,[]int{tag,slot,qualifier})
@@ -95,7 +104,13 @@ fun nativeObjectRef(b &Backend,m &NativeLower,obj int,index int,readOnly bool) i
 
 fun nativeZero(b &Backend,m &NativeLower,ty string) int {
     if b.diagnostic != "" { return -1 }
-    if nativeSliceType(b,ty) { return nativeSliceNew(b,m,ty,nativeConst(b,m,0)) }
+    if nativeSliceType(b,ty) {
+        if b.targets["testing"] > 0 {
+            tag := nativeConst(b,m,nativeElementKind(b,ty))
+            return nativeSliceAdopt(b,m,nativeInvoke(b,m,"run_native_slice_zero",true,[]int{tag}))
+        }
+        return nativeSliceNew(b,m,ty,nativeConst(b,m,0))
+    }
     if nativeVariantType(b,ty) { return nativeVariantZero(b,m,ty) }
     if simdElement(ty) != "" { return nativeObjectNew(b,m,simdLanes(ty)) }
     if isFixedArray(ty) {

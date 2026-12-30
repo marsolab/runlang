@@ -187,6 +187,18 @@ fun newPrivateKey(curve Curve, d []byte) !PrivateKey {
     }
 }
 
+// newPublicKey imports a peer key for the specified curve. X25519
+// additionally rejects a zero shared secret during the exchange.
+pub fun newPublicKey(curve Curve, data []byte) !PublicKey {
+    if curve == Curve.x25519 {
+        if len(data) != 32 { return crypto.CryptoError.invalidKeyLength }
+    } else {
+        let c = try nistec.newCurve(curveBits(curve))
+        try nistec.decodeUncompressed(@c, data)
+    }
+    return PublicKey{curve: curve, data: copyBytes(data)}
+}
+
 // generateKey generates a new ECDH private key for the given curve.
 // NIST scalars are drawn from crypto/rand by rejection sampling, uniform in
 // [1, n-1] (SP 800-56A section 5.6.1.2.2). X25519 keys are 32 random bytes,

@@ -3,27 +3,9 @@ package hmac
 use "crypto"
 use "crypto/subtle"
 
-// --- Bitwise helper function ---
+use "unsafe"
 
-fun xorByte(a byte, b byte) byte {
-    var ai = int(a)
-    var bi = int(b)
-    var result = 0
-    var bitVal = 1
-    var i = 0
-    for i < 8 {
-        var bitA = ai % 2
-        var bitB = bi % 2
-        if bitA != bitB {
-            result = result + bitVal
-        }
-        ai = ai / 2
-        bi = bi / 2
-        bitVal = bitVal * 2
-        i = i + 1
-    }
-    return byte(result)
-}
+fun xorByte(a byte, b byte) byte { return byte(unsafe.bitXor(a, b)) }
 
 // Digest represents an HMAC computation.
 pub Digest struct {

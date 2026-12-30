@@ -1,0 +1,224 @@
+package zstd
+
+use "hash/internal/xxh64"
+use "io"
+use "unsafe"
+use "unsafe/memory"
+
+// Reader retains only the sliding window and work buffers for one block.
+// It never closes the underlying reader.
+pub Reader struct {
+    implements { io.Reader io.Closer }
+    source io.Reader
+    dict Dictionary
+    ctx Entropy
+    window int
+    expected int
+    total int
+    limit int
+    checksum bool
+    digest xxh64.Digest
+    history History
+    header []byte
+    packed []byte
+    literals []byte
+    output []byte
+    start int
+    end int
+    boundary bool
+    done bool
+    closed bool
+    failed bool
+    failure string
+}
+
+fun (r &Reader) fill(dest []byte, allowEnd bool) !bool {
+    var start = 0
+    for start < len(dest) {
+        let n = try r.source.read(dest[start..])
+        if n < 0 or n > len(dest) - start { return ZstdError.corruptInput }
+        if n == 0 {
+            if allowEnd and start == 0 { return false }
+            return ZstdError.unexpectedEof
+        }
+        start = start + n
+    }
+    return true
+}
+
+fun (r &Reader) number(width int) !int {
+    let data = r.header[..width]
+    try r.fill(data, false)
+    return little(data)
+}
+
+fun (r &Reader) skipPayload(count int) !void {
+    var left = count
+    if left == 0 { return }
+    let scratch = buffer(if left > 8192 :: 8192 else left)
+    for left > 0 {
+        let n = if left > len(scratch) :: len(scratch) else left
+        try r.fill(scratch[..n], false)
+        left = left - n
+    }
+}
+
+fun (r &Reader) frame() !void {
+    for {
+        if not try r.fill(r.header[..4], true) {
+            r.done = true
+            return
+        }
+        let signature = little(r.header[..4])
+        if signature == magic { break }
+        if signature < 0x184d2a50 or signature > 0x184d2a5f { return ZstdError.corruptInput }
+        let size = try r.number(4)
+        try r.skipPayload(size)
+    }
+    let desc = try r.number(1)
+    if desc / 8 % 4 != 0 { return ZstdError.corruptInput }
+    let single = desc / 32 % 2 != 0
+    r.checksum = desc / 4 % 2 != 0
+    if not single {
+        let descriptor = try r.number(1)
+        let base = power(10 + descriptor / 8)
+        r.window = base + base / 8 * (descriptor % 8)
+        if r.window > maxWindowSize { return ZstdError.windowTooLarge }
+    }
+    let dictFlag = desc % 4
+    if dictFlag != 0 {
+        let id = try r.number(power(dictFlag - 1))
+        if id != 0 and id != r.dict.id { return ZstdError.dictionaryMismatch }
+    }
+    let sizeFlag = desc / 64
+    r.expected = -1
+    if single or sizeFlag > 0 {
+        r.expected = try r.number(power(sizeFlag))
+        if r.expected < 0 { return ZstdError.windowTooLarge }
+        if sizeFlag == 1 { r.expected = r.expected + 256 }
+    }
+    if single { r.window = r.expected }
+    if r.window > maxWindowSize { return ZstdError.windowTooLarge }
+    r.limit = if r.window < maxBlockSize :: r.window else maxBlockSize
+    r.ctx = r.dict.initial
+    r.total = 0
+    r.history.size = 0
+    r.history.pos = 0
+    r.digest = xxh64.new(0)
+    r.boundary = false
+}
+
+pub fun newReader(source io.Reader) !Reader {
+    return newReaderDict(source, []byte{})
+}
+
+pub fun newReaderDict(source io.Reader, dict []byte) !Reader {
+    var r Reader
+    r.source = source
+    r.dict = try dictionary(dict)
+    r.header = buffer(8)
+    try r.frame()
+    return .ok(r)
+}
+
+fun (r &Reader) block() !void {
+    let header = try r.number(3)
+    let last = header % 2 == 1
+    let kind = header / 2 % 4
+    let size = header / 8
+    if size > r.limit or kind == 3 { return ZstdError.corruptInput }
+    r.start = 0
+    r.end = size
+    if kind == 2 {
+        if len(r.packed) < size { r.packed = buffer(size) }
+        let packed = r.packed[..size]
+        try r.fill(packed, false)
+        if len(r.literals) < r.limit { r.literals = buffer(r.limit) }
+        if len(r.output) < r.limit { r.output = buffer(r.limit) }
+        var s = Section{data: packed, pos: 0}
+        let literals = try s.literals(&r.ctx, r.literals, r.limit)
+        var block = Block{dest: r.output, used: 0, limit: r.limit, window: r.window,
+                          history: r.history, dictionary: r.dict.content, before: r.total}
+        try s.sequences(&r.ctx, &block, literals)
+        r.end = block.used
+    } else {
+        if len(r.output) < size { r.output = buffer(size) }
+        if kind == 0 { try r.fill(r.output[..size], false) }
+        else {
+            let value = try r.number(1)
+            if size != 0 { memory.memset(unsafe.sliceData(r.output), value, size) }
+        }
+    }
+    r.total = r.total + r.end
+    if r.expected != -1 and (r.total > r.expected or (last and r.total != r.expected)) {
+        return ZstdError.corruptInput
+    }
+    let data = r.output[..r.end]
+    if r.checksum {
+        try r.digest.write(data)
+        if last {
+            let expected = try r.number(4)
+            if expected != unsafe.bitAnd(int(r.digest.sum64()), 0xffffffff) { return ZstdError.corruptInput }
+        }
+    }
+    r.boundary = last
+    if not last and r.end != 0 { r.history.retain(data, r.window) }
+}
+
+fun (r &Reader) advance() !void {
+    for r.start == r.end and not r.done {
+        if r.boundary { try r.frame() }
+        if r.done { break }
+        try r.block()
+    }
+}
+
+pub fun (r &Reader) read(buf []byte) !int {
+    if r.closed { return ZstdError.corruptInput }
+    if r.failed { return .err(r.failure) }
+    if len(buf) == 0 or r.done { return 0 }
+    switch r.advance() {
+        .err(e) :: {
+            r.failed = true
+            r.failure = e
+            return .err(e)
+        },
+        .ok :: {},
+    }
+    if r.done { return 0 }
+    let n = copy(buf, r.output[r.start..r.end])
+    r.start = r.start + n
+    return n
+}
+
+pub fun (r &Reader) close() !void {
+    if r.closed { return ZstdError.corruptInput }
+    r.closed = true
+}
+
+Source struct {
+    implements { io.Reader }
+    data []byte
+    pos int
+}
+
+fun (s &Source) read(buf []byte) !int {
+    let n = copy(buf, s.data[s.pos..])
+    s.pos = s.pos + n
+    return n
+}
+
+// Decode consecutive frames, including any skippable frames. Only append
+// bytes from blocks which have passed their size and checksum checks.
+pub fun decompress(data []byte) ![]byte {
+    var source = Source{data: data, pos: 0}
+    var r = try newReader(&source)
+    var result Collector
+    for {
+        try r.advance()
+        if r.done { break }
+        try result.write(r.output[..r.end])
+        r.start = r.end
+    }
+    return .ok(result.data[..result.used])
+}

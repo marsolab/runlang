@@ -1,0 +1,55 @@
+package main
+
+use "bytes"
+use "fmt"
+use "os"
+use "time"
+
+fun count(data []byte) int {
+    return bytes.countByte(data, 10)
+}
+
+fun sample(delay chan int, ready chan int) {
+    ready <- 1
+    for i in 0..160 {
+        before := time.monotonicNanos()
+        time.sleep(time.millisecond)
+        delay <- time.monotonicNanos() - before - time.millisecond
+    }
+    delay <- time.monotonicNanos()
+}
+
+fun compete(data []byte) {
+    delay := alloc(chan[int], 161)
+    ready := alloc(chan[int], 1)
+    run sample(delay, ready)
+    if <-ready != 1 { os.exit(10) }
+    stop := time.monotonicNanos() + 3 * time.second
+    for time.monotonicNanos() < stop {
+        if count(data) != 500000 { os.exit(12) }
+    }
+    last := time.monotonicNanos()
+    for i in 0..160 { fmt.println(<-delay) }
+    end := <-delay
+    if end > last { os.exit(13) }
+}
+
+fun measure(data []byte, mode string) {
+    if mode == "latency" {
+        compete(data)
+        return
+    }
+    repeats := if mode == "short" :: 50000 else 1
+    start := time.monotonicNanos()
+    total := 0
+    for i in 0..repeats { total = total + count(data) }
+    fmt.println(total, time.monotonicNanos() - start)
+}
+
+pub fun main() {
+    args := os.args()
+    switch os.readFile(args[1]) {
+        .ok(data) :: measure(data, args[2]),
+        .err(_) :: os.exit(11),
+    }
+}

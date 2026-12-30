@@ -1,15 +1,15 @@
 package tar
 
 use "io"
+use "strconv"
 use "time"
+use "unicode/utf8"
 
-// TarError represents errors during tar operations.
 pub type TarError = .invalidHeader
     | .unsupportedFormat
     | .nameToolong
     | .writeTooLong
 
-// TypeFlag represents the type of a tar header entry.
 pub type TypeFlag = .regular
     | .link
     | .symlink
@@ -18,420 +18,545 @@ pub type TypeFlag = .regular
     | .directory
     | .fifo
 
-// Header represents a single header in a tar archive.
 pub Header struct {
-    name     string
-    size     int
-    mode     int
-    uid      int
-    gid      int
-    modTime time.Time
-    typeFlag TypeFlag
-    linkName string
-    uname    string
-    gname    string
+    pub name string
+    pub size int
+    pub mode int
+    pub uid int
+    pub gid int
+    pub modTime time.Time
+    pub typeFlag TypeFlag
+    pub linkName string
+    pub uname string
+    pub gname string
+    pub devMajor int = 0
+    pub devMinor int = 0
 }
 
-// blockSize is the size of each block in a tar archive.
 let blockSize = 512
+let maxExtension = 1048576
+let maxName = 65536
+let maxIdentity = 2097151
+let maxSize = 8589934591
 
-// nameSize is the maximum length of the name field in a POSIX header.
-let nameSize = 100
-
-// Reader provides sequential access to the contents of a tar archive.
-pub Reader struct {
-    reader    io.Reader
-    remaining int
-    done      bool
+fun zeroBytes(n int) []byte {
+    var data = alloc([]byte, n)
+    for i in 0..n { data = append(data, 0) }
+    return data
 }
 
-// newReader creates a new Reader reading from r.
-pub fun newReader(r io.Reader) Reader {
-    return Reader{
-        reader: r,
-        remaining: 0,
-        done: false,
-    }
-}
+fun padding(size int) int { return (blockSize - size % blockSize) % blockSize }
 
-// parseOctal parses an octal string from a byte slice, stopping at null or space.
-fun parseOctal(buf []byte) int {
-    var result = 0
-    var i = 0
-    for i < len(buf) {
-        if buf[i] == 0 or buf[i] == 32 {
-            break
-        }
-        if buf[i] >= 48 and buf[i] <= 55 {
-            result = result * 8 + (buf[i] - 48)
-        }
-        i = i + 1
-    }
-    return result
-}
-
-// parseName extracts a null-terminated string from a byte slice.
-fun parseName(buf []byte) string {
-    var end = 0
-    for end < len(buf) {
-        if buf[end] == 0 {
-            break
-        }
-        end = end + 1
-    }
-    if end == 0 {
-        return ""
-    }
-    return buf[0..end]
-}
-
-// isZeroBlock checks if an entire 512-byte block is all zeros (end-of-archive marker).
-fun isZeroBlock(buf []byte) bool {
-    var i = 0
-    for i < len(buf) {
-        if buf[i] != 0 {
-            return false
-        }
-        i = i + 1
-    }
+fun allZero(data []byte) bool {
+    for value in data { if value != 0 { return false } }
     return true
 }
 
-// parseTypeFlag converts the raw type flag byte to a TypeFlag value.
-fun parseTypeFlag(b byte) TypeFlag {
-    if b == 49 { return .link }
-    if b == 50 { return .symlink }
-    if b == 51 { return .character }
-    if b == 52 { return .block }
-    if b == 53 { return .directory }
-    if b == 54 { return .fifo }
-    return .regular
+fun field(data []byte) string {
+    var n = 0
+    for n < len(data) and data[n] != 0 { n = n + 1 }
+    return string(data[..n])
 }
 
-// typeFlagByte converts a TypeFlag back to its raw byte value.
-fun typeFlagByte(flag TypeFlag) byte {
-    if flag == .link { return 49 }
-    if flag == .symlink { return 50 }
-    if flag == .character { return 51 }
-    if flag == .block { return 52 }
-    if flag == .directory { return 53 }
-    if flag == .fifo { return 54 }
-    return 48
+fun containsNul(s string) bool {
+    for i in 0..len(s) { if s[i] == 0 { return true } }
+    return false
 }
 
-// next advances to the next entry in the tar archive.
-// Returns the Header for the entry, or null at end of archive.
-pub fun (r &Reader) next() !Header? {
-    // Skip any remaining data from the previous entry.
-    if r.remaining > 0 {
-        var toSkip = r.remaining
-        // Align to block boundary.
-        var remainder = toSkip % blockSize
-        if remainder != 0 {
-            toSkip = toSkip + (blockSize - remainder)
+fun number(data []byte) !int {
+    // GNU base-256 uses the first bit as a marker. Sign-extend the
+    // remaining seven bits, checking representability before each shift.
+    var n = 0
+    if data[0] >= 128 {
+        n = int(data[0]) - 128
+        if n >= 64 { n = n - 128 }
+        for i in 1..len(data) {
+            if n < -36028797018963968 or n > 36028797018963967 { return TarError.invalidHeader }
+            n = n * 256 + data[i]
         }
-        var skipBuf = alloc([]byte, toSkip)
-        var skipped = 0
-        for skipped < toSkip {
-            var n = try r.reader.read(skipBuf[skipped..])
-            if n == 0 {
-                r.done = true
-                return null
-            }
-            skipped = skipped + n
-        }
-        r.remaining = 0
+        return n
     }
-
-    if r.done {
-        return null
+    var start = 0
+    var end = len(data)
+    for start < end and (data[start] == 0 or data[start] == ' ') { start = start + 1 }
+    for end > start and (data[end - 1] == 0 or data[end - 1] == ' ') { end = end - 1 }
+    for i in start..end {
+        let c = data[i]
+        if c < '0' or c > '7' { return TarError.invalidHeader }
+        n = n * 8 + int(c) - 48
     }
-
-    // Read a 512-byte header block.
-    var headerBuf = alloc([]byte, blockSize)
-    var totalRead = 0
-    for totalRead < blockSize {
-        var n = try r.reader.read(headerBuf[totalRead..])
-        if n == 0 {
-            r.done = true
-            return null
-        }
-        totalRead = totalRead + n
-    }
-
-    // Two consecutive zero blocks mark end-of-archive.
-    if isZeroBlock(headerBuf) {
-        r.done = true
-        return null
-    }
-
-    // Parse POSIX/ustar header fields at their fixed offsets.
-    // name:     0..100
-    // mode:     100..108
-    // uid:      108..116
-    // gid:      116..124
-    // size:     124..136
-    // mtime:    136..148
-    // chksum:   148..156
-    // typeflag: 156
-    // linkname: 157..257
-    // magic:    257..263  ("ustar\0" for POSIX)
-    // uname:    265..297
-    // gname:    297..329
-
-    let name = parseName(headerBuf[0..100])
-    let mode = parseOctal(headerBuf[100..108])
-    let uid = parseOctal(headerBuf[108..116])
-    let gid = parseOctal(headerBuf[116..124])
-    let size = parseOctal(headerBuf[124..136])
-    let mtime = parseOctal(headerBuf[136..148])
-    let typeFlag = parseTypeFlag(headerBuf[156])
-    let linkName = parseName(headerBuf[157..257])
-    let uname = parseName(headerBuf[265..297])
-    let gname = parseName(headerBuf[297..329])
-
-    r.remaining = size
-
-    return Header{
-        name: name,
-        size: size,
-        mode: mode,
-        uid: uid,
-        gid: gid,
-        modTime: time.unix(mtime, 0),
-        typeFlag: typeFlag,
-        linkName: linkName,
-        uname: uname,
-        gname: gname,
-    }
-}
-
-// read reads from the current entry in the tar archive.
-pub fun (r &Reader) read(buf []byte) !int {
-    if r.remaining <= 0 {
-        return 0
-    }
-
-    var toRead = len(buf)
-    if toRead > r.remaining {
-        toRead = r.remaining
-    }
-
-    var n = try r.reader.read(buf[0..toRead])
-    r.remaining = r.remaining - n
     return n
 }
 
-// Writer provides sequential writing of a tar archive.
-pub Writer struct {
-    implements {
-        io.Closer
-    }
-
-    writer    io.Writer
-    remaining int
-    closed    bool
-}
-
-// newWriter creates a new Writer writing to w.
-pub fun newWriter(w io.Writer) Writer {
-    return Writer{
-        writer: w,
-        remaining: 0,
-        closed: false,
-    }
-}
-
-// formatOctal writes value as an octal string into buf, null-terminated.
-fun formatOctal(buf []byte, value int, width int) {
-    var v = value
-    var i = width - 2
-    buf[width - 1] = 0
-
-    if v == 0 {
-        buf[i] = 48
-        i = i - 1
-    } else {
-        for v > 0 and i >= 0 {
-            buf[i] = 48 + (v % 8)
-            v = v / 8
-            i = i - 1
-        }
-    }
-
-    for i >= 0 {
-        buf[i] = 48
-        i = i - 1
-    }
-}
-
-// copyString writes a string into a byte buffer, padding with null bytes.
-fun copyString(buf []byte, s string, maxLen int) {
-    var sBytes = alloc([]byte, 0)
-    var idx = 0
-    for idx < len(s) {
-        sBytes = append(sBytes, s[idx])
-        idx = idx + 1
-    }
-
-    var i = 0
-    for i < maxLen {
-        if i < len(sBytes) {
-            buf[i] = sBytes[i]
-        } else {
-            buf[i] = 0
-        }
-        i = i + 1
-    }
-}
-
-// computeChecksum computes the header checksum over a 512-byte block.
-// The checksum field (bytes 148..156) is treated as all spaces (0x20).
-fun computeChecksum(buf []byte) int {
+fun checksum(data []byte, signed bool) int {
     var sum = 0
-    var i = 0
-    for i < blockSize {
-        if i >= 148 and i < 156 {
-            sum = sum + 32
-        } else {
-            sum = sum + buf[i]
-        }
-        i = i + 1
+    for i in 0..blockSize {
+        var c = int(data[i])
+        if i >= 148 and i < 156 { c = 32 }
+        else if signed and c > 127 { c = c - 256 }
+        sum = sum + c
     }
     return sum
 }
 
-// writeHeader writes the header and prepares to accept the file's contents.
-pub fun (w &Writer) writeHeader(header @Header) !void {
-    if w.closed {
-        return
-    }
-
-    // Flush padding from any previous entry.
-    try w.flush()
-
-    // Check name length.
-    if len(header.name) > nameSize {
-        return
-    }
-
-    // Build a 512-byte header block.
-    var buf = alloc([]byte, blockSize)
-    var i = 0
-    for i < blockSize {
-        buf[i] = 0
-        i = i + 1
-    }
-
-    // name: 0..100
-    copyString(buf, header.name, 100)
-
-    // mode: 100..108
-    formatOctal(buf[100..108], header.mode, 8)
-
-    // uid: 108..116
-    formatOctal(buf[108..116], header.uid, 8)
-
-    // gid: 116..124
-    formatOctal(buf[116..124], header.gid, 8)
-
-    // size: 124..136
-    formatOctal(buf[124..136], header.size, 12)
-
-    // mtime: 136..148
-    formatOctal(buf[136..148], header.modTime.unixSeconds(), 12)
-
-    // typeflag: 156
-    buf[156] = typeFlagByte(header.typeFlag)
-
-    // linkname: 157..257
-    copyString(buf[157..257], header.linkName, 100)
-
-    // magic: 257..263 ("ustar\0")
-    buf[257] = 117
-    buf[258] = 115
-    buf[259] = 116
-    buf[260] = 97
-    buf[261] = 114
-    buf[262] = 0
-
-    // version: 263..265 ("00")
-    buf[263] = 48
-    buf[264] = 48
-
-    // uname: 265..297
-    copyString(buf[265..297], header.uname, 32)
-
-    // gname: 297..329
-    copyString(buf[297..329], header.gname, 32)
-
-    // checksum: 148..156
-    let chk = computeChecksum(buf)
-    formatOctal(buf[148..156], chk, 7)
-    buf[155] = 32
-
-    // Write the header block.
-    var written = 0
-    for written < blockSize {
-        var n = try w.writer.write(buf[written..])
-        written = written + n
-    }
-
-    w.remaining = header.size
+fun typeFlag(b byte) !TypeFlag {
+    if b == 0 or b == '0' or b == '7' { return TypeFlag.regular }
+    if b == '1' { return TypeFlag.link }
+    if b == '2' { return TypeFlag.symlink }
+    if b == '3' { return TypeFlag.character }
+    if b == '4' { return TypeFlag.block }
+    if b == '5' { return TypeFlag.directory }
+    if b == '6' { return TypeFlag.fifo }
+    return TarError.unsupportedFormat
 }
 
-// write writes to the current file in the tar archive.
+fun decimal(s string) !int {
+    switch strconv.parseInt(s, 10) {
+        .ok(n) :: { return n },
+        .err(_) :: { return TarError.invalidHeader },
+    }
+    return TarError.invalidHeader
+}
+
+fun parseTime(s string) !time.Time {
+    var point = 0
+    for point < len(s) and s[point] != '.' { point = point + 1 }
+    let seconds = try decimal(s[..point])
+    var nanos = 0
+    if point < len(s) {
+        if point + 1 == len(s) { return TarError.invalidHeader }
+        var place = 100000000
+        for i in point + 1..len(s) {
+            if s[i] < '0' or s[i] > '9' { return TarError.invalidHeader }
+            nanos = nanos + (int(s[i]) - 48) * place
+            place = place / 10
+        }
+        if s[0] == '-' and nanos > 0 {
+            if seconds == -9223372036854775808 { return TarError.invalidHeader }
+            nanos = -nanos
+        }
+    }
+    return time.unix(seconds, nanos)
+}
+
+fun parsePax(data []byte, fields map[string]string) !void {
+    var pos = 0
+    for pos < len(data) {
+        let start = pos
+        var length = 0
+        for pos < len(data) and data[pos] != ' ' {
+            if data[pos] < '0' or data[pos] > '9' { return TarError.invalidHeader }
+            length = length * 10 + int(data[pos]) - 48
+            if length > len(data) - start { return TarError.invalidHeader }
+            pos = pos + 1
+        }
+        let end = start + length
+        if pos + 3 >= end or data[end - 1] != 10 { return TarError.invalidHeader }
+        pos = pos + 1
+        let keyStart = pos
+        for pos < end - 1 and data[pos] != '=' {
+            if data[pos] <= 32 { return TarError.invalidHeader }
+            pos = pos + 1
+        }
+        if pos == keyStart or pos == end - 1 { return TarError.invalidHeader }
+        let key = string(data[keyStart..pos])
+        let value = string(data[pos + 1..end - 1])
+        if not utf8.validString(key) or not utf8.validString(value) or containsNul(value) { return TarError.invalidHeader }
+        // Keep only understood fields. Unknown vendor attributes must not
+        // accumulate in global metadata across an unbounded stream.
+        switch key {
+            "path", "linkpath", "uname", "gname", "uid", "gid", "size", "mtime" :: {
+                fields[key] = value
+            },
+        }
+        pos = end
+    }
+}
+
+fun apply(h &Header, fields map[string]string) !void {
+    if fields["path"] != "" { h.name = fields["path"] }
+    if fields["linkpath"] != "" { h.linkName = fields["linkpath"] }
+    if fields["uname"] != "" { h.uname = fields["uname"] }
+    if fields["gname"] != "" { h.gname = fields["gname"] }
+    if fields["uid"] != "" { h.uid = try decimal(fields["uid"]) }
+    if fields["gid"] != "" { h.gid = try decimal(fields["gid"]) }
+    if fields["size"] != "" { h.size = try decimal(fields["size"]) }
+    if fields["mtime"] != "" { h.modTime = try parseTime(fields["mtime"]) }
+}
+
+pub Reader struct {
+    implements { io.Reader }
+    reader io.Reader
+    remaining int
+    pad int
+    globals map[string]string
+    done bool
+    failure string
+}
+
+pub fun newReader(r io.Reader) Reader {
+    var reader Reader
+    reader.reader = r
+    reader.globals = alloc(map[string]string)
+    return reader
+}
+
+fun (r &Reader) fill(buf []byte, allowEof bool) !bool {
+    var pos = 0
+    for pos < len(buf) {
+        let n = try r.reader.read(buf[pos..])
+        if n == 0 and pos == 0 and allowEof { return false }
+        if n <= 0 or n > len(buf) - pos { return io.IoError.unexpectedEof }
+        pos = pos + n
+    }
+    return true
+}
+
+// Discard unread data independently of the original entry's padding.
+fun (r &Reader) skip() !void {
+    if r.remaining == 0 and r.pad == 0 { return }
+    let tmp = zeroBytes(4096)
+    for r.remaining != 0 {
+        let size = if r.remaining < len(tmp) :: r.remaining else len(tmp)
+        try r.fill(tmp[..size], false)
+        r.remaining = r.remaining - size
+    }
+    try r.fill(tmp[..r.pad], false)
+    r.pad = 0
+}
+
+fun (r &Reader) nextHeader() !Header? {
+    try r.skip()
+    var local = alloc(map[string]string)
+    let block = zeroBytes(blockSize)
+    var pending = false
+    for {
+        let present = try r.fill(block, true)
+        if not present or allZero(block) {
+            if pending { return io.IoError.unexpectedEof }
+            if present and try r.fill(block, true) and not allZero(block) { return TarError.invalidHeader }
+            r.done = true
+            return null
+        }
+        if block[148] >= 128 { return TarError.invalidHeader }
+        let sum = try number(block[148..156])
+        if sum != checksum(block, false) and sum != checksum(block, true) { return TarError.invalidHeader }
+        let size = try number(block[124..136])
+        if size < 0 { return TarError.invalidHeader }
+        let flag = block[156]
+        if flag == 'x' or flag == 'g' or flag == 'L' or flag == 'K' {
+            if size > maxExtension { return TarError.invalidHeader }
+            let data = zeroBytes(size)
+            try r.fill(data, false)
+            try r.fill(block[..padding(size)], false)
+            if flag == 'g' { try parsePax(data, r.globals) }
+            else {
+                pending = true
+                if flag == 'x' { try parsePax(data, local) }
+                else if flag == 'L' { local["path"] = field(data) }
+                else { local["linkpath"] = field(data) }
+            }
+            continue
+        }
+
+        var h Header
+        h.name = field(block[..100])
+        h.mode = try number(block[100..108])
+        h.uid = try number(block[108..116])
+        h.gid = try number(block[116..124])
+        h.size = size
+        h.modTime = time.unix(try number(block[136..148]), 0)
+        h.typeFlag = try typeFlag(flag)
+        h.linkName = field(block[157..257])
+        let magic = field(block[257..263])
+        if magic == "ustar" or magic == "ustar " {
+            h.uname = field(block[265..297])
+            h.gname = field(block[297..329])
+            h.devMajor = try number(block[329..337])
+            h.devMinor = try number(block[337..345])
+            if magic == "ustar" {
+                let prefix = field(block[345..500])
+                if prefix != "" { h.name = prefix + "/" + h.name }
+            }
+        }
+        try apply(&h, r.globals)
+        try apply(&h, local)
+        if h.name == "" or h.size < 0 { return TarError.invalidHeader }
+        if h.typeFlag != TypeFlag.regular { h.size = 0 }
+        r.remaining = h.size
+        r.pad = padding(h.size)
+        return .some(h)
+    }
+    return null
+}
+
+// next consumes hidden extension headers and returns only logical entries.
+pub fun (r &Reader) next() !Header? {
+    if r.failure != "" { return .err(r.failure) }
+    if r.done { return null }
+    switch r.nextHeader() {
+        .ok(h) :: { return h },
+        .err(e) :: {
+            r.failure = e
+            return .err(e)
+        },
+    }
+    return null
+}
+
+pub fun (r &Reader) read(buf []byte) !int {
+    if r.failure != "" { return .err(r.failure) }
+    if r.remaining == 0 or len(buf) == 0 { return 0 }
+    let limit = if r.remaining < len(buf) :: r.remaining else len(buf)
+    switch r.reader.read(buf[..limit]) {
+        .ok(n) :: {
+            if n <= 0 or n > limit {
+                r.failure = "IoError.unexpectedEof"
+                return io.IoError.unexpectedEof
+            }
+            r.remaining = r.remaining - n
+            return n
+        },
+        .err(e) :: {
+            r.failure = e
+            return .err(e)
+        },
+    }
+    return 0
+}
+
+pub Writer struct {
+    implements {
+        io.Writer
+        io.Closer
+    }
+    writer io.Writer
+    remaining int
+    pad int
+    closed bool
+    failure string
+}
+
+pub fun newWriter(w io.Writer) Writer {
+    var writer Writer
+    writer.writer = w
+    return writer
+}
+
+fun (w &Writer) send(data []byte) !void {
+    var pos = 0
+    for pos < len(data) {
+        switch w.writer.write(data[pos..]) {
+            .ok(n) :: {
+                if n <= 0 or n > len(data) - pos {
+                    w.failure = "IoError.brokenPipe"
+                    return io.IoError.brokenPipe
+                }
+                pos = pos + n
+            },
+            .err(e) :: {
+                w.failure = e
+                return .err(e)
+            },
+        }
+    }
+}
+
+fun flagByte(flag TypeFlag) byte {
+    if flag == TypeFlag.link { return '1' }
+    if flag == TypeFlag.symlink { return '2' }
+    if flag == TypeFlag.character { return '3' }
+    if flag == TypeFlag.block { return '4' }
+    if flag == TypeFlag.directory { return '5' }
+    if flag == TypeFlag.fifo { return '6' }
+    return '0'
+}
+
+fun octal(dst []byte, value int) {
+    var i = len(dst) - 1
+    var n = value
+    dst[i] = 0
+    for i > 0 {
+        i = i - 1
+        dst[i] = byte(48 + n % 8)
+        n = n / 8
+    }
+}
+
+fun put(dst []byte, s string) {
+    let data []byte = s
+    copy(dst, data)
+}
+
+fun blockFor(h @Header, prefix string, flag byte) []byte {
+    let block = zeroBytes(blockSize)
+    put(block[..100], h.name)
+    octal(block[100..108], h.mode % 4096)
+    octal(block[108..116], h.uid)
+    octal(block[116..124], h.gid)
+    octal(block[124..136], h.size)
+    octal(block[136..148], h.modTime.unixSeconds())
+    block[156] = flag
+    put(block[157..257], h.linkName)
+    put(block[257..262], "ustar")
+    put(block[263..265], "00")
+    put(block[265..297], h.uname)
+    put(block[297..329], h.gname)
+    if h.typeFlag == TypeFlag.character or h.typeFlag == TypeFlag.block {
+        octal(block[329..337], h.devMajor)
+        octal(block[337..345], h.devMinor)
+    }
+    put(block[345..500], prefix)
+    octal(block[148..155], checksum(block, false))
+    block[155] = 32
+    return block
+}
+
+fun pax(key string, value string) string {
+    let body = " " + key + "=" + value + "\n"
+    var n = len(body) + 1
+    for {
+        let prefix = strconv.itoa(n)
+        let actual = len(prefix) + len(body)
+        if n == actual { return prefix + body }
+        n = actual
+    }
+    return ""
+}
+
+fun stamp(seconds int, nanos int) string {
+    if nanos == 0 { return strconv.itoa(seconds) }
+    var prefix = strconv.itoa(seconds)
+    var fraction = nanos
+    if seconds < 0 {
+        prefix = "-" + strconv.itoa(-(seconds + 1))
+        fraction = 1000000000 - nanos
+    }
+    let digits = strconv.itoa(1000000000 + fraction)
+    var end = len(digits)
+    for digits[end - 1] == '0' { end = end - 1 }
+    return prefix + "." + digits[1..end]
+}
+
+fun ascii(s string) bool {
+    for i in 0..len(s) { if s[i] >= 128 { return false } }
+    return true
+}
+
+fun (w &Writer) extension(path string, attributes string) !void {
+    if len(attributes) > maxExtension { return TarError.invalidHeader }
+    var pos = len(path)
+    if path[pos - 1] == '/' { pos = pos - 1 }
+    let end = pos
+    for pos > 0 and path[pos - 1] != '/' { pos = pos - 1 }
+    var base = path[pos..end]
+    if base == "" or not ascii(base) { base = "entry" }
+    if len(base) > 87 { base = base[..87] }
+    var h Header
+    h.name = "PaxHeaders.0/" + base
+    h.mode = 420
+    h.size = len(attributes)
+    try w.send(blockFor(@h, "", 'x'))
+    try w.send(attributes)
+    try w.send(zeroBytes(padding(h.size)))
+}
+
+// Finish the preceding entry first. Short entries and operations after
+// close return invalidHeader. Large fields are preserved in a pax header.
+pub fun (w &Writer) writeHeader(header @Header) !void {
+    try w.flush()
+    var h = header.*
+    if h.name == "" or containsNul(h.name) or containsNul(h.linkName) { return TarError.nameToolong }
+    if h.typeFlag == TypeFlag.directory and h.name[len(h.name) - 1] != '/' { h.name = h.name + "/" }
+    if len(h.name) > maxName or len(h.linkName) > maxName { return TarError.nameToolong }
+    if h.size < 0 or h.mode < 0 or h.devMajor < 0 or h.devMajor > maxIdentity or h.devMinor < 0 or h.devMinor > maxIdentity {
+        return TarError.invalidHeader
+    }
+    if containsNul(h.uname) or containsNul(h.gname) or len(h.uname) > maxExtension or len(h.gname) > maxExtension {
+        return TarError.invalidHeader
+    }
+    if not utf8.validString(h.name) or not utf8.validString(h.linkName) or not utf8.validString(h.uname) or not utf8.validString(h.gname) {
+        return TarError.invalidHeader
+    }
+    if h.typeFlag != TypeFlag.regular { h.size = 0 }
+    let size = h.size
+    let path = h.name
+    var prefix = ""
+    var attributes = ""
+    if len(path) > 100 and len(path) <= 256 and ascii(path) {
+        var i = len(path) - 1
+        for i > 0 {
+            if path[i] == '/' and i <= 155 and i + 1 < len(path) and len(path) - i - 1 <= 100 {
+                prefix = path[..i]
+                h.name = path[i + 1..]
+                break
+            }
+            i = i - 1
+        }
+    }
+    if len(h.name) > 100 or not ascii(h.name) {
+        attributes = attributes + pax("path", path)
+        h.name = if h.typeFlag == TypeFlag.directory :: "PaxDir/" else "PaxFile"
+    }
+    if len(h.linkName) > 100 or not ascii(h.linkName) {
+        attributes = attributes + pax("linkpath", h.linkName)
+        h.linkName = "PaxLink"
+    }
+    if len(h.uname) > 32 or not ascii(h.uname) {
+        attributes = attributes + pax("uname", h.uname)
+        h.uname = ""
+    }
+    if len(h.gname) > 32 or not ascii(h.gname) {
+        attributes = attributes + pax("gname", h.gname)
+        h.gname = ""
+    }
+    if h.uid < 0 or h.uid > maxIdentity {
+        attributes = attributes + pax("uid", strconv.itoa(h.uid))
+        h.uid = 0
+    }
+    if h.gid < 0 or h.gid > maxIdentity {
+        attributes = attributes + pax("gid", strconv.itoa(h.gid))
+        h.gid = 0
+    }
+    if size > maxSize {
+        attributes = attributes + pax("size", strconv.itoa(size))
+        h.size = 0
+    }
+    let seconds = h.modTime.unixSeconds()
+    let nanos = int(h.modTime.sub(time.unix(seconds, 0)))
+    if seconds < 0 or seconds > maxSize or nanos != 0 {
+        attributes = attributes + pax("mtime", stamp(seconds, nanos))
+        if seconds < 0 or seconds > maxSize { h.modTime = time.unix(0, 0) }
+    }
+    if attributes != "" { try w.extension(path, attributes) }
+    try w.send(blockFor(@h, prefix, flagByte(h.typeFlag)))
+    w.remaining = size
+    w.pad = padding(size)
+}
+
 pub fun (w &Writer) write(buf []byte) !int {
-    if w.remaining <= 0 {
-        return 0
-    }
-
-    var toWrite = len(buf)
-    if toWrite > w.remaining {
-        toWrite = w.remaining
-    }
-
-    var n = try w.writer.write(buf[0..toWrite])
+    if w.closed { return TarError.invalidHeader }
+    if w.failure != "" { return .err(w.failure) }
+    let n = if w.remaining < len(buf) :: w.remaining else len(buf)
+    try w.send(buf[..n])
     w.remaining = w.remaining - n
+    if n < len(buf) { return TarError.writeTooLong }
     return n
 }
 
-// flush finishes writing the current file by padding to a 512-byte boundary.
 pub fun (w &Writer) flush() !void {
-    if w.remaining > 0 {
-        // The caller did not write enough data; skip the rest.
-        w.remaining = 0
+    if w.closed { return TarError.invalidHeader }
+    if w.failure != "" { return .err(w.failure) }
+    if w.remaining != 0 { return TarError.invalidHeader }
+    if w.pad != 0 {
+        try w.send(zeroBytes(w.pad))
+        w.pad = 0
     }
-
-    // We need to know how many bytes were written to pad to block boundary.
-    // Since remaining tracks what's left, once remaining is 0, any needed
-    // padding should have been emitted. In a minimal implementation we
-    // rely on the caller writing exactly header.size bytes between
-    // writeHeader and close/next writeHeader.
 }
 
-// close closes the tar archive, flushing any unwritten data.
-// Two zero blocks of 512 bytes each are written to signal end-of-archive.
 pub fun (w &Writer) close() !void {
-    if w.closed {
-        return
-    }
-
+    if w.closed { return }
     try w.flush()
-
-    // Write two 512-byte zero blocks (end-of-archive marker).
-    var zeroBuf = alloc([]byte, blockSize * 2)
-    var i = 0
-    for i < blockSize * 2 {
-        zeroBuf[i] = 0
-        i = i + 1
-    }
-
-    var written = 0
-    for written < blockSize * 2 {
-        var n = try w.writer.write(zeroBuf[written..])
-        written = written + n
-    }
-
+    try w.send(zeroBytes(2 * blockSize))
     w.closed = true
 }

@@ -198,6 +198,12 @@ fun openFile(path CString, mode CString, error &i32) CFile {
 }
 
 pub fun runOsReadFile(path CString) CSliceResult {
+    return runOsReadFileLimited(path, abiLimit() - 1)
+}
+
+/// Fail on overflow even if the file grows between metadata lookup and read.
+pub fun runOsReadFileLimited(path CString, limit int) CSliceResult {
+    if limit < 0 or limit >= abiLimit() { return failSlice(fileError(abiLarge())) }
     var error i32
     file := openFile(path, CString("rb"), &error)
     if error != 0 { return failSlice(fileError(error)) }
@@ -212,6 +218,7 @@ pub fun runOsReadFile(path CString) CSliceResult {
                 break
             }
             capacity = if capacity == 0 :: 8192 else capacity * 2
+            if capacity > limit + 1 { capacity = limit + 1 }
             grown := realloc(data, CSize(capacity))
             if int(grown) == 0 {
                 error = abiOom()
@@ -221,6 +228,10 @@ pub fun runOsReadFile(path CString) CSliceResult {
         }
         n := fread(CPtr(int(data) + size), CSize(1), CSize(capacity - size), file)
         size = size + n
+        if size > limit {
+            error = abiLarge()
+            break
+        }
         if ferror(file) != 0 {
             error = ioError()
             break
@@ -278,6 +289,22 @@ pub fun runOsCwd() CTextResult {
     if int(path) == 0 { return failText(fileError(abiError())) }
     var result CTextResult
     result.value = runStringFromCstr(path)
+    return result
+}
+
+var envMutex CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+
+pub fun runOsLookupEnv(key CString) CTextResult {
+    var error i32
+    name := copyPath(key, &error)
+    if error != 0 { return failText(fileError(error)) }
+    var result CTextResult
+    runMutexLock(&envMutex)
+    value := getenv(name)
+    if int(value) != 0 { result.value = runStringFromCstr(value) }
+    else { result.isError = true }
+    runMutexUnlock(&envMutex)
+    free(CPtr(int(name)))
     return result
 }
 

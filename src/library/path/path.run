@@ -1,30 +1,21 @@
 package path
 
 use "errors"
+use "strings"
+use "unicode/utf8"
 
 // join joins any number of path elements into a single path,
 // separating them with forward slashes. Empty elements are ignored.
 // This is OS-independent; for OS-specific path handling use os.joinPath.
 pub fun join(parts ...string) string {
-    var result = ""
+    var result strings.Builder
     for part in parts {
-        if len(part) == 0 {
-            continue
-        }
-        if len(result) == 0 {
-            result = part
-        } else {
-            if result[len(result) - 1] == 47 {
-                result = result + part
-            } else {
-                result = result + "/" + part
-            }
-        }
+        if len(part) == 0 { continue }
+        if result.len() > 0 { result.writeByte(47) }
+        result.writeString(part)
     }
-    if len(result) == 0 {
-        return ""
-    }
-    return clean(result)
+    if result.len() == 0 { return "" }
+    return clean(result.string())
 }
 
 // base returns the last element of path.
@@ -49,34 +40,10 @@ pub fun base(p string) string {
     return p[i..end]
 }
 
-// dir returns all but the last element of path, typically the path's directory.
-// Trailing slashes are removed before processing.
-// If the path is empty, dir returns ".".
+// dir cleans the prefix ending at the last slash. A trailing slash
+// therefore keeps the preceding directory name.
 pub fun dir(p string) string {
-    if len(p) == 0 {
-        return "."
-    }
-    var end = len(p)
-    for end > 0 and p[end - 1] == 47 {
-        end = end - 1
-    }
-    if end == 0 {
-        return "/"
-    }
-    var i = end - 1
-    for i >= 0 and p[i] != 47 {
-        i = i - 1
-    }
-    if i < 0 {
-        return "."
-    }
-    for i > 0 and p[i - 1] == 47 {
-        i = i - 1
-    }
-    if i == 0 and p[0] == 47 {
-        return "/"
-    }
-    return p[0..i]
+    return clean(split(p).dir)
 }
 
 // ext returns the file name extension used by path.
@@ -102,57 +69,33 @@ pub fun ext(p string) string {
 // clean returns the shortest path name equivalent to path
 // by purely lexical processing.
 pub fun clean(p string) string {
-    if len(p) == 0 {
-        return "."
-    }
-    let rooted = p[0] == 47
+    let rooted = isAbs(p)
     var parts = alloc([]string, 0)
+    var count = 0
     var start = 0
-    if rooted {
-        start = 1
-    }
-
-    var pos = start
-    for pos <= len(p) {
-        if pos == len(p) or p[pos] == 47 {
-            let seg = p[start..pos]
-            if seg == "." or len(seg) == 0 {
-                // skip
-            } else {
-                if seg == ".." {
-                    if len(parts) > 0 and parts[len(parts) - 1] != ".." {
-                        parts = parts[0..len(parts) - 1]
-                    } else {
-                        if not rooted {
-                            parts = append(parts, seg)
-                        }
-                    }
-                } else {
-                    parts = append(parts, seg)
-                }
+    for pos in 0..len(p) + 1 {
+        if pos < len(p) and p[pos] != 47 { continue }
+        let part = p[start..pos]
+        start = pos + 1
+        if part == "" or part == "." { continue }
+        if part == ".." {
+            if count > 0 and parts[count - 1] != ".." {
+                count = count - 1
+                continue
             }
-            start = pos + 1
+            if rooted { continue }
         }
-        pos = pos + 1
+        if count == len(parts) { parts = append(parts, part) }
+        else { parts[count] = part }
+        count = count + 1
     }
-
-    var result = ""
-    if rooted {
-        result = "/"
+    if count == 0 { return if rooted :: "/" else "." }
+    var result strings.Builder
+    for i in 0..count {
+        if rooted or i > 0 { result.writeByte(47) }
+        result.writeString(parts[i])
     }
-    var idx = 0
-    for part in parts {
-        if idx > 0 {
-            result = result + "/"
-        }
-        result = result + part
-        idx = idx + 1
-    }
-
-    if len(result) == 0 {
-        return "."
-    }
-    return result
+    return result.string()
 }
 
 // isAbs reports whether the path is absolute.
@@ -171,62 +114,107 @@ pub fun split(p string) struct { pub dir string, pub file string } {
     return .{ dir: p[..i], file: p[i..] }
 }
 
-fun matchSegment(pattern string, name string) bool {
-    var pi = 0
-    var ni = 0
-    var star = -1
-    var match = 0
-
-    for ni < len(name) {
-        if pi < len(pattern) {
-            if pattern[pi] == 42 {
-                star = pi
-                match = ni
-                pi = pi + 1
-                continue
-            }
-            if pattern[pi] == 63 or pattern[pi] == name[ni] {
-                pi = pi + 1
-                ni = ni + 1
-                continue
-            }
-        }
-
-        if star != -1 {
-            pi = star + 1
-            match = match + 1
-            ni = match
-            continue
-        }
-
-        return false
-    }
-
-    for pi < len(pattern) and pattern[pi] == 42 {
-        pi = pi + 1
-    }
-    return pi == len(pattern)
+// Each atom consumes one Unicode scalar except star, which may consume
+// any number of non-slash scalars. Parse the full pattern before matching
+// so invalid syntax cannot be hidden by an earlier mismatch.
+type Interval struct {
+    lo int
+    hi int
 }
 
-// match reports whether name matches the shell file name pattern.
-// Supported syntax:
-//   *       matches any sequence of non-/ characters
-//   ?       matches any single non-/ character
-pub fun match(pattern string, name string) !bool {
-    var pi = 0
-    var ni = 0
-    for {
-        var pend = pi
-        for pend < len(pattern) and pattern[pend] != 47 { pend = pend + 1 }
-        var nend = ni
-        for nend < len(name) and name[nend] != 47 { nend = nend + 1 }
-        if not matchSegment(pattern[pi..pend], name[ni..nend]) { return false }
-        if pend == len(pattern) or nend == len(name) {
-            return pend == len(pattern) and nend == len(name)
+type Atom struct {
+    rune int
+    negated bool
+    ranges []Interval
+}
+
+type Pattern struct {
+    data []byte
+    pos int
+}
+
+fun (p &Pattern) readRune() !int {
+    if p.pos == len(p.data) { return errors.new("path: bad pattern") }
+    let d = utf8.decode(p.data[p.pos..])
+    if d.rune == 0xfffd and d.size == 1 { return errors.new("path: bad pattern") }
+    p.pos = p.pos + d.size
+    return d.rune
+}
+
+fun (p &Pattern) classRune() !int {
+    let c = try p.readRune()
+    if c == 45 or c == 93 { return errors.new("path: bad pattern") }
+    if c == 92 { return p.readRune() }
+    return c
+}
+
+fun (p &Pattern) atom() !Atom {
+    var a Atom
+    a.rune = try p.readRune()
+    if a.rune == 42 { a.rune = -1 }
+    else if a.rune == 63 { a.rune = -2 }
+    else if a.rune == 92 { a.rune = try p.readRune() }
+    else if a.rune == 91 {
+        a.rune = -3
+        if p.pos < len(p.data) and p.data[p.pos] == 94 {
+            a.negated = true
+            p.pos = p.pos + 1
         }
-        pi = pend + 1
-        ni = nend + 1
+        for p.pos < len(p.data) and p.data[p.pos] != 93 {
+            let lo = try p.classRune()
+            var hi = lo
+            if p.pos < len(p.data) and p.data[p.pos] == 45 {
+                p.pos = p.pos + 1
+                hi = try p.classRune()
+            }
+            a.ranges = append(a.ranges, Interval{lo: lo, hi: hi})
+        }
+        if len(a.ranges) == 0 or p.pos == len(p.data) { return errors.new("path: bad pattern") }
+        p.pos = p.pos + 1
     }
+    return a
+}
+
+fun (a @Atom) accepts(r int) bool {
+    if a.rune == -2 { return r != 47 }
+    if a.rune != -3 { return a.rune == r }
+    for pair in a.ranges {
+        if r >= pair.lo and r <= pair.hi { return not a.negated }
+    }
+    return a.negated
+}
+
+// match checks the entire name against *, ?, backslash escapes and
+// character classes such as [a-z] and [^0-9]. Neither * nor ? crosses '/'.
+pub fun match(pattern string, name string) !bool {
+    var p = Pattern{data: pattern, pos: 0}
+    var atoms = alloc([]Atom, 0)
+    for p.pos < len(p.data) { atoms = append(atoms, try p.atom()) }
+    let data []byte = name
+    var i = 0
+    var pos = 0
+    var star = -1
+    var retry = 0
+    for pos < len(data) {
+        if i < len(atoms) and atoms[i].rune == -1 {
+            star = i
+            retry = pos
+            i = i + 1
+            continue
+        }
+        let d = utf8.decode(data[pos..])
+        if i < len(atoms) and atoms[i].accepts(d.rune) {
+            i = i + 1
+            pos = pos + d.size
+        } else {
+            if star < 0 or retry >= len(data) or data[retry] == 47 { return false }
+            retry = retry + utf8.decode(data[retry..]).size
+            pos = retry
+            i = star + 1
+        }
+    }
+    for i < len(atoms) and atoms[i].rune == -1 { i = i + 1 }
+    return i == len(atoms)
 }
 
 fun splitParts(p string) []string {

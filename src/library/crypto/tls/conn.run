@@ -1,0 +1,212 @@
+package tls
+
+use "net"
+use "time"
+
+Status struct {
+    closed bool
+    sending bool
+}
+
+// Each channel carries only a gate. The two fixed-size backing stores
+// keep their traffic state and pending plaintext across copies of Conn.
+fun connected(inner net.Conn, info ConnectionState, rx Traffic, tx Traffic) !Conn {
+    var c Conn
+    c.inner = inner
+    c.info = info
+    c.info.handshakeComplete = true
+    c.reading = alloc(chan bool, 1)
+    c.writing = alloc(chan bool, 1)
+    c.status = alloc(chan Status, 1)
+    var input Input
+    var output Traffic
+    c.input = []Input{input}
+    c.output = []Traffic{output}
+    c.input[0].keys = try rx.owned()
+    c.output[0] = try tx.owned()
+    c.status <- Status{closed: false, sending: false}
+    return c
+}
+
+// Neither direction may borrow data from the completed handshake.
+fun (t @Traffic) owned() !Traffic {
+    let key = concat([][]byte{t.key})
+    let iv = concat([][]byte{t.iv})
+    let secret = concat([][]byte{t.secret})
+    return Traffic{suite: t.suite, version: t.version, sequence: t.sequence,
+        key: key, iv: iv, secret: secret, aead: try newAEAD(t.suite, key)}
+}
+
+fun (c @Conn) active() bool {
+    if not c.info.handshakeComplete { return false }
+    let status = <-c.status
+    c.status <- status
+    return not status.closed
+}
+
+fun (c @Conn) beginWrite() bool {
+    c.writing <- true
+    var status = <-c.status
+    status.sending = not status.closed
+    c.status <- status
+    if status.closed { let release = <-c.writing }
+    return not status.closed
+}
+
+fun (c @Conn) endWrite() {
+    var status = <-c.status
+    status.sending = false
+    c.status <- status
+    let release = <-c.writing
+}
+
+fun (c &Conn) finish(reason string) !void {
+    if not c.info.handshakeComplete { return }
+    let prior = <-c.status
+    c.status <- Status{closed: true, sending: prior.sending}
+    if prior.closed { return }
+    // A blocked write must be interruptible by close. Sending a second
+    // record midway through that write would corrupt the stream.
+    if prior.sending { return c.inner.close() }
+    var notice !void = .ok
+    if reason == "" { notice = c.output[0].send(c.inner, alertRecord, []byte{1, 0}) }
+    else { c.output[0].fatal(c.inner, reason) }
+    erase(c.output[0].secret)
+    try c.inner.close()
+    return notice
+}
+
+pub fun (c @Conn) localAddr() net.Addr { return c.inner.localAddr() }
+pub fun (c @Conn) remoteAddr() net.Addr { return c.inner.remoteAddr() }
+pub fun (c &Conn) setDeadline(t time.Time) !void { try c.inner.setDeadline(t) }
+pub fun (c &Conn) setReadDeadline(t time.Time) !void { try c.inner.setReadDeadline(t) }
+pub fun (c &Conn) setWriteDeadline(t time.Time) !void { try c.inner.setWriteDeadline(t) }
+
+pub fun (c @Conn) connectionState() ConnectionState { return c.info }
+
+// dial and accept complete the authenticated handshake before returning.
+pub fun (c &Conn) handshake() !void {
+    if not c.active() { return TlsError.connectionClosed }
+}
+
+fun (t &Traffic) update(conn net.Conn, request bool) !void {
+    let flag = if request :: 1 else 0
+    try t.send(conn, handshakeRecord, frame(24, []byte{byte(flag)}))
+    try t.rotate()
+}
+
+fun (t &Traffic) sendData(conn net.Conn, data []byte) !int {
+    var pos = 0
+    for pos < len(data) {
+        if t.version == versionTLS13 and t.sequence >= 16777216 { try t.update(conn, true) }
+        var end = pos + maxPlain
+        if end > len(data) { end = len(data) }
+        try t.send(conn, applicationRecord, data[pos..end])
+        pos = end
+    }
+    return pos
+}
+
+pub fun (c &Conn) write(buf []byte) !int {
+    if not c.info.handshakeComplete or not c.beginWrite() { return TlsError.connectionClosed }
+    let result = c.output[0].sendData(c.inner, buf)
+    c.endWrite()
+    switch result {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            c.finish("NetError.connectionClosed")
+            return .err(e)
+        },
+    }
+}
+
+fun (c &Conn) acknowledge() !void {
+    if not c.beginWrite() { return TlsError.connectionClosed }
+    defer c.endWrite()
+    try c.output[0].update(c.inner, false)
+}
+
+fun messageSize(data []byte) !int {
+    if len(data) < 4 { return 0 }
+    let n = int(data[1]) * 65536 + int(data[2]) * 256 + int(data[3])
+    if n > maxHandshake or (data[0] != 11 and n > 262144) { return TlsError.decodeError }
+    return n + 4
+}
+
+fun ignoreTicket(data []byte) !void {
+    var r = cursor(data)
+    try r.take(8)
+    try r.vector(1)
+    if len(try r.vector(2)) == 0 { return TlsError.decodeError }
+    try r.extensions()
+    try r.end()
+}
+
+fun (s &Input) postHandshake(c &Conn, data []byte) !void {
+    if s.keys.version != versionTLS13 { return TlsError.alertUnexpectedMessage }
+    s.buffered = concat([][]byte{s.buffered, data})
+    for len(s.buffered) >= 4 {
+        let size = try messageSize(s.buffered)
+        if len(s.buffered) < size { return }
+        let msg = s.buffered[..size]
+        s.buffered = s.buffered[size..]
+        if msg[0] == 4 and len(c.info.peerCertificates) != 0 {
+            try ignoreTicket(msg[4..])
+        } else if msg[0] == 24 {
+            if size != 5 or msg[4] > 1 or len(s.buffered) != 0 { return TlsError.illegalParameter }
+            try s.keys.rotate()
+            if msg[4] == 1 { try c.acknowledge() }
+        } else { return TlsError.alertUnexpectedMessage }
+    }
+}
+
+fun (s &Input) readData(c &Conn, buf []byte) !int {
+    if s.closed or len(buf) == 0 { return 0 }
+    for len(s.remaining) == 0 {
+        let record = try s.keys.receive(c.inner, false, false)
+        if record.kind != handshakeRecord and len(s.buffered) != 0 { return TlsError.alertUnexpectedMessage }
+        if record.kind == alertRecord {
+            s.closed = true
+            return 0
+        }
+        if record.kind == applicationRecord {
+            s.remaining = record.data
+        } else if record.kind == handshakeRecord {
+            try s.postHandshake(c, record.data)
+        } else { return TlsError.alertUnexpectedMessage }
+        s.empty = s.empty + 1
+        if s.empty > 64 { return TlsError.alertUnexpectedMessage }
+    }
+    s.empty = 0
+    var n = len(buf)
+    if n > len(s.remaining) { n = len(s.remaining) }
+    for i in 0..n { buf[i] = s.remaining[i] }
+    s.remaining = s.remaining[n..]
+    return n
+}
+
+pub fun (c &Conn) read(buf []byte) !int {
+    if not c.info.handshakeComplete { return TlsError.connectionClosed }
+    c.reading <- true
+    if not c.active() {
+        let release = <-c.reading
+        return TlsError.connectionClosed
+    }
+    let result = c.input[0].readData(c, buf)
+    let release = <-c.reading
+    switch result {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            c.finish(e)
+            return .err(e)
+        },
+    }
+}
+
+pub fun (c &Conn) close() !void { try c.finish("") }
+
+pub fun newListener(inner net.Listener, config @Config) Listener {
+    return Listener{inner: inner, config: config.*}
+}
+
+pub fun (l &Listener) close() !void { try l.inner.close() }

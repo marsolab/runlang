@@ -1,0 +1,136 @@
+package tls
+
+use "bytes"
+use "crypto"
+use "crypto/aes"
+use "crypto/chacha20poly1305"
+use "crypto/cipher"
+use "crypto/hkdf"
+use "crypto/hmac"
+use "crypto/sha256"
+use "crypto/sha512"
+
+fun hash384(suite int) bool {
+    return suite == 0x1302 or suite == 0xc02c or suite == 0xc030
+}
+
+fun chacha(suite int) bool {
+    return suite == 0x1303 or suite == 0xcca8 or suite == 0xcca9
+}
+
+fun keyLen(suite int) int {
+    if suite == 0x1301 or suite == 0xc02b or suite == 0xc02f { return 16 }
+    return 32
+}
+
+fun hashSize(suite int) int { return if hash384(suite) :: 48 else 32 }
+
+fun digest(suite int, data []byte) []byte {
+    var h = sha256.new()
+    if hash384(suite) { h = sha512.new384() }
+    h.write(data)
+    return h.sum([]byte{})
+}
+
+fun mac(suite int, key []byte, data []byte) []byte {
+    var h = hmac.new(sha256.new, key)
+    if hash384(suite) { h = hmac.new(sha512.new384, key) }
+    h.write(data)
+    return h.sum([]byte{})
+}
+
+fun erase(data []byte) {
+    for i in 0..len(data) { data[i] = 0 }
+}
+
+// RFC 8446 section 7.1. The caller supplies an already hashed context
+// for Derive-Secret and an empty context for key, IV and Finished.
+fun expand(suite int, secret []byte, label string, context []byte, size int) ![]byte {
+    var info Packet
+    info.u16(size)
+    info.vector(1, "tls13 " + label)
+    info.vector(1, context)
+    if hash384(suite) { return try hkdf.expand(sha512.new384, secret, info.data(), size) }
+    return try hkdf.expand(sha256.new, secret, info.data(), size)
+}
+
+fun derive(suite int, base []byte, label string, transcript []byte) ![]byte {
+    return try expand(suite, base, label, digest(suite, transcript), hashSize(suite))
+}
+
+fun nextSecret(suite int, base []byte, input []byte) ![]byte {
+    let salt = try derive(suite, base, "derived", []byte{})
+    defer erase(salt)
+    return .ok(mac(suite, salt, input))
+}
+
+fun handshakeSecret(suite int, shared []byte) ![]byte {
+    let zero = bytes.repeat([]byte{0}, hashSize(suite))
+    return try nextSecret(suite, mac(suite, zero, zero), shared)
+}
+
+fun finished13(suite int, secret []byte, transcript []byte) ![]byte {
+    let key = try expand(suite, secret, "finished", []byte{}, hashSize(suite))
+    defer erase(key)
+    return .ok(mac(suite, key, digest(suite, transcript)))
+}
+
+fun newAEAD(suite int, key []byte) !crypto.AEAD {
+    if chacha(suite) { return try chacha20poly1305.new(key) }
+    let block = try aes.newCipher(key)
+    return try cipher.newGCM(block)
+}
+
+fun traffic13(suite int, secret []byte) !Traffic {
+    let key = try expand(suite, secret, "key", []byte{}, keyLen(suite))
+    let iv = try expand(suite, secret, "iv", []byte{}, 12)
+    return Traffic{suite: suite, version: versionTLS13, sequence: 0, iv: iv,
+        key: key, secret: secret, aead: try newAEAD(suite, key)}
+}
+
+fun (t &Traffic) rotate() !void {
+    if t.version != versionTLS13 { return TlsError.alertUnexpectedMessage }
+    let next = try expand(t.suite, t.secret, "traffic upd", []byte{}, len(t.secret))
+    let fresh = try traffic13(t.suite, next)
+    erase(t.secret)
+    t.* = fresh
+}
+
+// RFC 5246 section 5, P_hash. All enabled suites use SHA-256 or SHA-384.
+fun prf(suite int, secret []byte, label string, seed []byte, n int) []byte {
+    var data Packet
+    data.put(label)
+    data.put(seed)
+    let input = string(data.data())
+    var a = input
+    var output Packet
+    for output.out.len() < n {
+        a = string(mac(suite, secret, a))
+        output.put(mac(suite, secret, a + input))
+    }
+    return concat([][]byte{output.data()[..n]})
+}
+
+fun traffic12(suite int, key []byte, iv []byte) !Traffic {
+    return Traffic{suite: suite, version: versionTLS12, sequence: 0, iv: concat([][]byte{iv}),
+        key: concat([][]byte{key}), secret: []byte{}, aead: try newAEAD(suite, key)}
+}
+
+Keys12 struct {
+    master []byte
+    client Traffic
+    server Traffic
+}
+
+// The transcript ends at ClientKeyExchange. The key block seed is
+// server_random || client_random, the reverse of the signature input.
+fun session12(suite int, shared []byte, transcript []byte, server []byte, client []byte) !Keys12 {
+    let master = prf(suite, shared, "extended master secret", digest(suite, transcript), 48)
+    let k = keyLen(suite)
+    let v = if chacha(suite) :: 12 else 4
+    let end = k * 2
+    let data = prf(suite, master, "key expansion", concat([][]byte{server, client}), end + v * 2)
+    let a = try traffic12(suite, data[..k], data[end..end + v])
+    let b = try traffic12(suite, data[k..end], data[end + v..])
+    return Keys12{master: master, client: a, server: b}
+}

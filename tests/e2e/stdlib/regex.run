@@ -1,0 +1,89 @@
+package main
+
+use "encoding/hex"
+use "fmt"
+use "os"
+use "regex"
+use "strconv"
+use "strings"
+
+fun optional(value string?) string {
+    switch value {
+        .some(s) :: { return hex.encode(s) },
+        .null :: { return "-" },
+    }
+}
+
+fun matches(items []regex.Match) string {
+    var values = alloc([]string, 0)
+    for m in items { values = append(values, hex.encode(m.string())) }
+    return strconv.itoa(len(items)) + ":" + strings.join(values, ",")
+}
+
+fun parts(items []string) string {
+    var values = alloc([]string, 0)
+    for s in items { values = append(values, hex.encode(s)) }
+    return strconv.itoa(len(items)) + ":" + strings.join(values, ",")
+}
+
+fun sample(pattern string, input string) !void {
+    let re = try regex.compile(pattern)
+    let found = re.find(input)
+    if (found != null) != re.isMatch(input) or re.isMatch(input) != try regex.matchString(pattern, input) {
+        panic("inconsistent match")
+    }
+    var first = "-"
+    switch found {
+        .some(m) :: {
+            first = hex.encode(m.string())
+            if optional(m.group(0)) != first or m.group(-1) != null { panic("group 0") }
+        },
+        .null :: {},
+    }
+    let changed = re.replaceAll(input, "<$0>")
+    if re.replace(input, "<$0>") != changed or re.replaceN(input, "*", 0) != input { panic("replacement") }
+    if len(re.splitN(input, 0)) != 0 or len(re.findN(input, 0)) != 0 { panic("limit") }
+    fmt.printf("%s|%s|%s|%s|%s|%s|%s\n", first, matches(re.findAll(input)), matches(re.findN(input, 2)),
+               hex.encode(changed), hex.encode(re.replaceN(input, "_", 2)), parts(re.split(input)), parts(re.splitN(input, 3)))
+}
+
+fun exercise(args []string) !void {
+    if args[1] == "bad" {
+        let bad = regex.mustCompile("[z-a]")
+        fmt.println(bad.isMatch("test"))
+        return
+    }
+    let groups = regex.mustCompile("(?P<word>[A-Za-z]+)(?:-(\\d+))?")
+    let long = strings.repeat(" ", 4094) + "NEEDLE:123" + strings.repeat(" ", 128) + "NEEDLE:45"
+    let anchored = regex.mustCompile("(?P<tag>NEEDLE):(\\d+)")
+    let hits = anchored.findAll(long)
+    if len(hits) != 2 { panic("prefix lost a match") }
+    if optional(hits[0].groupByName(@anchored, "tag")) != hex.encode("NEEDLE") { panic("prefix lost a group") }
+    if optional(hits[0].group(2)) != hex.encode("123") or optional(hits[1].group(2)) != hex.encode("45") {
+        panic("prefix changed captures")
+    }
+    let value = __builtin_unwrap(groups.find("foo-123"))
+    if optional(value.group(2)) != "313233" or optional(value.groupByName(@groups, "word")) != "666f6f" {
+        panic("named capture")
+    }
+    let other = __builtin_unwrap(groups.find("abc"))
+    if other.group(2) != null or other.groupByName(@groups, "absent") != null or other.group(3) != null {
+        panic("absent capture")
+    }
+    fmt.println(groups.replaceAll("abc-123 def", "$2:$1"))
+    for expr in []string{"(", ")", "*", "a**", "[", "[z-a]", "\\", "(abc", strings.repeat("(", 65)} {
+        switch regex.compile(expr) {
+            .ok(_) :: { panic("invalid pattern accepted") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    let data = try os.readFile(args[1])
+    for row in strings.split(string(data), "\n") {
+        let pair = strings.split(row, ":")
+        try sample(string(try hex.decode(pair[0])), string(try hex.decode(pair[1])))
+    }
+}
+
+pub fun main() {
+    switch exercise(os.args()) { .ok :: {}, .err(e) :: { panic(e) } }
+}

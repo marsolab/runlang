@@ -1,0 +1,53 @@
+package h2
+
+use "unsafe"
+
+// The accumulator contains at most seven leftover bits and the next
+// 30-bit code. The prefix of EOS supplies any trailing padding.
+fun huffmanEncode(text string) []byte {
+    var out = alloc([]byte, len(text))
+    var bits = 0
+    var used = 0
+    for i in 0..len(text) {
+        let symbol = int(text[i])
+        let width = huffmanWidths[symbol]
+        bits = unsafe.shiftLeft(bits, width) + huffmanCodes[symbol]
+        used = used + width
+        for used >= 8 {
+            used = used - 8
+            out = append(out, byte(unsafe.shiftRight(bits, used)))
+            if len(out) >= len(text) { return []byte{} }
+            bits = bits % unsafe.shiftLeft(1, used)
+        }
+    }
+    if used > 0 {
+        out = append(out, byte(unsafe.shiftLeft(bits + 1, 8 - used) - 1))
+    }
+    return out
+}
+
+fun huffmanDecode(data []byte, limit int) !string {
+    var out = alloc([]byte, len(data))
+    var node = 0
+    var trailing = 0
+    var ones = true
+    for octet in data {
+        var n = int(octet)
+        for i in 0..8 {
+            let bit = n / 128
+            n = (n % 128) * 2
+            node = huffmanNext[2 * node + bit]
+            trailing = trailing + 1
+            if bit == 0 { ones = false }
+            if node >= 256 {
+                if node == 512 or len(out) >= limit { return Http2Error.compressionError }
+                out = append(out, byte(node - 256))
+                node = 0
+                trailing = 0
+                ones = true
+            }
+        }
+    }
+    if trailing > 7 or not ones { return Http2Error.compressionError }
+    return string(out)
+}

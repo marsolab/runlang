@@ -4,118 +4,197 @@ use "fmt"
 use "os"
 
 type CliTestState struct {
-    compiler string
     prefix string
     filter string
     verbose bool
+    bench string
+    benchTime int
+    fuzz string
+    fuzzTime int
+    timeout int
+    parallel int
     passed int
     failed int
+    skipped int
     errors int
 }
 
 fun cliContains(text string, part string) bool {
-    for i in 0..len(text) + 1 {
-        if i + len(part) <= len(text) and text[i..i + len(part)] == part { return true }
+    for i in 0..len(text)+1 {
+        if i+len(part) <= len(text) and text[i..i+len(part)] == part { return true }
     }
     return false
 }
 
-fun cliTestFile(state &CliTestState, path string) {
-    var source = ""
-    switch os.readFile(path) {
-        .ok(data) :: { var converted string = data
-            source = converted },
-        .err(e) :: { fmt.eprintln("error: could not read '" + path + "': " + e)
-            state.errors = state.errors + 1
-            return },
-    }
-    tokens := tokenize(source)
-    parser := Parser{source: source, tokens: tokens, pos: 0, packageNameTok: -1,
-        nodes: alloc(map[int]AstNode), extra: alloc(map[int]int), errors: alloc(map[int]ParseError),
-        nodeCount: 0, extraCount: 0, errorCount: 0, allowStructLiterals: true}
-    parseFile(&parser)
-    if parser.errorCount != 0 {
-        issue := parser.errors[0]
-        fmt.eprintln("error: could not discover tests (ParseFailed): " + parseFileDiagnostic(path, source, issue.offset, issue))
-        state.errors = state.errors + 1
-        return
-    }
-    root := parser.nodes[0]
-    for i in 0..root.rhs {
-        var node = parser.nodes[parser.extra[root.lhs + i]]
-        if node.tag == "inline_decl" { node = parser.nodes[node.lhs] }
-        if node.tag == "pub_decl" { node = parser.nodes[node.lhs] }
-        if node.tag != "fn_decl" or tokens[node.mainToken + 1].tag != "identifier" { continue }
-        name := tokenText(&parser, node.mainToken + 1)
-        if len(name) < 5 or name[..5] != "test_" or not cliContains(name, state.filter) { continue }
-        argv := alloc([]string, 6)
-        argv = append(argv, state.compiler)
-        argv = append(argv, "check")
-        argv = append(argv, "--no-color")
-        if state.prefix != "" {
-            argv = append(argv, "--runtime-prefix")
-            argv = append(argv, state.prefix)
+fun testPackageName(source string) string {
+    var tok = nextToken(source,0)
+    for tok.tag == "newline" { tok = nextToken(source,tok.end) }
+    if tok.tag != "kw_package" { return "" }
+    name := nextToken(source,tok.end)
+    return source[name.start..name.end]
+}
+
+fun testDiscoveryError(state &CliTestState, message string) {
+    fmt.eprintln("error: " + message)
+    state.errors = state.errors+1
+}
+
+fun testFiles(state &CliTestState, dir string, single string) {
+    var paths = alloc([]string,8)
+    if single != "" and driverPackageFile(single) { paths = append(paths,single) }
+    else {
+        switch os.readDirFileNames(dir) {
+            .ok(files) :: {
+                for name in files {
+                    if not cliEndsWith(name,".run") { continue }
+                    if single != "" and not driverPackageFile(name) { continue }
+                    paths = append(paths,driverJoin(dir,name))
+                }
+            },
+            .err(e) :: { testDiscoveryError(state,dir+": "+e)
+                return },
         }
-        argv = append(argv, path)
-        if checkCommand(argv) == 0 {
-            state.passed = state.passed + 1
-            if state.verbose { fmt.println("  PASS  " + path + "::" + name) }
-        } else {
-            state.failed = state.failed + 1
-            fmt.println("  FAIL  " + path + "::" + name + " — compilation error")
+        if single != "" { paths = append(paths,single) }
+    }
+    if len(paths) == 0 { return }
+    var issue DriverInputError
+    sources := driverReadSources(paths,&issue)
+    if issue.diagnostic != "" { testDiscoveryError(state,issue.diagnostic)
+        return }
+    // External tests (package fooTest) and internal tests in the same
+    // directory build separately, just like ordinary importing programs.
+    var packages = alloc([]string,2)
+    var names = alloc([]string,len(paths))
+    var seen = alloc(map[string]bool)
+    for i in 0..len(paths) {
+        name := testPackageName(sources[i])
+        names = append(names,name)
+        if single != "" and paths[i] != single { continue }
+        if not seen[name] {
+            packages = append(packages,name)
+            seen[name] = true
         }
+    }
+    for name in packages {
+        var pkg TestPackage
+        pkg.name = name
+        pkg.hooks = alloc(map[string]string)
+        for i in 0..len(paths) {
+            if names[i] != name { continue }
+            testSource(state,&pkg,paths[i],sources[i],single == "" or paths[i] == single)
+            if pkg.diagnostic != "" { break }
+        }
+        if pkg.diagnostic != "" { testDiscoveryError(state,pkg.diagnostic) }
+        else { testPackage(state,&pkg,dir) }
     }
 }
 
 fun cliTestDir(state &CliTestState, dir string) {
-    switch os.readDirFileNames(dir) {
-        .ok(files) :: {
-            for file in files {
-                if cliEndsWith(file, ".run") { cliTestFile(state, driverJoin(dir, file)) }
+    testFiles(state,dir,"")
+    switch os.readDirDirectoryNames(dir) {
+        .ok(names) :: {
+            for name in names {
+                if name == "" or name[0] == '.' or name == "testdata" or name == "zig-out" or name == "run-out" or name == "node_modules" { continue }
+                cliTestDir(state,driverJoin(dir,name))
             }
         },
-        .err(e) :: {
-            fmt.eprintln("error: could not read directory '" + dir + "': " + e)
-            state.errors = state.errors + 1
-            return
-        },
+        .err(e) :: { testDiscoveryError(state,dir+": "+e) },
     }
-    switch os.readDirDirectoryNames(dir) {
-        .ok(names) :: { for name in names { cliTestDir(state, driverJoin(dir, name)) } },
-        .err(e) :: { fmt.eprintln("error: could not read directory '" + dir + "': " + e)
-            state.errors = state.errors + 1 },
+}
+
+// A fixed iteration budget is negative internally. The minimum integer
+// is reserved for malformed arguments. Durations are stored in nanoseconds.
+fun testDuration(text string, iterations bool) int {
+    invalid := -9223372036854775807
+    var end = 0
+    for end < len(text) and isDigit(text[end]) { end = end+1 }
+    n := editorDecimal(text[..end],-1)
+    if n < 0 { return invalid }
+    var fraction = 0
+    var divisor = 1
+    if end < len(text) and text[end] == '.' {
+        end = end+1
+        start := end
+        for end < len(text) and isDigit(text[end]) {
+            if divisor < 1000000000 {
+                divisor = divisor*10
+                fraction = fraction*10 + int(text[end])-48
+            }
+            end = end+1
+        }
+        if end == start { return invalid }
     }
+    suffix := text[end..]
+    if iterations and suffix == "x" and divisor == 1 and n > 0 and n <= 1000000000 { return -n }
+    var scale = 1000000000
+    switch suffix {
+        "ns" :: { scale = 1 }
+        "us","µs" :: { scale = 1000 }
+        "ms" :: { scale = 1000000 }
+        "","s" :: {}
+        "m" :: { scale = 60000000000 }
+        "h" :: { scale = 3600000000000 }
+        _ :: { return invalid }
+    }
+    if n > 6000000000000000000 / scale { return invalid }
+    value := n*scale + fraction*(scale/divisor) + (scale%divisor)*fraction/divisor
+    if value == 0 and (iterations or n > 0 or fraction > 0) { return invalid }
+    return value
 }
 
 fun cliTest(args []string) int {
     var state CliTestState
-    state.compiler = args[0]
-    paths := alloc([]string, len(args))
+    state.timeout = 600000000000
+    state.benchTime = 1000000000
+    state.fuzzTime = 1000000000
+    paths := alloc([]string,len(args))
     var i = 2
     for i < len(args) {
         arg := args[i]
-        i = i + 1
-        if arg == "--verbose" { state.verbose = true }
-        else if arg == "--filter" {
-            if i < len(args) { state.filter = args[i]
-                i = i + 1 }
-        } else if arg == "--runtime-prefix" {
-            if i == len(args) { fmt.eprintln("missing path for --runtime-prefix")
+        i = i+1
+        if arg == "--verbose" or arg == "-v" { state.verbose = true
+            continue }
+        if len(arg) == 0 or arg[0] != '-' { paths = append(paths,arg)
+            continue }
+        if i == len(args) { fmt.eprintln("missing value for "+arg)
+            return 1 }
+        value := args[i]
+        i = i+1
+        switch arg {
+            "--filter" :: { state.filter = value }
+            "--runtime-prefix" :: { state.prefix = value }
+            "--parallel" :: {
+                state.parallel = editorDecimal(value,0)
+                if state.parallel <= 0 { fmt.eprintln("expected positive --parallel count")
+                    return 1 }
+            }
+            "--bench" :: { state.bench = value }
+            "--fuzz" :: { state.fuzz = value }
+            "--benchtime","--fuzztime","--timeout" :: {
+                duration := testDuration(value,arg != "--timeout")
+                if duration == -9223372036854775807 { fmt.eprintln("invalid "+arg+" value: "+value)
+                    return 1 }
+                if arg == "--timeout" { state.timeout = duration }
+                if arg == "--benchtime" { state.benchTime = duration }
+                if arg == "--fuzztime" { state.fuzzTime = duration }
+            }
+            _ :: { fmt.eprintln("unknown test option "+arg)
                 return 1 }
-            state.prefix = args[i]
-            i = i + 1
-        } else { paths = append(paths, arg) }
+        }
     }
-    if len(paths) == 0 { fmt.eprintln("Error: no input file or directory")
+    if len(paths) == 0 { paths = append(paths,".") }
+    var issue DriverInputError
+    state.prefix = driverRuntimePrefix(state.prefix,&issue)
+    if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
         return 1 }
-    fmt.print("note: `run test` currently validates that discovered `test_*` functions compile; executing test bodies is not implemented yet.\n\n")
     start := os.monotonicMillis()
     for path in paths {
-        if cliEndsWith(path, ".run") { cliTestFile(&state, path) }
-        else { cliTestDir(&state, path) }
+        if cliEndsWith(path,".run") { testFiles(&state,driverDir(path),path) }
+        else { cliTestDir(&state,path) }
     }
-    fmt.printf("\n%d passed, %d failed, %d total (%dms)\n", state.passed, state.failed, state.passed + state.failed, os.monotonicMillis() - start)
-    if state.errors > 0 { fmt.eprintln(fmt.sprintf("test discovery failed for %d input(s)", state.errors)) }
+    total := state.passed + state.failed + state.skipped
+    fmt.printf("\n%d passed, %d failed, %d total, %d skipped (%dms)\n",state.passed,state.failed,total,state.skipped,os.monotonicMillis()-start)
+    if state.errors > 0 { fmt.eprintln(fmt.sprintf("test discovery or execution failed for %d input(s)",state.errors)) }
     if state.failed > 0 or state.errors > 0 { return 1 }
     return 0
 }

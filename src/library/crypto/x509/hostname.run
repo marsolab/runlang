@@ -1,0 +1,131 @@
+package x509
+
+use "net"
+use "strings"
+use "unsafe"
+use "url"
+
+fun validHost(host string) bool {
+    if len(host) == 0 or len(host) > 253 { return false }
+    for label in strings.split(host, ".") {
+        if len(label) == 0 or len(label) > 63 or label[0] == '-' or label[len(label) - 1] == '-' { return false }
+        for c in label {
+            if (c < 'A' or c > 'Z') and (c < 'a' or c > 'z') and (c < '0' or c > '9') and c != '-' { return false }
+        }
+    }
+    return true
+}
+
+fun matchDNS(host string, pattern string) bool {
+    let name = strings.trimSuffix(pattern, ".")
+    if strings.hasPrefix(name, "*.") {
+        let suffix = name[2..]
+        if not validHost(suffix) or not strings.contains(suffix, ".") { return false }
+        switch strings.indexOf(host, ".") {
+            .some(pos) :: { return strings.equalFold(host[pos + 1..], suffix) },
+            .null :: { return false },
+        }
+    }
+    return validHost(name) and strings.equalFold(host, name)
+}
+
+fun (cert @Certificate) matches(text string) bool {
+    if text == "" { return true }
+    let name = strings.trimSuffix(text, ".")
+    var literal = name
+    if strings.hasPrefix(name, "[") and strings.hasSuffix(name, "]") { literal = name[1..len(name) - 1] }
+    switch net.parseIp(literal) {
+        .ok(ip) :: {
+            for address in cert.ipAddresses {
+                if string(ip.data) == string(address) { return true }
+            }
+            return false
+        },
+        .err(_) :: {},
+    }
+    if not validHost(name) { return false }
+    for pattern in cert.dnsNames { if matchDNS(name, pattern) { return true } }
+    return false
+}
+
+fun (rule @Constraint) matchesIP(address []byte) bool {
+    if len(address) != len(rule.address) { return false }
+    for i in 0..len(address) {
+        if unsafe.bitAnd(unsafe.bitXor(address[i], rule.address[i]), rule.mask[i]) != 0 { return false }
+    }
+    return true
+}
+
+// A leading dot requires a proper subdomain. Mail and URI constraints
+// without a leading dot select an exact host.
+fun constrainedDomain(name string, base string, exact bool) bool {
+    if name == "" or base == "" { return false }
+    let host = strings.toLower(strings.trimSuffix(name, "."))
+    let domain = strings.toLower(strings.trimSuffix(base, "."))
+    if strings.hasPrefix(domain, ".") { return strings.hasSuffix(host, domain) and len(host) > len(domain) }
+    return host == domain or (not exact and strings.hasSuffix(host, "." + domain))
+}
+
+fun (rule @Constraint) matchesText(name string) bool {
+    if rule.tag == 129 {
+        switch strings.lastIndexOf(name, "@") {
+            .null :: { return false },
+            .some(at) :: {
+                if strings.contains(rule.text, "@") {
+                    if not strings.hasPrefix(rule.text, name[..at + 1]) { return false }
+                    return strings.equalFold(name[at + 1..], rule.text[at + 1..])
+                }
+                return constrainedDomain(name[at + 1..], rule.text, true)
+            },
+        }
+    }
+    return constrainedDomain(name, rule.text, rule.tag == 134)
+}
+
+fun permitted(rules []Constraint, tag int, name string, address []byte, budget &int) bool {
+    var permittedSet = false
+    var accepted = false
+    for rule in rules {
+        budget.* = budget.* - 1
+        if budget.* < 0 { return false }
+        if rule.tag != tag { continue }
+        if not rule.excluded { permittedSet = true }
+        var match = false
+        if tag == 135 { match = rule.matchesIP(address) }
+        else {
+            if tag == 134 and name == "" { return false }
+            match = rule.matchesText(name)
+        }
+        if match {
+            if rule.excluded { return false }
+            accepted = true
+        }
+    }
+    return not permittedSet or accepted
+}
+
+fun (cert @Certificate) within(rules []Constraint, budget &int) bool {
+    if len(rules) == 0 { return true }
+    for name in cert.dnsNames {
+        if not permitted(rules, 130, name, []byte{}, budget) { return false }
+        // A wildcard could otherwise cover an explicitly excluded name.
+        if strings.hasPrefix(name, "*.") {
+            for rule in rules {
+                if rule.tag == 130 and rule.excluded and matchDNS(rule.text, name) { return false }
+            }
+        }
+    }
+    for name in cert.emailAddresses {
+        if not permitted(rules, 129, name, []byte{}, budget) { return false }
+    }
+    for name in cert.ipAddresses {
+        if not permitted(rules, 135, "", name, budget) { return false }
+    }
+    for name in cert.uris {
+        switch url.parse(name) {
+            .ok(uri) :: { if not permitted(rules, 134, uri.hostname(), []byte{}, budget) { return false } },
+            .err(_) :: { return false },
+        }
+    }
+    return true
+}

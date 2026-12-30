@@ -1,0 +1,119 @@
+package main
+
+use "flag"
+use "fmt"
+use "os"
+use "strconv"
+use "time"
+
+fun metadata(info flag.FlagInfo) {
+    fmt.println(info.name, info.kind, info.defaultValue, info.required, info.isSet)
+}
+
+fun parseFailure(f &flag.FlagSet, args []string) {
+    switch f.parse(args) {
+        .ok :: { panic("unexpected success") },
+        .err(err) :: { fmt.println(err) },
+    }
+}
+
+fun runCases() !void {
+    var set = flag.newWithDescription("demo", "Example")
+    let str = __builtin_unwrap(set.stringFlag("word", "abc", "a string"))
+    let integer = __builtin_unwrap(set.intFlag("n", 5, "count"))
+    let flagValue = __builtin_unwrap(set.boolFlag("v", false, "verbose"))
+    let x = __builtin_unwrap(set.floatFlag("x", 1.5, "factor"))
+    let delay = __builtin_unwrap(set.durationFlag("wait", time.Duration(1500000000), "delay"))
+    let required = __builtin_unwrap(set.stringFlagRequired("id", "identifier"))
+    fmt.println(str.*, integer.*, flagValue.*, x.*, int(delay.*), required.*, set.nFlag(), set.nArg())
+    fmt.print(set.helpText())
+    if set.intFlag("n", 10, "") != null { panic("duplicate accepted") }
+    for name in []string{"", "-x", "a b", "x=y", "a\tb"} {
+        if set.boolFlagRequired(name, "") != null { panic("invalid name") }
+    }
+    parseFailure(&set, []string{})
+    try set.parse([]string{"-n", "-5", "--n=0x10", "-v", "--word=", "-x=1e3", "--id", "abc", "-wait", "-1.5h", "file", "-n"})
+    fmt.println(str.*, integer.*, flagValue.*, x.*, int(delay.*), required.*, set.nFlag(), set.nArg())
+    fmt.println(set.arg(-1), set.arg(0), set.args()[1], set.arg(2))
+    set.visitFlags(metadata)
+    parseFailure(&set, []string{"--n=bad"})
+    fmt.println(integer.*, set.nFlag(), set.isSet("n"), set.isSet("other"), set.flagInfo("bad") == null)
+    parseFailure(&set, []string{"--n"})
+    parseFailure(&set, []string{"--unknown"})
+    parseFailure(&set, []string{"--v=YES"})
+    try set.parse([]string{"-id=app", "-v=false", "-wait", "1h30m10.250000001s", "--", "-n", "1"})
+    fmt.println(integer.*, flagValue.*, int(delay.*), set.nFlag(), set.nArg(), set.arg(0))
+    let snapshot = __builtin_unwrap(set.flagInfo("n"))
+    fmt.println(snapshot.name, snapshot.kind, snapshot.defaultValue, snapshot.usage, snapshot.required, snapshot.isSet)
+    try set.parse([]string{"-id=app", "-v", "false", "-n", "3"})
+    fmt.println(flagValue.*, set.arg(0), set.nArg())
+    try set.parse([]string{"-id=app", "-", "--v"})
+    fmt.println(set.arg(0), set.arg(1), set.nFlag())
+    for i in 0..120 { set.intFlag("more" + strconv.itoa(i), i, "") }
+    try set.parse([]string{"-id=app", "-n=123"})
+    fmt.println(integer.*, set.nFlag(), set.nArg())
+
+    var root = flag.new("root")
+    root.setDescription("A tool")
+    let global = __builtin_unwrap(root.intFlag("global", 1, "global option"))
+    let serve = __builtin_unwrap(root.addCommand("serve", "serve files"))
+    let nested = __builtin_unwrap(serve.addCommand("start", "start"))
+    let port = __builtin_unwrap(nested.intFlagRequired("port", "listen port"))
+    if root.addCommand("ls", "list") == null or root.addCommand("ls", "duplicate") != null { panic("commands") }
+    fmt.print(root.helpText())
+    try root.parse([]string{"--global=9", "serve", "start", "-port=1234", "file"})
+    let a = __builtin_unwrap(root.command())
+    let b = __builtin_unwrap(a.command())
+    fmt.println(global.*, root.commandName(), a.commandName(), port.*, root.nArg(), b.arg(0), b.isSet("port"))
+    b.stringFlag("late", "", "")
+    try root.parse([]string{"serve", "start", "--port", "22", "--late", "yes"})
+    fmt.println(port.*, nested.isSet("late"))
+    parseFailure(&root, []string{"other"})
+    fmt.println(root.command() == null, nested.isSet("port"))
+    var multiple = flag.new("more")
+    multiple.intFlagRequired("z", "")
+    multiple.floatFlagRequired("f", "")
+    multiple.boolFlagRequired("b", "")
+    multiple.durationFlagRequired("d", "")
+    parseFailure(&multiple, []string{})
+    try multiple.parse([]string{"--d=.5s", "--f=NaN", "--b=TRUE", "--z=-0b10"})
+    fmt.println(multiple.nFlag())
+    var child = flag.new("child")
+    child.inherit(&root)
+    try child.parse([]string{"--global=7"})
+    fmt.println(global.*, root.isSet("global"), child.nFlag())
+}
+
+fun checkDuration(text string) {
+    var flags = flag.new("clock")
+    let p = __builtin_unwrap(flags.durationFlagRequired("t", "duration"))
+    switch flags.parse([]string{"-t", text}) {
+        .ok :: {
+            flags.durationFlag("previous", p.*, "")
+            let info = __builtin_unwrap(flags.flagInfo("previous"))
+            fmt.println(int(p.*), info.defaultValue)
+        },
+        .err(_) :: { fmt.println("error") },
+    }
+}
+
+fun processArgs() !void {
+    let name = __builtin_unwrap(flag.stringFlagRequired("name", "user"))
+    let n = __builtin_unwrap(flag.intFlag("n", 9, "count"))
+    let verbose = __builtin_unwrap(flag.boolFlag("verbose", false, "verbose"))
+    try flag.parse()
+    fmt.println(name.*, n.*, verbose.*, flag.args()[0])
+}
+
+pub fun main() {
+    let argv = os.args()
+    if len(argv) > 1 and argv[1] == "duration" {
+        for arg in argv[2..] { checkDuration(arg) }
+        return
+    }
+    if len(argv) > 1 {
+        switch processArgs() { .ok :: {}, .err(e) :: { fmt.println(e) } }
+        return
+    }
+    switch runCases() { .ok :: {}, .err(e) :: { panic(e) } }
+}

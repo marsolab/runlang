@@ -1,4 +1,6 @@
 #include "run_host_sched.h"
+#include "run_poller.h"
+#include "run_runtime_api.h"
 #include "run_scheduler.h"
 #include "test_framework.h"
 
@@ -6,6 +8,9 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#ifdef RUN_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
 /* --- Test helpers --- */
 
@@ -226,6 +231,26 @@ static void test_multi_p_progress(void) {
     RUN_ASSERT_EQ(atomic_load_explicit(&multi_p_counter, memory_order_relaxed), 64 * 4);
 }
 
+#ifdef RUN_ASAN
+static void *retired_stack;
+static size_t retired_size;
+
+static void capture_stack(void *arg) {
+    (void)arg;
+    run_g_t *task = run_current_g();
+    retired_stack = task->stack_lo;
+    retired_size = task->stack_committed;
+}
+
+static void test_retired_stack_shadow(void) {
+    run_spawn(capture_stack, NULL);
+    run_scheduler_run();
+    RUN_ASSERT(retired_stack != NULL && retired_size != 0);
+    /* Query the shadow only. The retired stack itself is no longer mapped. */
+    RUN_ASSERT(__asan_region_is_poisoned(retired_stack, retired_size) == NULL);
+}
+#endif
+
 static void test_stack_growth(void) {
     stack_growth_committed = 0;
     stack_growth_watermark = 0;
@@ -434,6 +459,11 @@ static void test_runtime_metrics(void) {
     RUN_ASSERT(after.poll_waiter_count >= 0);
 }
 
+static void sleep_then_increment(void *unused) {
+    run_runtime_sleep(2000000);
+    increment_fn(unused);
+}
+
 static void poll_on_one_processor(void *unused) {
     (void)unused;
     // Supply ticks explicitly. A peer queued locally can only run here if
@@ -463,6 +493,18 @@ static void poll_on_one_processor(void *unused) {
     atomic_store(&worker->preempt_requested, true);
     run_preemption_check();
     RUN_ASSERT_EQ(atomic_load(&g_counter), 65);
+
+    // No peer is runnable after this yield. A tick must still let the
+    // scheduler service the expired timer while this task stays busy.
+    run_spawn(sleep_then_increment, NULL);
+    run_yield();
+    RUN_ASSERT(run_poller_has_waiters());
+    int64_t start = run_runtime_monotonic_nanos();
+    while (run_runtime_monotonic_nanos() - start < 2000000) {
+    }
+    run_preempt_tick(NULL);
+    run_loop_poll();
+    RUN_ASSERT_EQ(atomic_load(&g_counter), 66);
 }
 
 static void test_loop_poll_requests(void) {
@@ -471,7 +513,7 @@ static void test_loop_poll_requests(void) {
     atomic_store(&g_counter, 0);
     run_spawn(poll_on_one_processor, NULL);
     run_scheduler_run();
-    RUN_ASSERT_EQ(atomic_load(&g_counter), 65);
+    RUN_ASSERT_EQ(atomic_load(&g_counter), 66);
 }
 
 static void test_preemption_stop_before_tick(void) {
@@ -549,6 +591,9 @@ void run_test_scheduler(void) {
     RUN_TEST(test_spawn_many);
     RUN_TEST(test_multi_p_progress);
 #ifndef _WIN32
+#ifdef RUN_ASAN
+    RUN_TEST(test_retired_stack_shadow);
+#endif
     RUN_TEST(test_stack_growth);
     RUN_TEST(test_stack_shrink);
 #endif

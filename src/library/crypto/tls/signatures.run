@@ -1,0 +1,128 @@
+package tls
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/rsa"
+use "crypto/sha256"
+use "crypto/sha512"
+
+fun algorithms(legacy bool) []int {
+    var result = []int{0x0403, 0x0503, 0x0603, 0x0807, 0x0804, 0x0805, 0x0806}
+    if legacy {
+        result = append(result, 0x0401)
+        result = append(result, 0x0501)
+        result = append(result, 0x0601)
+    }
+    return result
+}
+
+fun rsaSuite(suite int) bool { return suite == 0xc02f or suite == 0xc030 or suite == 0xcca8 }
+fun rsaPSS(id int) bool { return id == 0x0804 or id == 0x0805 or id == 0x0806 }
+fun rsaPKCS(id int) bool { return id == 0x0401 or id == 0x0501 or id == 0x0601 }
+fun ecScheme(id int) bool { return id == 0x0403 or id == 0x0503 or id == 0x0603 }
+
+fun compatible(key any, id int, modern bool) bool {
+    if id == 0x0807 {
+        let ed ed25519.PublicKey? = key
+        return ed != null
+    }
+    if rsaPSS(id) or (not modern and rsaPKCS(id)) {
+        let publicKeyValue rsa.PublicKey? = key
+        if publicKeyValue == null { return false }
+        let k = __builtin_unwrap(publicKeyValue)
+        return len(k.n) > 256 or (len(k.n) == 256 and k.n[0] >= 128)
+    }
+    if not ecScheme(id) { return false }
+    let publicKeyValue ecdsa.PublicKey? = key
+    if publicKeyValue == null { return false }
+    if not modern { return true }
+    let ec = __builtin_unwrap(publicKeyValue)
+    if id == 0x0403 { return ec.curve == ecdsa.Curve.p256 }
+    if id == 0x0503 { return ec.curve == ecdsa.Curve.p384 }
+    return ec.curve == ecdsa.Curve.p521
+}
+
+fun signatureHash(id int) crypto.Hash {
+    if id == 0x0503 or id == 0x0805 or id == 0x0501 { return sha512.new384() }
+    if id == 0x0603 or id == 0x0806 or id == 0x0601 { return sha512.new() }
+    return sha256.new()
+}
+
+fun signedDigest(id int, message []byte) ![]byte {
+    let hash = signatureHash(id)
+    try hash.write(message)
+    return hash.sum([]byte{})
+}
+
+fun signWith(key any, id int, message []byte) ![]byte {
+    if id == 0x0807 {
+        let ed ed25519.PrivateKey? = key
+        if ed == null { return TlsError.certificateRejected }
+        let k = __builtin_unwrap(ed)
+        return .ok(ed25519.sign(@k, message))
+    }
+    let hashed = try signedDigest(id, message)
+    if ecScheme(id) {
+        let ec ecdsa.PrivateKey? = key
+        if ec == null { return TlsError.certificateRejected }
+        let k = __builtin_unwrap(ec)
+        return try ecdsa.signASN1(@k, hashed)
+    }
+    let priv rsa.PrivateKey? = key
+    if priv == null { return TlsError.certificateRejected }
+    let k = __builtin_unwrap(priv)
+    if rsaPKCS(id) { return try rsa.signPKCS1v15(@k, signatureHash(id), hashed) }
+    if not rsaPSS(id) { return TlsError.illegalParameter }
+    var options rsa.PSSOptions
+    return try rsa.signPSS(@k, signatureHash(id), hashed, @options)
+}
+
+fun signed(pair @Certificate, id int, message []byte) ![]byte {
+    let sig = try signWith(pair.key, id, message)
+    var result Packet
+    result.u16(id)
+    result.vector(2, sig)
+    return .ok(result.data())
+}
+
+fun checkSignature(key any, id int, message []byte, sig []byte) !bool {
+    if id == 0x0807 {
+        let ed ed25519.PublicKey? = key
+        if ed == null { return false }
+        let k = __builtin_unwrap(ed)
+        return ed25519.verify(@k, message, sig)
+    }
+    let hashed = try signedDigest(id, message)
+    if ecScheme(id) {
+        let ec ecdsa.PublicKey? = key
+        if ec == null { return false }
+        let k = __builtin_unwrap(ec)
+        return ecdsa.verifyASN1(@k, hashed, sig)
+    }
+    let publicKeyValue rsa.PublicKey? = key
+    if publicKeyValue == null { return false }
+    let k = __builtin_unwrap(publicKeyValue)
+    if rsaPKCS(id) {
+        try rsa.verifyPKCS1v15(@k, signatureHash(id), hashed, sig)
+    } else {
+        var options rsa.PSSOptions
+        try rsa.verifyPSS(@k, signatureHash(id), hashed, sig, @options)
+    }
+    return true
+}
+
+fun (h @Flight) checkProof(message []byte, proof []byte) !void {
+    var r = cursor(proof)
+    let id = try r.number(2)
+    let sig = try r.vector(2)
+    try r.end()
+    let modern = h.info.version == versionTLS13
+    if not modern and rsaSuite(h.info.cipherSuite) != (rsaPSS(id) or rsaPKCS(id)) { return TlsError.illegalParameter }
+    let key = h.info.peerCertificates[0].publicKey
+    if not compatible(key, id, modern) { return TlsError.illegalParameter }
+    switch checkSignature(key, id, message, sig) {
+        .ok(ok) :: { if not ok { return TlsError.alertDecryptionFailed } },
+        .err(_) :: { return TlsError.alertDecryptionFailed },
+    }
+}

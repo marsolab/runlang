@@ -21,18 +21,18 @@ pub type FileMode = .regular
 
 // FileInfo contains metadata about a file.
 pub FileInfo struct {
-    name     string
-    size     int
-    isDir   bool
-    mode     FileMode
-    modTime int
+    pub name     string
+    pub size     int
+    pub isDir   bool
+    pub mode     FileMode
+    pub modTime int
 }
 
 // DirEntry represents an entry in a directory listing.
 pub DirEntry struct {
-    name      string
-    isDir    bool
-    fileType FileMode
+    pub name      string
+    pub isDir    bool
+    pub fileType FileMode
 }
 
 // File represents an open operating system file.
@@ -536,7 +536,7 @@ pub fun isAbs(path string) bool {
 }
 
 // splitPath splits path into a directory and file component.
-pub fun splitPath(path string) struct { dir string, file string } {
+pub fun splitPath(path string) struct { pub dir string, pub file string } {
     return .{ dir: dir(path), file: base(path) }
 }
 

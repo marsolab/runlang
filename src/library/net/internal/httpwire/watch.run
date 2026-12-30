@@ -1,0 +1,41 @@
+package httpwire
+
+use "context"
+use "net"
+
+// stop wins the token before a connection changes owners. A watcher
+// that is already closing the TCP socket cannot close its next lease.
+pub Watch struct {
+    child context.CancelResult
+    active chan bool
+}
+
+fun interrupt(conn net.TcpConn, signal chan struct {}, active chan bool) {
+    <-signal
+    let armed = <-active
+    if armed {
+        var socket = conn
+        socket.close()
+    }
+    active <- false
+}
+
+pub fun watch(conn net.TcpConn, child context.CancelResult) Watch {
+    let active = alloc(chan bool, 1)
+    active <- true
+    run interrupt(conn, child.ctx.done(), active)
+    return Watch{child: child, active: active}
+}
+
+pub fun disarm(value Watch?) bool {
+    switch value {
+        .some(w) :: {
+            let ok = <-w.active
+            w.active <- false
+            var child = w.child
+            child.cancel()
+            return ok
+        },
+        .null :: { return true },
+    }
+}

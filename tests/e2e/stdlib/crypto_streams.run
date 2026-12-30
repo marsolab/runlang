@@ -1,0 +1,91 @@
+package main
+
+use "crypto"
+use "crypto/argon2"
+use "crypto/chacha20"
+use "crypto/hkdf"
+use "crypto/hmac"
+use "crypto/sha256"
+use "crypto/subtle"
+use "encoding/hex"
+use "fmt"
+use "os"
+
+fun fill(n int, value byte) []byte {
+    var data = alloc([]byte, n)
+    for i in 0..n { data = append(data, value) }
+    return data
+}
+
+fun streams() !void {
+    let key = try hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let nonce = try hex.decode("000000090000004a00000000")
+    var regular = try chacha20.newUnauthenticated(key, nonce)
+    var extended = try chacha20.newXUnauthenticated(key, key[..24])
+    if len(os.args()) == 2 {
+        regular.setCounter(0xffffffff)
+        var out = fill(65, 0)
+        regular.xorKeyStream(out[..64], out[..64])
+        regular.xorKeyStream(out[64..], out[64..])
+        return
+    }
+    regular.setCounter(1)
+    let raw = fill(64, 0)
+    regular.xorKeyStream(raw[..5], raw[..5])
+    regular.xorKeyStream(raw[5..], raw[5..])
+    fmt.println(hex.encode(raw))
+    extended.setCounter(1)
+    let cipher = fill(65, 0)
+    extended.xorKeyStream(cipher, cipher)
+    fmt.println(hex.encode(cipher))
+    switch chacha20.newUnauthenticated(key, key) {
+        .ok(_) :: { panic("nonce length") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun derive() !void {
+    fmt.println(hex.encode(crypto.hash([]byte{})))
+    fmt.println(hex.encode(crypto.deriveKey("secret", "salt", "info")))
+    fmt.println(hex.encode(argon2.key("password", "somesalt", 2, 655, 1, 33)))
+    fmt.println(hex.encode(argon2.dKey("password", "somesalt", 2, 655, 1, 33)))
+    var mac = hmac.new(sha256.new, fill(131, 170))
+    if mac.size() != 32 or mac.blockSize() != 64 { panic("digest parameters") }
+    let data []byte = "Test Using Larger Than Block-Size Key - Hash Key First"
+    if (try mac.write(data[..3])) != 3 { panic("short write") }
+    try mac.write(data[3..])
+    let expected = mac.sum([]byte{})
+    fmt.println(hex.encode(expected))
+    fmt.println(hex.encode(mac.sum([]byte{42})))
+    mac.reset()
+    try mac.write(data)
+    if not hmac.equal(mac.sum([]byte{}), expected) or hmac.equal(expected, expected[..30]) { panic("reset") }
+    let prk = hkdf.extract(sha256.new, "input", "salt")
+    fmt.println(hex.encode(prk))
+    let expectedKey = try hkdf.expand(sha256.new, prk, "info", 79)
+    let reader = hkdf.new(sha256.new, "input", "salt", "info")
+    let buf = fill(79, 0)
+    if (try reader.read(buf[..13])) != 13 or (try reader.read(buf[13..])) != 66 { panic("short HKDF") }
+    if not subtle.constantTimeCompare(expectedKey, buf) { panic("HKDF") }
+    fmt.println(hex.encode(buf))
+    for n in []int{-1, 8161} {
+        switch hkdf.expand(sha256.new, prk, "", n) {
+            .ok(_) :: { fmt.println("accepted invalid length") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    if len(try hkdf.expand(sha256.new, prk, "", 0)) != 0 { panic("HKDF zero") }
+    let rest = fill(8160 - len(buf), 0)
+    if (try reader.read(rest)) != len(rest) { panic("incomplete HKDF") }
+    switch reader.read(buf[..1]) {
+        .ok(_) :: { fmt.println("exceeded HKDF limit") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    switch streams() { .ok :: {}, .err(e) :: { panic(e) } }
+    if len(os.args()) == 1 {
+        switch derive() { .ok :: {}, .err(e) :: { panic(e) } }
+    }
+}

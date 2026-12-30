@@ -1,0 +1,245 @@
+package main
+
+use "os"
+use "path"
+use "sort"
+use "unicode/utf8"
+
+// Limit all the file bytes selected in one compilation, across packages.
+// The archive's offsets are independent of the host and target word size.
+let embedLimit = 268435456
+
+type EmbeddedValue struct {
+    filename string
+    data string
+}
+
+type EmbedState struct {
+    virtual []string
+    contents map[string]string
+    inputs []string
+    values map[int]EmbeddedValue
+    total int
+}
+
+type EmbedSet struct {
+    base string
+    single bool
+    names []string
+    files map[string]string
+}
+
+type EmbedListing struct {
+    regular []string
+    dirs []string
+    special []string
+}
+
+fun embedChild(parent string,name string) string {
+    if parent == "" { return name }
+    return parent + "/" + name
+}
+
+fun embedListing(b &Backend,id int,base string) EmbedListing {
+    list := EmbedListing{regular:alloc([]string,0), dirs:alloc([]string,0), special:alloc([]string,0)}
+    if len(b.globals.assets.virtual) != 0 {
+        // Playground projects are closed sets of virtual files. Never fall
+        // back to the compiler host's filesystem for missing data.
+        seen := alloc(map[string]bool)
+        prefix := if base == "." :: "" else driverJoin(base,"")
+        for file in b.globals.assets.virtual {
+            if len(file) <= len(prefix) or file[..len(prefix)] != prefix { continue }
+            var end = len(prefix)
+            for end < len(file) and file[end] != '/' { end = end + 1 }
+            name := file[len(prefix)..end]
+            if end == len(file) { list.regular = append(list.regular,name) }
+            else if not seen[name] {
+                seen[name] = true
+                list.dirs = append(list.dirs,name)
+            }
+        }
+        return list
+    }
+    switch os.readDirFileNames(base) {
+        .ok(names) :: { list.regular = names },
+        .err(e) :: { backendError(b,id,"#embed cannot list " + base + ": " + e) },
+    }
+    switch os.readDirDirectoryNames(base) {
+        .ok(names) :: { list.dirs = names },
+        .err(e) :: { backendError(b,id,"#embed cannot list " + base + ": " + e) },
+    }
+    switch os.readDirSpecialNames(base) {
+        .ok(names) :: { list.special = names },
+        .err(e) :: { backendError(b,id,"#embed cannot list " + base + ": " + e) },
+    }
+    return list
+}
+
+fun embedSelect(b &Backend,id int,set &EmbedSet,name string) {
+    if hasKey(set.files,name) { backendError(b,id,"#embed duplicate file " + name)
+        return }
+    if not utf8.validString(name) { backendError(b,id,"#embed invalid UTF-8 filename")
+        return }
+    if set.single and len(set.names) != 0 { backendError(b,id,"#embed expected exactly one regular file")
+        return }
+    full := driverJoin(set.base,name)
+    var data = ""
+    if len(b.globals.assets.virtual) != 0 {
+        key := if set.base == "." :: name else full
+        if not hasKey(b.globals.assets.contents,key) { backendError(b,id,"#embed unavailable file " + name)
+            return }
+        data = b.globals.assets.contents[key]
+    } else {
+        switch os.readFileLimited(full,embedLimit-b.globals.assets.total) {
+            .ok(bytes) :: { data = bytes },
+            .err(e) :: { backendError(b,id,"#embed read failed (256 MiB total limit) for " + name + ": " + e)
+                return },
+        }
+        b.globals.assets.inputs = append(b.globals.assets.inputs,full)
+    }
+    if len(data) > embedLimit - b.globals.assets.total { backendError(b,id,"#embed exceeds 256 MiB total limit")
+        return }
+    b.globals.assets.total = b.globals.assets.total + len(data)
+    set.names = append(set.names,name)
+    set.files[name] = data
+}
+
+fun embedMatch(b &Backend,id int,pattern string,entry string,walk bool,all bool) bool {
+    if walk { return all or (len(entry) > 0 and entry[0] != '.' and entry[0] != '_') }
+    switch path.match(pattern,entry) {
+        .ok(match) :: { return match },
+        .err(_) :: { backendError(b,id,"#embed invalid pattern " + pattern) },
+    }
+    return false
+}
+
+fun embedCollect(b &Backend,id int,set &EmbedSet,text string) {
+    all := len(text) >= 4 and text[..4] == "all:"
+    pattern := if all :: text[4..] else text
+    if not utf8.validString(pattern) { backendError(b,id,"#embed invalid pattern")
+        return }
+    segments := alloc([]string,0)
+    var start = 0
+    for i in 0..len(pattern)+1 {
+        if i < len(pattern) and pattern[i] != '/' {
+            if pattern[i] == ':' or pattern[i] < 32 or pattern[i] == 127 {
+                backendError(b,id,"#embed invalid path " + text)
+                return
+            }
+            continue
+        }
+        part := pattern[start..i]
+        if part == "" or part == "." or part == ".." { backendError(b,id,"#embed invalid relative path " + text)
+            return }
+        embedMatch(b,id,part,"",false,all)
+        if b.diagnostic != "" { return }
+        segments = append(segments,part)
+        start = i + 1
+    }
+    // Each level consumes a single pattern component. On a final directory
+    // match, descend without following links or depending on host order.
+    previous := len(set.names)
+    var dirs = []string{""}
+    var depth = 0
+    for len(dirs) > 0 {
+        walk := depth >= len(segments)
+        var component = ""
+        if not walk { component = segments[depth] }
+        next := alloc([]string,0)
+        for parent in dirs {
+            base := if parent == "" :: set.base else driverJoin(set.base,parent)
+            listing := embedListing(b,id,base)
+            if b.diagnostic != "" { return }
+            for entry in listing.special {
+                if embedMatch(b,id,component,entry,walk,all) {
+                    backendError(b,id,"#embed non-regular input " + embedChild(parent,entry))
+                    return
+                }
+            }
+            if depth+1 >= len(segments) {
+                for entry in listing.regular {
+                    if embedMatch(b,id,component,entry,walk,all) {
+                        embedSelect(b,id,set,embedChild(parent,entry))
+                        if b.diagnostic != "" { return }
+                    }
+                }
+            }
+            for dir in listing.dirs {
+                if dir == "." or dir == ".." or dir == "" { continue }
+                if embedMatch(b,id,component,dir,walk,all) {
+                    if set.single and depth+1 == len(segments) { backendError(b,id,"#embed expected one regular file, found directory " + dir)
+                        return }
+                    next = append(next,embedChild(parent,dir))
+                }
+            }
+        }
+        dirs = next
+        depth = depth+1
+    }
+    if previous == len(set.names) { backendError(b,id,"#embed no matching files for " + text) }
+}
+
+fun embedPattern(b &Backend,id int,tok int) string {
+    raw := backendText(b,tok)
+    out := alloc([]byte,len(raw))
+    var i = 1
+    for i < len(raw)-1 {
+        if raw[i] == '\\' {
+            i = i+1
+            out = append(out,escapedByte(b,id,raw[i]))
+        } else { out = append(out,raw[i]) }
+        i = i+1
+    }
+    return out
+}
+
+fun embedArchive(b &Backend,id int,set &EmbedSet) string {
+    sort.stringsSort(set.names)
+    var total = 4+12*len(set.names)
+    for name in set.names { total = total+len(name)+len(set.files[name]) }
+    if total > 4294967295 { backendError(b,id,"#embed archive offset overflow")
+        return "" }
+    var buffer MachineBytes
+    buffer.bytes = machineZeros(total)
+    buffer.used = total
+    machinePut32(&buffer,0,len(set.names))
+    var position = 4+12*len(set.names)
+    var header = 4
+    for name in set.names {
+        machinePut32(&buffer,header,position)
+        position = position + copy(buffer.bytes[position..],name)
+        machinePut32(&buffer,header+4,position)
+        position = position + copy(buffer.bytes[position..],set.files[name])
+        machinePut32(&buffer,header+8,position)
+        header = header+12
+    }
+    return buffer.bytes
+}
+
+fun resolveEmbed(b &Backend,id int,ty string) {
+    if b.diagnostic != "" or hasKey(b.globals.assets.values,id) { return }
+    n := b.nodes[id]
+    pkg := b.targets["embed"]
+    directory := pkg > 0 and ty == packageSymbol(pkg,"Dir")
+    file := pkg > 0 and ty == packageSymbol(pkg,"File")
+    if not file and not directory and ty != "[]byte" and ty != "string" {
+        backendError(b,id,"#embed requires string, []byte, embed.File or embed.Dir")
+        return
+    }
+    if not directory and n.rhs != 1 { backendError(b,id,"#embed expected one pattern for a single file")
+        return }
+    source := b.paths[backendFile(b,b.tokens[n.mainToken].start)]
+    set := EmbedSet{base:driverDir(source),single:not directory,names:alloc([]string,0),files:alloc(map[string]string)}
+    for i in 0..n.rhs {
+        pattern := embedPattern(b,id,n.mainToken+2+i)
+        if b.diagnostic != "" { return }
+        embedCollect(b,id,&set,pattern)
+        if b.diagnostic != "" { return }
+    }
+    if directory {
+        b.globals.assets.values[id] = EmbeddedValue{filename:"",data:embedArchive(b,id,&set)}
+    } else {
+        name := set.names[0]
+        b.globals.assets.values[id] = EmbeddedValue{filename:name,data:set.files[name]}
+    }
+}

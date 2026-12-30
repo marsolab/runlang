@@ -21,7 +21,7 @@ fun replaceOutput(source CChars, destination CChars) i32 {
     return 0
 }
 
-fun writeOutput(path CString, input CSlice, executable bool) CResult {
+fun writeOutput(path CString, input CSlice, mode i32) CResult {
     bytes := input
     if bytes.len > 0 {
         runSliceGet(&bytes, CSize(0))
@@ -42,8 +42,16 @@ fun writeOutput(path CString, input CSlice, executable bool) CResult {
         unsafe.storeByte(int(name) + offset, 0)
         dir = name
     }
-    mode := if executable :: 0o755 else 0o644
-    tmp := writeTemporaryMode(dir, runStringFromParts(CChars(int(bytes.ptr)), CSize(bytes.len)), i32(mode))
+    // Cache publication can create its private directory. An ordinary
+    // compiler output still requires an existing parent.
+    if mode == 0o600 {
+        error = ensureDirectory(dir)
+        if error != 0 {
+            free(CPtr(int(name)))
+            return errnoResult(error)
+        }
+    }
+    tmp := writeTemporaryMode(dir, runStringFromParts(CChars(int(bytes.ptr)), CSize(bytes.len)), mode)
     unsafe.storeByte(int(name) + offset, first)
     if tmp.isError {
         free(CPtr(int(name)))
@@ -60,11 +68,20 @@ fun writeOutput(path CString, input CSlice, executable bool) CResult {
 
 /// Atomically publish a finished native object in the destination directory.
 pub fun runOsWriteObject(path CString, data CSlice) CResult {
-    return writeOutput(path, data, false)
+    return writeOutput(path, data, 0o644)
 }
 /// Atomically publish a finished executable in the destination directory.
 pub fun runOsWriteExecutable(path CString, data CSlice) CResult {
-    return writeOutput(path, data, true)
+    return writeOutput(path, data, 0o755)
+}
+
+/// Publish a private compiler cache entry via a peer temporary file.
+pub fun runOsWriteCacheFile(path CString, data CSlice) CResult {
+    return writeOutput(path, data, 0o600)
+}
+
+pub fun runNativeOsWriteCacheFile(path int, data int) int {
+    return voidResult(runOsWriteCacheFile(textView(path), runNativeSlicePtr(data).*))
 }
 
 pub fun runNativeOsWriteObject(path int, data int) int {

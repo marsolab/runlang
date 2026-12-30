@@ -1,0 +1,77 @@
+package main
+
+use "bytes"
+use "encoding/csv"
+use "fmt"
+use "io"
+use "os"
+
+type Sink struct {
+    implements { io.Writer }
+    buf bytes.Buffer
+    step int
+}
+
+fun (s &Sink) write(data []byte) !int {
+    if s.step < 0 { return errors.new("write failed") }
+    var n = s.step
+    if len(data) < n { n = len(data) }
+    return s.buf.write(data[..n])
+}
+
+fun exercise(src string, dst string) !void {
+    var input bytes.Buffer
+    try input.write(try os.readFile(src))
+    var reader = csv.newReader(&input)
+    reader.setDelimiter(59)
+    reader.setComment(35)
+    let records = try reader.readAll()
+    fmt.println(len(records))
+    var sink Sink
+    sink.step = 3
+    var writer = csv.newWriter(&sink)
+    writer.setDelimiter(59)
+    try writer.writeAll(records)
+    try writer.flush()
+    try os.writeFile(dst, sink.buf.bytes())
+    input.reset()
+    try input.write("bad\"quote\nnext\n\"hi\"!\n\"unclosed")
+    var broken = csv.newReader(&input)
+    for i in 0..5 {
+        switch broken.read() {
+            .err(e) :: { fmt.println(e) },
+            .ok(v) :: {
+                switch v {
+                    .some(row) :: { fmt.println(row[0]) },
+                    .null :: { fmt.println("eof") },
+                }
+            },
+        }
+    }
+    broken.setComment(44)
+    switch broken.read() {
+        .ok(_) :: { panic("invalid delimiter") },
+        .err(e) :: { fmt.println(e) },
+    }
+    for step in []int{0, -1} {
+        sink.step = step
+        var failing = csv.newWriter(&sink)
+        switch failing.write([]string{"lost"}) {
+            .ok :: { panic("missed write error") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    writer.setDelimiter(10)
+    switch writer.write([]string{"lost"}) {
+        .ok :: { panic("accepted newline") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    let args = os.args()
+    switch exercise(args[1], args[2]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

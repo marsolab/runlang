@@ -85,6 +85,46 @@ fun rawDefine(rt &RawTarget, key string, value int) {
     rt.defined[key] = true
 }
 
+// Share primitive widths and alignments with hosted layout queries.
+fun rawBuiltinShapes(rt &RawTarget) {
+    for name in []string{"byte", "u8", "uint8_t", "bool", "char"} {
+        rawScalar(rt, name, 1, false)
+    }
+    for name in []string{"u16", "uint16_t"} {
+        rawScalar(rt, name, 2, false)
+    }
+    for name in []string{"u32", "uint32_t"} {
+        rawScalar(rt, name, 4, false)
+    }
+    for name in []string{"u64", "uint64_t", "pointer"} {
+        rawScalar(rt, name, 8, false)
+    }
+    for name in []string{"i8", "int8_t"} {
+        rawScalar(rt, name, 1, true)
+    }
+    for name in []string{"i16", "int16_t"} {
+        rawScalar(rt, name, 2, true)
+    }
+    for name in []string{"i32", "int32_t", "pid_t", "c_int"} {
+        rawScalar(rt, name, 4, true)
+    }
+    for name in []string{"int", "int64_t", "long"} {
+        rawScalar(rt, name, 8, true)
+    }
+    rt.shapes["f64"] = rawShape(8, 8, "float")
+    rt.shapes["f32"] = rawShape(4, 4, "float")
+    rt.shapes["void"] = rawShape(0, 1, "void")
+    if rt.narrow or rt.wasm {
+        rawScalar(rt, "pointer", 4, false)
+        rawScalar(rt, "long", 4, true)
+        if rt.intel {
+            for name in []string{"int", "int64_t", "u64", "uint64_t", "f64"} {
+                rt.shapes[name] = rawShape(8, 4, rt.shapes[name].kind)
+            }
+        }
+    }
+}
+
 fun rawProfile(rt &RawTarget, root string) string {
     rt.wasm = rt.image.target == "wasm32-wasi"
     rt.narrow = narrowTarget(rt.image.target)
@@ -135,42 +175,7 @@ fun rawProfile(rt &RawTarget, root string) string {
         }
         machineNextLine(&r)
     }
-    for name in []string{"byte", "u8", "uint8_t", "bool", "char"} {
-        rawScalar(rt, name, 1, false)
-    }
-    for name in []string{"u16", "uint16_t"} {
-        rawScalar(rt, name, 2, false)
-    }
-    for name in []string{"u32", "uint32_t"} {
-        rawScalar(rt, name, 4, false)
-    }
-    for name in []string{"u64", "uint64_t", "pointer"} {
-        rawScalar(rt, name, 8, false)
-    }
-    for name in []string{"i8", "int8_t"} {
-        rawScalar(rt, name, 1, true)
-    }
-    for name in []string{"i16", "int16_t"} {
-        rawScalar(rt, name, 2, true)
-    }
-    for name in []string{"i32", "int32_t", "pid_t", "c_int"} {
-        rawScalar(rt, name, 4, true)
-    }
-    for name in []string{"int", "int64_t", "long"} {
-        rawScalar(rt, name, 8, true)
-    }
-    rt.shapes["f64"] = rawShape(8, 8, "float")
-    rt.shapes["f32"] = rawShape(4, 4, "float")
-    rt.shapes["void"] = rawShape(0, 1, "void")
-    if rt.narrow or rt.wasm {
-        rawScalar(rt, "pointer", 4, false)
-        rawScalar(rt, "long", 4, true)
-        if rt.intel {
-            for name in []string{"int", "int64_t", "u64", "uint64_t", "f64"} {
-                rt.shapes[name] = rawShape(8, 4, rt.shapes[name].kind)
-            }
-        }
-    }
+    rawBuiltinShapes(rt)
     if rt.wasm {
         rawDefine(rt, "__wasi__", 1)
         if rt.image.wasm.reactor {

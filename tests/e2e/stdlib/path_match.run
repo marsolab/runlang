@@ -1,0 +1,22 @@
+package main
+
+use "fmt"
+use "os"
+use "path"
+
+pub fun main() {
+    let args = os.args()
+    var i = 2
+    for i < len(args) {
+        if args[1] == "dir" {
+            fmt.println(path.dir(args[i]))
+            i = i + 1
+        } else {
+            switch path.match(args[i], args[i + 1]) {
+                .ok(ok) :: { fmt.println(ok) },
+                .err(_) :: { fmt.println("bad") },
+            }
+            i = i + 2
+        }
+    }
+}

@@ -144,12 +144,21 @@ fun nativeGlobalOrder(b &Backend, m &NativeLower) []int {
     order := alloc([]int, len(b.globals.order))
     ready := alloc(map[int]bool)
     visited := alloc(map[int]int)
+    referenced := alloc(map[int]bool)
+    for i in 1..b.globals.edgeCount+1 {
+        target := b.globals.edges[i].target
+        if b.globals.types[target] != "" { referenced[target] = true }
+    }
     var mark = 0
     var count = 0
     for id in b.globals.order {
         // Contract globals are checked lazily at their first reference.
         // Include those initializers and their dependencies in module storage.
         if m.contracts[backendPackage(b, id)] and b.globals.types[id] == "" { ready[id] = true }
+        // An imported, unused empty record (e.g. io.discard via fmt) must
+        // not create persistent module storage for a stateless object file.
+        // Keep all calls and nonempty records, including field defaults.
+        else if backendPackage(b, id) > 0 and not referenced[id] and nativeEmptyGlobal(b, id) { ready[id] = true }
         else { count = count + 1 }
     }
     for i in 0..count {
@@ -158,7 +167,9 @@ fun nativeGlobalOrder(b &Backend, m &NativeLower) []int {
             if ready[id] { continue }
             mark = mark + 1
             if not globalsReady(b, id, ready, visited, mark) { continue }
-            m.globals[id] = i
+            // Freestanding constants are inlined. A storage slot here
+            // would emit an export wrapper calling the hosted runtime.
+            if not m.freestanding { m.globals[id] = i }
             order = append(order, id)
             ready[id] = true
             found = true
@@ -170,6 +181,14 @@ fun nativeGlobalOrder(b &Backend, m &NativeLower) []int {
         }
     }
     return order
+}
+
+fun nativeEmptyGlobal(b &Backend, id int) bool {
+    ty := b.globals.types[id]
+    rhs := b.nodes[id].rhs
+    if b.records[ty] == 0 or rhs == 0 or b.nodes[rhs].tag != "simd_literal" { return false }
+    fields := recordFields(b, ty)
+    return fields.tag == "type_anon_struct" and fields.rhs == 0 and listCount(b, b.nodes[rhs].rhs) == 0
 }
 
 // Give each initializer its own frame. Only values stored in the permanent
@@ -184,7 +203,8 @@ fun nativeGlobalInitializer(b &Backend, m &NativeLower, gid int) {
     ty := b.globals.types[gid]
     rhs := b.nodes[gid].rhs
     var value = -1
-    if rhs != 0 { value = nativeExpectedValue(b, m, rhs, ty) }
+    if rhs != 0 and b.nodes[rhs].tag == "embed_literal" { value = nativeEmbed(b,m,rhs,ty) }
+    else if rhs != 0 { value = nativeExpectedValue(b, m, rhs, ty) }
     else { value = nativeZero(b, m, ty) }
     nativeGlobalStore(b, m, gid, value)
     backendLine(b, "ret 0")
@@ -195,6 +215,8 @@ fun nativeGlobalInitializer(b &Backend, m &NativeLower, gid int) {
 
 fun nativeGlobals(b &Backend, m &NativeLower) {
     if len(b.globals.order) == 0 or b.diagnostic != "" { return }
+    b.globals.order = nativeGlobalOrder(b, m)
+    if len(b.globals.order) == 0 or b.diagnostic != "" { return }
     if m.freestanding {
         for id in b.globals.order {
             if not m.contracts[backendPackage(b, id)] { nativeGlobalConstant(b, m, id, false) }
@@ -202,8 +224,6 @@ fun nativeGlobals(b &Backend, m &NativeLower) {
         b.globals.order = alloc([]int, 0)
         return
     }
-    b.globals.order = nativeGlobalOrder(b, m)
-    if len(b.globals.order) == 0 or b.diagnostic != "" { return }
     for id in b.globals.order {
         nativeGlobalInitializer(b, m, id)
         if b.diagnostic != "" { return }

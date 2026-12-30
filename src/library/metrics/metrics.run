@@ -2,407 +2,465 @@ package metrics
 
 use "fmt"
 use "io"
+use "sort"
+use "strings"
 use "sync"
 
-// Set keeps each metric in a one-element slice. Its address remains stable
-// when a map grows, and repeated lookups refer to the same metric.
+// One slot per registration keeps the metric's address stable when the
+// registry grows. Do not copy a Set after its first use.
 pub Set struct {
-    mu            sync.Mutex
-    counters      map[string][]Counter
-    floatCounters map[string][]FloatCounter
-    gauges        map[string][]Gauge
-    histograms    map[string][]Histogram
-    summaries     map[string][]Summary
+    mu sync.Mutex
+    entries map[string]Entry
 }
 
-// newSet creates a new empty metric Set.
+type Entry struct {
+    labelled bool
+    series map[string][]Counter
+    counter []Counter
+    floating []FloatCounter
+    gauge []Gauge
+    histogram []Histogram
+    summary []Summary
+}
+
 pub fun newSet() Set {
-    return Set{
-        mu: sync.Mutex{},
-        counters: alloc(map[string][]Counter),
-        floatCounters: alloc(map[string][]FloatCounter),
-        gauges: alloc(map[string][]Gauge),
-        histograms: alloc(map[string][]Histogram),
-        summaries: alloc(map[string][]Summary),
+    return Set{mu: sync.Mutex{}, entries: alloc(map[string]Entry)}
+}
+
+// A token protects each metric across both reads and writes. Read-only
+// receivers can take the token without modifying the receiver. A directly
+// zero-initialized metric uses the fallback mutex until registered.
+type Guard struct {
+    token (chan bool)?
+}
+
+var fallback sync.Mutex
+
+fun newGuard() Guard {
+    return Guard{token: alloc(chan bool, 1)}
+}
+
+fun (g Guard) lock() {
+    switch g.token {
+        .some(ch) :: { ch <- true },
+        .null :: { fallback.lock() },
+    }
+}
+
+fun (g Guard) unlock() {
+    switch g.token {
+        .some(ch) :: { let token = <-ch },
+        .null :: { fallback.unlock() },
     }
 }
 
 // Counter is a monotonically increasing counter.
 pub Counter struct {
-    name  string
+    guard Guard
     value u64
 }
 
-// newCounter creates or returns an existing Counter with the given name.
 pub fun (s &Set) newCounter(name string) &Counter {
     s.mu.lock()
     defer s.mu.unlock()
-    if not hasKey(s.counters, name) {
-        s.counters[name] = []Counter{Counter{ name: name, value: 0 }}
+    if not hasKey(s.entries, name) {
+        var entry Entry
+        entry.counter = []Counter{Counter{guard: newGuard(), value: 0}}
+        s.entries[name] = entry
     }
-    return &s.counters[name][0]
+    if len(s.entries[name].counter) == 0 { panic("metrics: conflicting types for " + name) }
+    return &s.entries[name].counter[0]
 }
 
-// inc increments the counter by 1.
+// Counter series are identified by sorted label names and escaped values.
+// A metric name cannot be both an unlabelled and a labelled counter.
+pub fun (s &Set) newCounterWithLabels(name string, labels map[string]string) &Counter {
+    if len(labels) == 0 { return s.newCounter(name) }
+    var names = alloc([]string, len(labels))
+    for key, value in labels {
+        if not validName(key) or strings.contains(key, ":") or strings.hasPrefix(key, "__") {
+            panic("metrics: invalid label name")
+        }
+        names = append(names, key)
+    }
+    sort.stringsSort(names)
+    var parts = alloc([]string, len(names))
+    for key in names {
+        let escaped = strings.replace(strings.replace(strings.replace(labels[key], "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")
+        parts = append(parts, key + "=\"" + escaped + "\"")
+    }
+    let key = strings.join(parts, ",")
+    s.mu.lock()
+    defer s.mu.unlock()
+    if not hasKey(s.entries, name) {
+        var entry Entry
+        entry.series = alloc(map[string][]Counter)
+        entry.labelled = true
+        s.entries[name] = entry
+    }
+    if not s.entries[name].labelled { panic("metrics: conflicting types for " + name) }
+    if not hasKey(s.entries[name].series, key) {
+        s.entries[name].series[key] = []Counter{Counter{guard: newGuard(), value: 0}}
+    }
+    return &s.entries[name].series[key][0]
+}
+
 pub fun (c &Counter) inc() {
-    c.value = c.value + 1
+    c.add(1)
 }
 
-// add adds n to the counter.
 pub fun (c &Counter) add(n u64) {
+    c.guard.lock()
     c.value = c.value + n
+    c.guard.unlock()
 }
 
-// get returns the current value.
 pub fun (c @Counter) get() u64 {
+    c.guard.lock()
+    defer c.guard.unlock()
     return c.value
 }
 
-// reset resets the counter to zero.
 pub fun (c &Counter) reset() {
+    c.guard.lock()
     c.value = 0
+    c.guard.unlock()
 }
 
-// FloatCounter is a monotonically increasing float counter.
+// FloatCounter is a monotonically increasing counter.
 pub FloatCounter struct {
-    name  string
+    guard Guard
     value f64
 }
 
-// newFloatCounter creates or returns an existing FloatCounter.
 pub fun (s &Set) newFloatCounter(name string) &FloatCounter {
     s.mu.lock()
     defer s.mu.unlock()
-    if not hasKey(s.floatCounters, name) {
-        s.floatCounters[name] = []FloatCounter{FloatCounter{ name: name, value: 0.0 }}
+    if not hasKey(s.entries, name) {
+        var entry Entry
+        entry.floating = []FloatCounter{FloatCounter{guard: newGuard(), value: 0.0}}
+        s.entries[name] = entry
     }
-    return &s.floatCounters[name][0]
+    if len(s.entries[name].floating) == 0 { panic("metrics: conflicting types for " + name) }
+    return &s.entries[name].floating[0]
 }
 
-// inc increments the counter by 1.0.
 pub fun (c &FloatCounter) inc() {
-    c.value = c.value + 1.0
+    c.add(1.0)
 }
 
-// add adds n to the counter.
 pub fun (c &FloatCounter) add(n f64) {
+    if n < 0.0 { panic("metrics: negative counter increment") }
+    c.guard.lock()
     c.value = c.value + n
+    c.guard.unlock()
 }
 
-// get returns the current value.
 pub fun (c @FloatCounter) get() f64 {
+    c.guard.lock()
+    defer c.guard.unlock()
     return c.value
 }
 
-// reset resets the float counter to zero.
 pub fun (c &FloatCounter) reset() {
+    c.guard.lock()
     c.value = 0.0
+    c.guard.unlock()
 }
 
-// Gauge is a float64 value that can go up and down.
 pub Gauge struct {
-    name  string
+    guard Guard
     value f64
+    callback (fun() f64)?
 }
 
-// newGauge creates or returns an existing Gauge.
-pub fun (s &Set) newGauge(name string, callback fun() f64) &Gauge {
+// newGauge uses the callback from the first registration. Pass null for
+// a mutable gauge. Updates to a callback gauge have no effect.
+pub fun (s &Set) newGauge(name string, callback (fun() f64)?) &Gauge {
     s.mu.lock()
     defer s.mu.unlock()
-    if not hasKey(s.gauges, name) {
-        s.gauges[name] = []Gauge{Gauge{ name: name, value: 0.0 }}
+    if not hasKey(s.entries, name) {
+        var entry Entry
+        entry.gauge = []Gauge{Gauge{guard: newGuard(), value: 0.0, callback: callback}}
+        s.entries[name] = entry
     }
-    return &s.gauges[name][0]
+    if len(s.entries[name].gauge) == 0 { panic("metrics: conflicting types for " + name) }
+    return &s.entries[name].gauge[0]
 }
 
-// set sets the gauge to the given value.
 pub fun (g &Gauge) set(v f64) {
+    if g.callback != null { return }
+    g.guard.lock()
     g.value = v
+    g.guard.unlock()
 }
 
-// inc increments the gauge by 1.0.
-pub fun (g &Gauge) inc() {
-    g.value = g.value + 1.0
-}
+pub fun (g &Gauge) inc() { g.add(1.0) }
+pub fun (g &Gauge) dec() { g.add(-1.0) }
+pub fun (g &Gauge) sub(v f64) { g.add(-v) }
 
-// dec decrements the gauge by 1.0.
-pub fun (g &Gauge) dec() {
-    g.value = g.value - 1.0
-}
-
-// add adds v to the gauge (v may be negative).
 pub fun (g &Gauge) add(v f64) {
+    if g.callback != null { return }
+    g.guard.lock()
     g.value = g.value + v
+    g.guard.unlock()
 }
 
-// sub subtracts v from the gauge.
-pub fun (g &Gauge) sub(v f64) {
-    g.value = g.value - v
-}
-
-// get returns the current value.
 pub fun (g @Gauge) get() f64 {
-    return g.value
+    switch g.callback {
+        .some(cb) :: { return cb() },
+        .null :: {
+            g.guard.lock()
+            defer g.guard.unlock()
+            return g.value
+        },
+    }
 }
 
-// Histogram tracks the distribution of observed values using
-// VictoriaMetrics vmrange log-bucketing.
+// Histogram accumulates observations at inclusive upper bounds.
 pub Histogram struct {
-    name    string
-    sum     f64
-    count   u64
-    min     f64
-    max     f64
+    guard Guard
+    sum f64
+    count u64
+    min f64
+    max f64
     buckets []HistogramBucket
 }
 
-// HistogramBucket represents a single histogram bucket.
 pub HistogramBucket struct {
     upperBound f64
-    count      u64
+    count u64
 }
 
-// defaultBuckets returns the default Prometheus-style histogram bucket boundaries.
-fun defaultBuckets() []f64 {
-    var b = alloc([]f64, 0)
-    b = append(b, 0.005)
-    b = append(b, 0.01)
-    b = append(b, 0.025)
-    b = append(b, 0.05)
-    b = append(b, 0.1)
-    b = append(b, 0.25)
-    b = append(b, 0.5)
-    b = append(b, 1.0)
-    b = append(b, 2.5)
-    b = append(b, 5.0)
-    b = append(b, 10.0)
-    return b
-}
-
-// initBuckets initializes histogram buckets from the default boundaries.
 fun initBuckets() []HistogramBucket {
-    var bounds = defaultBuckets()
-    var buckets = alloc([]HistogramBucket, 0)
-    var i = 0
-    for i < len(bounds) {
-        var bucket = HistogramBucket{ upperBound: bounds[i], count: 0 }
-        buckets = append(buckets, bucket)
-        i = i + 1
+    let bounds = []f64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0}
+    var buckets = alloc([]HistogramBucket, len(bounds))
+    for bound in bounds {
+        buckets = append(buckets, HistogramBucket{upperBound: bound, count: 0})
     }
     return buckets
 }
 
-// newHistogram creates or returns an existing Histogram.
 pub fun (s &Set) newHistogram(name string) &Histogram {
     s.mu.lock()
     defer s.mu.unlock()
-    if not hasKey(s.histograms, name) {
-        s.histograms[name] = []Histogram{Histogram{
-            name: name,
-            sum: 0.0,
-            count: 0,
-            min: 0.0,
-            max: 0.0,
-            buckets: initBuckets(),
-        }}
+    if not hasKey(s.entries, name) {
+        var entry Entry
+        entry.histogram = []Histogram{Histogram{guard: newGuard(), sum: 0.0, count: 0, min: 0.0, max: 0.0, buckets: initBuckets()}}
+        s.entries[name] = entry
     }
-    return &s.histograms[name][0]
+    if len(s.entries[name].histogram) == 0 { panic("metrics: conflicting types for " + name) }
+    return &s.entries[name].histogram[0]
 }
 
-// observe adds a single observation to the histogram.
 pub fun (h &Histogram) observe(v f64) {
+    h.guard.lock()
+    defer h.guard.unlock()
+    if h.count == 0 or v < h.min { h.min = v }
+    if h.count == 0 or v > h.max { h.max = v }
     h.sum = h.sum + v
     h.count = h.count + 1
-
-    // Update min/max.
-    if h.count == 1 {
-        h.min = v
-        h.max = v
-    } else {
-        if v < h.min {
-            h.min = v
-        }
-        if v > h.max {
-            h.max = v
-        }
-    }
-
-    // Increment matching bucket counters.
-    var i = 0
-    for i < len(h.buckets) {
-        if v <= h.buckets[i].upperBound {
-            h.buckets[i].count = h.buckets[i].count + 1
-        }
-        i = i + 1
+    for i in 0..len(h.buckets) {
+        if v <= h.buckets[i].upperBound { h.buckets[i].count = h.buckets[i].count + 1 }
     }
 }
 
-// getSum returns the sum of all observed values.
-pub fun (h @Histogram) getSum() f64 {
-    return h.sum
+pub fun (m @Histogram) getSum() f64 {
+    m.guard.lock()
+    defer m.guard.unlock()
+    return m.sum
 }
 
-// getCount returns the number of observations.
-pub fun (h @Histogram) getCount() u64 {
-    return h.count
+pub fun (m @Histogram) getCount() u64 {
+    m.guard.lock()
+    defer m.guard.unlock()
+    return m.count
 }
 
-// getMin returns the minimum observed value.
-pub fun (h @Histogram) getMin() f64 {
-    return h.min
+pub fun (m @Histogram) getMin() f64 {
+    m.guard.lock()
+    defer m.guard.unlock()
+    return m.min
 }
 
-// getMax returns the maximum observed value.
-pub fun (h @Histogram) getMax() f64 {
-    return h.max
+pub fun (m @Histogram) getMax() f64 {
+    m.guard.lock()
+    defer m.guard.unlock()
+    return m.max
 }
 
-// Summary is like Histogram but computes quantiles over a sliding window.
+// Summary stores lifetime totals and the last 1000 samples.
 pub Summary struct {
-    name       string
-    sum        f64
-    count      u64
-    values     []f64
-    maxSamples int
+    guard Guard
+    sum f64
+    count u64
+    values []f64
 }
 
-// newSummary creates or returns an existing Summary.
+let window = 1000
+
 pub fun (s &Set) newSummary(name string) &Summary {
     s.mu.lock()
     defer s.mu.unlock()
-    if not hasKey(s.summaries, name) {
-        s.summaries[name] = []Summary{Summary{
-            name: name,
-            sum: 0.0,
-            count: 0,
-            values: alloc([]f64, 0),
-            maxSamples: 1000,
-        }}
+    if not hasKey(s.entries, name) {
+        var entry Entry
+        entry.summary = []Summary{Summary{guard: newGuard(), sum: 0.0, count: 0, values: alloc([]f64, 0)}}
+        s.entries[name] = entry
     }
-    return &s.summaries[name][0]
+    if len(s.entries[name].summary) == 0 { panic("metrics: conflicting types for " + name) }
+    return &s.entries[name].summary[0]
 }
 
-// observe adds a single observation to the summary.
 pub fun (sm &Summary) observe(v f64) {
+    sm.guard.lock()
+    defer sm.guard.unlock()
+    if len(sm.values) < window { sm.values = append(sm.values, v) }
+    else { sm.values[sm.count % window] = v }
     sm.sum = sm.sum + v
     sm.count = sm.count + 1
-
-    // Keep a sliding window of recent samples.
-    if len(sm.values) < sm.maxSamples {
-        sm.values = append(sm.values, v)
-    } else {
-        // Overwrite the oldest sample in a circular fashion.
-        var idx = sm.count % sm.maxSamples
-        sm.values[idx] = v
-    }
 }
 
-// getSum returns the sum of all observed values.
-pub fun (sm @Summary) getSum() f64 {
-    return sm.sum
+pub fun (m @Summary) getSum() f64 {
+    m.guard.lock()
+    defer m.guard.unlock()
+    return m.sum
 }
 
-// getCount returns the number of observations.
-pub fun (sm @Summary) getCount() u64 {
-    return sm.count
+pub fun (m @Summary) getCount() u64 {
+    m.guard.lock()
+    defer m.guard.unlock()
+    return m.count
 }
 
-// quantile computes an approximate quantile (0.0 to 1.0) from retained samples.
-// Uses a simple sort-based approach on the sliding window.
+fun sortedCopy(values []f64) []f64 {
+    var result = alloc([]f64, len(values))
+    for v in values { result = append(result, v) }
+    sort.floats(result)
+    return result
+}
+
+fun sample(sorted []f64, q f64) f64 {
+    if len(sorted) == 0 { return 0.0 }
+    if q <= 0.0 { return sorted[0] }
+    if q >= 1.0 { return sorted[len(sorted) - 1] }
+    if q != q { return q }
+    let rank int = q * (len(sorted) - 1)
+    return sorted[rank]
+}
+
+// quantile returns the sample at floor(q * (n - 1)) in the sorted
+// retained window. Clamp finite q to [0, 1] and return 0 for no samples.
 pub fun (sm @Summary) quantile(q f64) f64 {
-    if len(sm.values) == 0 {
-        return 0.0
-    }
-
-    // Copy and sort the values (simple insertion sort).
-    var n = len(sm.values)
-    var sorted = alloc([]f64, n)
-    for value in sm.values {
-        sorted = append(sorted, value)
-    }
-
-    // Insertion sort.
-    var j = 1
-    for j < n {
-        var key = sorted[j]
-        var k = j - 1
-        for k >= 0 {
-            if sorted[k] <= key {
-                break
-            }
-            sorted[k + 1] = sorted[k]
-            k = k - 1
-        }
-        sorted[k + 1] = key
-        j = j + 1
-    }
-
-    // Compute the index for the requested quantile.
-    var rank = q * (n - 1)
-    if rank < 0 {
-        rank = 0
-    }
-    if rank >= n {
-        rank = n - 1
-    }
-    let index int = rank
-    return sorted[index]
+    sm.guard.lock()
+    defer sm.guard.unlock()
+    return sample(sortedCopy(sm.values), q)
 }
 
-// writePrometheus writes all registered metrics in Prometheus exposition format.
-pub fun (s &Set) writePrometheus(w io.Writer) !void {
+// Keep user callbacks and I/O outside the registry mutex. Registrations
+// made during a scrape are visible on the next one.
+fun (s &Set) snapshot() map[string]Entry {
     s.mu.lock()
     defer s.mu.unlock()
-
-    // Write counters.
-    for name, entry in s.counters {
-        let c = entry[0]
-        try io.writeString(w, fmt.sprintf("# TYPE %s counter\n", name))
-        try io.writeString(w, fmt.sprintf("%s %d\n", name, c.get()))
-    }
-
-    // Write float counters.
-    for name, entry in s.floatCounters {
-        let c = entry[0]
-        try io.writeString(w, fmt.sprintf("# TYPE %s counter\n", name))
-        try io.writeString(w, fmt.sprintf("%s %f\n", name, c.get()))
-    }
-
-    // Write gauges.
-    for name, entry in s.gauges {
-        let g = entry[0]
-        try io.writeString(w, fmt.sprintf("# TYPE %s gauge\n", name))
-        try io.writeString(w, fmt.sprintf("%s %f\n", name, g.get()))
-    }
-
-    // Write histograms.
-    for name, entry in s.histograms {
-        let h = entry[0]
-        try io.writeString(w, fmt.sprintf("# TYPE %s histogram\n", name))
-        var i = 0
-        for i < len(h.buckets) {
-            var b = h.buckets[i]
-            try io.writeString(w, fmt.sprintf("%s_bucket{le=\"%f\"} %d\n", name, b.upperBound, b.count))
-            i = i + 1
+    var result = alloc(map[string]Entry)
+    for name, entry in s.entries {
+        var copy = entry
+        if entry.labelled {
+            copy.series = alloc(map[string][]Counter)
+            for tags, counter in entry.series { copy.series[tags] = counter }
         }
-        try io.writeString(w, fmt.sprintf("%s_bucket{le=\"+Inf\"} %d\n", name, h.count))
-        try io.writeString(w, fmt.sprintf("%s_sum %f\n", name, h.sum))
-        try io.writeString(w, fmt.sprintf("%s_count %d\n", name, h.count))
+        result[name] = copy
     }
-
-    // Write summaries.
-    for name, entry in s.summaries {
-        let sm = entry[0]
-        try io.writeString(w, fmt.sprintf("# TYPE %s summary\n", name))
-        try io.writeString(w, fmt.sprintf("%s{quantile=\"0.5\"} %f\n", name, sm.quantile(0.5)))
-        try io.writeString(w, fmt.sprintf("%s{quantile=\"0.9\"} %f\n", name, sm.quantile(0.9)))
-        try io.writeString(w, fmt.sprintf("%s{quantile=\"0.99\"} %f\n", name, sm.quantile(0.99)))
-        try io.writeString(w, fmt.sprintf("%s_sum %f\n", name, sm.sum))
-        try io.writeString(w, fmt.sprintf("%s_count %d\n", name, sm.count))
-    }
+    return result
 }
 
-// Default set used by package-level functions.
+fun validName(s string) bool {
+    if len(s) == 0 { return false }
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == 95 or c == 58 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) { continue }
+        if i == 0 or c < 48 or c > 57 { return false }
+    }
+    return true
+}
+
+fun histogramText(name string, h @Histogram) string {
+    h.guard.lock()
+    defer h.guard.unlock()
+    var b strings.Builder
+    b.writeString(fmt.sprintf("# TYPE %s histogram\n", name))
+    for bucket in h.buckets {
+        b.writeString(fmt.sprintf("%s_bucket{le=\"%g\"} %d\n", name, bucket.upperBound, bucket.count))
+    }
+    b.writeString(fmt.sprintf("%s_bucket{le=\"+Inf\"} %d\n", name, h.count))
+    b.writeString(fmt.sprintf("%s_sum %.17g\n%s_count %d\n", name, h.sum, name, h.count))
+    return b.string()
+}
+
+fun summaryText(name string, sm @Summary) string {
+    sm.guard.lock()
+    defer sm.guard.unlock()
+    let sorted = sortedCopy(sm.values)
+    var b strings.Builder
+    b.writeString(fmt.sprintf("# TYPE %s summary\n", name))
+    for q in []f64{0.5, 0.9, 0.99} {
+        b.writeString(fmt.sprintf("%s{quantile=\"%g\"} %.17g\n", name, q, sample(sorted, q)))
+    }
+    b.writeString(fmt.sprintf("%s_sum %.17g\n%s_count %d\n", name, sm.sum, name, sm.count))
+    return b.string()
+}
+
+fun render(name string, entry Entry) string {
+    if entry.labelled {
+        var names = alloc([]string, len(entry.series))
+        for key, value in entry.series { names = append(names, key) }
+        sort.stringsSort(names)
+        var text strings.Builder
+        text.writeString("# TYPE " + name + " counter\n")
+        for tags in names {
+            text.writeString(fmt.sprintf("%s{%s} %d\n", name, tags, entry.series[tags][0].get()))
+        }
+        return text.string()
+    }
+    if len(entry.counter) > 0 {
+        return fmt.sprintf("# TYPE %s counter\n%s %d\n", name, name, entry.counter[0].get())
+    }
+    if len(entry.floating) > 0 {
+        return fmt.sprintf("# TYPE %s counter\n%s %.17g\n", name, name, entry.floating[0].get())
+    }
+    if len(entry.gauge) > 0 {
+        return fmt.sprintf("# TYPE %s gauge\n%s %.17g\n", name, name, entry.gauge[0].get())
+    }
+    if len(entry.histogram) > 0 { return histogramText(name, @entry.histogram[0]) }
+    return summaryText(name, @entry.summary[0])
+}
+
+// writePrometheus emits text exposition 0.0.4 in metric name order.
+// Reject invalid and colliding sample names before writing any data.
+pub fun (s &Set) writePrometheus(w io.Writer) !void {
+    let entries = s.snapshot()
+    var names = alloc([]string, 0)
+    for name, entry in entries {
+        if not validName(name) { return errors.new("metrics: invalid name") }
+        if len(entry.histogram) > 0 or len(entry.summary) > 0 {
+            let bucket = len(entry.histogram) > 0 and hasKey(entries, name + "_bucket")
+            if bucket or hasKey(entries, name + "_sum") or hasKey(entries, name + "_count") {
+                return errors.new("metrics: conflicting sample name")
+            }
+        }
+        names = append(names, name)
+    }
+    sort.stringsSort(names)
+    var writer = w
+    for name in names {
+        let data []byte = render(name, entries[name])
+        var pos = 0
+        for pos < len(data) {
+            let n = try writer.write(data[pos..])
+            if n <= 0 or n > len(data) - pos { return io.IoError.brokenPipe }
+            pos = pos + n
+        }
+    }
+}
 
 // defaultSet is the default metric set.
 pub var defaultSet = newSet()
@@ -419,7 +477,7 @@ pub fun newFloatCounter(name string) &FloatCounter {
 
 // newGauge creates or returns a Gauge in the default set with no callback.
 pub fun newGauge(name string) &Gauge {
-    return defaultSet.newGauge(name, fun() f64 { return 0.0 })
+    return defaultSet.newGauge(name, null)
 }
 
 // newHistogram creates or returns a Histogram in the default set.

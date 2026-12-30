@@ -1,0 +1,305 @@
+package main
+
+use "context"
+use "fmt"
+use "io"
+use "net"
+use "net/http"
+use "os"
+use "strings"
+use "time"
+
+var server http.Server
+var documentRoot string
+let ended = alloc(chan string, 1)
+let resume = alloc(chan bool)
+let observed = alloc(chan string)
+let cleanups = alloc(chan string, 64)
+
+fun notify() {
+    let line []byte = "shutdown\n"
+    os.writeFd(1, line)
+}
+
+fun stop(short bool) {
+    if short {
+        var bounded = context.withTimeout(context.empty(), time.Duration(50 * time.millisecond))
+        switch server.shutdown(bounded.ctx) {
+            .ok :: { ended <- "unexpected" },
+            .err(e) :: { ended <- e },
+        }
+        bounded.cancel()
+    } else {
+        tryStop()
+    }
+}
+
+fun tryStop() {
+    switch server.shutdown(context.empty()) {
+        .ok :: { ended <- "graceful" },
+        .err(e) :: { ended <- e },
+    }
+}
+
+fun cancelImmediately() {
+    switch server.close() {
+        .ok :: { ended <- "closed" },
+        .err(e) :: { ended <- e },
+    }
+}
+
+fun finished(w &http.ResponseWriter, r @http.Request) {
+    run stop(false)
+    time.sleep(40 * time.millisecond)
+    w.writeString("drained")
+}
+
+fun hello(w &http.ResponseWriter, r @http.Request) {
+    if r.ctx == null or r.remoteAddr == "" or r.host == "" { panic("missing server fields") }
+    let ctx = __builtin_unwrap(r.context())
+    if ctx.err() != null { panic("unexpected cancellation") }
+    let id = http.urlParam(r, "id")
+    var cookie http.Cookie
+    cookie.name = "uid"
+    cookie.value = "42"
+    cookie.path = "/"
+    cookie.httpOnly = true
+    w.setCookie(@cookie)
+    cookie.name = "bad cookie"
+    w.setCookie(@cookie)
+    w.header().add("X-Reply", "first")
+    w.header().add("X-Reply", "second")
+    w.writeHeader(http.Status.created)
+    w.setHeader("Too-Late", "ignored")
+    w.writeString("Hello, " + id)
+}
+
+CountingBody struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    counts []int
+}
+
+fun (b &CountingBody) read(buf []byte) !int {
+    b.counts[0] = b.counts[0] + len(buf)
+    return len(buf)
+}
+
+fun (b &CountingBody) close() !void {
+    b.counts[1] = b.counts[1] + 1
+}
+
+fun checkLimit(n int, expected int) !void {
+    var w http.ResponseWriter
+    let counts = []int{0, 0}
+    var reader = http.maxBytesReader(&w, CountingBody{counts: counts}, n)
+    if w.header().has("Connection") { panic("closed before reading") }
+    var buf = []byte{0, 0, 0, 0, 0, 0}
+    for i in 0..2 {
+        switch reader.read(buf) {
+            .ok(_) :: { panic("ignored body limit") },
+            .err(e) :: { if e != "HttpError.bodyTooLarge" { panic(e) } },
+        }
+    }
+    if w.header().get("Connection") != "close" { panic("missing close signal") }
+    try reader.close()
+    try reader.close()
+    switch reader.read(buf) {
+        .ok(_) :: { panic("read closed body") },
+        .err(e) :: { if e != "IoError.closed" { panic(e) } },
+    }
+    if counts[0] != expected or counts[1] != 1 { panic("wrong underlying read or close count") }
+}
+
+fun echo(w &http.ResponseWriter, r @http.Request) {
+    switch r.body {
+        .some(body) :: {
+            let limit = if r.url.path == "/limited" or r.url.path == "/timed-limit" :: 5 else 1000000
+            if r.url.path == "/timed-limit" { w.writeHeader(http.Status.accepted) }
+            var reader = http.maxBytesReader(w, body, limit)
+            switch io.readAll(reader) {
+                .ok(data) :: { w.write(data) },
+                .err(e) :: {
+                    if r.url.path == "/timed-limit" { w.writeString(e) }
+                    else if e == "HttpError.bodyTooLarge" { http.errorResponse(w, e, http.Status.requestEntityTooLarge) }
+                    else { http.errorResponse(w, e, http.Status.badRequest) }
+                },
+            }
+            reader.close()
+            reader.close()
+        },
+        .null :: { w.writeHeader(http.Status.noContent) },
+    }
+}
+
+fun details(w &http.ResponseWriter, r @http.Request) {
+    switch r.url.path {
+        "/json" :: {
+            var record = alloc(map[string]string)
+            record["title"] = "Run"
+            w.writeJson(http.Status.accepted, record)
+        },
+        "/bad-json" :: {
+            switch w.writeJson(http.Status.created, r.*) {
+                .err(_) :: { http.errorResponse(w, "no encoding", http.Status.badRequest) },
+                .ok :: { panic("encoded a request") },
+            }
+        },
+        "/stream" :: {
+            w.writeHeader(http.Status.earlyHints)
+            w.writeString("first")
+            w.flush()
+            time.sleep(30 * time.millisecond)
+            w.writeString("second")
+        },
+        "/large" :: { w.writeString(strings.repeat("01234567", 8192)) },
+        "/redirect" :: { w.redirect("hello/redirected?q=1&x=2", http.Status.ok) },
+        "/no" :: {
+            w.writeHeader(http.Status.noContent)
+            switch w.writeString("never") {
+                .ok(_) :: { panic("accepted body for 204") },
+                .err(_) :: {},
+            }
+        },
+        "/slow" :: {
+            w.writeString("starting")
+            w.flush()
+            time.sleep(300 * time.millisecond)
+            w.writeString("done")
+        },
+        "/close" :: {
+            run cancelImmediately()
+            let ctx = __builtin_unwrap(r.ctx)
+            let signal = ctx.done()
+            <-signal
+        },
+        "/short" :: {
+            run stop(true)
+            time.sleep(200 * time.millisecond)
+            w.writeString("completed")
+        },
+    }
+}
+
+fun namedFile(w &http.ResponseWriter, r @http.Request) {
+    http.serveFile(w, r, documentRoot + "/data.txt")
+}
+
+fun delayed(w &http.ResponseWriter, r @http.Request) {
+    let ctx = __builtin_unwrap(r.context())
+    if ctx.deadline() == null { panic("no deadline") }
+    w.setHeader("X-Partial", "not visible")
+    w.writeHeader(http.Status.accepted)
+    w.writeString("discard")
+    w.flush()
+    let signal = ctx.done()
+    <-signal
+    <-resume
+    if __builtin_unwrap(ctx.err()) != context.ContextError.deadlineExceeded { panic("wrong cause") }
+    switch w.writeString("late") {
+        .ok(_) :: { observed <- "accepted" },
+        .err(e) :: { observed <- e },
+    }
+}
+
+fun release(w &http.ResponseWriter, r @http.Request) {
+    resume <- true
+    let result = <-observed
+    w.writeString(result)
+}
+
+fun cleaned() { cleanups <- "clean" }
+
+fun fail() string {
+    time.sleep(time.millisecond)
+    panic("private details")
+    return "unreachable"
+}
+
+fun broken(w &http.ResponseWriter, r @http.Request) {
+    if r.url.path == "/cleaned" {
+        let note = <-cleanups
+        w.writeString(note)
+        return
+    }
+    defer cleaned()
+    w.setHeader("X-Partial", "hidden")
+    w.writeHeader(http.Status.accepted)
+    w.writeString("partial")
+    if r.url.path == "/committed" { w.flush() }
+    w.writeString(fail())
+}
+
+fun serve() !void {
+    let args = os.args()
+    if args[1] == "limits" {
+        try checkLimit(-1, 1)
+        try checkLimit(0, 1)
+        try checkLimit(4, 5)
+        fmt.println("limits ok")
+        return
+    }
+    var router = http.newRouter()
+    router.handleFunc("/hello/{id}", hello)
+    router.handleFunc("/echo", echo)
+    router.handleFunc("/limited", echo)
+    router.handleFunc("/stop", finished)
+    var timed = router.with(http.timeoutMiddleware(time.Duration(250 * time.millisecond)))
+    timed.handleFunc("/delay", delayed)
+    timed.handleFunc("/timed/{id}", hello)
+    timed.handleFunc("/timed-echo", echo)
+    timed.handleFunc("/timed-limit", echo)
+    router.handleFunc("/release", release)
+    var unrestricted = router.with(http.timeoutMiddleware(time.Duration(0)))
+    unrestricted.handleFunc("/without/{id}", hello)
+    var guarding = router.with(http.recoverMiddleware())
+    guarding.handleFunc("/panic", broken)
+    guarding.handleFunc("/committed", broken)
+    guarding.handleFunc("/cleaned", broken)
+    var combined = guarding.with(http.timeoutMiddleware(time.Duration(time.second)))
+    combined.handleFunc("/timed-panic", broken)
+    if args[1] == "files" {
+        documentRoot = args[3]
+        router.handleFunc("/named", namedFile)
+        let tree = __builtin_unwrap(http.fileServer(documentRoot))
+        router.route("/files", tree)
+    }
+    for path in []string{"/json", "/bad-json", "/stream", "/large", "/redirect", "/no", "/slow", "/short", "/close"} {
+        router.handleFunc(path, details)
+    }
+    let redirect = __builtin_unwrap(http.redirectHandler("../hello/new", http.Status.permanentRedirect))
+    router.get("/old/address", redirect)
+    if args[1] == "package" { try http.listenAndServe(args[2], router)
+        return }
+    if args[1] == "secure" { try http.listenAndServeTls(args[2], args[3], args[4], router)
+        return }
+    server = http.newServer(args[2], router)
+    server.readTimeout = time.Duration(800 * time.millisecond)
+    server.writeTimeout = time.Duration(3 * time.second)
+    server.idleTimeout = time.Duration(600 * time.millisecond)
+    server.maxHeaderBytes = 12000
+    server.baseContext = context.empty()
+    server.registerOnShutdown(notify)
+    if args[1] == "tls" { try server.listenAndServeTls(args[3], args[4]) }
+    else if args[1] == "listen" { try server.listenAndServe() }
+    else {
+        let listener = try net.listen("tcp", args[2])
+        let addr = listener.addr()
+        let line []byte = addr.string() + "\n"
+        try os.writeFd(1, line)
+        try server.serve(listener)
+    }
+    fmt.println(<-ended)
+    try server.close()
+    let other = try net.listen("tcp", "127.0.0.1:0")
+    switch server.serve(other) {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("served twice") },
+    }
+}
+
+pub fun main() {
+    switch serve() {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

@@ -1,0 +1,133 @@
+package main
+
+use "encoding/hex"
+use "encoding/proto"
+use "fmt"
+use "os"
+
+type Record struct {
+    implements { proto.Message }
+    value int
+}
+
+fun (r @Record) proto_size() int {
+    return proto.tagSize(1) + proto.varintSize(r.value)
+}
+
+fun (r @Record) proto_marshal() ![]byte {
+    var b = proto.newEmptyBuffer()
+    b.encodeVarintField(1, r.value)
+    return b.bytes()
+}
+
+fun (r &Record) proto_unmarshal(data []byte) !void {
+    var b = proto.newBuffer(data)
+    let tag = try b.decodeTag()
+    if tag.fieldNumber != 1 or tag.wireType != .varint { return proto.ProtoError.invalidWireType }
+    r.value = try b.decodeVarint()
+}
+
+fun parse(data []byte, kind string) !void {
+    var b = proto.newBuffer(data)
+    if kind == "string" {
+        switch b.decodeString() {
+            .ok(_) :: { panic("accepted invalid string") },
+            .err(e) :: {
+                if b.remaining() != len(data) { panic("error changed cursor") }
+                return .err(e)
+            },
+        }
+        return
+    }
+    if kind == "bytes" { try b.decodeBytes()
+        return }
+    if kind == "varint" { try b.decodeVarint()
+        return }
+    for not b.isFinished() {
+        let tag = try b.decodeTag()
+        try b.skipField(tag.wireType)
+    }
+}
+
+fun result(data []byte, kind string) {
+    switch parse(data, kind) {
+        .ok :: { fmt.println("ok") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun exercise() !void {
+    var r = Record{value: 150}
+    var msg proto.Message = &r
+    let encoded = try proto.marshal(msg)
+    fmt.println(proto.size(msg), hex.encode(encoded))
+    try proto.unmarshal([]byte{8, 42}, &msg)
+    fmt.println(r.value)
+    var b = proto.newEmptyBuffer()
+    for n in []int{0, 1, 127, 128, 300, 16384, 0xffffffff, 0x7fffffffffffffff, -1, -2, -0x7fffffffffffffff - 1} {
+        b.reset()
+        let value = u64(n)
+        b.encodeVarint(value)
+        if len(b.bytes()) != proto.varintSize(value) { panic("size") }
+        fmt.println(hex.encode(b.bytes()))
+        let actual = try b.decodeVarint()
+        if actual != value or not b.isFinished() { panic("varint") }
+        if proto.zigzagDecode(proto.zigzagEncode(n)) != n { panic("zigzag") }
+        b.encodeFixed64(value)
+        if try b.decodeFixed64() != value { panic("fixed64") }
+    }
+    b.reset()
+    b.encodeFixed32(0xdeadbeef)
+    b.encodeBytes([]byte{0, 255})
+    b.encodeString("é")
+    if hex.encode(b.bytes()) != "efbeadde0200ff02c3a9" { panic("untagged wire values") }
+    b.reset()
+    b.encodeFixed32Field(1, 0xdeadbeef)
+    b.encodeFixed64Field(2, 0xfedcba9876543210)
+    b.encodeStringField(3, "Zürich")
+    b.encodeBytesField(4, []byte{0, 255})
+    b.encodeBoolField(5, true)
+    b.encodeSint32Field(6, 0xffffffff)
+    b.encodeSint64Field(7, -300)
+    b.encodeVarintField(536870911, 1)
+    fmt.println(hex.encode(b.bytes()))
+    result(b.bytes(), "skip")
+    let desc = proto.newFieldDescriptor(1, "name", .fixed32, false)
+    let tag = try b.decodeTag()
+    if desc.number != tag.fieldNumber or desc.wireType != tag.wireType { panic("descriptor") }
+    if try b.decodeFixed32() != 0xdeadbeef { panic("fixed32") }
+    try b.decodeTag()
+    try b.decodeFixed64()
+    try b.decodeTag()
+    fmt.println(try b.decodeString())
+    try b.decodeTag()
+    fmt.println(hex.encode(try b.decodeBytes()))
+    for s in []string{"00", "0e", "0f", "8080808010", "0c", "0b14", "0b13140c", "0b131c0c", "0b", "09", "0d", "0affffffffffffffffff01"} {
+        result(try hex.decode(s), "skip")
+    }
+    for depth in []int{100, 101} {
+        b.reset()
+        for i in 0..depth { b.encodeTag(1, .startGroup) }
+        for i in 0..depth { b.encodeTag(1, .endGroup) }
+        result(b.bytes(), "skip")
+    }
+    for s in []string{"02c080", "03eda080", "04f4908080", "01e2", "04f0", "80"} {
+        result(try hex.decode(s), "string")
+    }
+    result(try hex.decode("ffffffffffffffffff01"), "bytes")
+    for s in []string{"ffffffffffffffffff02", "80808080808080808080", "80"} {
+        result(try hex.decode(s), "varint")
+    }
+}
+
+pub fun main() {
+    if len(os.args()) > 1 {
+        var b = proto.newEmptyBuffer()
+        b.encodeVarintField(19000, 0)
+        return
+    }
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

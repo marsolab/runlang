@@ -1,5 +1,10 @@
 package fs
 
+use "errors"
+use "path"
+use "sort"
+use "unicode/utf8"
+
 // FsError represents errors from filesystem operations.
 pub type FsError = .not_found
     | .permission_denied
@@ -93,7 +98,7 @@ pub type WalkFunc = fun(path string, d DirEntry, err any) any
 // ".." elements, must not have trailing slashes, and must not have
 // empty segments. The special path "." is valid.
 pub fun validPath(name string) bool {
-    if len(name) == 0 {
+    if len(name) == 0 or not utf8.validString(name) {
         return false
     }
 
@@ -139,65 +144,104 @@ pub fun validPath(name string) bool {
     return true
 }
 
-// readFile reads the named file from the file system fs and returns its contents.
+// readFile always closes an opened handle, retaining the first error.
 pub fun readFile(fsys FS, name string) ![]byte {
-    if not validPath(name) {
-        return FsError.invalid_path
-    }
-
+    if not validPath(name) { return FsError.invalid_path }
     var file = try fsys.open(name)
+    var buf = alloc([]byte, 4096)
+    for i in 0..4096 { buf = append(buf, 0) }
     var result = alloc([]byte, 0)
-    var buf = alloc([]byte, 512)
-
     for {
-        var n = try file.read(buf)
-        if n == 0 {
-            break
+        var n = 0
+        switch file.read(buf) {
+            .ok(count) :: { n = count },
+            .err(e) :: {
+                file.close()
+                return .err(e)
+            },
         }
-        var i = 0
-        for i < n {
-            result = append(result, buf[i])
-            i = i + 1
+        if n < 0 or n > len(buf) {
+            file.close()
+            return errors.new("fs: invalid read count")
         }
+        if n == 0 { break }
+        for i in 0..n { result = append(result, buf[i]) }
     }
-
     try file.close()
     return result
 }
 
-// walkDir walks the file tree rooted at root, calling callback for each file
-// or directory in the tree, including root.
-pub fun walkDir(fsys ReadDirFS, root string, callback WalkFunc) {
-    if not validPath(root) {
-        return
-    }
-
-    walkDirRecursive(fsys, root, callback)
+type RootEntry struct {
+    implements { DirEntry }
+    meta FileInfo
 }
 
-// walkDirRecursive is the internal recursive walker.
-fun walkDirRecursive(fsys ReadDirFS, dir string, callback WalkFunc) {
-    var entries []DirEntry
-    switch fsys.readDir(dir) {
-        .ok(items) :: { entries = items },
-        .err(e) :: { return },
+fun (d @RootEntry) name() string { return d.meta.name() }
+fun (d @RootEntry) is_dir() bool { return d.meta.is_dir() }
+fun (d @RootEntry) type_mode() FileMode { return d.meta.mode() }
+fun (d @RootEntry) info() !FileInfo { return d.meta }
+
+fun rootEntry(fsys ReadDirFS, name string) !DirEntry {
+    if not validPath(name) { return FsError.invalid_path }
+    var f = try fsys.open(name)
+    switch f.stat() {
+        .err(e) :: {
+            f.close()
+            return .err(e)
+        },
+        .ok(info) :: {
+            try f.close()
+            return RootEntry{meta: info}
+        },
     }
+}
 
-    var i = 0
-    for i < len(entries) {
-        let entry = entries[i]
-        var path = dir + "/" + entry.name()
-        if dir == "." {
-            path = entry.name()
+// Directory entries are single components, never paths. Sort a private
+// index so walking a directory cannot mutate a filesystem-owned slice.
+fun sortedEntries(fsys ReadDirFS, dir string) ![]DirEntry {
+    let items = try fsys.readDir(dir)
+    var names = alloc([]string, len(items))
+    var index = alloc(map[string]int)
+    for i in 0..len(items) {
+        let name = items[i].name()
+        if name == "." or not validPath(name) or hasKey(index, name) { return FsError.invalid_path }
+        for j in 0..len(name) {
+            if name[j] == 47 { return FsError.invalid_path }
         }
+        names = append(names, name)
+        index[name] = i
+    }
+    sort.stringsSort(names)
+    var entries = alloc([]DirEntry, len(items))
+    for name in names { entries = append(entries, items[index[name]]) }
+    return entries
+}
 
-        callback(path, entry, null)
+fun child(dir string, name string) string {
+    if dir == "." { return name }
+    return dir + "/" + name
+}
 
-        if entry.is_dir() {
-            walkDirRecursive(fsys, path, callback)
-        }
+// walkDir visits root first, then children in lexical order. The callback
+// receives an error if the root cannot be inspected or a directory read.
+pub fun walkDir(fsys ReadDirFS, root string, callback WalkFunc) {
+    switch rootEntry(fsys, root) {
+        .err(e) :: {
+            var missing DirEntry
+            callback(root, missing, e)
+        },
+        .ok(entry) :: { visit(fsys, root, entry, callback) },
+    }
+}
 
-        i = i + 1
+fun visit(fsys ReadDirFS, dir string, entry DirEntry, callback WalkFunc) {
+    callback(dir, entry, null)
+    if not entry.is_dir() { return }
+    switch sortedEntries(fsys, dir) {
+        .err(e) :: { callback(dir, entry, e) },
+        .ok(items) :: {
+            for item in items { visit(fsys, child(dir, item.name()), item, callback) }
+        },
     }
 }
 
@@ -234,115 +278,35 @@ pub fun sub(fsys FS, dir string) !FS {
     return SubFS{ base: fsys, dir: dir }
 }
 
-// glob returns the names of all files matching the pattern.
-// The pattern may contain '*' (matches any sequence of non-/ characters)
-// and '?' (matches any single non-/ character) wildcards.
+// glob applies path.match to each component. Check the complete syntax
+// before consulting the filesystem, including unreachable components.
 pub fun glob(fsys ReadDirFS, pattern string) ![]string {
-    if not validPath(pattern) {
-        return FsError.invalid_path
+    if not validPath(pattern) { return FsError.invalid_path }
+    try path.match(pattern, "")
+    var dirs = []string{"."}
+    if pattern == "." {
+        try rootEntry(fsys, ".")
+        return dirs
     }
-
-    var matches = alloc([]string, 0)
-
-    // Split pattern into segments.
-    var patParts = splitPath(pattern)
-
-    // Start matching from root.
-    matches = try globRecursive(fsys, ".", patParts, 0, matches)
-
-    return matches
-}
-
-// globRecursive matches path segments against pattern parts.
-fun globRecursive(fsys ReadDirFS, dir string, parts []string, depth int, matches []string) ![]string {
-    if depth >= len(parts) {
-        return matches
-    }
-
-    var entries = try fsys.readDir(dir)
-    let pat = parts[depth]
-    let isLast = depth == len(parts) - 1
-
-    var result = matches
-    var i = 0
-    for i < len(entries) {
-        let entry = entries[i]
-        if matchSegment(pat, entry.name()) {
-            var path = dir + "/" + entry.name()
-            if dir == "." {
-                path = entry.name()
-            }
-            if isLast {
-                result = append(result, path)
-            } else {
-                if entry.is_dir() {
-                    result = try globRecursive(fsys, path, parts, depth + 1, result)
+    var start = 0
+    for i in 0..len(pattern) + 1 {
+        if i < len(pattern) and pattern[i] != 47 { continue }
+        let segment = pattern[start..i]
+        var next = alloc([]string, 0)
+        for dir in dirs {
+            let entries = try sortedEntries(fsys, dir)
+            for entry in entries {
+                if i == len(pattern) or entry.is_dir() {
+                    let name = entry.name()
+                    if try path.match(segment, name) {
+                        next = append(next, child(dir, name))
+                    }
                 }
             }
         }
-        i = i + 1
+        dirs = next
+        start = i + 1
     }
-
-    return result
-}
-
-// matchSegment matches a single path segment against a pattern segment
-// supporting '*' and '?' wildcards.
-fun matchSegment(pattern string, name string) bool {
-    var pi = 0
-    var ni = 0
-    var star = -1
-    var match = 0
-
-    for ni < len(name) {
-        if pi < len(pattern) {
-            if pattern[pi] == 63 {
-                pi = pi + 1
-                ni = ni + 1
-                continue
-            }
-            if pattern[pi] == name[ni] {
-                pi = pi + 1
-                ni = ni + 1
-                continue
-            }
-            if pattern[pi] == 42 {
-                star = pi
-                match = ni
-                pi = pi + 1
-                continue
-            }
-        }
-
-        if star != -1 {
-            pi = star + 1
-            match = match + 1
-            ni = match
-            continue
-        }
-
-        return false
-    }
-
-    for pi < len(pattern) and pattern[pi] == 42 {
-        pi = pi + 1
-    }
-    return pi == len(pattern)
-}
-
-// splitPath splits a path into its component segments.
-fun splitPath(p string) []string {
-    var parts = alloc([]string, 0)
-    var start = 0
-    var pos = 0
-    for pos <= len(p) {
-        if pos == len(p) or p[pos] == 47 {
-            if pos > start {
-                parts = append(parts, p[start..pos])
-            }
-            start = pos + 1
-        }
-        pos = pos + 1
-    }
-    return parts
+    sort.stringsSort(dirs)
+    return dirs
 }

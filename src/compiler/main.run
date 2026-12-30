@@ -28,7 +28,7 @@ fun cliUsage() string {
     usage = usage + "  init     Initialize a new Run project\n"
     usage = usage + "  lsp      Start the LSP server\n"
     usage = usage + "  fmt      Format .run source files\n"
-    usage = usage + "  test     Discover and validate test functions (compile-only)\n"
+    usage = usage + "  test     Run tests in files or packages [--filter text] [-v] [--bench regex] [--fuzz regex]\n"
     usage = usage + "  tokens   Dump lexer token stream (debug)\n"
     usage = usage + "  ast      Dump parsed AST (debug)\n"
     usage = usage + "\n"

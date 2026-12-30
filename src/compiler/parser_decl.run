@@ -51,15 +51,11 @@ fun parsePackageDecl(parser &Parser) int {
 }
 
 fun parseTopLevel(parser &Parser) int {
-    // Keep test available as an identifier. Consume the unsupported block
-    // so its body is not reported as a series of invalid declarations.
-    if peekTag(parser) == "identifier" and peekTagAt(parser, 1) == "string_literal" and tokenText(parser, parser.pos) == "test" {
-        report(parser, "unsupported_test_block", "")
-        for not isAtEnd(parser) and peekTag(parser) != "newline" and peekTag(parser) != "l_brace" {
-            advance(parser)
-        }
-        skipNewlines(parser)
-        if peekTag(parser) == "l_brace" { skipBracedBlock(parser) }
+    if peekTag(parser) == "hash" and peekTagAt(parser,1) == "identifier" and tokenText(parser,parser.pos+1) == "embed" {
+        return parseEmbedDecl(parser)
+    }
+    if testDeclaration(parser) {
+        parseTestDeclaration(parser)
         return 0
     }
     // Contextual only at file scope. The name abi remains usable in programs.
@@ -76,6 +72,34 @@ fun parseTopLevel(parser &Parser) int {
         "kw_import" :: { return parseImportDecl(parser) }
     }
     return parseDeclaration(parser, true)
+}
+
+// Keep the directive as the initializer of an ordinary package variable.
+// Its arguments occupy consecutive string tokens in the declaring file.
+fun parseEmbedDecl(parser &Parser) int {
+    start := parser.pos
+    advance(parser)
+    advance(parser)
+    first := parser.pos
+    for peekTag(parser) == "string_literal" { advance(parser) }
+    count := parser.pos - first
+    if count == 0 { stopSyntax(parser,start,"a quoted #embed pattern")
+        return 0 }
+    if peekTag(parser) != "newline" or peekTagAt(parser,1) != "kw_var" {
+        stopSyntax(parser,start,"a var declaration immediately after #embed")
+        return 0
+    }
+    advance(parser)
+    value := addNode(parser,"embed_literal",start,0,count)
+    decl := parseVarDecl(parser)
+    if decl == 0 or parser.nodes[decl].lhs == 0 or parser.nodes[decl].rhs != 0 {
+        stopSyntax(parser,start,"a typed #embed variable without another initializer")
+        return 0
+    }
+    node := parser.nodes[decl]
+    node.rhs = value
+    parser.nodes[decl] = node
+    return decl
 }
 
 // pub wraps the inner node even when its declaration fails.

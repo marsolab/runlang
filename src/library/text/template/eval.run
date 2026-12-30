@@ -1,0 +1,74 @@
+package template
+
+Variable struct {
+    name string
+    value any
+}
+
+fun (m @Machine) lookup(name string) !int {
+    var i = len(m.variables)
+    for i > m.base {
+        i = i - 1
+        if m.variables[i].name == name { return i }
+    }
+    return TemplateError.undefined_variable
+}
+
+fun (m &Machine) bind(name string, value any, assign bool) !void {
+    if assign {
+        let index = try m.lookup(name)
+        m.variables[index].value = value
+    } else { m.variables = append(m.variables, Variable{name: name, value: value}) }
+}
+
+fun (m @Machine) operand(p Program, t Term, dot any) !any {
+    var v any
+    switch t.kind {
+        .constant :: { v = t.value },
+        .dot :: { v = dot },
+        .variable :: {
+            let index = try m.lookup(t.word)
+            v = m.variables[index].value
+        },
+        .group :: { v = try m.eval(p, t.nested, dot) },
+        .function :: {
+            if hasKey(m.funcs, t.word) { return try invoke(m.funcs[t.word], []any{}) }
+            return try builtin(t.word, []any{})
+        },
+    }
+    for field in t.fields { v = try item(v, field) }
+    return .ok(v)
+}
+
+fun (m @Machine) command(p Program, cmd Command, dot any, hasInput bool, input any) !any {
+    let first = cmd.terms[0]
+    if first.kind != TermKind.function {
+        if len(cmd.terms) != 1 or hasInput { return TemplateError.exec_error }
+        return try m.operand(p, first, dot)
+    }
+    let op = first.word
+    let custom = hasKey(m.funcs, op)
+    if not custom and (op == "and" or op == "or") {
+        if len(cmd.terms) == 1 and not hasInput { return TemplateError.wrong_arg_count }
+        var v any
+        for i in 1..len(cmd.terms) {
+            v = try m.operand(p, cmd.terms[i], dot)
+            if (try truth(v)) == (op == "or") { return .ok(v) }
+        }
+        if hasInput { return .ok(input) }
+        return .ok(v)
+    }
+    var args = alloc([]any, len(cmd.terms))
+    for i in 1..len(cmd.terms) { args = append(args, try m.operand(p, cmd.terms[i], dot)) }
+    if hasInput { args = append(args, input) }
+    if custom { return try invoke(m.funcs[op], args) }
+    return try builtin(op, args)
+}
+
+fun (m @Machine) eval(p Program, index int, dot any) !any {
+    var result any
+    if index < 0 { return .ok(result) }
+    let commands = p.pipes[index].commands
+    for i in 0..len(commands) { result = try m.command(p, commands[i], dot, i > 0, result) }
+    return .ok(result)
+}

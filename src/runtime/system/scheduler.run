@@ -96,6 +96,11 @@ fun dispatch(worker &CMachine, processor &CProcessor, first &CGoroutine) bool {
         }
         if status == yielding {
             if task.preempt or worker.interrupted.len != 0 or unsafe.address(worker.currentP) != unsafe.address(processor) {
+                // Give expired timers and ready descriptors a turn before
+                // putting the preempted task back on the runnable queue.
+                if task.preempt and runPollerHasWaiters() and unsafe.atomicLoad(&polling, seqCst) == 0 {
+                    runPollerPoll()
+                }
                 storeStatus(task, runnable)
                 task.preempt = false
                 runGlobalQueuePush(task)

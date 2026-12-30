@@ -1,0 +1,72 @@
+package main
+
+use "bytes"
+use "encoding/hex"
+use "encoding/json"
+use "fmt"
+use "io"
+use "os"
+use "strings"
+
+type Reader struct {
+    implements { io.Reader }
+    data bytes.Buffer
+    chunk int
+}
+
+fun (r &Reader) read(buf []byte) !int {
+    if r.chunk < len(buf) { return r.data.read(buf[..r.chunk]) }
+    return r.data.read(buf)
+}
+
+fun stream(size int) !void {
+    var r Reader
+    r.chunk = size
+    try r.data.writeString("{\"keep\":1,\"x\":[[1]]} [ {\"keep\": [2, 3]}, {} ] {\"x\":42} 7")
+    var d = json.newDecoder(&r)
+    for i in 0..3 {
+        if i == 0 and not d.more() { panic("missing value") }
+        let v = try d.decodeFields([]string{"keep"})
+        fmt.println(try json.marshalString(v))
+    }
+    var last any
+    try d.decode(&last)
+    if d.more() { panic("unexpected value") }
+    fmt.println(try json.marshalString(last))
+    var bad Reader
+    bad.chunk = size
+    try bad.data.writeString("{\"keep\":1,\"ignored\":[0,]}{}")
+    var sticky = json.newDecoder(&bad)
+    switch sticky.decodeFields([]string{"keep"}) {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("invalid ignored member") },
+    }
+    switch sticky.decode(&last) {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("lost decoder error") },
+    }
+}
+
+fun check(path string) !void {
+    for size in []int{1, 2, 7, 4096} { try stream(size) }
+    fmt.println(try json.marshalString(try json.parseFields("{\"a\": 42}", []string{})))
+    let data = try os.readFile(path)
+    for line in strings.split(string(data), "\n") {
+        let input = try hex.decode(line)
+        switch json.parse(input) {
+            .ok(v) :: { fmt.println(try json.marshalString(v)) },
+            .err(e) :: { fmt.println(e) },
+        }
+        switch json.parseFields(input, []string{"keep", "keep", "key", "ключ", ""}) {
+            .ok(v) :: { fmt.println(try json.marshalString(v)) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch check(os.args()[1]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

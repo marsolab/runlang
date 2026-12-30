@@ -42,6 +42,11 @@ async def lsp(channel):
 
     init = await call("initialize", {}, 1)
     assert init["result"]["capabilities"]["hoverProvider"]
+    embedded = {"uri": "file:///embedded.run"}
+    directive = 'package main\n#embed "asset.bin"\nvar payload []byte\n'
+    opened = await call("textDocument/didOpen", {"textDocument": dict(embedded, text=directive)})
+    assert opened["params"]["diagnostics"] == [], opened
+    await call("textDocument/didClose", {"textDocument": embedded})
     opened = await call("textDocument/didOpen", {"textDocument": dict(doc, text=source)})
     assert opened["params"]["diagnostics"] == []
     pos = {"textDocument": doc, "position": {"line": 3, "character": 17}}

@@ -66,6 +66,7 @@ type PollLink struct {
 type IoWait struct {
     read PollLink
     write PollLink
+    alarm Alarm
 }
 
 fun ioLink(task &CGoroutine, write bool) &PollLink {
@@ -115,6 +116,8 @@ fun resumeIo(pd &CPoll, write bool) {
     for unsafe.address(task) != 0 {
         detachIo(pd, task, false)
         detachIo(pd, task, true)
+        links := unsafe.pointer(IoWait, int(task.chanDataPtr))
+        removeAlarm(&links.alarm)
         runGReady(task)
         woken = woken + 1
         task = ioHead(pd, write)
@@ -176,14 +179,28 @@ pub fun runPollClose(pd &CPoll) {
 /// The G transitions to G_WAITING and yields to the scheduler.
 /// When the poller detects readiness, the G is made runnable again.
 pub fun runPollWait(pd &CPoll, events CEvents) {
+    pollWaitUntil(pd, events, unsafe.pointer(int, 0))
+}
+
+// Hold the same lock when changing a deadline or closing a descriptor
+// and when arming the wait. This closes the gap between EAGAIN and park.
+// The timer, readiness and close paths retire each other's registrations
+// before making the waiting stack runnable.
+fun pollWaitUntil(pd &CPoll, events CEvents, deadline &int) {
     task := runCurrentG()
     if unsafe.address(task) == 0 or unsafe.bitAnd(int(events), unsafe.bitOr(pollRead, pollWrite)) == 0 { return }
     lockPoller()
-    if pd.closing {
+    if pd.closing or (unsafe.address(deadline) != 0 and deadline.* != 0 and deadline.* <= runRuntimeMonotonicNanos()) {
         unlockPoller()
         return
     }
     var links IoWait
+    if unsafe.address(deadline) != 0 and deadline.* != 0 {
+        links.alarm.deadline = deadline.*
+        links.alarm.task = task
+        links.alarm.descriptor = pd
+        addAlarm(&links.alarm)
+    }
     prior := task.chanDataPtr
     task.chanDataPtr = CPtr(unsafe.address(&links))
     ptr := CPtr(unsafe.address(pd))
@@ -201,6 +218,8 @@ pub fun runPollWait(pd &CPoll, events CEvents) {
     lockPoller()
     detachIo(pd, task, false)
     detachIo(pd, task, true)
+    removeAlarm(&links.alarm)
+    publishWaiters()
     task.chanDataPtr = prior
     unlockPoller()
 }

@@ -1,0 +1,97 @@
+package main
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/jwt"
+use "crypto/rsa"
+use "encoding/hex"
+use "fmt"
+use "strings"
+use "time"
+
+fun claims() jwt.RegisteredClaims {
+    var c jwt.RegisteredClaims
+    c.issuer = "Run"
+    c.subject = "雪"
+    c.audience = []string{"api", "client"}
+    c.issuedAt = time.unix(123, 0)
+    c.expiresAt = time.unix(4102444800, 0)
+    return c
+}
+
+fun reject(raw string, public crypto.PublicKey) {
+    switch jwt.parseWithKey(raw, public) {
+        .ok(_) :: { panic("accepted invalid token") },
+        .err(_) :: {},
+    }
+}
+
+fun signed(method jwt.SigningMethod, key crypto.PrivateKey, other crypto.PublicKey) !void {
+    let raw = try jwt.signWithKey(claims(), method, key)
+    let public = key.public()
+    let token = try jwt.parseWithKey(raw, public)
+    if not token.valid or token.claims.subject != "雪" or token.claims.audience[1] != "client" { panic("claims") }
+    try token.validate()
+    let original = try jwt.parseUnverified(raw)
+    if original.valid or original.isExpired() { panic("unverified") }
+    let parts = strings.split(raw, ".")
+    reject(raw, other)
+    reject(try jwt.sign(claims(), jwt.SigningMethod.hs256, "01234567890123456789012345678901"), public)
+    reject(parts[0] + ".e30." + parts[2], public)
+    reject(parts[0] + "." + parts[1] + ".AQ", public)
+    reject(raw + "=", public)
+    switch jwt.parse(raw, public.bytes()) {
+        .ok(_) :: { panic("asymmetric as HMAC") },
+        .err(_) :: {},
+    }
+    fmt.println(token.header.alg, hex.encode(public.bytes()), raw)
+}
+
+fun runTokens() !void {
+    let secret = "0123456789012345678901234567890123456789012345678901234567890123"
+    for algorithm in []jwt.SigningMethod{jwt.SigningMethod.hs256, jwt.SigningMethod.hs384, jwt.SigningMethod.hs512} {
+        let raw = try jwt.sign(claims(), algorithm, secret)
+        let t = try jwt.parse(raw, secret)
+        if t.isExpired() or not t.valid or t.claims.issuer != "Run" { panic("invalid token") }
+        fmt.println(t.header.alg, raw)
+    }
+    var past = claims()
+    past.expiresAt = time.unix(10, 0)
+    let old = try jwt.sign(past, jwt.SigningMethod.hs256, secret)
+    let unverified = try jwt.parseUnverified(old)
+    if not unverified.isExpired() { panic("expiry") }
+    switch unverified.validate() {
+        .ok :: { panic("expired") },
+        .err(e) :: { fmt.println(e) },
+    }
+    switch jwt.parse(old, secret) {
+        .ok(_) :: { panic("expired") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let a = try ecdsa.generateKey(ecdsa.Curve.p256)
+    let b = try ecdsa.generateKey(ecdsa.Curve.p384)
+    let seed = try hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let ed = try ed25519.newKeyFromSeed(seed)
+    try signed(jwt.SigningMethod.es256, a, b.public())
+    try signed(jwt.SigningMethod.es384, b, a.public())
+    try signed(jwt.SigningMethod.edDSA, ed, a.public())
+    switch jwt.signWithKey(claims(), jwt.SigningMethod.es384, a) {
+        .ok(_) :: { panic("curve mismatch") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let rsaKey = try rsa.generateKey(2048)
+    for alg in []jwt.SigningMethod{jwt.SigningMethod.rs256, jwt.SigningMethod.rs384, jwt.SigningMethod.rs512} {
+        try signed(alg, rsaKey, ed.public())
+    }
+    reject(try jwt.sign(claims(), jwt.SigningMethod.hs256, secret), rsaKey.public())
+    let small = try rsa.generateKey(1024)
+    switch jwt.signWithKey(claims(), jwt.SigningMethod.rs256, small) {
+        .ok(_) :: { panic("undersized key") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    switch runTokens() { .ok :: {}, .err(e) :: { panic(e) } }
+}

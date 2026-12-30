@@ -1,6 +1,7 @@
 #include "run_core.h"
 #include "run_native_slice.h"
 #include "run_native_string.h"
+#include "run_native_value.h"
 #include "run_owner.h"
 #include "test_framework.h"
 
@@ -227,6 +228,27 @@ static void test_native_copy_values(void) {
     RUN_ASSERT_EQ(run_alloc_get_count() - run_alloc_get_free_count(), before);
 }
 
+static void test_deep_native_owners(void) {
+    const int64_t before = run_alloc_get_count() - run_alloc_get_free_count();
+    const int64_t leaf = run_native_object_new(0);
+    int64_t root = leaf;
+    for (int i = 0; i < 10000; ++i) {
+        int64_t list = run_native_slice_new(RUN_NATIVE_SLICE_OBJECT, 1);
+        run_native_slice_append_owned(list, root);
+        root = run_native_object_new(1);
+        run_native_object_init(root, 0, RUN_NATIVE_SLICE, list);
+    }
+    int64_t siblings = run_native_object_new(33);
+    run_native_object_init(siblings, 0, RUN_NATIVE_OBJECT, root);
+    for (int i = 1; i <= 32; ++i) {
+        run_native_object_init(siblings, i, RUN_NATIVE_OBJECT, run_native_object_new(0));
+    }
+    RUN_ASSERT(run_owner_contains((void *)(uintptr_t)siblings, (void *)(uintptr_t)leaf));
+    RUN_ASSERT(!run_owner_contains((void *)(uintptr_t)siblings, &before));
+    run_native_object_drop(siblings);
+    RUN_ASSERT_EQ(run_alloc_get_count() - run_alloc_get_free_count(), before);
+}
+
 static void test_collection_limits(void) {
     RUN_ASSERT_EQ(run_rtcore__rangeLength(4, 4, 4), 0);
     RUN_ASSERT_EQ(run_rtcore__rangeLength(4, -1, 2), -1);
@@ -264,5 +286,6 @@ void run_test_collections(void) {
     RUN_TEST(test_recycled_slice_transfer);
     RUN_TEST(test_copy_range_overlap);
     RUN_TEST(test_native_copy_values);
+    RUN_TEST(test_deep_native_owners);
     RUN_TEST(test_collection_limits);
 }

@@ -148,7 +148,7 @@ pub fun _check(ptr i32, size i32) {
         errors = append(errors, editorError(loc, parseDiagnostic(source, issue.offset, issue)))
     }
     if len(errors) == 0 {
-        message := playgroundDiagnostic(source)
+        message := playgroundDiagnostic(@parser)
         if message != "" {
             errors = append(errors, editorDiagnostic(source, message))
         }
@@ -169,7 +169,7 @@ pub fun _run(ptr i32, size i32) {
         editorOutput = editorRunError("", fmt.sprintf("parse error at line %d, col %d", loc.line, loc.col))
         return
     }
-    message := playgroundDiagnostic(source)
+    message := playgroundDiagnostic(@parser)
     if message != "" {
         editorOutput = editorRunError("", message)
         return

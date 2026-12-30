@@ -22,6 +22,8 @@ type CGoroutine struct {
     chanDataPtr CPtr
     chanPanic bool
     inSyscall bool
+    protectDepth byte
+    panicPending bool
 }
 
 type CQueue struct {

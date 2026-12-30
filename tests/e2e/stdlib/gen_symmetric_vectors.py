@@ -83,7 +83,10 @@ fun streamed(h crypto.Hash, data []byte) []byte {
     for pos < len(data) {
         var end = pos + 61
         if end > len(data) { end = len(data) }
-        h.write(data[pos..end])
+        switch h.write(data[pos..end]) {
+            .ok(n) :: { if n != end - pos { panic("short digest write") } },
+            .err(e) :: { panic(e) },
+        }
         if pos == 0 { h.sum([]byte{}) }
         pos = end
     }
@@ -93,6 +96,8 @@ fun streamed(h crypto.Hash, data []byte) []byte {
 }
 
 fun report(label string, oneShot []byte, h crypto.Hash, data []byte) {
+    let block = if len(oneShot) == 32 :: 136 else if len(oneShot) == 64 :: 72 else 64
+    if h.size() != len(oneShot) or h.blockSize() != block { panic("digest dimensions") }
     fmt.println(label + " " + hexOf(oneShot))
     if not same(streamed(h, data), oneShot) { fmt.println(label + " stream mismatch") }
 }
@@ -152,6 +157,19 @@ fun shakeCase(label string, h sha3.ShakeHash, again sha3.ShakeHash, data []byte,
         got = got + step
     }
     if not same(parts, out) { fmt.println(label + " xof mismatch") }
+    // A reset after squeezing must restore both the absorb phase and
+    // the output cursor. Compare the complete replay to the vector.
+    again.reset()
+    switch again.write(data) {
+        .ok(written) :: { if written != len(data) { panic("short SHAKE write after reset") } },
+        .err(e) :: { panic(e) },
+    }
+    var replay = zeroed(n)
+    switch again.read(replay) {
+        .ok(count) :: { if count != n { panic("short SHAKE read after reset") } },
+        .err(e) :: { panic(e) },
+    }
+    if not same(replay, out) { panic("SHAKE reset did not restore initial state") }
 }
 
 fun shakeWriteAfterRead() {
@@ -196,6 +214,7 @@ fun cbc(label string, key string, iv string, pt string, ct string) {
             enc.cryptBlocks(out, hexBytes(pt))
             fmt.println(label + " encrypt " + hexOf(out))
             var dec = cipher.newCBCDecrypter(b, hexBytes(iv))
+            if b.blockSize() != 16 or enc.blockSize() != 16 or dec.blockSize() != 16 { panic("AES block size") }
             var back = zeroed(len(ct) / 2)
             dec.cryptBlocks(back, hexBytes(ct))
             fmt.println(label + " decrypt " + hexOf(back))

@@ -1,0 +1,128 @@
+package jwk
+
+use "encoding/json"
+
+// Skip a complete JSON string, including escaped quotes. Only parseStrict
+// decides whether an escape or a string is valid.
+fun quotedEnd(data []byte, start int) !int {
+    var i = start + 1
+    for i < len(data) {
+        if data[i] == 34 { return i + 1 }
+        if data[i] == 92 { i = i + 1 }
+        i = i + 1
+    }
+    return JwkError.malformedKey
+}
+
+fun compact(data []byte) !string {
+    if len(data) > maxDocument { return JwkError.malformedKey }
+    var output = alloc([]byte, len(data))
+    var depth = 0
+    var i = 0
+    for i < len(data) {
+        let c = data[i]
+        if c == 34 {
+            let end = try quotedEnd(data, i)
+            for j in i..end { output = append(output, data[j]) }
+            i = end
+            continue
+        }
+        i = i + 1
+        if c == 32 or c == 9 or c == 13 or c == 10 { continue }
+        if c == '{' or c == '[' { depth = depth + 1 }
+        if c == '}' or c == ']' { depth = depth - 1 }
+        if depth < 0 or depth > 128 { return JwkError.malformedKey }
+        output = append(output, c)
+    }
+    return string(output)
+}
+
+// Locate member spans in the validated compact text. Keep extensions and
+// numeric literals in their original order, even inside a set.
+fun keyTexts(text string) ![]string {
+    let data []byte = text
+    var items = alloc([]string, 0)
+    var depth = 0
+    var start = 0
+    var inKeys = false
+    var i = 0
+    for i < len(data) {
+        let c = data[i]
+        if c == 34 {
+            let end = try quotedEnd(data, i)
+            if depth == 1 and end + 1 < len(data) and data[end] == ':' and data[end + 1] == '[' {
+                let name = try json.parseString(text[i..end])
+                inKeys = __builtin_unwrap(name.asString()) == "keys"
+            }
+            i = end
+            continue
+        }
+        if c == '[' or c == '{' {
+            if inKeys and depth == 2 and c == '{' { start = i }
+            depth = depth + 1
+        }
+        if c == ']' or c == '}' {
+            depth = depth - 1
+            if inKeys and depth == 2 and c == '}' { items = append(items, text[start..i + 1]) }
+            if inKeys and depth == 1 { return items }
+        }
+        i = i + 1
+    }
+    return JwkError.malformedKeySet
+}
+
+fun one(data []byte) !Key {
+    let text = try compact(data)
+    let value = try json.parseStrict(data)
+    let obj = value.asObject()
+    if obj == null { return JwkError.malformedKey }
+    let fields = __builtin_unwrap(obj)
+    let kind = try readType(try optionalString(fields, "kty"))
+    return try decoded(fields, kind, text)
+}
+
+// Bound both input size and nesting. Preserve the distinction between
+// absent and invalid use. Error values never contain private parameters.
+pub fun parseKey(data []byte) !Key {
+    switch one(data) {
+        .ok(key) :: { return key },
+        .err(e) :: {
+            if e == "JwkError.unsupportedKeyType" { return JwkError.unsupportedKeyType }
+            return JwkError.malformedKey
+        },
+    }
+}
+
+fun many(data []byte) !KeySet {
+    let text = try compact(data)
+    let root = try json.parseStrict(data)
+    let list = root.get("keys")
+    if list == null { return JwkError.malformedKeySet }
+    let values = __builtin_unwrap(list).asArray()
+    if values == null { return JwkError.malformedKeySet }
+    let items = __builtin_unwrap(values)
+    let parts = try keyTexts(text)
+    if len(items) != len(parts) { return JwkError.malformedKeySet }
+    var result = alloc([]Key, len(items))
+    for i in 0..len(items) {
+        let obj = items[i].asObject()
+        if obj == null { return JwkError.malformedKeySet }
+        let fields = __builtin_unwrap(obj)
+        let name = try optionalString(fields, "kty")
+        if name == "" { return JwkError.malformedKeySet }
+        switch readType(name) {
+            .ok(kind) :: { result = append(result, try decoded(fields, kind, parts[i])) },
+            .err(_) :: {},
+        }
+    }
+    return KeySet{keys: result}
+}
+
+// Skip only unknown key families. Invalid parameters of a known family
+// invalidate the entire set, including when a valid key precedes them.
+pub fun parseKeySet(data []byte) !KeySet {
+    switch many(data) {
+        .ok(set) :: { return set },
+        .err(_) :: { return JwkError.malformedKeySet },
+    }
+}

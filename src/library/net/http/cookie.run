@@ -1,0 +1,184 @@
+package http
+
+use "time"
+use "strings"
+use "strconv"
+
+pub Cookie struct {
+    pub name string
+    pub value string
+    pub path string
+    pub domain string
+    pub expires time.Time
+    pub maxAge int
+    pub secure bool
+    pub httpOnly bool
+    pub sameSite SameSite
+}
+
+let httpDate = "Mon, 02 Jan 2006 15:04:05 GMT"
+
+fun parseDate(text string) !time.Time {
+    for layout in []string{httpDate, "Monday, 02-Jan-06 15:04:05 MST", "Mon Jan _2 15:04:05 2006", "Mon, 02-Jan-2006 15:04:05 GMT"} {
+        switch time.parse(layout, text) {
+            .ok(stamp) :: { return stamp },
+            .err(_) :: {},
+        }
+    }
+    return HttpError.protocolError
+}
+
+fun validDomain(domain string) bool {
+    let d = strings.trimPrefix(domain, ".")
+    if len(d) == 0 or len(d) > 253 { return false }
+    for label in strings.split(d, ".") {
+        if len(label) == 0 or len(label) > 63 { return false }
+        if label[0] == '-' or label[len(label) - 1] == '-' { return false }
+        for b in label { if not alpha(b) and not digit(b) and b != '-' { return false } }
+    }
+    return true
+}
+
+fun validPath(path string) bool {
+    for b in path { if b < 32 or b >= 127 or b == ';' { return false } }
+    return true
+}
+
+fun validPair(name string, value string) bool {
+    return token(name) and validPath(value) and index(value, '"') < 0 and index(value, '\\') < 0
+}
+
+pub fun (c @Cookie) valid() !void {
+    if not validPair(c.name, c.value) or not validPath(c.path) { return HttpError.protocolError }
+    if c.domain != "" and not validDomain(c.domain) { return HttpError.protocolError }
+    if not c.expires.isZero() and (c.expires.year() < 1601 or c.expires.year() > 9999) {
+        return HttpError.protocolError
+    }
+}
+
+fun (c @Cookie) pair() string {
+    if index(c.value, ' ') >= 0 or index(c.value, ',') >= 0 {
+        return c.name + "=\"" + c.value + "\""
+    }
+    return c.name + "=" + c.value
+}
+
+pub fun (c @Cookie) string() string {
+    switch c.valid() {
+        .err(_) :: { return "" },
+        .ok :: {},
+    }
+    var text = c.pair()
+    if c.path != "" { text = text + "; Path=" + c.path }
+    if c.domain != "" { text = text + "; Domain=" + strings.trimPrefix(c.domain, ".") }
+    if not c.expires.isZero() { text = text + "; Expires=" + c.expires.inLocation(@time.utc).format(httpDate) }
+    if c.maxAge > 0 { text = text + "; Max-Age=" + strconv.itoa(c.maxAge) }
+    if c.maxAge < 0 { text = text + "; Max-Age=0" }
+    if c.httpOnly { text = text + "; HttpOnly" }
+    if c.secure { text = text + "; Secure" }
+    switch c.sameSite {
+        .lax :: { text = text + "; SameSite=Lax" },
+        .strict :: { text = text + "; SameSite=Strict" },
+        .none :: { text = text + "; SameSite=None" },
+        .defaultMode :: {},
+    }
+    return text
+}
+
+// parseCookie returns the first pair of one Cookie field. Request.cookies
+// visits the remaining pairs and skips malformed ones individually.
+pub fun parseCookie(line string) !Cookie {
+    let end = index(line, ';')
+    let pair = ows(if end < 0 :: line else line[..end])
+    let eq = index(pair, '=')
+    if eq < 1 { return HttpError.protocolError }
+    var c Cookie
+    c.name = ows(pair[..eq])
+    var value = ows(pair[eq + 1..])
+    if len(value) >= 2 and value[0] == '"' and value[len(value) - 1] == '"' {
+        value = value[1..len(value) - 1]
+    }
+    if not validPair(c.name, value) { return HttpError.protocolError }
+    c.value = value
+    return c
+}
+
+pub fun parseSetCookie(line string) !Cookie {
+    if not validValue(line) { return HttpError.protocolError }
+    var c = try parseCookie(line)
+    let parts = strings.split(line, ";")
+    for i in 1..len(parts) {
+        let part = ows(parts[i])
+        let eq = index(part, '=')
+        let name = strings.toLower(ows(if eq < 0 :: part else part[..eq]))
+        let value = if eq < 0 :: "" else ows(part[eq + 1..])
+        switch name {
+            "path" :: { if validPath(value) { c.path = value } },
+            "domain" :: {
+                if not validDomain(value) { return HttpError.protocolError }
+                c.domain = strings.trimPrefix(value, ".")
+            },
+            "secure" :: { c.secure = true },
+            "httponly" :: { c.httpOnly = true },
+            "expires" :: {
+                switch parseDate(value) {
+                    .ok(t) :: { if t.year() >= 1601 { c.expires = t } },
+                    .err(_) :: {},
+                }
+            },
+            "max-age" :: {
+                if len(value) > 0 and (value[0] == '-' or digit(value[0])) {
+                    switch strconv.atoi(value) {
+                        .ok(n) :: { c.maxAge = if n > 0 :: n else -1 },
+                        .err(_) :: {},
+                    }
+                }
+            },
+            "samesite" :: {
+                switch strings.toLower(value) {
+                    "strict" :: { c.sameSite = SameSite.strict },
+                    "lax" :: { c.sameSite = SameSite.lax },
+                    "none" :: { c.sameSite = SameSite.none },
+                    _ :: { c.sameSite = SameSite.defaultMode },
+                }
+            },
+            _ :: {},
+        }
+    }
+    return c
+}
+
+pub fun (r @Request) cookies() []Cookie {
+    var result = alloc([]Cookie, 0)
+    for line in r.header.values("Cookie") {
+        for pair in strings.split(line, ";") {
+            switch parseCookie(pair) {
+                .ok(c) :: { result = append(result, c) },
+                .err(_) :: {},
+            }
+        }
+    }
+    return result
+}
+
+pub fun (r @Request) cookie(name string) !Cookie {
+    for c in r.cookies() { if c.name == name { return c } }
+    return HttpError.protocolError
+}
+
+pub fun (r &Request) addCookie(c @Cookie) {
+    if not validPair(c.name, c.value) { return }
+    let old = strings.join(r.header.values("Cookie"), "; ")
+    r.header.set("Cookie", if old == "" :: c.pair() else old + "; " + c.pair())
+}
+
+pub fun (r @Response) cookies() []Cookie {
+    var result = alloc([]Cookie, 0)
+    for value in r.header.values("Set-Cookie") {
+        switch parseSetCookie(value) {
+            .ok(c) :: { result = append(result, c) },
+            .err(_) :: {},
+        }
+    }
+    return result
+}

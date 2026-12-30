@@ -1,7 +1,14 @@
 package rand
 
-// Rand is a pseudo-random number generator.
-// Not safe for cryptographic use — see crypto/rand for secure randomness.
+use "math/bits"
+use "os"
+use "sync"
+use "time"
+use "unsafe"
+
+// Rand generates a deterministic xoshiro256** sequence. Give each task
+// its own Rand or use the synchronized package functions. For secrets
+// use crypto/rand.
 pub Rand struct {
     s0 int
     s1 int
@@ -9,71 +16,65 @@ pub Rand struct {
     s3 int
 }
 
-let multiplier = 6364136223846793005
-let increment = 1442695040888963407
-let maxWord = 9223372036854775807
-let floatScale = 9007199254740992.0
-
-var global Rand = Rand{ s0: 1, s1: 0, s2: 0, s3: 0 }
-var globalSeeded = false
-var autoSeedCounter = 1469598103934665603
-
-fun mix_seed(seed int) int {
-    var x = seed
-    if x == 0 {
-        x = 1
-    }
-    if x < 0 {
-        x = -x
-    }
-    return x
+// SplitMix64 expands the seed without collapsing negative values or zero.
+// Constants are expressed as signed words. Arithmetic wraps modulo 2^64.
+fun mix(x int) int {
+    let a = unsafe.bitXor(x, unsafe.shiftRight(x, 30)) * -4658895280553007687
+    let b = unsafe.bitXor(a, unsafe.shiftRight(a, 27)) * -7723592293110705685
+    return unsafe.bitXor(b, unsafe.shiftRight(b, 31))
 }
 
-fun next_auto_seed() int {
-    autoSeedCounter = (autoSeedCounter * multiplier) + increment
-    if autoSeedCounter < 0 {
-        return -autoSeedCounter
-    }
-    return autoSeedCounter
-}
-
-fun ensure_global_seeded() {
-    if globalSeeded {
-        return
-    }
-    global.seed(next_auto_seed())
-    globalSeeded = true
-}
-
-// new creates a new Rand seeded with the given seed value.
+// new creates a generator for the given seed.
 pub fun new(seed int) Rand {
-    var s0 = mix_seed(seed)
-    var s1 = mix_seed((s0 * multiplier) + increment)
-    var s2 = mix_seed((s1 * multiplier) + increment)
-    var s3 = mix_seed((s2 * multiplier) + increment)
-    return Rand{ s0: s0, s1: s1, s2: s2, s3: s3 }
+    let step = -7046029254386353131
+    return Rand{
+        s0: mix(seed + step),
+        s1: mix(seed + step * 2),
+        s2: mix(seed + step * 3),
+        s3: mix(seed + step * 4),
+    }
 }
 
-// int returns a non-negative pseudo-random int.
+// seed resets the generator to the same sequence as new(s).
+pub fun (r &Rand) seed(s int) {
+    r.* = new(s)
+}
+
+// u64 returns all 64 random bits in an int. The result can be negative.
+pub fun (r &Rand) u64() int {
+    let result = bits.rotateLeft(r.s1 * 5, 7) * 9
+    let t = unsafe.shiftLeft(r.s1, 17)
+    r.s2 = unsafe.bitXor(r.s2, r.s0)
+    r.s3 = unsafe.bitXor(r.s3, r.s1)
+    r.s1 = unsafe.bitXor(r.s1, r.s2)
+    r.s0 = unsafe.bitXor(r.s0, r.s3)
+    r.s2 = unsafe.bitXor(r.s2, t)
+    r.s3 = bits.rotateLeft(r.s3, 45)
+    return result
+}
+
+// int returns a uniform non-negative 63-bit integer.
 pub fun (r &Rand) int() int {
-    var next = (r.s0 * multiplier) + increment + r.s1 + r.s2 + r.s3
-    if next < 0 {
-        next = -next
-    }
-    r.s3 = r.s2
-    r.s2 = r.s1
-    r.s1 = r.s0
-    r.s0 = next
-    return next % maxWord
+    return unsafe.shiftRight(r.u64(), 1)
 }
 
-// int_n returns a non-negative pseudo-random int in the half-open interval [0, n).
-// Returns 0 when n <= 0.
+// int_n returns a uniform value in [0, n). It returns 0 for n <= 0.
 pub fun (r &Rand) int_n(n int) int {
-    if n <= 0 {
-        return 0
+    if n <= 0 { return 0 }
+    // Lemire's multiply-and-reject method. Discard the first 2^64 mod n
+    // low words to leave the same number of inputs for each high word.
+    var x = r.u64()
+    var low = x * n
+    if low >= 0 and low < n {
+        // Double 2^63 mod n without overflowing a signed int.
+        let half = (9223372036854775807 % n + 1) % n
+        let threshold = if half < n - half :: half + half else half - (n - half)
+        for low >= 0 and low < threshold {
+            x = r.u64()
+            low = x * n
+        }
     }
-    return r.int() % n
+    return bits.mulHigh(x, n)
 }
 
 // intN is a backward-compatible alias for int_n.
@@ -81,76 +82,76 @@ pub fun (r &Rand) intN(n int) int {
     return r.int_n(n)
 }
 
-// float64 returns a pseudo-random f64 in the half-open interval [0.0, 1.0).
+// float64 returns a uniform value in [0.0, 1.0) with 53 random bits.
 pub fun (r &Rand) float64() f64 {
-    return (r.int() % 9007199254740992) / floatScale
+    let value = unsafe.shiftRight(r.u64(), 11)
+    return value / 9007199254740992.0
 }
 
-// f64 is a backward-compatible alias for float64.
 pub fun (r &Rand) f64() f64 {
     return r.float64()
 }
 
-// u64 returns a pseudo-random u64.
-pub fun (r &Rand) u64() int {
-    return r.int()
-}
-
-// bool returns a pseudo-random boolean.
 pub fun (r &Rand) bool() bool {
-    return (r.int() % 2) == 0
+    return r.u64() < 0
 }
 
-// shuffle pseudo-randomizes the order of elements in the slice.
 pub fun (r &Rand) shuffle(s []any) {
-    if len(s) <= 1 {
-        return
-    }
     var i = len(s) - 1
     for i > 0 {
-        var j = r.int_n(i + 1)
-        var t = s[i]
+        let j = r.int_n(i + 1)
+        let t = s[i]
         s[i] = s[j]
         s[j] = t
         i = i - 1
     }
 }
 
-// choice returns a pseudo-random element from the non-empty slice.
-// Returns null if the slice is empty.
+// choice returns null for an empty slice.
 pub fun (r &Rand) choice(s []any) any {
-    if len(s) == 0 {
-        return null
-    }
+    if len(s) == 0 { return null }
     return s[r.int_n(len(s))]
 }
 
-// seed resets the generator to the given seed.
-pub fun (r &Rand) seed(s int) {
-    var seeded = new(s)
-    r.s0 = seeded.s0
-    r.s1 = seeded.s1
-    r.s2 = seeded.s2
-    r.s3 = seeded.s3
+var global Rand
+var globalSeeded = false
+var mu sync.Mutex
+
+fun lockGlobal() {
+    mu.lock()
+    if globalSeeded { return }
+    var buf = []byte{0, 0, 0, 0, 0, 0, 0, 0}
+    switch os.fillRandom(buf) {
+        .ok :: {
+            var seed = 0
+            for b in buf { seed = seed * 256 + b }
+            global.seed(seed)
+        },
+        .err(_) :: { global.seed(time.now().unixNano()) },
+    }
+    globalSeeded = true
 }
 
-// Global convenience APIs.
 pub fun int() int {
-    ensure_global_seeded()
+    lockGlobal()
+    defer mu.unlock()
     return global.int()
 }
 
 pub fun int_n(n int) int {
-    ensure_global_seeded()
+    lockGlobal()
+    defer mu.unlock()
     return global.int_n(n)
 }
 
 pub fun float64() f64 {
-    ensure_global_seeded()
+    lockGlobal()
+    defer mu.unlock()
     return global.float64()
 }
 
 pub fun shuffle(s []any) {
-    ensure_global_seeded()
+    lockGlobal()
+    defer mu.unlock()
     global.shuffle(s)
 }

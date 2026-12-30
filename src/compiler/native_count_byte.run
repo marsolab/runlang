@@ -1,0 +1,44 @@
+package main
+
+// Only the declaration resolved from the installed bytes package qualifies.
+// A local function, a method, a callback or an older SDK uses normal calls.
+fun nativeByteCounter(b &Backend, fid int) bool {
+    pkg := b.targets["bytes"]
+    if pkg <= 0 or b.contracts.catalog["bytes"] <= 0 or backendPackage(b,fid) != pkg { return false }
+    if b.functions[packageSymbol(pkg,"countByte")] != fid or receiverId(b,fid) != 0 { return false }
+    params := b.nodes[fid].lhs
+    if listCount(b,params) != 2 or functionResult(b,fid) != "int" { return false }
+    return parameterType(b,b.extra[params],0,2) == "[]byte" and parameterType(b,b.extra[params+1],1,2) == "byte"
+}
+
+fun nativeCountByte(b &Backend, m &NativeLower, id int) int {
+    args := b.nodes[id].rhs
+    data := nativeExpectedValue(b,m,b.extra[args],"[]byte")
+    src := nativeSliceBorrow(b,m,data,m.sliceDepth)
+    value := nativeExpectedValue(b,m,b.extra[args+1],"byte")
+    length := nativeInvoke(b,m,"run_native_slice_len",true,[]int{src})
+    index := nativeConst(b,m,0)
+    total := nativeConst(b,m,0)
+    packed := b.sdk.simdCells and (nativeWideTarget(m.target) or m.target == "wasm32-wasi")
+    // Four independent vectors of 16 byte counters can accept 255 hits
+    // in each lane before widening. The word path can take a full 32 KiB.
+    chunk := nativeConst(b,m,if packed :: 16320 else 32768)
+    limit := nativeBinary(b,m,"bit_and",length,nativeConst(b,m,if packed :: -64 else -32768))
+    outer := nativeHere(b,m)
+    done := nativeJump(b,nativeBinary(b,m,"lt",index,limit))
+    nativeLoopPoll(b,m)
+    n := nativeMapMin(b,m,chunk,nativeBinary(b,m,"sub",limit,index))
+    ptr := nativeInvoke(b,m,"run_native_slice_byte_window",true,[]int{src,index,n})
+    // There must be no safepoint between acquiring the window and finishing
+    // this instruction or freestanding call.
+    op := if packed :: "count_bytes" else "call run_rtcore__countByte"
+    hits := nativeOperands(b,m,op,true,[]int{ptr,value,n})
+    nativeCopy(b,total,nativeBinary(b,m,"add",total,hits))
+    nativeCopy(b,index,nativeBinary(b,m,"add",index,n))
+    nativeTarget(b,nativeJump(b,-1),outer)
+    nativeTarget(b,done,nativeHere(b,m))
+    tail := nativeBinary(b,m,"sub",length,index)
+    last := nativeInvoke(b,m,"run_native_slice_byte_window",true,[]int{src,index,tail})
+    count := nativeInvoke(b,m,"run_rtcore__countByte",true,[]int{last,value,tail})
+    return nativeBinary(b,m,"add",total,count)
+}

@@ -1,8 +1,11 @@
 package cli
 
+use "errors"
 use "flag"
 use "fmt"
 use "os"
+use "sort"
+use "strconv"
 use "strings"
 
 // CliError represents errors during CLI execution.
@@ -10,6 +13,17 @@ pub type CliError = .unknownCommand(string)
     | .invalidArgs(string)
     | .flagError(string)
     | .silentError
+
+// asError converts a CLI category into a handler's !void error arm.
+// silentError lets a handler report a failure it has already printed.
+pub fun (e CliError) asError() errors.Error {
+    switch e {
+        .unknownCommand(text) :: { return errors.new(text) },
+        .invalidArgs(text) :: { return errors.new(text) },
+        .flagError(text) :: { return errors.new(text) },
+        .silentError :: { return errors.new("CliError.silentError") },
+    }
+}
 
 // RunFunc is the function signature for command execution hooks.
 // It receives a mutable pointer to the command and the positional arguments.
@@ -37,7 +51,6 @@ pub Command struct {
     persistentFlags flag.FlagSet
     parent           (&Command)?
     commands         []&Command
-    useStderr       bool
     silenceErrors   bool
     silenceUsage    bool
 }
@@ -61,7 +74,6 @@ pub fun new(name string) Command {
         persistentFlags: flag.new(name),
         parent: null,
         commands: alloc([]&Command, 0),
-        useStderr: false,
         silenceErrors: false,
         silenceUsage: false,
     }
@@ -146,186 +158,534 @@ pub fun (c &Command) setSilenceUsage(v bool) &Command {
 
 // --- Command tree management ---
 
-// addCommand registers a subcommand under this command.
-// The subcommand's parent is set to this command.
-pub fun (c &Command) addCommand(sub &Command) {
+fun same(a @Command, b @Command) bool {
+    let x any = a
+    let y any = b
+    return x == y
 }
 
-// addCommands registers multiple subcommands at once.
-pub fun (c &Command) addCommands(subs ...&Command) {
+fun checkName(name string) {
+    let tokens = strings.fields(name)
+    if len(tokens) != 1 or tokens[0] != name or name[0] == '-' {
+        panic("cli: invalid command " + strconv.quote(name))
+    }
 }
 
-// removeCommand removes a subcommand by name.
-pub fun (c &Command) removeCommand(name string) {
-}
-
-// hasSubcommands reports whether this command has any subcommands.
-pub fun (c @Command) hasSubcommands() bool {
+fun (c @Command) matches(name string) bool {
+    if c.name == name { return true }
+    for alias in c.aliases { if alias == name { return true } }
     return false
 }
 
-// parent returns the parent command, or null if this is the root.
-pub fun (c @Command) parent() (&Command)? {
-    return c.parent
+fun (c @Command) available(name string, except @Command) {
+    checkName(name)
+    for child in c.commands {
+        if not same(child, except) and child.matches(name) { panic("cli: duplicate command " + strconv.quote(name)) }
+    }
 }
 
-// root walks up the parent chain and returns the root command.
-pub fun (c @Command) root() (&Command)? {
+// setAliases copies its input and checks for ambiguous sibling names.
+pub fun (c &Command) setAliases(aliases []string) &Command {
+    var names = alloc([]string, len(aliases))
+    for name in aliases {
+        checkName(name)
+        if name == c.name { panic("cli: duplicate command " + strconv.quote(name)) }
+        for previous in names {
+            if name == previous { panic("cli: duplicate command " + strconv.quote(name)) }
+        }
+        switch c.parent {
+            .some(parent) :: { parent.available(name, c) },
+            .null :: {},
+        }
+        names = append(names, name)
+    }
+    c.aliases = names
+    return c
+}
+
+// The tree borrows its commands. Keep each command alive for as long as
+// it is registered, and remove it before attaching it to another parent.
+pub fun (c &Command) addCommand(sub &Command) {
+    if sub.parent != null { panic("cli: duplicate command " + strconv.quote(sub.name)) }
+    var current = c
+    for true {
+        if same(current, sub) { panic("cli: command cycle") }
+        if current.parent == null { break }
+        current = __builtin_unwrap(current.parent)
+    }
+    c.available(sub.name, sub)
+    for alias in sub.aliases { c.available(alias, sub) }
+    c.commands = append(c.commands, sub)
+    sub.parent = c
+}
+
+pub fun (c &Command) addCommands(subs ...&Command) {
+    for sub in subs { c.addCommand(sub) }
+}
+
+pub fun (c &Command) removeCommand(name string) {
+    for i in 0..len(c.commands) {
+        let sub = c.commands[i]
+        if sub.matches(name) {
+            sub.parent = null
+            var keep = alloc([]&Command, len(c.commands) - 1)
+            for j in 0..len(c.commands) {
+                if j != i { keep = append(keep, c.commands[j]) }
+            }
+            c.commands = keep
+            return
+        }
+    }
+}
+
+pub fun (c @Command) hasSubcommands() bool { return len(c.commands) != 0 }
+
+// Copy the stored handle, preserving the original receiver's access mode.
+pub fun (c Command) parent() (&Command)? { return c.parent }
+
+// A command without a parent has no ancestor.
+pub fun (c Command) root() (&Command)? {
+    var parent = c.parent
+    for parent != null {
+        let node = __builtin_unwrap(parent)
+        if node.parent == null { return node }
+        parent = node.parent
+    }
     return null
 }
 
-// findCommand walks the command tree to find the command matching
-// the given argument path. Returns the matched command and any
-// remaining (non-command) arguments.
-pub fun (c @Command) findCommand(args []string) struct { cmd (&Command)?, remaining []string } {
-    return .{ cmd: null, remaining: alloc([]string, 0) }
+fun optionName(arg string) string {
+    let start = if arg[1] == '-' :: 2 else 1
+    var pos = start
+    for pos < len(arg) and arg[pos] != '=' { pos = pos + 1 }
+    return arg[start..pos]
 }
 
-// --- Flag access ---
-
-// flags returns the local FlagSet for this command only.
-pub fun (c &Command) flags() &flag.FlagSet {
-    return &c.flags
+fun (c @Command) lookup(name string) flag.FlagInfo? {
+    let local = c.flags.flagInfo(name)
+    if local != null { return local }
+    let own = c.persistentFlags.flagInfo(name)
+    if own != null { return own }
+    var parent = c.parent
+    for parent != null {
+        let node = __builtin_unwrap(parent)
+        let inherited = node.persistentFlags.flagInfo(name)
+        if inherited != null { return inherited }
+        parent = node.parent
+    }
+    return null
 }
 
-// persistentFlags returns the persistent FlagSet for this command.
-// Persistent flags are inherited by all subcommands.
-pub fun (c &Command) persistentFlags() &flag.FlagSet {
-    return &c.persistentFlags
+fun (c @Command) takesValue(arg string) bool {
+    if strings.contains(arg, "=") { return false }
+    let info = c.lookup(optionName(arg))
+    return info != null and __builtin_unwrap(info).kind != "bool"
 }
 
-// inheritedFlags returns metadata for all persistent flags inherited
-// from parent commands (not including this command's own persistent flags).
+// The result borrows the selected command, including the receiver itself.
+// Match command names only, keeping flags and their values in original order.
+pub fun (c &Command) findCommand(args []string) struct { pub cmd (&Command)?, pub remaining []string } {
+    var node = c
+    var remaining = alloc([]string, len(args))
+    var i = 0
+    for i < len(args) {
+        let arg = args[i]
+        if arg == "--" { break }
+        if len(arg) > 1 and arg[0] == '-' {
+            remaining = append(remaining, arg)
+            i = i + 1
+            if i < len(args) and node.takesValue(arg) {
+                remaining = append(remaining, args[i])
+                i = i + 1
+            }
+            continue
+        }
+        var found = false
+        for sub in node.commands {
+            if sub.matches(arg) {
+                node = sub
+                found = true
+                break
+            }
+        }
+        if not found { break }
+        i = i + 1
+    }
+    for i < len(args) {
+        remaining = append(remaining, args[i])
+        i = i + 1
+    }
+    return .{cmd:node, remaining:remaining}
+}
+
+pub fun (c &Command) flags() &flag.FlagSet { return &c.flags }
+
+pub fun (c &Command) persistentFlags() &flag.FlagSet { return &c.persistentFlags }
+
+fun listFlags(set @flag.FlagSet) []flag.FlagInfo {
+    var result = alloc([]flag.FlagInfo, 0)
+    set.visitFlags(fun(info flag.FlagInfo) { result = append(result, info) })
+    return result
+}
+
+fun (c @Command) localFlags() []flag.FlagInfo {
+    var result = listFlags(@c.flags)
+    for info in listFlags(@c.persistentFlags) {
+        if c.flags.flagInfo(info.name) == null { result = append(result, info) }
+    }
+    return result
+}
+
 pub fun (c @Command) inheritedFlags() []flag.FlagInfo {
-    return alloc([]flag.FlagInfo, 0)
+    var seen = alloc(map[string]bool)
+    for info in c.localFlags() { seen[info.name] = true }
+    var result = alloc([]flag.FlagInfo, 0)
+    var parent = c.parent
+    for parent != null {
+        let node = __builtin_unwrap(parent)
+        for info in listFlags(@node.persistentFlags) {
+            if not seen[info.name] {
+                result = append(result, info)
+                seen[info.name] = true
+            }
+        }
+        parent = node.parent
+    }
+    return result
 }
 
-// allFlags calls the visitor for every flag available to this command,
-// including local flags and all inherited persistent flags.
 pub fun (c @Command) allFlags(visitor fun(info flag.FlagInfo)) {
+    for info in c.localFlags() { visitor(info) }
+    for info in c.inheritedFlags() { visitor(info) }
 }
 
-// hasFlags reports whether this command has any local flags defined.
-pub fun (c @Command) hasFlags() bool {
-    return false
-}
+pub fun (c @Command) hasFlags() bool { return len(listFlags(@c.flags)) > 0 }
 
-// hasPersistentFlags reports whether this command has persistent flags.
-pub fun (c @Command) hasPersistentFlags() bool {
-    return false
-}
+pub fun (c @Command) hasPersistentFlags() bool { return len(listFlags(@c.persistentFlags)) > 0 }
 
-// hasInheritedFlags reports whether this command inherits any flags.
-pub fun (c @Command) hasInheritedFlags() bool {
-    return false
-}
+pub fun (c @Command) hasInheritedFlags() bool { return len(c.inheritedFlags()) > 0 }
+
 
 // --- Execution ---
 
-// execute parses os.args() and runs the appropriate command in the tree.
-// This is the primary entry point for CLI applications.
-pub fun (c &Command) execute() !void {
+// The edit distance threshold for suggestions is two. Only the five columns
+// centred on the diagonal can affect the result.
+fun distance(a string, b string) int {
+    if len(a) > len(b) + 2 or len(b) > len(a) + 2 { return 3 }
+    var previous = alloc([]int, len(b) + 1)
+    for j in 0..len(b)+1 {
+        previous = append(previous, j)
+    }
+    for i in 1..len(a)+1 {
+        let start = if i > 3 :: i - 2 else 1
+        let end = if i + 2 < len(b) :: i + 2 else len(b)
+        var diagonal = previous[start - 1]
+        previous[start - 1] = if start == 1 :: i else 3
+        for j in start..end+1 {
+            var d = diagonal
+            diagonal = previous[j]
+            if a[i - 1] != b[j - 1] { d = d + 1 }
+            if previous[j - 1] + 1 < d { d = previous[j - 1] + 1 }
+            if previous[j] + 1 < d { d = previous[j] + 1 }
+            previous[j] = d
+        }
+        if end < len(b) { previous[end + 1] = 3 }
+    }
+    return previous[len(b)]
 }
 
-// executeWith parses the given arguments and runs the appropriate command.
-// Useful for testing without relying on os.args().
+fun unknown(cmd @Command, arg string) string {
+    let message = "unknown command " + strconv.quote(arg) + " for " + strconv.quote(cmd.fullName())
+    var best = 3
+    var suggestion = ""
+    for child in cmd.commands {
+        if child.hidden or child.deprecated != "" { continue }
+        let score = distance(child.name, arg)
+        if score < best {
+            best = score
+            suggestion = child.name
+        }
+    }
+    if best <= 2 { return message + "\n\nDid you mean this?\n    " + suggestion }
+    return message
+}
+
+fun invoke(hook RunFunc?, cmd &Command, args []string) !void {
+    switch hook {
+        .some(action) :: { try action(cmd, args) },
+        .null :: {},
+    }
+}
+
+fun (c @Command) rootVersion() string {
+    var version = c.version
+    var parent = c.parent
+    for parent != null {
+        let node = __builtin_unwrap(parent)
+        version = node.version
+        parent = node.parent
+    }
+    return version
+}
+
+fun (c &Command) dispatch(args []string, invoked &bool) !void {
+    var flags = flag.new(c.fullName())
+    flags.inherit(&c.flags)
+    flags.inherit(&c.persistentFlags)
+    var parent = c.parent
+    for parent != null {
+        let node = __builtin_unwrap(parent)
+        flags.inherit(&node.persistentFlags)
+        parent = node.parent
+    }
+
+    // Command flags may follow positional arguments. Move only option/value
+    // pairs ahead of the separator, preserving order within both groups.
+    var options = alloc([]string, len(args))
+    var positionals = alloc([]string, len(args))
+    var i = 0
+    for i < len(args) {
+        let arg = args[i]
+        i = i + 1
+        if arg == "--" { break }
+        if len(arg) < 2 or arg[0] != '-' {
+            positionals = append(positionals, arg)
+            continue
+        }
+        let name = optionName(arg)
+        let info = flags.flagInfo(name)
+        if info == null {
+            if name == "h" or name == "help" {
+                c.help()
+                return
+            }
+            if arg == "--version" and c.rootVersion() != "" {
+                let root = c.root()
+                let program = if root == null :: c.displayName() else __builtin_unwrap(root).displayName()
+                fmt.println(program + " version " + c.rootVersion())
+                return
+            }
+            return errors.new("flag provided but not defined: -" + name)
+        }
+        options = append(options, arg)
+        if __builtin_unwrap(info).kind != "bool" and not strings.contains(arg, "=") {
+            if i == len(args) { return errors.new("flag needs an argument: -" + name) }
+            options = append(options, args[i])
+            i = i + 1
+        }
+    }
+    for i < len(args) {
+        positionals = append(positionals, args[i])
+        i = i + 1
+    }
+    try flags.parse(options)
+    if c.deprecated != "" {
+        fmt.eprintln("Command " + strconv.quote(c.fullName()) + " is deprecated, " + c.deprecated)
+    }
+    switch c.argsValidator {
+        .some(validate) :: { try validate(c, positionals) },
+        .null :: {
+            if c.run == null and len(positionals) > 0 {
+                return errors.new(unknown(c, positionals[0]))
+            }
+        },
+    }
+    if c.run == null {
+        c.help()
+        return
+    }
+    invoked.* = true
+    try invoke(c.preRun, c, positionals)
+    try invoke(c.run, c, positionals)
+    try invoke(c.postRun, c, positionals)
+}
+
+pub fun (c &Command) execute() !void {
+    let argv = os.args()
+    if len(argv) == 0 { try c.executeWith([]string{})
+        return }
+    try c.executeWith(argv[1..])
+}
+
 pub fun (c &Command) executeWith(args []string) !void {
+    let match = c.findCommand(args)
+    let cmd = __builtin_unwrap(match.cmd)
+    var invoked = false
+    switch cmd.dispatch(match.remaining, &invoked) {
+        .ok :: {},
+        .err(e) :: {
+            if e != "CliError.silentError" {
+                if not c.silenceErrors and not cmd.silenceErrors { fmt.eprintln("Error: " + e) }
+                if not invoked and not c.silenceUsage and not cmd.silenceUsage { cmd.usage() }
+            }
+            return .err(e)
+        },
+    }
 }
 
 // --- Help and usage ---
 
-// help prints the auto-generated help text to stdout.
-pub fun (c @Command) help() {
+fun (c @Command) displayName() string {
+    if c.name != "" { return c.name }
+    let argv = os.args()
+    if len(argv) == 0 { return "" }
+    let name = argv[0]
+    var i = len(name)
+    for i > 0 and name[i - 1] != '/' and name[i - 1] != '\\' { i = i - 1 }
+    return name[i..]
 }
 
-// helpText returns the auto-generated help text as a string.
-pub fun (c @Command) helpText() string {
-    return ""
-}
-
-// usage prints the short usage line to stderr.
-pub fun (c @Command) usage() {
-}
-
-// usageText returns the short usage line as a string.
-pub fun (c @Command) usageText() string {
-    return ""
-}
-
-// fullName returns the full command path from root (e.g., "app server start").
 pub fun (c @Command) fullName() string {
-    return ""
+    var full = c.displayName()
+    var parent = c.parent
+    for parent != null {
+        let node = __builtin_unwrap(parent)
+        full = node.displayName() + " " + full
+        parent = node.parent
+    }
+    return full
 }
 
-// nameAndAliases returns the command name with aliases (e.g., "list (ls, l)").
 pub fun (c @Command) nameAndAliases() string {
-    return ""
+    if len(c.aliases) == 0 { return c.displayName() }
+    return c.displayName() + " (" + strings.join(c.aliases, ", ") + ")"
 }
 
-// isRunnable reports whether this command has a run function set.
-pub fun (c @Command) isRunnable() bool {
-    return false
+pub fun (c @Command) isRunnable() bool { return c.run != null }
+
+pub fun (c @Command) usageText() string {
+    let suffix = if c.hasSubcommands() :: " [command]" else " [flags]"
+    return "Usage:\n  " + c.fullName() + suffix + "\n"
 }
+
+pub fun (c @Command) usage() {
+    let text = c.usageText()
+    fmt.eprintln(text[..len(text) - 1])
+}
+
+fun flagLabel(info flag.FlagInfo) string {
+    if info.kind == "bool" { return "--" + info.name }
+    return "--" + info.name + " " + info.kind
+}
+
+fun writeFlags(out &strings.Builder, flags []flag.FlagInfo, helpFor string) {
+    var width = 0
+    var builtin = helpFor != ""
+    var names = alloc([]string, len(flags))
+    var byName = alloc(map[string]int)
+    for i in 0..len(flags) {
+        let info = flags[i]
+        names = append(names, info.name)
+        byName[info.name] = i
+        let n = len(flagLabel(info))
+        if n > width { width = n }
+        if info.name == "help" or info.name == "h" { builtin = false }
+    }
+    if builtin and width < 10 { width = 10 }
+    sort.stringsSort(names)
+    for name in names {
+        let info = flags[byName[name]]
+        let label = flagLabel(info)
+        let suffix = if info.required :: "(required)" else "(default: " + info.defaultValue + ")"
+        out.writeString("  " + label + strings.repeat(" ", width - len(label) + 2))
+        if info.usage != "" { out.writeString(info.usage + " ") }
+        out.writeString(suffix + "\n")
+    }
+    if builtin { out.writeString("  -h, --help" + strings.repeat(" ", width - 8) + "help for " + helpFor + "\n") }
+}
+
+pub fun (c @Command) helpText() string {
+    var out strings.Builder
+    let desc = if c.long != "" :: c.long else c.short
+    if desc != "" { out.writeString(desc + "\n\n") }
+    out.writeString(c.usageText())
+    if len(c.aliases) > 0 { out.writeString("\nAliases:\n  " + c.nameAndAliases() + "\n") }
+    if c.example != "" { out.writeString("\nExamples:\n" + c.example + "\n") }
+    var names = alloc([]string, len(c.commands))
+    var description = alloc(map[string]string)
+    var width = 0
+    for child in c.commands {
+        if child.hidden or child.deprecated != "" { continue }
+        names = append(names, child.name)
+        description[child.name] = child.short
+        if len(child.name) > width { width = len(child.name) }
+    }
+    if len(names) != 0 {
+        sort.stringsSort(names)
+        out.writeString("\nAvailable Commands:\n")
+        for name in names {
+            out.writeString("  " + name)
+            if description[name] != "" { out.writeString(strings.repeat(" ", width - len(name) + 3) + description[name]) }
+            out.writeString("\n")
+        }
+    }
+    out.writeString("\nFlags:\n")
+    writeFlags(&out, c.localFlags(), c.displayName())
+    let inherited = c.inheritedFlags()
+    if len(inherited) != 0 {
+        out.writeString("\nGlobal Flags:\n")
+        writeFlags(&out, inherited, "")
+    }
+    if len(names) != 0 {
+        out.writeString("\nUse " + strconv.quote(c.fullName() + " [command] --help") + " for more information about a command.\n")
+    }
+    return out.string()
+}
+
+pub fun (c @Command) help() { fmt.print(c.helpText()) }
 
 // --- Built-in argument validators ---
 
-// noArgs returns a validator that rejects any positional arguments.
 pub fun noArgs() ArgsValidator {
     return fun(cmd @Command, args []string) !void {
+        if len(args) > 0 { return errors.new("unknown command " + strconv.quote(args[0]) + " for " + strconv.quote(cmd.fullName())) }
     }
 }
 
-// exactArgs returns a validator that requires exactly n positional arguments.
 pub fun exactArgs(n int) ArgsValidator {
     return fun(cmd @Command, args []string) !void {
+        if len(args) != n { return errors.new(fmt.sprintf("accepts %d arg(s), received %d", n, len(args))) }
     }
 }
 
-// minArgs returns a validator that requires at least n positional arguments.
 pub fun minArgs(n int) ArgsValidator {
     return fun(cmd @Command, args []string) !void {
+        if len(args) < n { return errors.new(fmt.sprintf("requires at least %d arg(s), only received %d", n, len(args))) }
     }
 }
 
-// maxArgs returns a validator that requires at most n positional arguments.
 pub fun maxArgs(n int) ArgsValidator {
     return fun(cmd @Command, args []string) !void {
+        if len(args) > n { return errors.new(fmt.sprintf("accepts at most %d arg(s), received %d", n, len(args))) }
     }
 }
 
-// rangeArgs returns a validator that requires between min and max
-// positional arguments (inclusive).
 pub fun rangeArgs(min int, max int) ArgsValidator {
     return fun(cmd @Command, args []string) !void {
+        if len(args) < min or len(args) > max {
+            return errors.new(fmt.sprintf("accepts between %d and %d arg(s), received %d", min, max, len(args)))
+        }
     }
 }
 
-// arbitraryArgs returns a validator that accepts any arguments.
 pub fun arbitraryArgs() ArgsValidator {
-    return fun(cmd @Command, args []string) !void {
-    }
+    return fun(cmd @Command, args []string) !void { return }
 }
 
-// validArgs returns a validator that only accepts arguments from the
-// provided list of valid values.
 pub fun validArgs(valid []string) ArgsValidator {
+    var choices = alloc([]string, len(valid))
+    for name in valid { choices = append(choices, name) }
     return fun(cmd @Command, args []string) !void {
+        for arg in args {
+            var found = false
+            for name in choices { if arg == name { found = true
+                break } }
+            if not found { return errors.new("invalid argument " + strconv.quote(arg) + " for " + strconv.quote(cmd.fullName())) }
+        }
     }
 }
 
-// --- Package-level convenience ---
-
-// defaultApp is the default root command used by package-level functions.
 pub var defaultApp = new("")
-
-// addCommand adds a subcommand to the default app.
-pub fun addCommand(sub &Command) {
-}
-
-// execute runs the default app with os.args().
-pub fun execute() !void {
-}
-
-// setVersion sets the version on the default app.
-pub fun setVersion(version string) {
-}
+pub fun addCommand(sub &Command) { defaultApp.addCommand(sub) }
+pub fun execute() !void { try defaultApp.execute() }
+pub fun setVersion(version string) { defaultApp.setVersion(version) }

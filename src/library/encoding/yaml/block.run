@@ -1,0 +1,153 @@
+package yaml
+
+use "strings"
+
+// Locate an implicit mapping separator without treating a quoted colon,
+// a URL or a nested flow collection as a block key.
+fun (p @Parser) pair() bool {
+    if p.indicator('?') or p.indicator(':') { return true }
+    var i = p.pos
+    var quote byte = 0
+    var level = 0
+    var tokenStart = true
+    for i < len(p.s) {
+        let c = p.s[i]
+        if c == 10 { return false }
+        if quote != 0 {
+            if c == 92 and quote == 34 { i = i + 1 }
+            else if c == quote {
+                if c == 39 and p.at(i + 1) == 39 { i = i + 1 }
+                else { quote = 0 }
+            }
+        } else if c == '#' and (i == p.pos or space(p.s[i - 1])) { return false }
+        else if tokenStart and (c == '&' or c == '*' or c == '!') {
+            // Colons are legal in node properties and aliases. A mapping
+            // separator after an alias must follow a separation space.
+            for i < len(p.s) and not separated(p.s[i]) and not flowMark(p.s[i]) { i = i + 1 }
+            continue
+        } else if (c == 34 or c == 39) and tokenStart {
+            quote = c
+            tokenStart = false
+        } else if (c == '[' or c == '{') and (tokenStart or level > 0) {
+            level = level + 1
+            tokenStart = true
+        } else if (c == ']' or c == '}') and level > 0 {
+            level = level - 1
+            tokenStart = false
+        }
+        else if level == 0 and c == ':' and separated(p.at(i + 1)) { return true }
+        else if not space(c) { tokenStart = level > 0 and (c == ',' or c == ':') }
+        i = i + 1
+    }
+    return false
+}
+
+fun (p &Parser) blockKey(depth int) !string {
+    try p.charge(depth)
+    var props Properties
+    for p.peek() == '&' or p.peek() == '!' { try p.property(&props) }
+    var key Value
+    if p.peek() == '"' or p.peek() == 39 {
+        let start = p.pos
+        key = try scalar(try p.quoted(-1), props.tag, false)
+        if strings.contains(p.s[start..p.pos], "\n") { return YamlError.syntax_error }
+    } else if p.peek() == '[' or p.peek() == '{' { return YamlError.type_mismatch }
+    else if p.take('*') {
+        if props.tag != "" or props.anchor != "" { return YamlError.syntax_error }
+        key = try p.alias(depth)
+    }
+    else { key = try scalar(p.plainLine(false), props.tag, true) }
+    p.spaces()
+    if not p.indicator(':') { return YamlError.syntax_error }
+    return keyOf(try p.complete(props, key))
+}
+
+fun (p &Parser) blockPlain(parent int) !string {
+    if not p.plainStart(false) { return YamlError.syntax_error }
+    var out strings.Builder
+    for {
+        out.writeString(p.plainLine(false))
+        if p.peek() == '#' {
+            p.lineEnd()
+            try p.lines()
+            break
+        }
+        if p.pos == len(p.s) { break }
+        if p.peek() != 10 { return YamlError.syntax_error }
+        let start = p.pos
+        try p.lines()
+        if p.pos == len(p.s) or p.column() <= parent { break }
+        if p.indentation() <= parent { return YamlError.syntax_error }
+        var count = 0
+        for i in start..p.pos {
+            if p.s[i] == '#' { return YamlError.syntax_error }
+            if p.s[i] == 10 { count = count + 1 }
+        }
+        if p.indicator(':') { return YamlError.syntax_error }
+        if count == 1 { out.writeByte(32) }
+        else { for i in 1..count { out.writeByte(10) } }
+    }
+    return .ok(out.string())
+}
+
+// Retain line breaks until the next nonempty line. Fold a single break
+// only between ordinary text lines, preserving more-indented paragraphs.
+fun (p &Parser) literal(parent int) !string {
+    let folded = p.peek() == '>'
+    p.pos = p.pos + 1
+    var chomp byte = 0
+    var indent = -1
+    for i in 0..2 {
+        let c = p.peek()
+        if (c == '-' or c == '+') and chomp == 0 { chomp = c }
+        else if c >= '1' and c <= '9' and indent == -1 {
+            indent = (if parent < 0 :: 0 else parent) + digit(c)
+        } else { break }
+        p.pos = p.pos + 1
+    }
+    if not separated(p.peek()) { return YamlError.syntax_error }
+    p.spaces()
+    if p.peek() == '#' { p.lineEnd() }
+    if p.pos != len(p.s) and not p.take(10) { return YamlError.syntax_error }
+    var out strings.Builder
+    var breaks = 0
+    var have = false
+    var previousMore = false
+    var leading = 0
+    for p.pos < len(p.s) {
+        let start = p.pos
+        for p.take(32) {}
+        let spaces = p.pos - start
+        let finalSpaces = spaces > 0 and p.peek() == 0
+        if (p.peek() == 10 or p.peek() == 0) and (indent < 0 or spaces <= indent) {
+            if not have and spaces > leading { leading = spaces }
+            if p.take(10) or finalSpaces { breaks = breaks + 1 }
+            continue
+        }
+        if spaces <= parent or (indent >= 0 and spaces < indent) {
+            if p.peek() == 9 { return YamlError.syntax_error }
+            p.pos = start
+            break
+        }
+        if indent < 0 {
+            indent = spaces
+            if leading > indent { return YamlError.syntax_error }
+        }
+        let more = spaces > indent or p.peek() == 9
+        if folded and have and not more and not previousMore and breaks > 0 {
+            if breaks == 1 { out.writeByte(32) }
+            breaks = breaks - 1
+        }
+        for j in 0..breaks { out.writeByte(10) }
+        breaks = 0
+        p.lineEnd()
+        out.writeString(p.s[start + indent..p.pos])
+        have = true
+        previousMore = more
+        if p.take(10) or finalSpaces { breaks = 1 }
+    }
+    if chomp == '+' { for i in 0..breaks { out.writeByte(10) } }
+    else if chomp != '-' and have and breaks > 0 { out.writeByte(10) }
+    try p.lines()
+    return .ok(out.string())
+}

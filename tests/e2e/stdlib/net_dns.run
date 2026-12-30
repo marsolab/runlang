@@ -1,0 +1,90 @@
+package main
+
+use "fmt"
+use "net"
+use "os"
+
+fun host(r @net.Resolver, s string) !void {
+    let addresses = try r.lookupHost(s)
+    for ip in addresses { fmt.println(s, ip.string()) }
+}
+
+fun test() !void {
+    let args = os.args()
+    let r = net.Resolver{preferGo: true, configPath: args[1], hostsPath: args[2]}
+    // Assign before starting any lookup workers. Plain Resolver literals
+    // that only set preferGo must still select the system files.
+    let system = net.Resolver{preferGo: true}
+    if system.configPath != "" or system.hostsPath != "" { panic("unexpected resolver paths") }
+    let custom = net.Resolver{preferGo: false, hostsPath: args[2]}
+    let ips = try custom.lookupHost("fixture.local")
+    if len(ips) != 1 or ips[0].string() != "192.0.2.12" { panic("custom hosts") }
+    let missing = net.Resolver{preferGo: false, hostsPath: args[2] + ".missing"}
+    switch missing.lookupHost("localhost") {
+        .ok(_) :: { panic("ignored absent hosts file") },
+        .err(_) :: {},
+    }
+    net.defaultResolver = r
+    if len(args) > 3 {
+        for name in args[3..] {
+            switch r.lookupTxt(name) {
+                .ok(records) :: { fmt.println(records[0]) },
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+        return
+    }
+    let local = try net.resolveTcpAddr("tcp4", "localhost:http")
+    let zone = try net.resolveTcpAddr("tcp6", "[fe80::1%eth0]:https")
+    let empty = try net.resolveUdpAddr("udp", ":domain")
+    let hostIps = try net.lookupHost("::1")
+    let literal = try net.lookupIp("127.0.0.1")
+    if len(hostIps) != 1 or hostIps[0].string() != "::1" { panic("IPv6 literal") }
+    if len(literal) != 1 or literal[0].string() != "127.0.0.1" { panic("literal") }
+    if try r.lookupPort("tcp", "http") != 80 { panic("port") }
+    fmt.println(local.string(), zone.string(), empty.string())
+    try host(@r, "::ffff:127.0.0.1")
+    try host(@r, "fixture.local")
+    try host(@r, "dual.example")
+    try host(@r, "short")
+    try host(@r, "alias.example")
+    let names = try r.lookupAddr("192.0.2.12")
+    fmt.println(names[0], names[1])
+    let ptr = try net.lookupAddr("198.51.100.7")
+    let ptr6 = try net.lookupAddr("2001:db8::1")
+    fmt.println(ptr[0], ptr6[0])
+    fmt.println(try net.lookupCname("alias.example"), try r.lookupCname("dual.example"))
+    let mx = try net.lookupMx("dual.example")
+    for rr in mx { fmt.println(rr.host, rr.pref) }
+    for s in try net.lookupTxt("dual.example") { fmt.println(s) }
+    for rr in try net.lookupNs("dual.example") { fmt.println(rr.host) }
+    let result = try net.lookupSrv("chat", "tcp", "dual.example")
+    let services = try r.lookupSrv("chat", "tcp", "dual.example")
+    let mail = try r.lookupMx("dual.example")
+    let nameservers = try r.lookupNs("dual.example")
+    if len(services.addrs) != len(result.addrs) or services.cname != result.cname { panic("SRV") }
+    if len(mail) != len(mx) or mail[0].host != mx[0].host or len(nameservers) == 0 { panic("MX or NS") }
+    fmt.println(result.cname)
+    for rr in result.addrs { fmt.println(rr.target, rr.port, rr.priority, rr.weight) }
+    for s in try r.lookupTxt("stream.example") { fmt.println(s) }
+    for s in try r.lookupTxt("ignore.example") { fmt.println(s) }
+    for name in []string{"", "a..b", "1.2.3.400", "fe80::1%eth0", "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl.example", "no-such-name.example.", "cycle.example."} {
+        switch r.lookupIp(name) {
+            .ok(_) :: { panic("invalid host accepted") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    for service in []string{"0", "65535", "HTTP", "ssh", "smtp", "imap", "ldap", "pop3s", "imaps", "65536", "-1", "+1", "no-such-service"} {
+        switch net.lookupPort("tcp6", service) {
+            .ok(n) :: { fmt.println(n) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch test() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

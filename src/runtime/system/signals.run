@@ -6,6 +6,8 @@ type Subscription struct {
     next &Subscription
     channel &Channel
     mask int
+    once bool
+    native bool
 }
 
 let signalCount int = 11
@@ -53,24 +55,73 @@ fun signalAction(mask int, mode i32) {
     }
 }
 
+// Native sum values are tagged objects, even when every variant has no
+// payload. Only allocate an owned message if the channel can take it.
+// This runs on the relay thread, never in the OS signal handler.
+fun publishSignal(sub &Subscription, ordinal int) {
+    ch := sub.channel
+    if not sub.native {
+        sendChannel(ch, CConstPtr(unsafe.address(@ordinal)), false)
+        return
+    }
+    lockChannel(ch)
+    if ch.closed or (ch.receivers.len == 0 and ch.length == ch.capacity) {
+        unlockChannel(ch)
+        return
+    }
+    value := runNativeObjectNew(2)
+    runNativeObjectInit(value, 0, wordKind, ordinal)
+    message := CCell{kind: objectKind, word: value}
+    publishChannel(ch, CConstPtr(unsafe.address(@message)))
+}
+
+fun retireSignals(list &Subscription, delivered bool) {
+    retired := list
+    for unsafe.address(retired) != 0 {
+        sub := retired
+        retired = sub.next
+        if delivered { runRuntimeContextCancel(sub.channel) }
+        runChanRelease(sub.channel)
+        free(CPtr(unsafe.address(sub)))
+    }
+}
+
+// Detach one-shot subscriptions and restore dispositions before waking
+// the caller. Cancellation takes the poller lock, outside signalLock.
+fun relaySignal(ordinal int) {
+    bit := unsafe.shiftLeft(1, ordinal)
+    var fired &Subscription
+    removed := 0
+    remaining := 0
+    runMutexLock(&signalLock)
+    cursor := &subscriptions
+    for unsafe.address(cursor.*) != 0 {
+        sub := cursor.*
+        if unsafe.bitAnd(sub.mask, bit) != 0 {
+            if sub.once {
+                removed = unsafe.bitOr(removed, sub.mask)
+                cursor.* = sub.next
+                sub.next = fired
+                fired = sub
+                continue
+            }
+            publishSignal(sub, ordinal)
+        }
+        remaining = unsafe.bitOr(remaining, sub.mask)
+        cursor = &sub.next
+    }
+    signalAction(unsafe.bitAnd(removed, -1 - remaining), 0)
+    runMutexUnlock(&signalLock)
+    retireSignals(fired, true)
+}
+
 pub fun runSignalDispatch(arg CPtr) CPtr {
-    lock := &signalLock
     for true {
         native := runHostSignalRead()
         if native < 0 { continue }
         for i in 0..signalCount {
             if runHostSignalNumber(i32(i)) != native { continue }
-            ordinal := i
-            bit := unsafe.shiftLeft(1, ordinal)
-            runMutexLock(lock)
-            sub := subscriptions
-            for unsafe.address(sub) != 0 {
-                if unsafe.bitAnd(sub.mask, bit) != 0 {
-                    sendChannel(sub.channel, CConstPtr(unsafe.address(&ordinal)), false)
-                }
-                sub = sub.next
-            }
-            runMutexUnlock(lock)
+            relaySignal(i)
             break
         }
     }
@@ -80,9 +131,16 @@ pub fun runSignalDispatch(arg CPtr) CPtr {
 /// Register channel to receive signals.
 /// Pass an array of Run signal ordinals. A count of zero subscribes to all.
 pub fun runSignalNotify(ch &Channel, signals @int, count CSize) {
-    if unsafe.address(ch) == 0 or ch.elemSize > unsafe.sizeOf(int) { return }
-    mask := signalMask(signals, count)
-    if mask == 0 { return }
+    subscribe(ch, signalMask(signals, count), false, false)
+}
+
+fun subscribe(ch &Channel, mask int, native bool, once bool) {
+    if unsafe.address(ch) == 0 or mask == 0 { return }
+    if not once {
+        if native {
+            if ch.elemSize != unsafe.sizeOf(CCell) { return }
+        } else if ch.elemSize > unsafe.sizeOf(int) { return }
+    }
     lock := &signalLock
     runMutexLock(lock)
     if not dispatching {
@@ -98,6 +156,8 @@ pub fun runSignalNotify(ch &Channel, signals @int, count CSize) {
             sub = unsafe.pointer(Subscription, zeroAlloc(unsafe.sizeOf(Subscription)))
             sub.next = subscriptions
             sub.channel = runChanRetain(ch)
+            sub.native = native
+            sub.once = once
             subscriptions = sub
         }
         sub.mask = unsafe.bitOr(sub.mask, mask)
@@ -108,7 +168,7 @@ pub fun runSignalNotify(ch &Channel, signals @int, count CSize) {
 
 // Stop selects one channel. Reset removes selected signals from every
 // channel. Both detach empty entries before invoking any destructors.
-fun removeSignals(ch &Channel, mask int) {
+fun removeSignals(ch &Channel, mask int, disposition i32) {
     lock := &signalLock
     runMutexLock(lock)
     reset := unsafe.address(ch) == 0
@@ -132,32 +192,52 @@ fun removeSignals(ch &Channel, mask int) {
             cursor = &sub.next
         }
     }
-    signalAction(unsafe.bitAnd(removed, -1 - remaining), 0)
+    signalAction(unsafe.bitAnd(removed, -1 - remaining), disposition)
     runMutexUnlock(lock)
-    for unsafe.address(retired) != 0 {
-        sub := retired
-        retired = sub.next
-        runChanRelease(sub.channel)
-        free(CPtr(unsafe.address(sub)))
-    }
+    retireSignals(retired, false)
 }
 
 /// Stop relaying signals to the given channel.
 pub fun runSignalStop(ch &Channel) {
-    if unsafe.address(ch) != 0 { removeSignals(ch, 0) }
+    if unsafe.address(ch) != 0 { removeSignals(ch, 0, 0) }
 }
 
 /// Reset signal handlers to default (0 count = all).
 pub fun runSignalReset(signals @int, count CSize) {
-    removeSignals(unsafe.pointer(Channel, 0), signalMask(signals, count))
+    removeSignals(unsafe.pointer(Channel, 0), signalMask(signals, count), 0)
 }
 
 /// Ignore the specified signals (0 count = all catchable).
 pub fun runSignalIgnore(signals @int, count CSize) {
-    lock := &signalLock
-    runMutexLock(lock)
-    signalAction(signalMask(signals, count), 1)
-    runMutexUnlock(lock)
+    removeSignals(unsafe.pointer(Channel, 0), signalMask(signals, count), 1)
+}
+
+pub fun runRuntimeSignalNotify(ch &Channel, mask int) { subscribe(ch, mask, false, false) }
+pub fun runNativeRuntimeSignalNotify(channel int, mask int) {
+    ch := unsafe.pointer(Channel, channel)
+    if channel == 0 { return }
+    native := unsafe.atomicLoad(&ch.abi, acquire) == 0 or ch.cells
+    subscribe(ch, mask, native, false)
+}
+pub fun runRuntimeSignalStop(ch &Channel) { runSignalStop(ch) }
+pub fun runNativeRuntimeSignalStop(channel int) { runSignalStop(unsafe.pointer(Channel, channel)) }
+pub fun runRuntimeSignalReset(mask int) { removeSignals(unsafe.pointer(Channel, 0), mask, 0) }
+pub fun runRuntimeSignalIgnore(mask int) { removeSignals(unsafe.pointer(Channel, 0), mask, 1) }
+
+pub fun runRuntimeSignalWatch(ch &Channel, mask int) {
+    none := unsafe.pointer(Channel, 0)
+    runRuntimeContextInit(ch, none, none, -1, 0)
+    subscribe(ch, mask, false, true)
+}
+pub fun runNativeRuntimeSignalWatch(channel int, mask int) {
+    runRuntimeSignalWatch(channelPtr(channel), mask)
+}
+pub fun runRuntimeSignalCancel(ch &Channel) {
+    runSignalStop(ch)
+    runRuntimeContextCancel(ch)
+}
+pub fun runNativeRuntimeSignalCancel(channel int) {
+    runRuntimeSignalCancel(unsafe.pointer(Channel, channel))
 }
 
 // A blocked receiver with a live subscription can be woken by an OS

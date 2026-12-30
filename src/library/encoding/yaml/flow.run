@@ -1,0 +1,74 @@
+package yaml
+
+use "strings"
+
+fun (p &Parser) continuation(parent int, allowComment bool) !void {
+    let start = p.pos
+    for p.take(32) {}
+    let indent = p.pos - start
+    p.spaces()
+    if p.pos == len(p.s) or p.peek() == 10 or (allowComment and p.peek() == '#') { return }
+    if indent <= parent { return YamlError.syntax_error }
+}
+
+fun (p &Parser) flowSpace(parent int) !void {
+    for {
+        p.spaces()
+        if p.peek() == '#' {
+            if p.pos > 0 and not separated(p.s[p.pos - 1]) { return YamlError.syntax_error }
+            p.lineEnd()
+        }
+        if not p.take(10) { return }
+        try p.continuation(parent, true)
+    }
+}
+
+fun (p @Parser) expected() !void {
+    if p.peek() == 0 { return YamlError.unexpected_eof }
+    return YamlError.syntax_error
+}
+
+fun (p @Parser) plainStart(flow bool) bool {
+    let c = p.peek()
+    if flowMark(c) or c == '#' or c == '%' or c == '@' or c == 96 or c == '|' or c == '>' { return false }
+    if c == '?' or c == '-' or c == ':' {
+        let next = p.at(p.pos + 1)
+        if separated(next) or (flow and flowMark(next)) { return false }
+    }
+    return not separated(c)
+}
+
+fun (p &Parser) plainLine(flow bool) string {
+    let start = p.pos
+    var end = start
+    for p.pos < len(p.s) {
+        let c = p.peek()
+        if c == 10 or (flow and flowMark(c)) { break }
+        if c == '#' and (p.pos == start or space(p.s[p.pos - 1])) { break }
+        if c == ':' {
+            let next = p.at(p.pos + 1)
+            if separated(next) or (flow and flowMark(next)) { break }
+        }
+        p.pos = p.pos + 1
+        if not space(c) { end = p.pos }
+    }
+    return p.s[start..end]
+}
+
+fun (p &Parser) flowPlain(parent int) !string {
+    if not p.plainStart(true) { return YamlError.syntax_error }
+    var out strings.Builder
+    for {
+        out.writeString(p.plainLine(true))
+        if p.peek() != 10 { break }
+        var count = 0
+        for p.take(10) {
+            count = count + 1
+            try p.continuation(parent, true)
+        }
+        if flowMark(p.peek()) or p.peek() == '#' or p.peek() == 0 or p.indicator(':') { break }
+        if count == 1 { out.writeByte(32) }
+        else { for i in 1..count { out.writeByte(10) } }
+    }
+    return .ok(out.string())
+}

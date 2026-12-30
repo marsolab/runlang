@@ -1,0 +1,156 @@
+package http
+
+use "context"
+use "io"
+use "net/internal/h2"
+use "strconv"
+use "strings"
+use "time"
+
+fun (t Transport) h2Options() h2.Options {
+    var options h2.Options
+    options.maxList = int(t.maxHeaderListSize)
+    options.idle = int(t.idleConnTimeout)
+    if options.idle <= 0 { options.idle = 90 * time.second }
+    return options
+}
+
+fun (t Transport) startH2(stream Stream) !h2.Session {
+    if stream.session != null { return __builtin_unwrap(stream.session) }
+    var zero time.Time
+    try stream.conn.setDeadline(zero)
+    return try h2.client(stream.conn, t.h2Options())
+}
+
+fun requestFields(r @Request) ![]h2.Field {
+    let host = if r.host != "" :: r.host else authority(@r.url)
+    if not validHost(host) or r.contentLength < -1 { return HttpError.invalidUrl }
+    var fields = []h2.Field{h2.field(":method", r.method.string()), h2.field(":authority", host)}
+    if r.method != Method.connect {
+        fields = append(fields, h2.field(":scheme", r.url.scheme))
+        fields = append(fields, h2.field(":path", r.url.requestUri()))
+    }
+    var h = r.header.clone()
+    if not h.has("User-Agent") { h.set("User-Agent", "run-http/2") }
+    if r.body == null and r.contentLength != 0 { return HttpError.protocolError }
+    h.del("Host")
+    h.del("Content-Length")
+    if r.contentLength >= 0 and (r.body != null or r.method == Method.post or r.method == Method.patch or r.method == Method.put) {
+        h.set("Content-Length", strconv.itoa(r.contentLength))
+    }
+    return try fieldsFor(fields, @h)
+}
+
+fun upload(stream h2.Stream, r @Request) !void {
+    if r.body == null { return }
+    let body = __builtin_unwrap(r.body)
+    let buf []byte = strings.repeat(" ", 16384)
+    var sent = 0
+    var wait = if r.header.contains("Expect", "100-continue") :: time.second else 0
+    for {
+        // A final response may preempt an upload. Do not claim that a
+        // shorter body satisfies Content-Length. Release resets the open
+        // request side once the final response has been fully consumed.
+        if not (try stream.canSend(wait)) { return }
+        wait = 0
+        let count = try body.read(buf)
+        if count < 0 or count > len(buf) { return HttpError.bodyReadError }
+        if count == 0 {
+            if r.contentLength >= 0 and r.contentLength != sent { return HttpError.bodyReadError }
+            break
+        }
+        sent = sent + count
+        if r.contentLength >= 0 and sent > r.contentLength { return HttpError.bodyReadError }
+        try stream.send(buf[..count], false)
+    }
+    try stream.send([]byte{}, true)
+}
+
+fun (t Transport) responseH2(stream h2.Stream, r @Request) !Response {
+    try upload(stream, r)
+    let head = try stream.waitResponse(int(t.responseHeaderTimeout))
+    var response Response
+    response.status = try parseStatus(head.status)
+    response.proto = "HTTP/2.0"
+    response.contentLength = head.length
+    response.header = fromFields(head.fields)
+    response.trailer = newHeader()
+    let state = alloc(chan int, 1)
+    state <- 0
+    let body io.ReadCloser = H2Body{stream: stream, ctx: r.ctx, trailer: response.trailer, state: state}
+    response.body = body
+    response.attach(r)
+    return response
+}
+
+fun (t Transport) exchangeH2(session h2.Session, r @Request, retry &bool) !Response {
+    var ctx = context.empty()
+    if r.ctx != null { ctx = __builtin_unwrap(r.ctx) }
+    try checkContext(r.ctx)
+    let fields = try requestFields(r)
+    switch session.open(ctx, fields, r.body == null) {
+        .err(e) :: {
+            if t.disableKeepAlives { session.close() }
+            try checkContext(r.ctx)
+            retry.* = e == "Http2Error.refusedStream" or e == "Http2Error.streamClosed"
+            return .err(e)
+        },
+        .ok(stream) :: {
+            if t.disableKeepAlives or r.close { session.drain() }
+            switch t.responseH2(stream, r) {
+                .ok(response) :: { return response },
+                .err(e) :: {
+                    stream.release()
+                    try checkContext(r.ctx)
+                    retry.* = e == "Http2Error.refusedStream"
+                    return .err(e)
+                },
+            }
+        },
+    }
+}
+
+H2Body struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    stream h2.Stream
+    ctx context.Context?
+    trailer Header
+    state chan int
+}
+
+fun (b H2Body) finish() {
+    let prior = <-b.state
+    b.state <- (if prior == 2 :: 2 else 1)
+    if prior == 0 { b.stream.release() }
+}
+
+fun (b H2Body) read(data []byte) !int {
+    let status = <-b.state
+    b.state <- status
+    if status == 2 { return io.IoError.closed }
+    if status == 1 or len(data) == 0 { return 0 }
+    switch b.stream.read(data) {
+        .err(e) :: {
+            b.finish()
+            try checkContext(b.ctx)
+            return .err(e)
+        },
+        .ok(n) :: {
+            if n != 0 { return n }
+            defer b.finish()
+            let end = try b.stream.trailers()
+            var target = b.trailer
+            for f in end.fields {
+                if forbiddenTrailer(canonical(f.name)) { return HttpError.protocolError }
+                target.add(f.name, f.value)
+            }
+            return 0
+        },
+    }
+}
+
+fun (b H2Body) close() !void {
+    let prior = <-b.state
+    b.state <- 2
+    if prior == 0 { b.stream.release() }
+}

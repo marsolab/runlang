@@ -68,6 +68,12 @@ fun backendCall(b &Backend, id int) CValue {
         receiver := b.nodes[callee.lhs]
         pkg := backendText(b, receiver.mainToken)
         name := backendText(b, callee.mainToken + 1)
+        if receiver.tag == "ident" and pkg == "unsafe" and not b.unsafeAbi and lookupLocal(b,pkg) < 0 and backendGlobalId(b,id,pkg) == 0 {
+            if layoutQuery(name) { return cLayoutQuery(b,id,name) }
+            if b.imports[importKey(b,id,pkg)] > 0 and ((name == "cast" or name == "slice") and count == 2 or name == "ptr" and count == 1) {
+                return cPointerQuery(b,id,name)
+            }
+        }
         member := backendMember(b, n.lhs)
         if member != "" {
             if b.interfaces[member] != 0 { return interfaceCast(b, id, member) }
@@ -78,27 +84,37 @@ fun backendCall(b &Backend, id int) CValue {
             return badValue(b, id, "freestanding C cannot call a hosted operation " + pkg + "." + name)
         }
         if receiver.tag == "ident" and lookupLocal(b, pkg) < 0 and backendGlobalId(b, id, pkg) == 0 {
-            if b.unsafeAbi and pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 {
+            if b.unsafeAbi and pkg == "unsafe" and b.imports[importKey(b,id,pkg)] != 0 {
                 if abiPrimitive(name) { return abiIntrinsic(b,id,name) }
                 if rawAtomicArity(name) > 0 { return rawAtomicCall(b, id, name, n.rhs, count) }
             }
-            if not b.unsafeAbi and pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 and atomicSignature(name) != "" {
+            if not b.unsafeAbi and pkg == "unsafe" and b.imports[importKey(b,id,pkg)] != 0 and atomicSignature(name) != "" {
                 if b.borrowAtomic { return borrowedAtomicC(b, id, name) }
                 return hostedIntrinsic(b, id, "unsafe." + name, "run_" + abiName(name), atomicSignature(name), n.rhs, count)
             }
             if pkg == "simd" { return simdIntrinsic(b, id, name, n.rhs, count) }
-            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 and name == "sliceData" {
+            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] != 0 and name == "sameType" {
+                return hostedIntrinsic(b,id,"unsafe.sameType","run_any_same_type","any any bool",n.rhs,count)
+            }
+            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] != 0 and (name == "float64Bits" or name == "float64FromBits") {
+                if count != 1 { return badValue(b,id,"expected one argument for unsafe." + name) }
+                source := if name == "float64Bits" :: "f64" else "int"
+                dest := if name == "float64Bits" :: "int" else "f64"
+                input := coerceValue(b,id,backendExpr(b,b.extra[n.rhs]),source)
+                src := tempValue(b,source,input.code)
+                dst := freshName(b)
+                backendLine(b,backendCType(dest) + " " + dst + ";")
+                backendLine(b,"__builtin_memcpy(&" + dst + ", &" + src.code + ", sizeof(" + dst + "));")
+                return CValue{ty:dest,code:dst}
+            }
+            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] != 0 and name == "sliceData" {
                 if count != 1 { return badValue(b,id,"unsafe.sliceData expects one argument") }
                 bytes := backendExpr(b,b.extra[n.rhs])
                 if bytes.ty != "[]byte" { return badValue(b,id,"unsafe.sliceData requires []byte, got " + bytes.ty) }
                 return tempValue(b,"int","run_slice_byte_address(" + bytes.code + ")")
             }
-            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] < 0 and memoryOpcode(name) != "" {
+            if pkg == "unsafe" and b.imports[importKey(b,id,pkg)] != 0 and memoryOpcode(name) != "" {
                 return memoryInstruction(b, id, name, n.rhs, count)
-            }
-            if pkg == "unsafe" and name == "alignof" and count == 1 {
-                t := backendText(b, b.nodes[b.extra[n.rhs]].mainToken)
-                if simdElement(t) != "" { return tempValue(b, "int", "_Alignof(" + backendCType(t) + ")") }
             }
         }
         if receiver.tag != "ident" or b.imports[importKey(b, id, pkg)] == 0 or lookupLocal(b, pkg) >= 0 {
@@ -129,12 +145,24 @@ fun backendCall(b &Backend, id int) CValue {
             return backendStringLiteral(b, b.extra[n.rhs], symbol)
         }
     }
+    if name == "__builtin_runtime_protect" {
+        return badValue(b,id,"protected callbacks require native code")
+    }
+    if name == "__builtin_runtime_memory_byte" and count == 1 {
+        address := backendExpected(b,b.extra[n.rhs],"int")
+        ref := tempValue(b,"&byte","run_runtime_memory_ref(" + address.code + ", 1, 1, 0)")
+        return boxReceiver(b,ref,"any")
+    }
     if name == "panic" and count == 1 and b.kernelPrefix == "" and not b.unsafeAbi {
         formatCall(b, id, "eprintln", n.rhs, count)
         return tempValue(b, "void", "abort()")
     }
     if callScalar(name) { return callConversion(b, id, name, n.rhs, count) }
     if b.calls.aliases[symbol] != 0 { return callConversion(b, id, symbol, n.rhs, count) }
+    process := execIntrinsic(b,id,name)
+    if process != "" { return backendNativeCli(b,id,"exec." + process,n.rhs,count) }
+    vector := nativeSimdBuiltin(name)
+    if vector != "" { return simdIntrinsic(b,id,vector,n.rhs,count) }
     runtimeSig := runtimeSignature(b, id, name)
     if runtimeSig != "" {
         // The comparison SDK has no socket runtime. Preserve argument

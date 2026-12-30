@@ -1,0 +1,83 @@
+package main
+
+use "fmt"
+use "runtime"
+use "sync"
+
+var mutex sync.Mutex
+var gate sync.RwMutex
+var workers sync.WaitGroup
+var listeners sync.WaitGroup
+var once sync.Once
+var counter sync.Atomic
+var ready sync.AtomicBool
+var failures sync.Atomic
+var starts int
+var events int
+var a int
+var b int
+
+fun bootstrap() {
+    runtime.yield()
+    starts = starts + 1
+    ready.store(true)
+}
+
+fun work(id int) {
+    defer workers.done()
+    once.do(bootstrap)
+    if not ready.load() or starts != 1 { failures.add(1) }
+    for i in 0..32 {
+        mutex.lock()
+        let count = events
+        if i % 5 == 0 { runtime.yield() }
+        events = count + 1
+        mutex.unlock()
+        if (id + i) % 4 == 0 {
+            gate.writeLock()
+            a = a + 1
+            runtime.yield()
+            b = b + 2
+            gate.writeUnlock()
+        } else {
+            gate.readLock()
+            let first = a
+            if i % 7 == 0 { runtime.yield() }
+            if 2 * first != b { failures.add(1) }
+            gate.readUnlock()
+        }
+        counter.add(1)
+    }
+}
+
+fun observe(expected int) {
+    workers.wait()
+    if counter.load() != expected { failures.add(1) }
+    listeners.done()
+}
+
+pub fun main() {
+    fmt.println(mutex.tryLock(), mutex.tryLock())
+    mutex.unlock()
+    fmt.println(mutex.tryLock())
+    mutex.unlock()
+    fmt.println(counter.load(), ready.load())
+    counter.store(9223372036854775807)
+    fmt.println(counter.add(1), counter.add(-1), counter.swap(17))
+    fmt.println(counter.compareAndSwap(9, 0), counter.load(), counter.compareAndSwap(17, 0))
+    fmt.println(ready.swap(true), ready.swap(false), ready.load())
+    workers.wait()
+    workers.add(1)
+    workers.add(-1)
+    workers.wait()
+    for round in 1..4 {
+        workers.add(24)
+        listeners.add(3)
+        for i in 0..3 { run observe(round * 768) }
+        runtime.yield()
+        for i in 0..24 { run work(i) }
+        workers.wait()
+        listeners.wait()
+        fmt.println(starts, ready.load(), events, a, b, counter.load(), failures.load())
+    }
+}

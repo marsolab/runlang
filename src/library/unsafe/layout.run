@@ -1,0 +1,8 @@
+package unsafe
+
+// These layout queries are compile-time intrinsics. Their first argument
+// names a type and their result is the target storage layout in bytes.
+// offsetof requires a string literal naming a field of the record.
+pub fun sizeof(t any) int
+pub fun alignof(t any) int
+pub fun offsetof(t any, field string) int

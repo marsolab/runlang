@@ -1,0 +1,76 @@
+package main
+
+use "bytes"
+use "encoding/json"
+use "fmt"
+use "os"
+use "regex"
+use "runtime"
+use "strconv"
+use "time"
+
+fun field(row json.Value) int {
+    let id = __builtin_unwrap(row.get("id"))
+    return __builtin_unwrap(id.asInt())
+}
+
+fun parse(data []byte, select bool) !int {
+    var value json.Value
+    if select { value = try json.parseFields(data, []string{"id"}) }
+    else { value = try json.parse(data) }
+    let rows = __builtin_unwrap(value.asArray())
+    var sum = 0
+    for row in rows { sum = sum + field(row) }
+    return sum
+}
+
+fun stream(d &json.Decoder, select bool, rows int) !int {
+    var sum = 0
+    let keys = []string{"id"}
+    for i in 0..rows {
+        if select {
+            let value = try d.decodeFields(keys)
+            sum = sum + field(value)
+        } else {
+            var target any = json.Value.null
+            try d.decode(&target)
+            let value json.Value = target
+            sum = sum + field(value)
+        }
+    }
+    return sum
+}
+
+fun exercise(args []string) !void {
+    let data = try os.readFile(args[1])
+    let mode = args[2]
+    let select = args[3] == "fields"
+    let count = try strconv.atoi(args[4])
+    var reader bytes.Buffer
+    if mode == "ndjson" { try reader.write(data) }
+    var d = json.newDecoder(&reader)
+    let re = regex.mustCompile("(?P<word>NEEDLE):([0-9]+)")
+    let text = string(data)
+    let before = runtime.memStats()
+    let start = time.monotonicNanos()
+    var sum = 0
+    if mode == "array" { sum = try parse(data, select) }
+    else if mode == "ndjson" { sum = try stream(&d, select, count) }
+    else {
+        let matches = re.findAll(text)
+        for m in matches {
+            if __builtin_unwrap(m.group(1)) != "NEEDLE" { panic("group 1") }
+            sum = sum + (try strconv.atoi(__builtin_unwrap(m.group(2))))
+        }
+    }
+    let elapsed = time.monotonicNanos() - start
+    let after = runtime.memStats()
+    fmt.println(sum, elapsed, after.allocCount - before.allocCount, after.bytesAllocated - before.bytesAllocated)
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

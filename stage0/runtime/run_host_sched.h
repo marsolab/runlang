@@ -22,6 +22,7 @@ void run_host_interrupt(run_m_t * p_worker);
 bool run_host_join_boot(void * p_worker);
 int32_t run_host_signal_number(int32_t p_index);
 void run_host_signal_action(int32_t p_index, int32_t p_mode);
+void run_host_signal_breakpoint(void);
 bool run_host_signal_start(void);
 int32_t run_host_signal_read(void);
 void run_host_timer_init(run_cond_t * p_cond);

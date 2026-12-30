@@ -240,6 +240,24 @@ pub fun runHostSignalAction(index i32, mode i32) {
     sigaction(runHostSignalNumber(index), @action, unsafe.pointer(CAction, 0))
 }
 
+// The debugger receives SIGTRAP before the process does. When no debugger
+// consumes it, let raise return without terminating the application. Never
+// replace a handler installed by an embedding host.
+fun resumeBreakpoint(number i32) {}
+
+pub fun runHostSignalBreakpoint() {
+    signal := i32(unsafe.constant(SIGTRAP))
+    var saved CAction
+    if sigaction(signal, unsafe.pointer(CAction, 0), &saved) != 0 { return }
+    if int(saved.saHandler) != int(abiDefault()) { return }
+    var action CAction
+    action.saHandler = CHandler(unsafe.address(resumeBreakpoint))
+    sigemptyset(&action.saMask)
+    if sigaction(signal, @action, unsafe.pointer(CAction, 0)) != 0 { return }
+    raise(signal)
+    sigaction(signal, @saved, unsafe.pointer(CAction, 0))
+}
+
 pub fun runHostSignalStart() bool {
     var thread CThread
     var fds [2]i32

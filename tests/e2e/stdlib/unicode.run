@@ -1,0 +1,44 @@
+package main
+
+use "unicode"
+use "os"
+
+fun check(source string, output string) !void {
+    let data = try os.readFile(source)
+    var out = alloc([]byte, len(data) / 3 * 11)
+    var i = 0
+    for i < len(data) {
+        let r = data[i] * 65536 + data[i + 1] * 256 + data[i + 2]
+        var types = 0
+        if unicode.isLetter(r) { types = types + 1 }
+        if unicode.isDigit(r) { types = types + 2 }
+        if unicode.isUpper(r) { types = types + 4 }
+        if unicode.isLower(r) { types = types + 8 }
+        if unicode.isTitle(r) { types = types + 16 }
+        if unicode.isSpace(r) { types = types + 32 }
+        if unicode.isPunct(r) { types = types + 64 }
+        if unicode.isControl(r) { types = types + 128 }
+        if unicode.isGraphic(r) { types = types + 256 }
+        if unicode.isPrint(r) { types = types + 512 }
+        if unicode.isSymbol(r) { types = types + 1024 }
+        if unicode.isNumber(r) { types = types + 2048 }
+        out = append(out, types / 256)
+        out = append(out, types % 256)
+        for code in []int{unicode.toUpper(r), unicode.toLower(r), unicode.toTitle(r)} {
+            out = append(out, code / 65536)
+            out = append(out, code / 256 % 256)
+            out = append(out, code % 256)
+        }
+        i = i + 3
+    }
+    if unicode.isGraphic(-1) or unicode.toUpper(-1) != -1 { panic("invalid rune") }
+    try os.writeFile(output, out)
+}
+
+pub fun main() {
+    let args = os.args()
+    switch check(args[1], args[2]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

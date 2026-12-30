@@ -1,0 +1,112 @@
+package rtsystem
+
+use "unsafe"
+
+// A chain of records connected by slices, refs or maps can be much
+// deeper than a green stack. Only enqueue owned allocations. A borrowed
+// view is neither an edge to follow nor an allocation to release.
+// Keep the common case on the stack and the visitor ABI unchanged.
+type OwnerWalk struct {
+    local [8]CPtr
+    slots &CPtr
+    count int
+    capacity int
+}
+
+fun queueOwner(walk &OwnerWalk, base CPtr) {
+    if walk.count == walk.capacity {
+        if walk.capacity == 0 {
+            walk.slots = &walk.local[0]
+            walk.capacity = 8
+        } else {
+            width := unsafe.sizeOf(CPtr)
+            size := allocationSize(0, walk.capacity, width * 2)
+            data := malloc(CSize(size))
+            if int(data) == 0 { failRuntime(CString("out of memory walking owners")) }
+            copyBytes(int(data), unsafe.address(walk.slots), size / 2)
+            if walk.capacity > 8 { free(CPtr(unsafe.address(walk.slots))) }
+            walk.slots = unsafe.pointer(CPtr, int(data))
+            walk.capacity = walk.capacity * 2
+        }
+    }
+    slot := unsafe.offset(walk.slots, walk.count)
+    slot.* = base
+    walk.count = walk.count + 1
+}
+
+fun finishWalk(walk &OwnerWalk, found bool) bool {
+    if walk.capacity > 8 { free(CPtr(unsafe.address(walk.slots))) }
+    return found
+}
+
+fun visitOwnerChildren(base CPtr, target &CTarget, walk &OwnerWalk) bool {
+    if int(target.value) == 0 and runGenOwnsAddress(base, target.destination) { return true }
+    if unsafe.address(walk) == 0 { return runGenVisitElements(base, target) }
+    block := header(base)
+    if int(block.visit) != 0 and not block.dropOnly { queueOwner(walk, base) }
+    return false
+}
+
+fun visitWord(ptr int, kind int, target &CTarget, walk &OwnerWalk) bool {
+    if kind == wordKind { return false }
+    cell := CCell{kind:kind, word:unsafe.loadWord(ptr)}
+    return visitCell(&cell, target, walk)
+}
+
+fun visitNativeEntries(ptr CPtr, target &CTarget, walk &OwnerWalk) bool {
+    item := unsafe.pointer(NativeMap, int(ptr))
+    table := item.entries.map
+    if unsafe.address(target) != 0 {
+        if int(target.value) == 0 and (int(target.destination) == int(ptr) or runMapContainsSlot(table, target.destination)) { return true }
+        if not item.entries.hasUniqueChildren { return false }
+    }
+    var iter CIterator
+    var key CConstPtr
+    var value CConstPtr
+    runMapIterInit(&iter, table)
+    for runMapIterNext(&iter, &key, &value) {
+        if visitWord(int(key), item.keyKind, target, walk) { return true }
+        if visitWord(int(value), item.valueKind, target, walk) { return true }
+    }
+    if unsafe.address(target) == 0 {
+        runMapFree(table)
+        free(ptr)
+    }
+    return false
+}
+
+// Native visitors pass the same work list to children. External visitors
+// still receive precisely their original target, including null for drop.
+fun visitAllocation(base CPtr, block &Header, target &CTarget, walk &OwnerWalk) bool {
+    visitor := int(block.visit)
+    if visitor == 0 { return false }
+    if visitor == unsafe.address(visitRecord) { return visitFields(base, target, walk) }
+    if visitor == unsafe.address(visitResource) {
+        resource := unsafe.pointer(Resource, int(base))
+        if int(resource.visit) == unsafe.address(visitMap) { return visitNativeEntries(resource.ptr, target, walk) }
+    }
+    kind := wordKind
+    if visitor == unsafe.address(visitObject) { kind = objectKind }
+    else if visitor == unsafe.address(visitSlice) { kind = sliceKind }
+    else if visitor == unsafe.address(visitRef) { kind = refKind }
+    else { return runGenVisitElements(base, target) }
+    offset := 0
+    for offset < block.size {
+        if visitWord(int(base) + offset, kind, target, walk) { return true }
+        offset = offset + block.elemSize
+    }
+    return false
+}
+
+fun drainOwners(walk &OwnerWalk, target &CTarget) bool {
+    drop := unsafe.address(target) == 0
+    for walk.count > 0 {
+        walk.count = walk.count - 1
+        base := unsafe.offset(walk.slots, walk.count).*
+        block := header(base)
+        if drop and readGeneration(&block.generation) == freedGeneration { failRuntime(CString("double free detected")) }
+        if visitAllocation(base, block, target, walk) { return finishWalk(walk, true) }
+        if drop { recycleBlock(base, block) }
+    }
+    return finishWalk(walk, false)
+}

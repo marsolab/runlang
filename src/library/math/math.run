@@ -1,6 +1,7 @@
 package math
 
-// Mathematical constants.
+use "unsafe"
+
 pub let pi = 3.14159265358979323846
 pub let e = 2.71828182845904523536
 pub let phi = 1.61803398874989484820
@@ -9,329 +10,656 @@ pub let ln2 = 0.693147180559945309417
 pub let ln10 = 2.30258509299404568402
 pub let maxFloat = 1.7976931348623157e308
 pub let minFloat = 5.0e-324
-pub let inf = 1.0 / 0.0
-pub let nan = 0.0 / 0.0
-
-// Backward-compatible aliases.
+pub let inf = unsafe.float64FromBits(0x7ff0000000000000)
+pub let nan = unsafe.float64FromBits(0x7ff8000000000001)
 pub let maxF64 = maxFloat
 pub let minF64 = minFloat
 pub let maxIntVal = 9223372036854775807
 pub let minIntVal = -9223372036854775808
 
-// abs returns the absolute value of x.
+let hidden = 4503599627370496
+let piLow = 1.2246467991473532072e-16
+let logTwoLow = 2.3190468138462995584e-17
+
+pub fun signbit(x f64) bool {
+    return unsafe.float64Bits(x) < 0
+}
+
 pub fun abs(x f64) f64 {
-    if x < 0.0 {
-        return -x
-    }
-    return x
+    return unsafe.float64FromBits(unsafe.bitAnd(unsafe.float64Bits(x), maxIntVal))
 }
 
-// absInt returns the absolute value of an integer.
+pub fun copysign(x f64, y f64) f64 {
+    let sign = unsafe.bitAnd(unsafe.float64Bits(y), minIntVal)
+    return unsafe.float64FromBits(unsafe.bitOr(sign, unsafe.float64Bits(abs(x))))
+}
+
+pub fun isNan(x f64) bool { return x != x }
+pub fun isInf(x f64) bool { return unsafe.float64Bits(abs(x)) == 0x7ff0000000000000 }
+pub fun is_nan(x f64) bool { return isNan(x) }
+pub fun is_inf(x f64) bool { return isInf(x) }
+
+// absInt preserves minIntVal, whose positive magnitude does not fit in int.
 pub fun absInt(x int) int {
-    if x < 0 {
-        return -x
-    }
-    return x
+    return if x >= 0 or x == minIntVal :: x else -x
 }
 
-// min returns the smaller of a or b.
+pub fun minInt(a int, b int) int { return if a < b :: a else b }
+pub fun maxInt(a int, b int) int { return if a > b :: a else b }
+
 pub fun min(a f64, b f64) f64 {
-    if a < b { return a }
-    return b
+    if a == -inf or b == -inf { return -inf }
+    if isNan(a) or isNan(b) { return nan }
+    if a == b and signbit(a) { return a }
+    return if a < b :: a else b
 }
 
-// max returns the larger of a or b.
 pub fun max(a f64, b f64) f64 {
-    if a > b { return a }
-    return b
+    if a == inf or b == inf { return inf }
+    if isNan(a) or isNan(b) { return nan }
+    if a == b and not signbit(a) { return a }
+    return if a > b :: a else b
 }
 
-// minInt returns the smaller of a or b.
-pub fun minInt(a int, b int) int {
-    if a < b { return a }
-    return b
-}
-
-// maxInt returns the larger of a or b.
-pub fun maxInt(a int, b int) int {
-    if a > b { return a }
-    return b
-}
-
-// floor returns the greatest integer value less than or equal to x.
-pub fun floor(x f64) f64 {
-    var n = trunc(x)
-    if n > x {
-        return n - 1.0
-    }
-    return n
-}
-
-// ceil returns the least integer value greater than or equal to x.
-pub fun ceil(x f64) f64 {
-    var n = trunc(x)
-    if n < x {
-        return n + 1.0
-    }
-    return n
-}
-
-// round returns the nearest integer, rounding half away from zero.
-pub fun round(x f64) f64 {
-    if x >= 0.0 {
-        return floor(x + 0.5)
-    }
-    return ceil(x - 0.5)
-}
-
-// sqrt returns the square root of x.
-pub fun sqrt(x f64) f64 {
-    if x < 0.0 { return nan }
-    if x == 0.0 { return 0.0 }
-    var z = x
-    if z < 1.0 {
-        z = 1.0
-    }
-    var i = 0
-    for i < 32 {
-        z = 0.5 * (z + (x / z))
-        i = i + 1
-    }
-    return z
-}
-
-// pow returns base raised to the power of exp.
-pub fun pow(base f64, expv f64) f64 {
-    if expv == 0.0 { return 1.0 }
-    if base == 0.0 { return 0.0 }
-    return exp(expv * log(abs(base)))
-}
-
-// log returns the natural logarithm of x.
-pub fun log(x f64) f64 {
-    if x <= 0.0 { return nan }
-    var y = 0.0
-    var i = 0
-    for i < 20 {
-        var ey = exp(y)
-        y = y + ((x - ey) / ey)
-        i = i + 1
-    }
-    return y
-}
-
-// log2 returns the base-2 logarithm of x.
-pub fun log2(x f64) f64 {
-    return log(x) / ln2
-}
-
-// log10 returns the base-10 logarithm of x.
-pub fun log10(x f64) f64 {
-    return log(x) / ln10
-}
-
-// sin returns the sine of x (in radians).
-pub fun sin(x f64) f64 {
-    var xx = mod(x, 2.0 * pi)
-    var term = xx
-    var sum = xx
-    var n = 1.0
-    var i = 0
-    for i < 10 {
-        term = -term * xx * xx / ((2.0 * n) * (2.0 * n + 1.0))
-        sum = sum + term
-        n = n + 1.0
-        i = i + 1
-    }
-    return sum
-}
-
-// cos returns the cosine of x (in radians).
-pub fun cos(x f64) f64 {
-    var xx = mod(x, 2.0 * pi)
-    var term = 1.0
-    var sum = 1.0
-    var n = 1.0
-    var i = 0
-    for i < 10 {
-        term = -term * xx * xx / ((2.0 * n - 1.0) * (2.0 * n))
-        sum = sum + term
-        n = n + 1.0
-        i = i + 1
-    }
-    return sum
-}
-
-// tan returns the tangent of x (in radians).
-pub fun tan(x f64) f64 {
-    return sin(x) / cos(x)
-}
-
-// asin returns the arcsine of x (in radians).
-pub fun asin(x f64) f64 {
-    if x < -1.0 or x > 1.0 { return nan }
-    var y = x
-    var i = 0
-    for i < 12 {
-        var sy = sin(y)
-        var cy = cos(y)
-        y = y + ((x - sy) / cy)
-        i = i + 1
-    }
-    return y
-}
-
-// acos returns the arccosine of x (in radians).
-pub fun acos(x f64) f64 {
-    return (pi / 2.0) - asin(x)
-}
-
-// atan returns the arctangent of x (in radians).
-pub fun atan(x f64) f64 {
-    return atan2(x, 1.0)
-}
-
-// atan2 returns the arctangent of y/x, using the signs of both
-// to determine the quadrant of the return value.
-pub fun atan2(y f64, x f64) f64 {
-    if x > 0.0 {
-        return atan_series(y / x)
-    }
-    if x < 0.0 and y >= 0.0 {
-        return atan_series(y / x) + pi
-    }
-    if x < 0.0 and y < 0.0 {
-        return atan_series(y / x) - pi
-    }
-    if y > 0.0 { return pi / 2.0 }
-    if y < 0.0 { return -pi / 2.0 }
-    return 0.0
-}
-
-fun atan_series(x f64) f64 {
-    if abs(x) > 1.0 {
-        if x > 0.0 {
-            return (pi / 2.0) - atan_series(1.0 / x)
-        }
-        return (-pi / 2.0) - atan_series(1.0 / x)
-    }
-    var term = x
-    var sum = x
-    var n = 1.0
-    var i = 0
-    for i < 20 {
-        term = -term * x * x
-        sum = sum + (term / (2.0 * n + 1.0))
-        n = n + 1.0
-        i = i + 1
-    }
-    return sum
-}
-
-// exp returns e raised to the power of x.
-pub fun exp(x f64) f64 {
-    var term = 1.0
-    var sum = 1.0
-    var n = 1.0
-    var i = 0
-    for i < 30 {
-        term = term * x / n
-        sum = sum + term
-        n = n + 1.0
-        i = i + 1
-    }
-    return sum
-}
-
-// isNan reports whether x is an IEEE 754 "not-a-number" value.
-pub fun isNan(x f64) bool {
-    return x != x
-}
-
-// isInf reports whether x is positive or negative infinity.
-pub fun isInf(x f64) bool {
-    return x == inf or x == -inf
-}
-
-// clamp returns x clamped to the range [lo, hi].
 pub fun clamp(x f64, lo f64, hi f64) f64 {
     if x < lo { return lo }
     if x > hi { return hi }
     return x
 }
 
-// clampInt returns x clamped to the integer range [lo, hi].
 pub fun clampInt(x int, lo int, hi int) int {
     if x < lo { return lo }
     if x > hi { return hi }
     return x
 }
 
-// trunc returns the integer value of x, truncating toward zero.
 pub fun trunc(x f64) f64 {
-    var y = x
-    if y >= 0.0 {
-        for y >= 1.0 {
-            y = y - 1.0
+    let word = unsafe.float64Bits(x)
+    let exp = unsafe.bitAnd(unsafe.shiftRight(word, 52), 2047) - 1023
+    if exp < 0 { return copysign(0.0, x) }
+    if exp >= 52 { return x }
+    return unsafe.float64FromBits(unsafe.bitAnd(word, unsafe.shiftLeft(-1, 52 - exp)))
+}
+
+pub fun floor(x f64) f64 {
+    let integer = trunc(x)
+    return if integer > x :: integer - 1.0 else integer
+}
+
+pub fun ceil(x f64) f64 {
+    let integer = trunc(x)
+    return if integer < x :: integer + 1.0 else integer
+}
+
+// round rounds halfway cases away from zero. Do not round x + 0.5 first.
+pub fun round(x f64) f64 {
+    let integer = trunc(x)
+    if abs(x - integer) >= 0.5 { return integer + copysign(1.0, x) }
+    return integer
+}
+
+// For a finite positive operand, return the exponent of its highest bit.
+fun exponent(x f64) int {
+    let bits = unsafe.float64Bits(x)
+    if bits < hidden { return -1011 - unsafe.leadingZeros(bits) }
+    return unsafe.shiftRight(bits, 52) - 1023
+}
+
+fun powerOfTwo(k int) f64 {
+    return unsafe.float64FromBits((k + 1023) * hidden)
+}
+
+// Multiply by 2^k in bounded steps. Keep the final rounding into the
+// subnormal range until the last multiplication.
+fun scale(x f64, k int) f64 {
+    if x == 0.0 { return x }
+    if k > 1023 { return x * powerOfTwo(k - 1023) * powerOfTwo(1023) }
+    if k < -1022 { return x * powerOfTwo(k + 1022) * powerOfTwo(-1022) }
+    return x * powerOfTwo(k)
+}
+
+// Return the normalized 53-bit significand including the hidden bit.
+fun significand(x f64) int {
+    let bits = unsafe.float64Bits(x)
+    if bits < hidden { return unsafe.shiftLeft(bits, unsafe.leadingZeros(bits) - 11) }
+    return unsafe.bitOr(unsafe.bitAnd(bits, hidden - 1), hidden)
+}
+
+// Generate the root from the top down. Each accepted bit subtracts
+// the exact change in the square. The extra bit and nonzero remainder
+// decide rounding without any floating-point intermediate.
+pub fun sqrt(x f64) f64 {
+    if x == 0.0 or x == inf or isNan(x) { return x }
+    if x < 0.0 { return nan }
+    var exp = exponent(x)
+    var rem = significand(x) * 2
+    if exp % 2 != 0 {
+        rem = rem * 2
+        exp = exp - 1
+    }
+    var bit = hidden * 2
+    var root = 0
+    for bit != 0 {
+        let change = 2 * root + bit
+        if change <= rem {
+            rem = rem - change
+            root = root + bit
         }
-        return x - y
+        rem = rem * 2
+        bit = unsafe.shiftRight(bit, 1)
     }
-    for y <= -1.0 {
-        y = y + 1.0
+    if rem != 0 { root = root + unsafe.bitAnd(root, 1) }
+    return unsafe.float64FromBits((exp / 2 + 1022) * hidden + unsafe.shiftRight(root, 1))
+}
+
+// Reduce modulo twice the divisor. Keeping the low quotient bit permits
+// ties-to-even without forming a potentially overflowing quotient.
+fun residual(x f64, y f64, nearest bool) f64 {
+    if y == 0.0 or isInf(x) or isNan(x) or isNan(y) { return nan }
+    let a = abs(x)
+    let b = abs(y)
+    if a < b {
+        if nearest and a > b - a { return -copysign(b - a, x) }
+        return x
     }
-    return x - y
+    let exp = exponent(b)
+    var shift = exponent(a) - exp
+    let den = significand(b)
+    var rem = significand(a)
+    for shift > 0 {
+        let step = minInt(9, shift)
+        rem = unsafe.shiftLeft(rem, step) % (2 * den)
+        shift = shift - step
+    }
+    let odd = rem >= den
+    if odd { rem = rem - den }
+    if nearest and (rem * 2 > den or (rem * 2 == den and odd)) { rem = rem - den }
+    let result = scale(f64(rem), exp - 52)
+    return if signbit(x) :: -result else result
 }
 
-// exp2 returns 2 raised to the power of x.
-pub fun exp2(x f64) f64 {
-    return exp(x * ln2)
+pub fun mod(x f64, y f64) f64 { return residual(x, y, false) }
+pub fun remainder(x f64, y f64) f64 { return residual(x, y, true) }
+
+// Track rounding errors of sums and products whose operands have already
+// been scaled away from overflow. Split at 27 low bits (Dekker).
+fun sumError(x f64, y f64, sum f64) f64 {
+    let b = sum - x
+    return (x - (sum - b)) + (y - b)
 }
 
-// mod returns the floating-point remainder of x/y.
-pub fun mod(x f64, y f64) f64 {
-    if y == 0.0 { return nan }
-    var q = trunc(x / y)
-    return x - (q * y)
+fun productError(x f64, y f64, product f64) f64 {
+    let a = 134217729.0 * x
+    let b = 134217729.0 * y
+    let xh = a - (a - x)
+    let yh = b - (b - y)
+    let xl = x - xh
+    let yl = y - yh
+    return (((xh * yh - product) + xh * yl) + xl * yh) + xl * yl
 }
 
-// remainder returns the IEEE 754 floating-point remainder of x/y.
-pub fun remainder(x f64, y f64) f64 {
-    if y == 0.0 { return nan }
-    var q = round(x / y)
-    return x - (q * y)
-}
-
-// hypot returns sqrt(x*x + y*y), taking care to avoid overflow and underflow.
 pub fun hypot(x f64, y f64) f64 {
-    return sqrt((x * x) + (y * y))
+    if isInf(x) or isInf(y) { return inf }
+    if isNan(x) or isNan(y) { return nan }
+    let a = max(abs(x), abs(y))
+    let b = min(abs(x), abs(y))
+    if b == 0.0 or exponent(a) - exponent(b) > 28 { return a }
+    let k = exponent(a)
+    let u = scale(a, -k)
+    let v = scale(b, -k)
+    let p = u * u
+    let q = v * v
+    let hi = p + q
+    let lo = sumError(p, q, hi) + productError(u, u, p) + productError(v, v, q)
+    let s = sqrt(hi)
+    let ss = s * s
+    return scale(s + ((hi - ss) + (lo - productError(s, s, ss))) / (2.0 * s), k)
 }
 
-// copysign returns a value with the magnitude of x and the sign of y.
-pub fun copysign(x f64, y f64) f64 {
-    var m = abs(x)
-    if signbit(y) {
-        return -m
-    }
-    return m
-}
-
-// signbit reports whether x is negative or negative zero.
-pub fun signbit(x f64) bool {
-    return (1.0 / x) < 0.0 or x < 0.0
-}
-
-// cbrt returns the real cube root of x.
 pub fun cbrt(x f64) f64 {
-    if x == 0.0 { return 0.0 }
-    var z = x
-    var i = 0
-    for i < 24 {
-        z = (2.0 * z + (x / (z * z))) / 3.0
-        i = i + 1
-    }
-    return z
+    if x == 0.0 or isNan(x) or isInf(x) { return x }
+    let exp = exponent(abs(x))
+    let k = (exp - (if exp < 0 :: 2 else 0)) / 3
+    let a = scale(abs(x), -3 * k)
+    var r = 1.5
+    for i in 0..7 { r = (2.0 * r + a / (r * r)) / 3.0 }
+    let square = r * r
+    let cube = r * square
+    let error = productError(r, square, cube) + r * productError(r, r, square)
+    let corrected = r + ((a - cube) - error) / (3.0 * square)
+    return copysign(scale(corrected, k), x)
 }
 
-// aliases requested in issue scope.
-pub fun is_nan(x f64) bool { return isNan(x) }
-pub fun is_inf(x f64) bool { return isInf(x) }
+
+// Extra precision is important in pow. An error in log(x) gets
+// multiplied by the exponent, even when x is very close to 1.
+type Split struct {
+    hi f64
+    lo f64
+}
+
+fun splitSum(x f64, y f64) Split {
+    let hi = x + y
+    return Split{hi:hi, lo:sumError(x, y, hi)}
+}
+
+// With sqrt(1/2) <= m <= sqrt(2), |(m-1)/(m+1)| <= 0.172.
+// Evaluate the atanh series from the small terms up. Restore the
+// rounding residuals of the divisions and the first few terms.
+fun logParts(x f64) Split {
+    var exp = exponent(x)
+    var m = scale(x, -exp)
+    if m > sqrt2 {
+        m = m * 0.5
+        exp = exp + 1
+    }
+    let a = m - 1.0
+    let b = m + 1.0
+    let z = a / b
+    let zp = z * b
+    let dz = ((a - zp) - productError(z, b, zp) - z * sumError(m, 1.0, b)) / b
+    let q = z * z
+    let dq = productError(z, z, q) + 2.0 * z * dz
+    var hi = 0.0
+    var lo = 0.0
+    var j = 35
+    for j >= 1 {
+        let d = f64(j)
+        let f = 1.0 / d
+        let p = q * hi
+        let s = f + p
+        if j <= 13 {
+            let tail = ((1.0 - f * d) - productError(f, d, f * d)) / d
+            lo = q * lo + hi * dq + productError(q, hi, p) + sumError(f, p, s) + tail
+        }
+        hi = s
+        j = j - 2
+    }
+    let part = 2.0 * z * hi
+    let err = 2.0 * (productError(z, hi, z * hi) + (dz * hi + z * lo))
+    let main = exp * ln2
+    let sum = main + part
+    let tail = sumError(main, part, sum) + productError(f64(exp), ln2, main) + exp * logTwoLow + err
+    return splitSum(sum, tail)
+}
+
+pub fun log(x f64) f64 {
+    if x == 0.0 { return -inf }
+    if x < 0.0 { return nan }
+    if x == inf or isNan(x) { return x }
+    return logParts(x).hi
+}
+
+fun logBase(x f64, base f64, low f64) f64 {
+    if x <= 0.0 or isInf(x) or isNan(x) { return log(x) }
+    let value = logParts(x)
+    let result = value.hi / base
+    let p = result * base
+    return result + ((value.hi - p) + (value.lo - productError(result, base, p) - result * low)) / base
+}
+
+pub fun log2(x f64) f64 { return logBase(x, ln2, logTwoLow) }
+pub fun log10(x f64) f64 { return logBase(x, ln10, -2.1707562233822494506e-16) }
+
+// exp(r) for |r| <= ln(2)/2. Accumulate the terms below r separately.
+fun reducedExp(r f64, tail f64, k int) f64 {
+    var q = 1.0
+    var error = 0.0
+    var i = 16
+    for i >= 3 {
+        let d = f64(i)
+        let product = r * q
+        let term = product / d
+        let sum = 1.0 + term
+        if i <= 6 {
+            let back = term * d
+            let delta = (product - back) + productError(r, q, product) - productError(term, d, back)
+            error = sumError(1.0, term, sum) + (delta + r * error) / d
+        }
+        q = sum
+        i = i - 1
+    }
+    let h = 1.0 + r
+    let square = (r * 0.5) * r
+    let p = square * q
+    let dp = productError(square, q, p) + productError(r * 0.5, r, square) * q + square * error
+    let hi = h + p
+    let low = sumError(1.0, r, h) + sumError(h, p, hi) + dp + tail * hi
+    return scale(hi + low, k)
+}
+
+fun expParts(x f64, tail f64) f64 {
+    if x > 710.0 { return inf }
+    if x < -746.0 { return 0.0 }
+    let k = round(x / ln2)
+    let p = k * ln2
+    let r = x - p
+    let error = sumError(x, -p, r) + (tail - productError(k, ln2, p) - k * logTwoLow)
+    return reducedExp(r, error, int(k))
+}
+
+pub fun exp(x f64) f64 {
+    if isNan(x) { return x }
+    return expParts(x, 0.0)
+}
+
+pub fun exp2(x f64) f64 {
+    if isNan(x) { return x }
+    if x >= 1024.0 { return inf }
+    if x <= -1075.0 { return 0.0 }
+    let k = round(x)
+    let t = x - k
+    let r = t * ln2
+    return reducedExp(r, productError(t, ln2, r) + t * logTwoLow, int(k))
+}
+
+pub fun pow(base f64, expv f64) f64 {
+    if expv == 0.0 or base == 1.0 { return 1.0 }
+    if isNan(base) or isNan(expv) { return nan }
+    if expv == 1.0 { return base }
+    if expv == -1.0 { return 1.0 / base }
+    let x = abs(base)
+    if isInf(expv) {
+        if x == 1.0 { return 1.0 }
+        return if (x > 1.0) == (expv > 0.0) :: inf else 0.0
+    }
+    let whole = trunc(expv) == expv
+    let negative = signbit(base) and whole and abs(expv) < 9007199254740992.0 and int(expv) % 2 != 0
+    if x == 0.0 or x == inf {
+        let result = if (x == inf) == (expv > 0.0) :: inf else 0.0
+        return if negative :: -result else result
+    }
+    if base < 0.0 and not whole { return nan }
+    if x == 1.0 { return if negative :: -1.0 else 1.0 }
+    if abs(expv) > 1.0e19 { return if (x > 1.0) == (expv > 0.0) :: inf else 0.0 }
+    if abs(expv) < 1.0e-20 { return 1.0 }
+    if expv == 2.0 { return base * base }
+    if expv == 0.5 { return sqrt(x) }
+    let l = logParts(x)
+    let product = l.hi * expv
+    let result = expParts(product, productError(l.hi, expv, product) + l.lo * expv)
+    return if negative :: -result else result
+}
+
+// Payne-Hanek reduction. These are the low-to-high 64-bit limbs of
+// floor(2^1281/pi), from pi = 16*atan(1/5) - 4*atan(1/239).
+let twoOverPi = []int{
+    -1094449336203069923,
+    6197850593633725355,
+    7780917995555872008,
+    4397547296490951402,
+    8441921394348257659,
+    5712322887342352941,
+    7869616827067468215,
+    -1211730484530615009,
+    2303758334597371919,
+    -7168499653074671557,
+    4148332274289687028,
+    -1613291254968254911,
+    -1692731182770600828,
+    -135693905287338178,
+    452944820249399836,
+    -5249950069107600672,
+    -121206125134887583,
+    -2638381946312093631,
+    -277156292786332224,
+    -6703182060581546711,
+}
+
+// Combine neighboring limbs without a machine-word shift by 64.
+fun window(a int, b int, shift int) int {
+    if shift == 0 { return a }
+    return unsafe.bitOr(unsafe.shiftRight(a, shift), unsafe.shiftLeft(b, 64 - shift))
+}
+
+type Angle struct {
+    quadrant int
+    hi f64
+    lo f64
+}
+
+// x is finite and non-negative. Only the two low integer bits and
+// the fractional part of x * 2/pi matter. Multiply by the normalized
+// significand and retain five limbs around the binary point.
+fun reduce(x f64) Angle {
+    if x <= pi * 0.25 { return Angle{quadrant:0, hi:x, lo:0.0} }
+    let m = significand(x)
+    let binary = 1280 + 52 - exponent(x)
+    let top = binary / 64
+    let shift = binary % 64
+    var a = 0
+    var b = 0
+    var c = 0
+    var d = 0
+    var e1 = 0
+    var carry = 0
+    for i in 0..top + 2 {
+        let word = if i < len(twoOverPi) :: twoOverPi[i] else 0
+        a = b
+        b = c
+        c = d
+        d = e1
+        e1 = word * m + carry
+        carry = unsafe.mulHigh(word, m) + (if u64(e1) < u64(carry) :: 1 else 0)
+    }
+    var quadrant = unsafe.bitAnd(window(d, e1, shift), 3)
+    var high = window(c, d, shift)
+    var mid = window(b, c, shift)
+    var low = window(a, b, shift)
+    // Round to the nearest quadrant. Complement the fractional limbs
+    // before conversion to avoid cancellation close to a multiple of pi/2.
+    let negative = high < 0
+    if negative {
+        quadrant = (quadrant + 1) % 4
+        high = unsafe.bitXor(high, -1)
+        mid = unsafe.bitXor(mid, -1)
+        low = unsafe.bitXor(low, -1)
+    }
+    var offset = 0
+    if high == 0 {
+        high = mid
+        mid = low
+        low = 0
+        offset = -64
+    }
+    let f1 = unsafe.shiftRight(high, 32) * powerOfTwo(offset - 32)
+    let f2 = unsafe.bitAnd(high, 0xffffffff) * powerOfTwo(offset - 64)
+    let f3 = unsafe.shiftRight(mid, 32) * powerOfTwo(offset - 96)
+    let f4 = unsafe.bitAnd(mid, 0xffffffff) * powerOfTwo(offset - 128)
+    let f5 = unsafe.shiftRight(low, 11) * powerOfTwo(offset - 181)
+    let head = f1 + f2
+    let tail = sumError(f1, f2, head) + (f3 + (f4 + f5))
+    let q = head * (pi * 0.5)
+    let rem = productError(head, pi * 0.5, q) + head * (piLow * 0.5) + tail * (pi * 0.5)
+    let r = splitSum(q, rem)
+    if negative { return Angle{quadrant:quadrant, hi:-r.hi, lo:-r.lo} }
+    return Angle{quadrant:quadrant, hi:r.hi, lo:r.lo}
+}
+
+// Taylor coefficients through degree 20, evaluated on [-pi/4, pi/4].
+
+
+fun sineTail(z f64) f64 {
+    var p = -8.22063524662433e-18
+    p = 2.8114572543455206e-15 + z * p
+    p = -7.647163731819816e-13 + z * p
+    p = 1.6059043836821613e-10 + z * p
+    p = -2.505210838544172e-08 + z * p
+    p = 2.7557319223985893e-06 + z * p
+    p = -0.0001984126984126984 + z * p
+    p = 0.008333333333333333 + z * p
+    return p
+}
+
+fun cosineTail(z f64) f64 {
+    var p = 4.110317623312165e-19
+    p = -1.5619206968586225e-16 + z * p
+    p = 4.779477332387385e-14 + z * p
+    p = -1.1470745597729725e-11 + z * p
+    p = 2.08767569878681e-09 + z * p
+    p = -2.755731922398589e-07 + z * p
+    p = 2.48015873015873e-05 + z * p
+    p = -0.001388888888888889 + z * p
+    return p
+}
+
+// Keep the low terms through the tangent quotient. Computing tangent
+// from already rounded sine and cosine can lose a second ulp.
+fun trig(x f64, mode int) f64 {
+    if isNan(x) or isInf(x) { return nan }
+    if abs(x) < 7.450580596923828125e-9 {
+        return if mode == 1 :: 1.0 else x
+    }
+    let angle = reduce(abs(x))
+    let t = angle.hi
+    let z = t * t
+    let dz = productError(t, t, z)
+    let us = z * sineTail(z)
+    let uc = z * cosineTail(z)
+    let ps = -0.16666666666666666 + us
+    let pc = 0.041666666666666664 + uc
+    // Retain the coefficient and multiplication residuals in the
+    // leading terms. Add the reduced argument's low part only once.
+    let ds = sumError(-0.16666666666666666, us, ps) - 9.251858538542971e-18
+    let dc = sumError(0.041666666666666664, uc, pc) + 2.3129646346357427e-18
+    let tz = t * z
+    let zz = z * z
+    let sp = tz * ps
+    let cp = zz * pc
+    let es = productError(tz, ps, sp) + ps * (productError(t, z, tz) + t * dz) + tz * ds
+    let ec = productError(zz, pc, cp) + pc * (productError(z, z, zz) + 2.0 * z * dz) + zz * dc
+    let half = -0.5 * z
+    let head = 1.0 + half
+    let sh = t + sp
+    let ch = head + cp
+    let sl = sumError(t, sp, sh) + es + angle.lo * ch
+    let cl = sumError(head, cp, ch) + sumError(1.0, half, head) + ec - 0.5 * dz - angle.lo * sh
+    let s = splitSum(sh, sl)
+    let c = splitSum(ch, cl)
+    let odd = angle.quadrant % 2 == 1
+    let upper = angle.quadrant >= 2
+    if mode == 1 {
+        let v = if odd :: s.hi else c.hi
+        return if odd != upper :: -v else v
+    }
+    if mode == 0 {
+        let v = if odd :: c.hi else s.hi
+        return if signbit(x) != upper :: -v else v
+    }
+    let a = if odd :: c else s
+    let b = if odd :: s else c
+    let q = a.hi / b.hi
+    let p = q * b.hi
+    let error = ((a.hi - p) - productError(q, b.hi, p)) + (a.lo - q * b.lo)
+    let result = q + error / b.hi
+    return if signbit(x) != odd :: -result else result
+}
+
+pub fun sin(x f64) f64 { return trig(x, 0) }
+pub fun cos(x f64) f64 { return trig(x, 1) }
+pub fun tan(x f64) f64 { return trig(x, 2) }
+
+
+// atan of a ratio in [0, 1]. Reduce about pi/4 when necessary so the
+// alternating series is only evaluated up to tan(pi/8).
+fun smallAtan(x f64, low f64) Split {
+    if x < 1.0e-10 { return Split{hi:x, lo:low} }
+    let rotate = x > 0.41421356237309504880
+    var t = x
+    var tail = low
+    if rotate {
+        let den = x + 1.0
+        let num = x - 1.0
+        t = num / den
+        let p = t * den
+        let err = (num - p) - productError(t, den, p) - t * sumError(x, 1.0, den)
+        tail = (err + low * (1.0 - t)) / den
+    }
+    let z = t * t
+    var q = 0.0
+    var k = 47
+    for k >= 3 {
+        q = 1.0 / f64(k) - z * q
+        k = k - 2
+    }
+    let residual = tail / (1.0 + z) - t * z * q
+    if rotate {
+        let angle = pi * 0.25 + t
+        return splitSum(angle, sumError(pi * 0.25, t, angle) + piLow * 0.25 + residual)
+    }
+    return splitSum(t, residual)
+}
+
+fun subtractAngle(factor f64, v Split) Split {
+    let x = pi * factor
+    let head = x - v.hi
+    return splitSum(head, sumError(x, -v.hi, head) + (piLow * factor - v.lo))
+}
+
+// Positive finite components, with optional corrections for asin/acos.
+// Scale only when a product in the division residual could overflow.
+fun positiveAngle(y f64, x f64, dy f64, dx f64, left bool) f64 {
+    let swap = y > x
+    var num = if swap :: x else y
+    var den = if swap :: y else x
+    let dn = if swap :: dx else dy
+    let dd = if swap :: dy else dx
+    if den > 1.0e290 or den < 1.0e-290 {
+        let k = -exponent(den)
+        num = scale(num, k)
+        den = scale(den, k)
+    }
+    let r = num / den
+    var low = 0.0
+    if r > 1.0e-290 {
+        let p = r * den
+        low = ((num - p) - productError(r, den, p) + (dn - r * dd)) / den
+    }
+    var angle = smallAtan(r, low)
+    if swap { angle = subtractAngle(0.5, angle) }
+    if left { angle = subtractAngle(1.0, angle) }
+    return angle.hi
+}
+
+pub fun atan2(y f64, x f64) f64 {
+    if isNan(x) or isNan(y) { return nan }
+    if y == 0.0 { return if signbit(x) :: copysign(pi, y) else y }
+    if x == 0.0 { return copysign(pi * 0.5, y) }
+    if isInf(y) {
+        if isInf(x) { return copysign(pi * (if x < 0.0 :: 0.75 else 0.25), y) }
+        return copysign(pi * 0.5, y)
+    }
+    if isInf(x) { return copysign(if x < 0.0 :: pi else 0.0, y) }
+    return copysign(positiveAngle(abs(y), abs(x), 0.0, 0.0, x < 0.0), y)
+}
+
+pub fun atan(x f64) f64 { return atan2(x, 1.0) }
+
+// Evaluate sqrt(1-x*x) with the residual of the product retained even
+// when x is the next representable value below 1.
+fun complement(x f64) Split {
+    let p = x * x
+    let h = 1.0 - p
+    let l = sumError(1.0, -p, h) - productError(x, x, p)
+    let root = sqrt(h + l)
+    let square = root * root
+    let error = (h - square) + (l - productError(root, root, square))
+    return Split{hi:root, lo:error / (2.0 * root)}
+}
+
+pub fun asin(x f64) f64 {
+    if abs(x) > 1.0 or isNan(x) { return nan }
+    if abs(x) < 1.0e-10 { return x }
+    if abs(x) == 1.0 { return copysign(pi * 0.5, x) }
+    let c = complement(x)
+    return copysign(positiveAngle(abs(x), c.hi, 0.0, c.lo, false), x)
+}
+
+pub fun acos(x f64) f64 {
+    if abs(x) > 1.0 or isNan(x) { return nan }
+    if x == 1.0 { return 0.0 }
+    if x == -1.0 { return pi }
+    if x == 0.0 { return pi * 0.5 }
+    let c = complement(x)
+    return positiveAngle(c.hi, abs(x), c.lo, 0.0, x < 0.0)
+}

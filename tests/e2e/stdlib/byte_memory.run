@@ -1,0 +1,63 @@
+package main
+
+use "os"
+use "unsafe"
+use "unsafe/memory"
+
+fun verify(n int) !void {
+    let padding = 71
+    var left = alloc([]byte, n + 2 * padding)
+    var right = alloc([]byte, n + 2 * padding)
+    for i in 0..n + 2 * padding {
+        left = append(left, byte(i * 13 + i / 17))
+        right = append(right, byte(211))
+    }
+    let src = unsafe.sliceData(left) + 3
+    let dst = unsafe.sliceData(right) + padding
+    if memory.memcpy(dst, src, n) != dst { panic("memcpy result") }
+    if memory.memcmp(dst, src, n) != 0 { panic("equal bytes") }
+    if memory.memmove(dst, dst, n) != dst { panic("identity") }
+    try os.writeFd(1, right)
+    if n > 0 {
+        let end = padding + n - 1
+        let saved = right[end]
+        if saved == byte(0) { right[end] = byte(255) }
+        else { right[end] = byte(0) }
+        let diff = int(right[end]) - int(saved)
+        if memory.memcmp(dst, src, n) != diff or memory.memcmp(src, dst, n) != -diff { panic("unsigned difference") }
+        right[end] = saved
+    }
+    for offset in []int{1, 3, 7, 16, 31, 32, 33, 64} {
+        if memory.memmove(dst + offset, dst, n) != dst + offset { panic("move right") }
+        try os.writeFd(1, right)
+        if memory.memmove(dst - offset, dst, n) != dst - offset { panic("move left") }
+        try os.writeFd(1, right)
+    }
+    if memory.memset(dst, 513, n) != dst { panic("fill") }
+    if memory.indexByte(dst, 255, n) != -1 { panic("absent") }
+    if n > 0 {
+        right[padding + n - 1] = byte(255)
+        if memory.indexByte(dst, -1, n) != n - 1 { panic("last") }
+        right[padding + n / 2] = byte(255)
+        if memory.indexByte(dst, 511, n) != n / 2 { panic("first") }
+    }
+    try os.writeFd(1, right)
+}
+
+fun checks() !void {
+    for n in []int{-1, 0} {
+        if memory.indexByte(0, 0, n) != -1 or memory.memcmp(0, 0, n) != 0 { panic("empty search") }
+        if memory.memcpy(0, 0, n) != 0 or memory.memmove(0, 0, n) != 0 or memory.memset(0, 1, n) != 0 { panic("empty write") }
+    }
+    for n in 0..193 { try verify(n) }
+    for n in []int{255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 16383, 16384, 16385, 65537} {
+        try verify(n)
+    }
+}
+
+pub fun main() {
+    switch checks() {
+        .ok :: {},
+        .err(_) :: { panic("write failed") },
+    }
+}

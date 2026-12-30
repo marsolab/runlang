@@ -134,5 +134,7 @@ field struct_stat.st_mtime 48 8
 record struct_timespec 16 8
 field struct_timespec.tv_sec 0 8
 field struct_timespec.tv_nsec 8 8
+record struct_tm 56 8
+field struct_tm.tm_gmtoff 40 8
 scalar uintptr_t 8 8
 scalar va_list 8 8

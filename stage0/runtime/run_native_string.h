@@ -34,6 +34,10 @@ int64_t run_native_str_from_bytes(char const * p_bytes, size_t p_size);
 /// Borrow run_native_str_len(value) bytes while the string remains alive.
 char const * run_native_str_bytes(int64_t p_value);
 int64_t run_native_str_len(int64_t p_value);
+
+/// The backing bytes live in the module's static literal section. Only
+/// the slice descriptor participates in frame ownership.
+int64_t run_native_str_embedded_bytes(int64_t p_value);
 void run_native_str_chunk(int64_t p_value, int64_t p_offset, int64_t p_word, int64_t p_count);
 int64_t run_native_str_concat(int64_t p_left, int64_t p_right);
 int64_t run_native_str_equal(int64_t p_left, int64_t p_right);

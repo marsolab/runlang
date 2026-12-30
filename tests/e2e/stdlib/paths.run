@@ -1,0 +1,51 @@
+package main
+
+use "fmt"
+use "os"
+use "path"
+use "url"
+
+fun relative(base string, target string) {
+    switch path.rel(base, target) {
+        .ok(s) :: { fmt.println(s) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun unescaped(result !string) {
+    switch result {
+        .ok(value) :: { fmt.println(value) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun exercise() !void {
+    fmt.print("n=", 7, " ")
+    fmt.printf("0x%04x/%s %%\n", 31, "雪")
+    fmt.eprintln("progress", 2, false)
+    fmt.println(fmt.sprint("a", 42, true), fmt.sprintln("a", 42, true) == "a 42 true\n")
+    let base = try url.parse("https://example.org/x")
+    let child = try url.parse("//example.org/x")
+    fmt.println(base.isAbs(), child.isAbs())
+    unescaped(url.pathUnescape("/a+b%2Fc%20%C3%A9"))
+    unescaped(url.queryUnescape("a+b%2Bc%26"))
+    unescaped(url.pathUnescape("%0"))
+    unescaped(url.queryUnescape("%GG"))
+    fmt.println(path.join("a", "", "../b", "//c/"), path.join("", "") == "", path.join("/", "../a") == "/a")
+    relative("a/b/c", "a/b/d/e")
+    relative("../a/b", "../z/")
+    relative("x//a", "x/b/../a")
+    relative("/a", "b")
+    relative("../a", "z")
+    let args = os.args()
+    for i in 1..len(args) {
+        let s = args[i]
+        let parts = path.split(s)
+        fmt.printf("%s|%s|%s|%s|%s|%s|%v\n", path.clean(s), path.base(s), path.dir(s), path.ext(s),
+                   parts.dir, parts.file, path.isAbs(s))
+    }
+}
+
+pub fun main() {
+    switch exercise() { .ok :: {}, .err(e) :: { panic(e) } }
+}

@@ -1,0 +1,146 @@
+package template
+
+use "strings"
+
+type NodeKind = .text | .printDot | .action | .branch | .withBlock | .rangeBlock
+    | .breakLoop | .continueLoop | .invoke | .skip
+
+// A block's first arm is [pc+1, alternate), its second is [alternate, next).
+// Definition bodies are stored inline and skipped by the enclosing program.
+Node struct {
+    kind NodeKind
+    text string
+    pipe int
+    alternate int
+    next int
+}
+
+Span struct {
+    start int
+    end int
+}
+
+Parser struct {
+    input []Segment
+    pos int
+    code []Node
+    pipes []Pipeline
+    names []string
+    scope int
+    definitions map[string]Span
+}
+
+fun (p &Parser) control(tokens []string, depth int, loops int) !void {
+    if depth >= 100 { return TemplateError.parse_error }
+    let mark = len(p.names)
+    var n Node
+    n.kind = NodeKind.branch
+    var limit = 1
+    var nesting = loops
+    if tokens[0] == "with" { n.kind = NodeKind.withBlock }
+    if tokens[0] == "range" {
+        n.kind = NodeKind.rangeBlock
+        limit = 2
+        nesting = loops + 1
+    }
+    n.pipe = try p.pipeline(tokens[1..], limit)
+    let index = len(p.code)
+    p.code = append(p.code, n)
+    let bound = len(p.names)
+    var stop = try p.body(depth + 1, nesting)
+    n.alternate = len(p.code)
+    if len(stop) == 0 { return TemplateError.parse_error }
+    if stop[0] == "else" {
+        p.names = p.names[..bound]
+        if len(stop) > 1 {
+            if stop[1] != tokens[0] or tokens[0] == "range" { return TemplateError.parse_error }
+            try p.control(stop[1..], depth + 1, loops)
+        } else {
+            stop = try p.body(depth + 1, loops)
+            if len(stop) != 1 or stop[0] != "end" { return TemplateError.parse_error }
+        }
+    } else if len(stop) != 1 { return TemplateError.parse_error }
+    n.next = len(p.code)
+    p.code[index] = n
+    p.names = p.names[..mark]
+}
+
+fun (p @Parser) empty(span Span) bool {
+    for i in span.start..span.end {
+        if p.code[i].kind != NodeKind.text or strings.trim(p.code[i].text) != "" { return false }
+    }
+    return true
+}
+
+fun (p &Parser) named(tokens []string, depth int) !void {
+    if len(tokens) < 2 or (tokens[1][0] != 34 and tokens[1][0] != 96) {
+        return TemplateError.parse_error
+    }
+    var n Node
+    n.text = try unquote(tokens[1])
+    n.kind = NodeKind.invoke
+    n.pipe = -1
+    if tokens[0] == "define" {
+        if len(tokens) != 2 or depth != 0 { return TemplateError.parse_error }
+        n.kind = NodeKind.skip
+    } else if len(tokens) > 2 {
+        n.pipe = try p.pipeline(tokens[2..], 0)
+    } else if tokens[0] == "block" { return TemplateError.parse_error }
+    let index = len(p.code)
+    n.next = index + 1
+    p.code = append(p.code, n)
+    if tokens[0] == "template" { return }
+    if depth >= 100 { return TemplateError.parse_error }
+    let outer = p.scope
+    p.scope = len(p.names)
+    p.names = append(p.names, "$")
+    let stop = try p.body(depth + 1, 0)
+    if len(stop) != 1 or stop[0] != "end" { return TemplateError.parse_error }
+    p.names = p.names[..p.scope]
+    p.scope = outer
+    n.next = len(p.code)
+    p.code[index] = n
+    let span = Span{start: index + 1, end: n.next}
+    if hasKey(p.definitions, n.text) {
+        if p.empty(span) { return }
+        if not p.empty(p.definitions[n.text]) { return TemplateError.parse_error }
+    }
+    p.definitions[n.text] = span
+}
+
+fun (p &Parser) body(depth int, loops int) ![]string {
+    for p.pos < len(p.input) {
+        let part = p.input[p.pos]
+        p.pos = p.pos + 1
+        let tokens = part.tokens
+        var n Node
+        n.next = len(p.code) + 1
+        if len(tokens) == 0 {
+            n.kind = NodeKind.text
+            n.text = part.text
+        } else {
+            let op = tokens[0]
+            if op == "end" or op == "else" { return .ok(tokens) }
+            if op == "range" or op == "with" or op == "if" {
+                try p.control(tokens, depth, loops)
+                continue
+            }
+            if op == "template" or op == "define" or op == "block" {
+                try p.named(tokens, depth)
+                continue
+            }
+            if op == "break" or op == "continue" {
+                if len(tokens) != 1 or loops == 0 { return TemplateError.parse_error }
+                n.kind = NodeKind.breakLoop
+                if op == "continue" { n.kind = NodeKind.continueLoop }
+            } else if len(tokens) == 1 and op == "." {
+                n.kind = NodeKind.printDot
+            } else {
+                n.kind = NodeKind.action
+                n.pipe = try p.pipeline(tokens, 1)
+            }
+        }
+        p.code = append(p.code, n)
+    }
+    return .ok([]string{})
+}

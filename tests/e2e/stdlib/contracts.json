@@ -1,0 +1,2860 @@
+[
+  {
+    "package": "archive/tar",
+    "client": "tar",
+    "test": "test_tar",
+    "expect": "Read and write the tar fixtures with partial I/O. Preserve file contents and metadata, reject malformed headers and propagate short writes and close errors.",
+    "symbols": [
+      "Reader.next",
+      "Reader.read",
+      "Writer.close",
+      "Writer.flush",
+      "Writer.write",
+      "Writer.writeHeader",
+      "newReader",
+      "newWriter"
+    ]
+  },
+  {
+    "package": "archive/zip",
+    "client": "zip",
+    "test": "test_zip",
+    "expect": "Read and emit ZIP entries interoperable with Python zipfile. Check entry contents, comments, invalid offsets, stale writers and failing sinks.",
+    "symbols": [
+      "EntryReader.close",
+      "EntryReader.read",
+      "EntryWriter.write",
+      "Reader.files",
+      "Reader.open",
+      "Writer.close",
+      "Writer.create",
+      "Writer.createHeader",
+      "Writer.setComment",
+      "newReader",
+      "newWriter",
+      "openReader"
+    ],
+    "indirect": [
+      "EntryReader.close",
+      "EntryReader.read",
+      "EntryWriter.write"
+    ]
+  },
+  {
+    "package": "asm",
+    "client": "topology",
+    "test": "test_topology",
+    "expect": "Match host architecture and cache line size. Verify feature relationships and byte preservation through prefetch, flush and memory fences.",
+    "symbols": [
+      "arch",
+      "cacheLineSize",
+      "fence",
+      "flushCacheLine",
+      "hasAvx",
+      "hasAvx2",
+      "hasAvx512",
+      "hasNeon",
+      "hasSse42",
+      "hasSve",
+      "loadFence",
+      "prefetch",
+      "storeFence"
+    ]
+  },
+  {
+    "package": "bufio",
+    "client": "bufio",
+    "test": "test_bufio",
+    "expect": "Scan one-byte chunks into exact byte, word, line and rune tokens. Reject oversize tokens and invalid split offsets, preserve buffer contents through EOF.",
+    "symbols": [
+      "Scanner.buffer",
+      "Scanner.bytes",
+      "Scanner.err",
+      "Scanner.scan",
+      "Scanner.split",
+      "Scanner.text",
+      "newScanner",
+      "scanBytes",
+      "scanLines",
+      "scanRunes",
+      "scanWords"
+    ],
+    "callbacks": [
+      "scanBytes",
+      "scanLines",
+      "scanRunes",
+      "scanWords"
+    ]
+  },
+  {
+    "package": "bytes",
+    "client": "text_values",
+    "test": "test_text_values",
+    "expect": "Preserve arbitrary binary values through buffer writes, overlapping growth, bounded reuse, partial reads and EOF. Verify byte-wise search, split, join, trim, copies and ASCII casing. Count matching bytes in empty, aligned and offset inputs.",
+    "symbols": [
+      "Buffer.bytes",
+      "Buffer.cap",
+      "Buffer.len",
+      "Buffer.read",
+      "Buffer.reset",
+      "Buffer.string",
+      "Buffer.write",
+      "Buffer.writeByte",
+      "Buffer.writeString",
+      "contains",
+      "countByte",
+      "equal",
+      "hasPrefix",
+      "hasSuffix",
+      "index",
+      "join",
+      "repeat",
+      "split",
+      "toLower",
+      "toUpper",
+      "trim"
+    ]
+  },
+  {
+    "package": "cli",
+    "client": "cli",
+    "test": "test_cli",
+    "expect": "Resolve command paths and aliases, run hooks and validators in order, inherit flags and report errors with the expected help and exit behavior.",
+    "symbols": [
+      "CliError.asError",
+      "Command.addCommand",
+      "Command.addCommands",
+      "Command.allFlags",
+      "Command.execute",
+      "Command.executeWith",
+      "Command.findCommand",
+      "Command.flags",
+      "Command.fullName",
+      "Command.hasFlags",
+      "Command.hasInheritedFlags",
+      "Command.hasPersistentFlags",
+      "Command.hasSubcommands",
+      "Command.isRunnable",
+      "Command.nameAndAliases",
+      "Command.parent",
+      "Command.persistentFlags",
+      "Command.removeCommand",
+      "Command.root",
+      "Command.setAliases",
+      "Command.setArgsValidator",
+      "Command.setDeprecated",
+      "Command.setExample",
+      "Command.setHidden",
+      "Command.setLong",
+      "Command.setPostRun",
+      "Command.setPreRun",
+      "Command.setRun",
+      "Command.setShort",
+      "Command.setSilenceErrors",
+      "Command.setSilenceUsage",
+      "Command.setVersion",
+      "addCommand",
+      "arbitraryArgs",
+      "exactArgs",
+      "execute",
+      "maxArgs",
+      "minArgs",
+      "new",
+      "noArgs",
+      "rangeArgs",
+      "setVersion",
+      "validArgs"
+    ]
+  },
+  {
+    "package": "cli",
+    "client": "command_help",
+    "test": "test_command_help",
+    "expect": "Check local shadowing of inherited options and compare help and usage text with both output streams.",
+    "symbols": [
+      "Command.help",
+      "Command.helpText",
+      "Command.inheritedFlags",
+      "Command.usage",
+      "Command.usageText"
+    ]
+  },
+  {
+    "package": "cmp",
+    "client": "collections",
+    "test": "test_collections",
+    "expect": "Respect numeric, UTF-8 byte prefix and custom ordering. Select minima, maxima and bounded values. Panic on inverted clamp bounds.",
+    "symbols": [
+      "clamp",
+      "clampInt",
+      "compare",
+      "max",
+      "maxFloat",
+      "maxInt",
+      "min",
+      "minFloat",
+      "minInt"
+    ]
+  },
+  {
+    "package": "compress/flate",
+    "client": "flate",
+    "test": "test_flate",
+    "expect": "Decode independent deflate streams and emit streams accepted by zlib, including preset dictionaries. Exercise partial transfers, flush, reset, EOF and errors.",
+    "symbols": [
+      "Reader.close",
+      "Reader.read",
+      "Writer.close",
+      "Writer.flush",
+      "Writer.reset",
+      "Writer.write",
+      "newReader",
+      "newReaderDict",
+      "newWriter",
+      "newWriterDict",
+      "newWriterLevel"
+    ]
+  },
+  {
+    "package": "compress/gzip",
+    "client": "wrapped",
+    "test": "test_wrapped_compression",
+    "expect": "Interoperate with Python gzip across chunk boundaries. Check stream framing, error handling, flush, close and reuse after reset.",
+    "symbols": [
+      "Reader.close",
+      "Reader.header",
+      "Reader.read",
+      "Writer.close",
+      "Writer.flush",
+      "Writer.reset",
+      "Writer.setHeader",
+      "Writer.write",
+      "multiReader",
+      "newReader",
+      "newWriter",
+      "newWriterLevel"
+    ]
+  },
+  {
+    "package": "compress/zlib",
+    "client": "wrapped",
+    "test": "test_wrapped_compression",
+    "expect": "Interoperate with Python zlib across chunk boundaries. Check stream framing, error handling, flush, close and reuse after reset.",
+    "symbols": [
+      "Reader.close",
+      "Reader.read",
+      "Writer.close",
+      "Writer.flush",
+      "Writer.reset",
+      "Writer.write",
+      "newReader",
+      "newReaderDict",
+      "newWriter",
+      "newWriterLevel",
+      "newWriterLevelDict"
+    ],
+    "indirect": [
+      "Reader.read"
+    ]
+  },
+  {
+    "package": "compress/zstd",
+    "client": "zstd_decode",
+    "test": "test_zstd",
+    "expect": "Decode raw, RLE, Huffman and sequence blocks, dictionaries, short reads and concatenated frames against the zstd CLI. Enforce limits, checksum, truncation, sticky errors, EOF and close behavior.",
+    "symbols": [
+      "Reader.close",
+      "Reader.read",
+      "decompress",
+      "newReader",
+      "newReaderDict"
+    ]
+  },
+  {
+    "package": "compress/zstd",
+    "client": "zstd_encode",
+    "test": "test_zstd",
+    "expect": "Require zstd to recover every encoded byte for single calls and partial writes. Verify level bounds, frame size, checksum, flush prefixes, reset with dictionaries and persistent sink errors. Accept read-only input for the frame checksum.",
+    "symbols": [
+      "Writer.close",
+      "Writer.flush",
+      "Writer.reset",
+      "Writer.write",
+      "compress",
+      "compressLevel",
+      "newWriter",
+      "newWriterDict",
+      "newWriterLevel"
+    ]
+  },
+  {
+    "package": "context",
+    "client": "context",
+    "test": "test_native_no_dce_examples",
+    "expect": "Preserve shadowed values, propagate cancellation only to descendants and respect earlier deadlines including past and saturated times.",
+    "symbols": [
+      "CancelResult.cancel",
+      "TODO",
+      "empty",
+      "withCancel",
+      "withDeadline",
+      "withTimeout",
+      "withValue"
+    ]
+  },
+  {
+    "package": "crypto",
+    "client": "crypto_client",
+    "test": "test_crypto_conformance",
+    "expect": "Round trip random-key authenticated messages. Reject tampering, change the nonce per call and distinguish valid and modified signed messages.",
+    "symbols": [
+      "decrypt",
+      "encrypt",
+      "randBytes",
+      "sign",
+      "verify"
+    ]
+  },
+  {
+    "package": "crypto",
+    "client": "crypto_streams",
+    "test": "test_crypto_streams",
+    "expect": "Verify BLAKE3 and 32 byte HKDF with HMAC-BLAKE3 against independent vectors.",
+    "symbols": [
+      "deriveKey",
+      "hash"
+    ]
+  },
+  {
+    "package": "crypto/aes",
+    "client": "ciphers",
+    "test": "test_native_symmetric_vectors",
+    "expect": "Match the AES block and mode vectors, output sizes and split transfers. Reject invalid key, block, nonce or authentication inputs as specified by the fixture.",
+    "symbols": [
+      "Block.blockSize",
+      "Block.decrypt",
+      "Block.encrypt",
+      "newCipher"
+    ]
+  },
+  {
+    "package": "crypto/argon2",
+    "client": "crypto_client",
+    "test": "test_crypto_conformance",
+    "expect": "Match the independent 33-byte Argon2id vector for password and somesalt.",
+    "symbols": [
+      "idKey"
+    ]
+  },
+  {
+    "package": "crypto/argon2",
+    "client": "crypto_streams",
+    "test": "test_crypto_streams",
+    "expect": "Match Argon2i and Argon2d for the independent 33 byte libargon2 vectors.",
+    "symbols": [
+      "dKey",
+      "key"
+    ]
+  },
+  {
+    "package": "crypto/blake2b",
+    "client": "crypto_vectors",
+    "test": "test_native_crypto_vectors",
+    "expect": "Match independent vectors for each constructor and digest size. Check block size, write count, reset, split input and prefix-preserving finalization.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "new256",
+      "new384",
+      "new512",
+      "sum256",
+      "sum512"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/blake3",
+    "client": "crypto_vectors",
+    "test": "test_native_crypto_vectors",
+    "expect": "Match independent vectors for each constructor and digest size. Check block size, write count, reset, split input and prefix-preserving finalization.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "new",
+      "newDeriveKey",
+      "newKeyed",
+      "sum256"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/chacha20",
+    "client": "crypto_streams",
+    "test": "test_crypto_streams",
+    "expect": "Match RFC 8439 and libsodium XChaCha20 block 1 including split in-place transfers. Reject invalid nonces and stop before the counter wraps.",
+    "symbols": [
+      "Cipher.setCounter",
+      "Cipher.xorKeyStream",
+      "newUnauthenticated",
+      "newXUnauthenticated"
+    ]
+  },
+  {
+    "package": "crypto/chacha20poly1305",
+    "client": "aead",
+    "test": "test_public_aead",
+    "expect": "Match RFC 8439 and XChaCha20 vectors, sizes and authenticated round trips. Reject bad keys and modified associated data.",
+    "symbols": [
+      "AEAD.nonceSize",
+      "AEAD.open",
+      "AEAD.overhead",
+      "AEAD.seal",
+      "new",
+      "newX"
+    ],
+    "indirect": [
+      "AEAD.nonceSize",
+      "AEAD.open",
+      "AEAD.overhead",
+      "AEAD.seal"
+    ]
+  },
+  {
+    "package": "crypto/cipher",
+    "client": "ciphers",
+    "test": "test_native_symmetric_vectors",
+    "expect": "Match the AES block and mode vectors, output sizes and split transfers. Reject invalid key, block, nonce or authentication inputs as specified by the fixture.",
+    "symbols": [
+      "CBCDecrypter.blockSize",
+      "CBCDecrypter.cryptBlocks",
+      "CBCEncrypter.blockSize",
+      "CBCEncrypter.cryptBlocks",
+      "CFBDecrypter.xorKeyStream",
+      "CFBEncrypter.xorKeyStream",
+      "CTRStream.xorKeyStream",
+      "GCM.nonceSize",
+      "GCM.open",
+      "GCM.overhead",
+      "GCM.seal",
+      "OFBStream.xorKeyStream",
+      "newCBCDecrypter",
+      "newCBCEncrypter",
+      "newCFBDecrypter",
+      "newCFBEncrypter",
+      "newCTR",
+      "newGCM",
+      "newGCMWithNonceSize",
+      "newOFB"
+    ],
+    "indirect": [
+      "CBCDecrypter.blockSize",
+      "CBCDecrypter.cryptBlocks",
+      "CBCEncrypter.blockSize",
+      "CBCEncrypter.cryptBlocks",
+      "CFBDecrypter.xorKeyStream",
+      "CFBEncrypter.xorKeyStream",
+      "CTRStream.xorKeyStream",
+      "GCM.nonceSize",
+      "GCM.open",
+      "GCM.overhead",
+      "GCM.seal",
+      "OFBStream.xorKeyStream"
+    ]
+  },
+  {
+    "package": "crypto/ecdh",
+    "client": "elliptic_public",
+    "test": "test_elliptic_public",
+    "expect": "Generate pairs for all three curves, round trip public keys, reject shortened encodings and compare public lengths and shared secrets in both directions.",
+    "symbols": [
+      "PrivateKey.bytes",
+      "PrivateKey.ecdh",
+      "PrivateKey.public",
+      "PrivateKey.publicKey",
+      "PublicKey.bytes",
+      "generateKey",
+      "newPublicKey"
+    ]
+  },
+  {
+    "package": "crypto/ecdsa",
+    "client": "elliptic_public",
+    "test": "test_elliptic_public",
+    "expect": "Verify signatures and Signer defaults for P-256, P-384 and P-521 through OpenSSL. Import valid keys, reject short scalars and check public representations, deterministic signing and truncated DER rejection.",
+    "symbols": [
+      "PrivateKey.bytes",
+      "PrivateKey.concretePublic",
+      "PrivateKey.public",
+      "PrivateKey.publicKey",
+      "PrivateKey.sign",
+      "PublicKey.bytes",
+      "generateKey",
+      "newPrivateKey",
+      "signASN1",
+      "verifyASN1"
+    ]
+  },
+  {
+    "package": "crypto/ed25519",
+    "client": "crypto_client",
+    "test": "test_crypto_conformance",
+    "expect": "Generate a pair usable by the public signing and verification wrappers.",
+    "symbols": [
+      "generateKey"
+    ]
+  },
+  {
+    "package": "crypto/ed25519",
+    "client": "elliptic_public",
+    "test": "test_elliptic_public",
+    "expect": "Check RFC 8032 seed, public projections and signatures including the Signer interface. Reject a modified message.",
+    "symbols": [
+      "PrivateKey.bytes",
+      "PrivateKey.concretePublic",
+      "PrivateKey.public",
+      "PrivateKey.publicKey",
+      "PrivateKey.seed",
+      "PrivateKey.sign",
+      "PublicKey.bytes",
+      "newKeyFromSeed",
+      "newPublicKey",
+      "sign",
+      "verify"
+    ]
+  },
+  {
+    "package": "crypto/hkdf",
+    "client": "crypto_streams",
+    "test": "test_crypto_streams",
+    "expect": "Verify SHA-256 extract and expand with Python hmac, split reads and zero-length output. Reject invalid lengths and reads past the 255-block limit.",
+    "symbols": [
+      "HkdfReader.read",
+      "expand",
+      "extract",
+      "new"
+    ],
+    "indirect": [
+      "HkdfReader.read"
+    ]
+  },
+  {
+    "package": "crypto/hmac",
+    "client": "crypto_streams",
+    "test": "test_crypto_streams",
+    "expect": "Compare incremental HMAC-SHA256 with Python hmac, check block and digest sizes, repeated sums with a prefix, reset and unequal lengths.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "equal",
+      "new"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/jwk",
+    "client": "jwk",
+    "test": "test_jwk_lookup_and_errors",
+    "expect": "Validate JSON and key parameters, export signed and private fixture components, preserve extensions, verify independent JWS and enforce size, trust, redirect and timeout policy.",
+    "symbols": [
+      "Key.algorithm",
+      "Key.keyId",
+      "Key.keyType",
+      "Key.keyUse",
+      "Key.toJSON",
+      "Key.toPublicKey",
+      "KeySet.findKey",
+      "KeySet.toJSON",
+      "fetchKeySet",
+      "fromPrivateKey",
+      "fromPublicKey",
+      "parseKey",
+      "parseKeySet"
+    ]
+  },
+  {
+    "package": "crypto/jwt",
+    "client": "jwt_public",
+    "test": "test_jwt_public",
+    "expect": "Verify compact JWS with all nine algorithms using independent HMAC, OpenSSL and Ed25519 oracles. Check claims, expiry, malformed signatures, wrong keys, sizes and algorithm separation.",
+    "symbols": [
+      "Token.isExpired",
+      "Token.validate",
+      "parse",
+      "parseUnverified",
+      "parseWithKey",
+      "sign",
+      "signWithKey"
+    ]
+  },
+  {
+    "package": "crypto/md5",
+    "client": "hashes",
+    "test": "test_native_symmetric_vectors",
+    "expect": "Match published digest vectors and dimensions. Preserve exact bytes across uneven writes, finalization, prefix sums and reset.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "new",
+      "sum"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/pbkdf2",
+    "client": "crypto_vectors",
+    "test": "test_native_crypto_vectors",
+    "expect": "Match the derived bytes at the specified iteration counts and output lengths.",
+    "symbols": [
+      "key"
+    ]
+  },
+  {
+    "package": "crypto/rand",
+    "client": "random_subtle",
+    "test": "test_random_subtle",
+    "expect": "Read exactly the requested slice, bound single and multibyte samples and shuffle indices, reject invalid arguments and check the documented odd candidate shape of prime.",
+    "symbols": [
+      "bytes",
+      "int",
+      "intn",
+      "prime",
+      "read",
+      "shuffle"
+    ]
+  },
+  {
+    "package": "crypto/rsa",
+    "client": "rsa_public",
+    "test": "test_rsa_public",
+    "expect": "Round trip private parameters and reject altered CRT and exponent inputs. Check key size and public projections, OAEP with correct and wrong labels, reject swapped padding schemes. Verify PKCS1v15 and PSS including Signer defaults with OpenSSL.",
+    "symbols": [
+      "PrivateKey.bytes",
+      "PrivateKey.concretePublic",
+      "PrivateKey.parameters",
+      "PrivateKey.public",
+      "PrivateKey.publicKey",
+      "PrivateKey.sign",
+      "PublicKey.bytes",
+      "decryptOAEP",
+      "encryptOAEP",
+      "generateKey",
+      "newPrivateKey",
+      "signPKCS1v15",
+      "signPSS",
+      "verifyPKCS1v15",
+      "verifyPSS"
+    ]
+  },
+  {
+    "package": "crypto/scrypt",
+    "client": "scrypt",
+    "test": "test_native_crypto_wrappers",
+    "expect": "Match RFC 7914 section 12 examples and reject invalid N.",
+    "symbols": [
+      "key"
+    ]
+  },
+  {
+    "package": "crypto/sha1",
+    "client": "hashes",
+    "test": "test_native_symmetric_vectors",
+    "expect": "Match published digest vectors and dimensions. Preserve exact bytes across uneven writes, finalization, prefix sums and reset.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "new",
+      "sum"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/sha256",
+    "client": "crypto_vectors",
+    "test": "test_native_crypto_vectors",
+    "expect": "Match independent vectors for each constructor and digest size. Check block size, write count, reset, split input and prefix-preserving finalization.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "new",
+      "new224",
+      "sum224",
+      "sum256"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/sha3",
+    "client": "hashes",
+    "test": "test_native_symmetric_vectors",
+    "expect": "Match published digest vectors and dimensions. Preserve exact bytes across uneven writes, finalization, prefix sums and reset.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "ShakeDigest.read",
+      "ShakeDigest.reset",
+      "ShakeDigest.write",
+      "new256",
+      "new512",
+      "newShake128",
+      "newShake256",
+      "sum256",
+      "sum512"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "ShakeDigest.read",
+      "ShakeDigest.reset",
+      "ShakeDigest.write"
+    ]
+  },
+  {
+    "package": "crypto/sha512",
+    "client": "crypto_vectors",
+    "test": "test_native_crypto_vectors",
+    "expect": "Match independent vectors for each constructor and digest size. Check block size, write count, reset, split input and prefix-preserving finalization.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write",
+      "new",
+      "new384",
+      "new512224",
+      "new512256",
+      "sum384",
+      "sum512"
+    ],
+    "indirect": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum",
+      "Digest.write"
+    ]
+  },
+  {
+    "package": "crypto/subtle",
+    "client": "crypto_client",
+    "test": "test_crypto_conformance",
+    "expect": "Distinguish unequal ciphertexts and equal shared secrets.",
+    "symbols": [
+      "constantTimeCompare"
+    ]
+  },
+  {
+    "package": "crypto/subtle",
+    "client": "random_subtle",
+    "test": "test_random_subtle",
+    "expect": "Check byte equality exhaustively, signed word extremes for equality and selection, nonnegative ordering, masked copy and bounded in-place XOR.",
+    "symbols": [
+      "constantTimeByteEq",
+      "constantTimeCompare",
+      "constantTimeCopy",
+      "constantTimeEq",
+      "constantTimeLessOrEq",
+      "constantTimeSelect",
+      "xorBytes"
+    ]
+  },
+  {
+    "package": "crypto/tls",
+    "client": "tls",
+    "test": "test_tls_interop",
+    "expect": "Authenticate TLS 1.2 and 1.3 peers on loopback, enforce the requested ALPN, version, SNI and deadlines. Exchange exact binary data across records and copied handles and check close notifications. Reject invalid peers and malformed records.",
+    "symbols": [
+      "Conn.close",
+      "Conn.connectionState",
+      "Conn.handshake",
+      "Conn.localAddr",
+      "Conn.read",
+      "Conn.remoteAddr",
+      "Conn.setDeadline",
+      "Conn.setReadDeadline",
+      "Conn.setWriteDeadline",
+      "Conn.write",
+      "Listener.accept",
+      "Listener.close",
+      "client",
+      "defaultConfig",
+      "dial",
+      "dialWithDialer",
+      "loadX509KeyPair",
+      "newListener",
+      "server"
+    ]
+  },
+  {
+    "package": "crypto/tls",
+    "client": "tls_keys",
+    "test": "test_tls_keys",
+    "expect": "Load leaf-first chains with matching PKCS #1, SEC 1 and PKCS #8 keys. Reject mismatched keys, malformed DER and encrypted or truncated PEM.",
+    "symbols": [
+      "loadX509KeyPair"
+    ]
+  },
+  {
+    "package": "crypto/x25519",
+    "client": "crypto_client",
+    "test": "test_crypto_conformance",
+    "expect": "Generate independent pairs and derive identical shared secrets in both directions.",
+    "symbols": [
+      "PrivateKey.ecdh",
+      "generateKey"
+    ]
+  },
+  {
+    "package": "crypto/x25519",
+    "client": "elliptic_public",
+    "test": "test_elliptic_public",
+    "expect": "Match RFC 7748 scalar and base multiplication and check the public key from a generated private key.",
+    "symbols": [
+      "PrivateKey.bytes",
+      "PrivateKey.ecdh",
+      "PrivateKey.public",
+      "PrivateKey.publicKey",
+      "PublicKey.bytes",
+      "generateKey",
+      "scalarBaseMult",
+      "scalarMult"
+    ]
+  },
+  {
+    "package": "crypto/x25519",
+    "client": "jwk",
+    "test": "test_jwk_lookup_and_errors",
+    "expect": "Import the fixed 32-byte scalar and point, verify derived public bytes independently, and modify a copy without changing the key.",
+    "symbols": [
+      "PrivateKey.bytes",
+      "PrivateKey.public",
+      "PublicKey.bytes",
+      "newPrivateKey",
+      "newPublicKey"
+    ]
+  },
+  {
+    "package": "crypto/x509",
+    "client": "x509",
+    "test": "test_x509",
+    "expect": "Parse strict DER, PEM and certificate lists. Preserve names, validity, SAN and extension data. Authenticate a path to a configured anchor at the chosen time with the expected name and purpose. Reject malformed or altered certificates and invalid chains. Deduplicate and isolate trust pools.",
+    "symbols": [
+      "CertPool.addCert",
+      "CertPool.contains",
+      "CertPool.len",
+      "Certificate.commonName",
+      "Certificate.isExpired",
+      "Certificate.isValidAt",
+      "Certificate.verify",
+      "Name.toString",
+      "newCertPool",
+      "parseCertificate",
+      "parseCertificatePEM",
+      "parseCertificates",
+      "systemCertPool",
+      "verifyOptions"
+    ]
+  },
+  {
+    "package": "debug",
+    "client": "debug",
+    "test": "test_debug",
+    "expect": "Check the innermost frame, skipped caller, source lines and formatted stderr against a symbolized program. Require resumable breakpoints and nonzero exits with exact assertion and panic messages.",
+    "symbols": [
+      "assert",
+      "assertEq",
+      "breakpoint",
+      "formatStack",
+      "printStack",
+      "stackTrace",
+      "todo",
+      "unreachable"
+    ]
+  },
+  {
+    "package": "embed",
+    "client": "embed",
+    "test": "test_embed",
+    "expect": "Preserve binary and text content after the source tree disappears. Check sorted selection, Go path.Match cases, file cursors, metadata, walk, invalid paths, empty files and read-only views.",
+    "symbols": [
+      "Dir.count",
+      "Dir.fsys",
+      "Dir.glob",
+      "Dir.lookup",
+      "Dir.open",
+      "Dir.readDir",
+      "Dir.readFile",
+      "Dir.readFileString",
+      "EmbedDirEntry.info",
+      "EmbedDirEntry.isDir",
+      "EmbedDirEntry.is_dir",
+      "EmbedDirEntry.name",
+      "EmbedDirEntry.typeMode",
+      "EmbedDirEntry.type_mode",
+      "EmbedFile.close",
+      "EmbedFile.read",
+      "EmbedFile.stat",
+      "EmbedFileInfo.isDir",
+      "EmbedFileInfo.is_dir",
+      "EmbedFileInfo.modTime",
+      "EmbedFileInfo.mod_time",
+      "EmbedFileInfo.mode",
+      "EmbedFileInfo.name",
+      "EmbedFileInfo.size",
+      "File.bytes",
+      "File.isEmpty",
+      "File.name",
+      "File.size",
+      "File.string"
+    ]
+  },
+  {
+    "package": "encoding/base64",
+    "client": "codecs",
+    "test": "test_codecs",
+    "expect": "Match standard and URL-safe Base64 with and without padding, from empty input to 1 MiB. Decode LF and CRLF line breaks. Verify length estimates and reject malformed encodings. Accept read-only sources and return independent writable bytes.",
+    "symbols": [
+      "Encoding.decode",
+      "Encoding.decodeBytes",
+      "Encoding.decodedLen",
+      "Encoding.encode",
+      "Encoding.encodeToBytes",
+      "Encoding.encodedLen"
+    ]
+  },
+  {
+    "package": "encoding/csv",
+    "client": "csv",
+    "test": "test_csv",
+    "expect": "Parse and emit quoted and multiline records with the configured delimiter, skip comment lines and propagate invalid input and write errors.",
+    "symbols": [
+      "Reader.read",
+      "Reader.readAll",
+      "Reader.setComment",
+      "Reader.setDelimiter",
+      "Writer.flush",
+      "Writer.setDelimiter",
+      "Writer.write",
+      "Writer.writeAll",
+      "newReader",
+      "newWriter"
+    ]
+  },
+  {
+    "package": "encoding/hex",
+    "client": "codecs",
+    "test": "test_codecs",
+    "expect": "Match hexadecimal encoding, decoding and dump output for empty and binary inputs. Reject invalid digits and incomplete bytes.",
+    "symbols": [
+      "decode",
+      "decodeBytes",
+      "decodedLen",
+      "dump",
+      "encode",
+      "encodeToBytes",
+      "encodedLen"
+    ]
+  },
+  {
+    "package": "encoding/json",
+    "client": "json",
+    "test": "test_json",
+    "expect": "Parse and render the JSON corpus with exact scalar types and escapes. Distinguish missing keys and null, preserve targets on failure and handle partial I/O.",
+    "symbols": [
+      "Decoder.decode",
+      "Decoder.more",
+      "Encoder.encode",
+      "Encoder.setIndent",
+      "Value.asArray",
+      "Value.asBool",
+      "Value.asFloat",
+      "Value.asInt",
+      "Value.asObject",
+      "Value.asString",
+      "Value.get",
+      "Value.getIndex",
+      "Value.isArray",
+      "Value.isBool",
+      "Value.isFloat",
+      "Value.isInt",
+      "Value.isNull",
+      "Value.isObject",
+      "Value.isString",
+      "marshal",
+      "marshalIndent",
+      "marshalString",
+      "newDecoder",
+      "newEncoder",
+      "parse",
+      "parseString",
+      "unmarshal"
+    ]
+  },
+  {
+    "package": "encoding/json",
+    "client": "json_fields",
+    "test": "test_json_fields",
+    "expect": "Retain requested decoded keys and reject malformed skipped values. Consume one value per call across partial reads and preserve stream errors.",
+    "symbols": [
+      "Decoder.decodeFields",
+      "parseFields"
+    ]
+  },
+  {
+    "package": "encoding/json",
+    "client": "jwk",
+    "test": "test_jwk_lookup_and_errors",
+    "expect": "Reject duplicate decoded member names, unpaired Unicode surrogates and invalid UTF-8. Preserve a valid surrogate pair.",
+    "symbols": [
+      "parseStrict"
+    ]
+  },
+  {
+    "package": "encoding/proto",
+    "client": "proto",
+    "test": "test_proto",
+    "expect": "Match the independent varint, zigzag, fixed width, string and tagged wire bytes. Check field sizes, cursor state, group depth and malformed or truncated values.",
+    "symbols": [
+      "Buffer.bytes",
+      "Buffer.decodeBytes",
+      "Buffer.decodeFixed32",
+      "Buffer.decodeFixed64",
+      "Buffer.decodeString",
+      "Buffer.decodeTag",
+      "Buffer.decodeVarint",
+      "Buffer.encodeBoolField",
+      "Buffer.encodeBytes",
+      "Buffer.encodeBytesField",
+      "Buffer.encodeFixed32",
+      "Buffer.encodeFixed32Field",
+      "Buffer.encodeFixed64",
+      "Buffer.encodeFixed64Field",
+      "Buffer.encodeSint32Field",
+      "Buffer.encodeSint64Field",
+      "Buffer.encodeString",
+      "Buffer.encodeStringField",
+      "Buffer.encodeTag",
+      "Buffer.encodeVarint",
+      "Buffer.encodeVarintField",
+      "Buffer.isFinished",
+      "Buffer.remaining",
+      "Buffer.reset",
+      "Buffer.skipField",
+      "marshal",
+      "newBuffer",
+      "newEmptyBuffer",
+      "newFieldDescriptor",
+      "size",
+      "tagSize",
+      "unmarshal",
+      "varintSize",
+      "zigzagDecode",
+      "zigzagEncode"
+    ]
+  },
+  {
+    "package": "encoding/toml",
+    "client": "toml",
+    "test": "test_toml",
+    "expect": "Round trip scalar payloads, arrays, dotted keys, tables and arrays of tables. Return absent values for invalid lookups and types. Reject malformed documents, preserve a 1 MiB value and handle short I/O. Require stable round trips or declared errors on mutated documents.",
+    "symbols": [
+      "Decoder.decode",
+      "Encoder.encode",
+      "Value.get",
+      "Value.getArray",
+      "Value.getBool",
+      "Value.getFloat",
+      "Value.getInt",
+      "Value.getString",
+      "Value.getTable",
+      "marshal",
+      "newDecoder",
+      "newEncoder",
+      "parse",
+      "parseFile",
+      "unmarshal"
+    ]
+  },
+  {
+    "package": "encoding/xml",
+    "client": "xml",
+    "test": "test_xml",
+    "expect": "Decode UTF-8 tokens, match scoped names, normalize line endings and round trip repeated dynamic children and attributes. Check exact indentation, partial writes, depth limits and malformed input.",
+    "symbols": [
+      "Decoder.decode",
+      "Decoder.skip",
+      "Decoder.token",
+      "Encoder.encode",
+      "Encoder.encodeToken",
+      "Encoder.flush",
+      "Encoder.setIndent",
+      "marshal",
+      "marshalIndent",
+      "newDecoder",
+      "newEncoder",
+      "unmarshal"
+    ]
+  },
+  {
+    "package": "encoding/yaml",
+    "client": "yaml",
+    "test": "test_yaml",
+    "expect": "Preserve YAML core scalar kinds, block and flow collections, anchors and tags. Reject malformed, duplicate, cyclic and over-depth input. Require stable round trips or declared errors on mutated documents. Round trip sorted documents through short transfers and report I/O errors.",
+    "symbols": [
+      "Decoder.decode",
+      "Decoder.more",
+      "Encoder.close",
+      "Encoder.encode",
+      "Value.asBool",
+      "Value.asFloat",
+      "Value.asInt",
+      "Value.asMapping",
+      "Value.asSequence",
+      "Value.asString",
+      "Value.get",
+      "Value.index",
+      "Value.isBool",
+      "Value.isFloat",
+      "Value.isInt",
+      "Value.isMapping",
+      "Value.isNull",
+      "Value.isSequence",
+      "Value.isString",
+      "marshal",
+      "marshalString",
+      "newDecoder",
+      "newEncoder",
+      "parse",
+      "parseString",
+      "unmarshal"
+    ]
+  },
+  {
+    "package": "errors",
+    "client": "errors",
+    "test": "test_errors",
+    "expect": "Match error messages and identities across wrapping, unwrapping, joins and missing targets.",
+    "symbols": [
+      "JoinedError.errors",
+      "JoinedError.message",
+      "SimpleError.message",
+      "WrappedError.message",
+      "WrappedError.unwrap",
+      "as",
+      "is",
+      "join",
+      "new",
+      "unwrap",
+      "wrap",
+      "wrapF"
+    ],
+    "indirect": [
+      "JoinedError.message",
+      "WrappedError.message",
+      "WrappedError.unwrap"
+    ]
+  },
+  {
+    "package": "flag",
+    "client": "command_help",
+    "test": "test_command_help",
+    "expect": "Check usage on stderr, typed values including explicitly false required input, missing required flags, selected command, local flags and positional arguments.",
+    "symbols": [
+      "FlagSet.usage",
+      "addCommand",
+      "boolFlagRequired",
+      "command",
+      "commandName",
+      "durationFlag",
+      "durationFlagRequired",
+      "floatFlag",
+      "floatFlagRequired",
+      "intFlagRequired",
+      "stringFlag",
+      "usage"
+    ]
+  },
+  {
+    "package": "flag",
+    "client": "flag",
+    "test": "test_flag",
+    "expect": "Parse typed flags, required values, defaults, subcommands and inherited options. Check argument order, explicit values, generated help and error cases.",
+    "symbols": [
+      "FlagSet.addCommand",
+      "FlagSet.arg",
+      "FlagSet.args",
+      "FlagSet.boolFlag",
+      "FlagSet.boolFlagRequired",
+      "FlagSet.command",
+      "FlagSet.commandName",
+      "FlagSet.durationFlag",
+      "FlagSet.durationFlagRequired",
+      "FlagSet.flagInfo",
+      "FlagSet.floatFlag",
+      "FlagSet.floatFlagRequired",
+      "FlagSet.helpText",
+      "FlagSet.inherit",
+      "FlagSet.intFlag",
+      "FlagSet.intFlagRequired",
+      "FlagSet.isSet",
+      "FlagSet.nArg",
+      "FlagSet.nFlag",
+      "FlagSet.parse",
+      "FlagSet.setDescription",
+      "FlagSet.stringFlag",
+      "FlagSet.stringFlagRequired",
+      "FlagSet.visitFlags",
+      "args",
+      "boolFlag",
+      "intFlag",
+      "new",
+      "newWithDescription",
+      "parse",
+      "stringFlagRequired"
+    ]
+  },
+  {
+    "package": "fmt",
+    "client": "float_format",
+    "test": "test_float_format",
+    "expect": "Match reference scientific, general and default float formatting on stdout and a writer with an exact byte count.",
+    "symbols": [
+      "fprintf",
+      "println",
+      "sprintf"
+    ]
+  },
+  {
+    "package": "fmt",
+    "client": "paths",
+    "test": "test_paths",
+    "expect": "Check literal output, newline and space behavior, formatted padding, escaped percent, Unicode, and distinct standard error output.",
+    "symbols": [
+      "eprintln",
+      "print",
+      "printf",
+      "println",
+      "sprint",
+      "sprintln"
+    ]
+  },
+  {
+    "package": "hash",
+    "client": "fnv",
+    "test": "test_fnv",
+    "expect": "Match independently computed FNV-1 and FNV-1a at 32, 64 and 128 bits. Preserve prefix bytes, write counts and initial state after reset.",
+    "symbols": [
+      "Fnv128.blockSize",
+      "Fnv128.reset",
+      "Fnv128.size",
+      "Fnv128.sum",
+      "Fnv128.write",
+      "Fnv32.blockSize",
+      "Fnv32.reset",
+      "Fnv32.size",
+      "Fnv32.sum32",
+      "Fnv32.write",
+      "Fnv64.blockSize",
+      "Fnv64.reset",
+      "Fnv64.size",
+      "Fnv64.sum64",
+      "Fnv64.write",
+      "and32",
+      "fnv128",
+      "fnv128a",
+      "fnv32",
+      "fnv32a",
+      "fnv64",
+      "fnv64a"
+    ],
+    "indirect": [
+      "Fnv32.blockSize",
+      "Fnv32.reset",
+      "Fnv32.size",
+      "Fnv32.sum32",
+      "Fnv32.write",
+      "Fnv64.blockSize",
+      "Fnv64.reset",
+      "Fnv64.size",
+      "Fnv64.sum64",
+      "Fnv64.write"
+    ]
+  },
+  {
+    "package": "hash",
+    "client": "fnv",
+    "test": "test_native_no_dce_examples",
+    "expect": "Direct writes of hello produce the FNV-1a checksums 1335831723 and 11831194018420276491 through the respective hash interfaces.",
+    "symbols": [
+      "Fnv32.write",
+      "Fnv64.write"
+    ]
+  },
+  {
+    "package": "hash",
+    "client": "xxhash64",
+    "test": "test_xxhash64",
+    "expect": "Match XXH64 sanity vectors with both seeds, every input split and repeated prefix sums. Check size, block size and write count. Accept stripes from read-only fields.",
+    "symbols": [
+      "Xxhash64.blockSize",
+      "Xxhash64.reset",
+      "Xxhash64.size",
+      "Xxhash64.sum64",
+      "Xxhash64.write",
+      "xxhash64"
+    ]
+  },
+  {
+    "package": "hash/crc32",
+    "client": "crc32",
+    "test": "test_crc32",
+    "expect": "Match independent CRC-32 values including partial writes, reset and the selected polynomial.",
+    "symbols": [
+      "Digest.blockSize",
+      "Digest.reset",
+      "Digest.size",
+      "Digest.sum32",
+      "Digest.write",
+      "checksum",
+      "checksumIeee",
+      "makeTable",
+      "new",
+      "update"
+    ]
+  },
+  {
+    "package": "hash/fnv",
+    "client": "fnv",
+    "test": "test_fnv",
+    "expect": "Match independently computed FNV-1 and FNV-1a at 32, 64 and 128 bits. Preserve prefix bytes, write counts and initial state after reset.",
+    "symbols": [
+      "new128",
+      "new128a",
+      "new32",
+      "new32a",
+      "new64",
+      "new64a"
+    ]
+  },
+  {
+    "package": "html",
+    "client": "html",
+    "test": "test_html",
+    "expect": "Escape the reserved characters and decode the HTML entity corpus, including numeric references and unknown names.",
+    "symbols": [
+      "escapeString",
+      "unescapeString"
+    ]
+  },
+  {
+    "package": "io",
+    "client": "io",
+    "test": "test_io",
+    "expect": "Preserve bytes through bounded, buffered, chained and duplicated transfers. Respect section offsets, short reads, retries and zero-progress errors.",
+    "symbols": [
+      "BufferedReader.read",
+      "BufferedWriter.flush",
+      "BufferedWriter.write",
+      "SectionReader.read",
+      "SectionReader.seek",
+      "copy",
+      "copyN",
+      "limitReader",
+      "multiReader",
+      "multiWriter",
+      "newBufferedReader",
+      "newBufferedWriter",
+      "nopCloser",
+      "readAll",
+      "readFull",
+      "sectionReader",
+      "teeReader",
+      "writeString"
+    ]
+  },
+  {
+    "package": "io",
+    "client": "pipe",
+    "test": "test_pipe",
+    "expect": "Transfer bytes across producer and consumer tasks, report EOF when the writer closes and wake writes on reader close.",
+    "symbols": [
+      "PipeReader.close",
+      "PipeReader.read",
+      "PipeWriter.close",
+      "PipeWriter.write",
+      "pipe",
+      "readAll",
+      "readFull"
+    ]
+  },
+  {
+    "package": "io/fs",
+    "client": "fs",
+    "test": "test_fs",
+    "expect": "Validate relative names, traverse the fixture tree, match paths and open and read selected subtree files.",
+    "symbols": [
+      "SubFS.open",
+      "glob",
+      "readFile",
+      "sub",
+      "validPath",
+      "walkDir"
+    ],
+    "indirect": [
+      "SubFS.open"
+    ]
+  },
+  {
+    "package": "iter",
+    "client": "iter",
+    "test": "test_iter",
+    "expect": "Produce the expected element order and terminal values for all fixture pipelines including empty and stopped iteration.",
+    "symbols": [
+      "allMatch",
+      "anyMatch",
+      "chain",
+      "collect",
+      "count",
+      "enumerate",
+      "filter",
+      "flatMap",
+      "forEach",
+      "fromSlice",
+      "map",
+      "range",
+      "reduce",
+      "skip",
+      "skipWhile",
+      "take",
+      "takeWhile",
+      "zip"
+    ]
+  },
+  {
+    "package": "log",
+    "client": "logging",
+    "test": "test_logging",
+    "expect": "Filter by severity and preserve attributes through child and default loggers. Escape text and JSON, retry partial writes and reject zero progress.",
+    "symbols": [
+      "JsonHandler.enabled",
+      "JsonHandler.handle",
+      "Logger.debug",
+      "Logger.error",
+      "Logger.info",
+      "Logger.setLevel",
+      "Logger.warn",
+      "Logger.with",
+      "TextHandler.enabled",
+      "TextHandler.handle",
+      "debug",
+      "error",
+      "info",
+      "new",
+      "newJsonHandler",
+      "newTextHandler",
+      "setDefault",
+      "warn"
+    ]
+  },
+  {
+    "package": "maps",
+    "client": "collections",
+    "test": "test_collections",
+    "expect": "Read all unordered entries, preserve independent shallow clones, compare values using a predicate, delete matching keys and merge with overwrites.",
+    "symbols": [
+      "clone",
+      "copy",
+      "deleteFunc",
+      "equal",
+      "equalFunc",
+      "has",
+      "keys",
+      "values"
+    ]
+  },
+  {
+    "package": "math",
+    "client": "math_values",
+    "test": "test_math_values",
+    "expect": "Match the recorded reference values and tolerances, including special floating-point inputs and boundary cases.",
+    "symbols": [
+      "abs",
+      "absInt",
+      "acos",
+      "asin",
+      "atan",
+      "atan2",
+      "cbrt",
+      "ceil",
+      "clamp",
+      "clampInt",
+      "copysign",
+      "cos",
+      "exp",
+      "exp2",
+      "floor",
+      "hypot",
+      "isInf",
+      "isNan",
+      "is_inf",
+      "is_nan",
+      "log",
+      "log10",
+      "log2",
+      "max",
+      "maxInt",
+      "min",
+      "minInt",
+      "mod",
+      "pow",
+      "remainder",
+      "round",
+      "signbit",
+      "sin",
+      "sqrt",
+      "tan",
+      "trunc"
+    ]
+  },
+  {
+    "package": "math/bits",
+    "client": "numeric_values",
+    "test": "test_numeric_values",
+    "expect": "Match independent 32-bit and 64-bit counts, widths, rotations, reversals, carry, borrow and both halves of unsigned multiplication including zero and signed extremes. Verify all compatibility names.",
+    "symbols": [
+      "add",
+      "leadingZeros",
+      "leadingZeros32",
+      "leading_zeros",
+      "len",
+      "mul",
+      "mulHigh",
+      "onesCount",
+      "onesCount32",
+      "ones_count",
+      "reverse",
+      "reverseBytes",
+      "reverse_bytes",
+      "rotateLeft",
+      "rotateRight",
+      "rotate_left",
+      "rotate_right",
+      "sub",
+      "trailingZeros",
+      "trailingZeros32",
+      "trailing_zeros"
+    ]
+  },
+  {
+    "package": "math/rand",
+    "client": "rand",
+    "test": "test_rand",
+    "expect": "Match the independent seeded sequences and verify the range and permutation invariants and invalid arguments.",
+    "symbols": [
+      "Rand.bool",
+      "Rand.choice",
+      "Rand.f64",
+      "Rand.float64",
+      "Rand.int",
+      "Rand.intN",
+      "Rand.int_n",
+      "Rand.seed",
+      "Rand.shuffle",
+      "Rand.u64",
+      "float64",
+      "int",
+      "int_n",
+      "new",
+      "shuffle"
+    ]
+  },
+  {
+    "package": "metrics",
+    "client": "http_middleware",
+    "test": "test_http_middleware",
+    "expect": "Reuse identical label sets, escape line breaks, quotes and backslashes and expose correct counter totals.",
+    "symbols": [
+      "Set.newCounterWithLabels"
+    ]
+  },
+  {
+    "package": "metrics",
+    "client": "prometheus",
+    "test": "test_prometheus",
+    "expect": "Check counters, gauges, histograms and summary statistics after updates, reset and collection. Match the Prometheus exposition for scoped and default sets.",
+    "symbols": [
+      "Counter.add",
+      "Counter.get",
+      "Counter.inc",
+      "Counter.reset",
+      "FloatCounter.add",
+      "FloatCounter.get",
+      "FloatCounter.inc",
+      "FloatCounter.reset",
+      "Gauge.add",
+      "Gauge.dec",
+      "Gauge.get",
+      "Gauge.inc",
+      "Gauge.set",
+      "Gauge.sub",
+      "Histogram.getCount",
+      "Histogram.getMax",
+      "Histogram.getMin",
+      "Histogram.getSum",
+      "Histogram.observe",
+      "Set.newCounter",
+      "Set.newFloatCounter",
+      "Set.newGauge",
+      "Set.newHistogram",
+      "Set.newSummary",
+      "Set.writePrometheus",
+      "Summary.getCount",
+      "Summary.getSum",
+      "Summary.observe",
+      "Summary.quantile",
+      "newCounter",
+      "newFloatCounter",
+      "newGauge",
+      "newHistogram",
+      "newSet",
+      "newSummary",
+      "writePrometheus"
+    ]
+  },
+  {
+    "package": "mime",
+    "client": "mime",
+    "test": "test_mime",
+    "expect": "Resolve media types and extensions and parse and format parameters against the reference cases.",
+    "symbols": [
+      "addExtensionType",
+      "extensionByType",
+      "extensionsByType",
+      "formatMediaType",
+      "parseMediaType",
+      "typeByExtension"
+    ]
+  },
+  {
+    "package": "net",
+    "client": "ip",
+    "test": "test_ip",
+    "expect": "Parse and render IPs, masks, networks and socket addresses including scoped IPv6, mapped addresses, invalid prefixes and port syntax.",
+    "symbols": [
+      "Ip.equal",
+      "Ip.isGlobalUnicast",
+      "Ip.isLinkLocalMulticast",
+      "Ip.isLinkLocalUnicast",
+      "Ip.isLoopback",
+      "Ip.isMulticast",
+      "Ip.isPrivate",
+      "Ip.isUnspecified",
+      "Ip.isV4",
+      "Ip.isV6",
+      "Ip.mask",
+      "Ip.network",
+      "Ip.string",
+      "Ip.toV16",
+      "Ip.toV4",
+      "IpMask.size",
+      "IpMask.string",
+      "IpNet.contains",
+      "IpNet.networkAddr",
+      "IpNet.string",
+      "TcpAddr.network",
+      "TcpAddr.string",
+      "UdpAddr.network",
+      "UdpAddr.string",
+      "cidrMask",
+      "ipv4",
+      "ipv4Mask",
+      "ipv6",
+      "joinHostPort",
+      "parseCidr",
+      "parseIp",
+      "splitHostPort"
+    ]
+  },
+  {
+    "package": "net",
+    "client": "net_dns",
+    "test": "test_net_dns",
+    "expect": "Resolve local hosts and service names and compare records from the isolated DNS server. Handle malformed answers, TCP retry and timeout.",
+    "symbols": [
+      "Ip.string",
+      "Resolver.lookupAddr",
+      "Resolver.lookupCname",
+      "Resolver.lookupHost",
+      "Resolver.lookupIp",
+      "Resolver.lookupMx",
+      "Resolver.lookupNs",
+      "Resolver.lookupPort",
+      "Resolver.lookupSrv",
+      "Resolver.lookupTxt",
+      "TcpAddr.string",
+      "UdpAddr.string",
+      "lookupAddr",
+      "lookupCname",
+      "lookupHost",
+      "lookupIp",
+      "lookupMx",
+      "lookupNs",
+      "lookupPort",
+      "lookupSrv",
+      "lookupTxt",
+      "resolveTcpAddr",
+      "resolveUdpAddr"
+    ]
+  },
+  {
+    "package": "net",
+    "client": "sockets",
+    "test": "test_sockets",
+    "expect": "Exchange exact bytes and datagrams over loopback TCP, UDP and Unix domain sockets. Verify endpoints, socket controls, timeouts, shutdown and close.",
+    "symbols": [
+      "Dialer.dial",
+      "TcpConn.close",
+      "TcpConn.closeRead",
+      "TcpConn.closeWrite",
+      "TcpConn.localAddr",
+      "TcpConn.read",
+      "TcpConn.remoteAddr",
+      "TcpConn.setDeadline",
+      "TcpConn.setKeepalive",
+      "TcpConn.setKeepalivePeriod",
+      "TcpConn.setLinger",
+      "TcpConn.setNoDelay",
+      "TcpConn.setReadBuffer",
+      "TcpConn.setReadDeadline",
+      "TcpConn.setWriteBuffer",
+      "TcpConn.setWriteDeadline",
+      "TcpConn.write",
+      "TcpListener.accept",
+      "TcpListener.acceptTcp",
+      "TcpListener.addr",
+      "TcpListener.close",
+      "TcpListener.setDeadline",
+      "UdpConn.close",
+      "UdpConn.localAddr",
+      "UdpConn.read",
+      "UdpConn.readFrom",
+      "UdpConn.remoteAddr",
+      "UdpConn.setDeadline",
+      "UdpConn.setReadBuffer",
+      "UdpConn.setReadDeadline",
+      "UdpConn.setWriteBuffer",
+      "UdpConn.setWriteDeadline",
+      "UdpConn.write",
+      "UdpConn.writeTo",
+      "UnixAddr.network",
+      "UnixAddr.string",
+      "UnixConn.close",
+      "UnixConn.closeRead",
+      "UnixConn.closeWrite",
+      "UnixConn.localAddr",
+      "UnixConn.read",
+      "UnixConn.remoteAddr",
+      "UnixConn.setDeadline",
+      "UnixConn.setReadDeadline",
+      "UnixConn.setWriteDeadline",
+      "UnixConn.write",
+      "UnixListener.accept",
+      "UnixListener.acceptUnix",
+      "UnixListener.addr",
+      "UnixListener.close",
+      "UnixListener.setDeadline",
+      "UnixListener.setUnlinkOnClose",
+      "dialTcp",
+      "dialUdp",
+      "dialUnix",
+      "joinHostPort",
+      "listen",
+      "listenTcp",
+      "listenUdp",
+      "listenUnix",
+      "resolveTcpAddr",
+      "resolveUdpAddr",
+      "resolveUnixAddr"
+    ]
+  },
+  {
+    "package": "net",
+    "client": "tcp",
+    "test": "test_os_and_tcp",
+    "expect": "Exchange ping and pong with a loopback listener and reject refused connections and invalid ports.",
+    "symbols": [
+      "dial",
+      "dialTimeout"
+    ]
+  },
+  {
+    "package": "net/grpc",
+    "client": "grpc_client",
+    "test": "test_grpc",
+    "expect": "Send exact unary and streaming messages to independent HTTP/2 and grpcio peers. Check metadata, TLS, status, cancellation, deadlines, size limits, multiplexing and connection loss.",
+    "symbols": [
+      "ClientConn.close",
+      "ClientConn.invoke",
+      "ClientConn.newStream",
+      "Code.number",
+      "Metadata.add",
+      "Metadata.get",
+      "Metadata.keys",
+      "Metadata.set",
+      "Metadata.values",
+      "dial",
+      "fromError",
+      "newMetadata",
+      "withInsecure",
+      "withMetadata",
+      "withTimeout",
+      "withTlsConfig"
+    ]
+  },
+  {
+    "package": "net/grpc",
+    "client": "grpc_server",
+    "test": "test_grpc",
+    "expect": "Validate and copy service descriptors, return correct statuses and bytes to independent peers for all four RPC types, propagate deadlines and stop or drain active connections.",
+    "symbols": [
+      "Metadata.add",
+      "Metadata.get",
+      "Metadata.set",
+      "Metadata.values",
+      "Server.gracefulStop",
+      "Server.registerService",
+      "Server.serve",
+      "Server.stop",
+      "codeFromNumber",
+      "errorf",
+      "incomingMetadata",
+      "newMetadata",
+      "newServer"
+    ]
+  },
+  {
+    "package": "net/grpc",
+    "client": "grpc_status",
+    "test": "test_grpc_status",
+    "expect": "Round-trip all seventeen wire codes and structured errors. Keep repeated values in order, snapshot metadata and reject malformed keys and values.",
+    "symbols": [
+      "Code.number",
+      "Metadata.add",
+      "Metadata.get",
+      "Metadata.keys",
+      "Metadata.set",
+      "Metadata.values",
+      "Status.message",
+      "codeFromNumber",
+      "errorf",
+      "fromError",
+      "incomingMetadata",
+      "newMetadata",
+      "newStatus",
+      "ok",
+      "withMetadata"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http2",
+    "test": "test_http2",
+    "expect": "Send an over-limit request and an exact-length request on the same HTTP/2 connection. Get 413 and 200 without Connection fields or resets. Continue on the same socket in TLS and cleartext modes.",
+    "symbols": [
+      "ResponseWriter.header",
+      "errorResponse",
+      "maxBytesReader"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_client",
+    "test": "test_http_client",
+    "expect": "Compare GET, HEAD, POST and encoded forms against independent HTTP and TLS servers. Validate redirects, cookie merging, replay, sensitive header stripping, deadlines, cancellation, interim responses, chunks, trailers and truncated bodies.",
+    "symbols": [
+      "Client.closeIdleConnections",
+      "Client.do",
+      "Client.get",
+      "Client.head",
+      "Client.post",
+      "Client.postForm",
+      "get",
+      "head",
+      "newClient",
+      "newHeader",
+      "parseCookie",
+      "post",
+      "postForm"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_forms",
+    "test": "test_http_forms",
+    "expect": "Parse form and multipart data, bind context and authentication, clone requests, resolve response locations and close bodies.",
+    "symbols": [
+      "Request.basicAuth",
+      "Request.clone",
+      "Request.context",
+      "Request.formFile",
+      "Request.formValue",
+      "Request.parseForm",
+      "Request.referer",
+      "Request.setBasicAuth",
+      "Request.userAgent",
+      "Request.withContext",
+      "Response.close",
+      "Response.location",
+      "newRequest",
+      "newRequestWithContext"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_headers",
+    "test": "test_http_headers",
+    "expect": "Map status codes and methods, preserve case-insensitive multivalued headers and cookie semantics, reject malformed input and short writes.",
+    "symbols": [
+      "Cookie.string",
+      "Cookie.valid",
+      "Header.add",
+      "Header.clone",
+      "Header.del",
+      "Header.get",
+      "Header.has",
+      "Header.keys",
+      "Header.set",
+      "Header.values",
+      "Header.write",
+      "Method.string",
+      "Request.addCookie",
+      "Request.cookie",
+      "Request.cookies",
+      "Response.cookies",
+      "Status.code",
+      "Status.isClientError",
+      "Status.isInformational",
+      "Status.isRedirect",
+      "Status.isServerError",
+      "Status.isSuccess",
+      "Status.text",
+      "parseMethod",
+      "parseSetCookie",
+      "parseStatus"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_middleware",
+    "test": "test_http_middleware",
+    "expect": "Check CORS grants and denials, log request details and count by matched pattern and status.",
+    "symbols": [
+      "corsMiddleware",
+      "logMiddleware",
+      "metricsMiddleware"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_router",
+    "test": "test_http_router",
+    "expect": "Match 1000 routes against the flat reference matcher. Reject duplicate and malformed patterns. Check method precedence, parameters, escaped slash values, prefix removal, middleware ordering and scoped registrations.",
+    "symbols": [
+      "Router.delete",
+      "Router.get",
+      "Router.group",
+      "Router.handle",
+      "Router.handleFunc",
+      "Router.head",
+      "Router.method",
+      "Router.methodNotAllowedHandler",
+      "Router.notFoundHandler",
+      "Router.options",
+      "Router.patch",
+      "Router.post",
+      "Router.put",
+      "Router.route",
+      "Router.serveHttp",
+      "Router.use",
+      "Router.with",
+      "newRouter",
+      "notFoundHandler",
+      "stripPrefix",
+      "urlParam"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_server",
+    "test": "test_http_server",
+    "expect": "Serve independent HTTP/1.0, HTTP/1.1 and TLS clients concurrently. Validate exact status, header, body, JSON, redirects, exact and overflowing request limits (including zero and negative), single close propagation, HTTP/1 connection reuse, framing, timeouts, cancellation, immediate close, graceful draining and one shutdown hook.",
+    "symbols": [
+      "ResponseWriter.flush",
+      "ResponseWriter.header",
+      "ResponseWriter.redirect",
+      "ResponseWriter.setCookie",
+      "ResponseWriter.setHeader",
+      "ResponseWriter.write",
+      "ResponseWriter.writeHeader",
+      "ResponseWriter.writeJson",
+      "ResponseWriter.writeString",
+      "Server.close",
+      "Server.listenAndServe",
+      "Server.listenAndServeTls",
+      "Server.registerOnShutdown",
+      "Server.serve",
+      "Server.shutdown",
+      "errorResponse",
+      "listenAndServe",
+      "listenAndServeTls",
+      "maxBytesReader",
+      "newServer",
+      "redirectHandler"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_server",
+    "test": "test_http_server",
+    "expect": "Serve trusted files with validators, ranges and directory redirects, reject traversal and symlinks.",
+    "symbols": [
+      "fileServer",
+      "serveFile"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_server",
+    "test": "test_http_server",
+    "expect": "Cancel a slow handler with a 503 and reject late writes. Unwind explicit panics through deferred cleanup, replace buffered output with a 500 or abort a committed stream without affecting concurrent requests.",
+    "symbols": [
+      "recoverMiddleware",
+      "timeoutMiddleware"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_sniff",
+    "test": "test_http_sniff",
+    "expect": "Classify the supplied binary signatures, markup, plain text and fallback bytes.",
+    "symbols": [
+      "detectContentType"
+    ]
+  },
+  {
+    "package": "net/http",
+    "client": "http_transport",
+    "test": "test_http_transport",
+    "expect": "Verify reuse, draining, stale connection retry before any response byte, eviction, idle timeouts, disableKeepAlives and per-host limits against independent server port observations.",
+    "symbols": [
+      "Transport.closeIdleConnections",
+      "Transport.roundTrip"
+    ]
+  },
+  {
+    "package": "net/http2",
+    "client": "http2",
+    "test": "test_http2",
+    "expect": "Negotiate h2 and h2c with independent peers. Verify optional HTTP/1.1 fallback, 100 multiplexed requests, 1 MiB transfers, flow control, trailers, cancellation, GOAWAY retry, graceful drain, distinct PING tokens and idempotent close. Check delayed bodies, malformed lengths, stream read timeouts, in-flight frames at close and all 146 strict h2spec cases.",
+    "symbols": [
+      "ClientConn.close",
+      "ClientConn.ping",
+      "Transport.closeIdleConnections",
+      "Transport.newClientConn",
+      "Transport.roundTrip",
+      "configureServer",
+      "configureServerWith",
+      "newTransport"
+    ]
+  },
+  {
+    "package": "numa",
+    "client": "topology",
+    "test": "test_topology",
+    "expect": "Validate node ranges, invalid and local distances, feature semantics, task affinity, allocation and release. Reject repeated release, incorrect sizes and stale access.",
+    "symbols": [
+      "available",
+      "bindGreenThread",
+      "bindThread",
+      "cpuCount",
+      "currentNode",
+      "distance",
+      "free",
+      "interleaveAlloc",
+      "localAlloc",
+      "memoryOnNode",
+      "nodeAlloc",
+      "nodeCount",
+      "preferredNode",
+      "setMemoryPolicy"
+    ]
+  },
+  {
+    "package": "os",
+    "client": "os_files",
+    "test": "test_os_and_tcp",
+    "expect": "Read arguments and process details. Round trip environment values, file contents and offsets. Create, list, rename and remove a temporary tree and report missing paths.",
+    "symbols": [
+      "File.close",
+      "File.read",
+      "File.seek",
+      "File.write",
+      "args",
+      "chdir",
+      "create",
+      "createTemp",
+      "environ",
+      "getenv",
+      "getpid",
+      "glob",
+      "hostname",
+      "mkdir",
+      "mkdirAll",
+      "open",
+      "readDir",
+      "readFile",
+      "remove",
+      "removeAll",
+      "rename",
+      "setenv",
+      "stat",
+      "unsetenv"
+    ]
+  },
+  {
+    "package": "os",
+    "client": "os_paths",
+    "test": "test_os_paths",
+    "expect": "Compare path components and normalization with POSIX rules. Verify exact file bytes, access mode, ownership, symlink metadata, temp directory, home, working directory and process exit status.",
+    "symbols": [
+      "abs",
+      "base",
+      "chmod",
+      "chown",
+      "clean",
+      "cwd",
+      "dir",
+      "exit",
+      "ext",
+      "getwd",
+      "isAbs",
+      "joinPath",
+      "lstat",
+      "openFile",
+      "readLink",
+      "splitPath",
+      "symlink",
+      "tempDir",
+      "tempFile",
+      "userHomeDir",
+      "writeFile"
+    ]
+  },
+  {
+    "package": "os",
+    "client": "process_client",
+    "test": "test_process_client",
+    "expect": "Transfer binary data through process pipes, observe EOF and error on a negative descriptor. Close the input before reading the response.",
+    "symbols": [
+      "closeFd",
+      "readFd",
+      "writeFd"
+    ]
+  },
+  {
+    "package": "os/exec",
+    "client": "process_client",
+    "test": "test_process_client",
+    "expect": "Exercise every operation directly and as a function value. Resolve commands from PATH, pass literal arguments, cwd and environment. Check 200003-byte capture, combined output, three pipes, exit status, cleanup and invalid launches.",
+    "symbols": [
+      "addArgsCmd",
+      "combinedOutputCmd",
+      "command",
+      "freeCmd",
+      "lookPath",
+      "outputCmd",
+      "processStateCmd",
+      "runCmd",
+      "setDirCmd",
+      "setEnvCmd",
+      "startCmd",
+      "stderrPipeCmd",
+      "stdinPipeCmd",
+      "stdoutPipeCmd",
+      "waitCmd"
+    ]
+  },
+  {
+    "package": "os/signal",
+    "client": "signal",
+    "test": "test_os_signal",
+    "expect": "Relay every supported POSIX signal to live channels. Notification copies share one done channel. Repeated cancellation closes it once. Check fanout, buffer saturation, ignore, reset, stop, one-shot cancellation and restoration of process termination.",
+    "symbols": [
+      "Notification.cancel",
+      "ignore",
+      "notify",
+      "notifyContext",
+      "reset",
+      "stop"
+    ]
+  },
+  {
+    "package": "os/signal",
+    "client": "signal_action",
+    "test": "test_os_signal",
+    "expect": "Copy a Notification returned by another function. Cancel through both handles and read the closed shared channel.",
+    "symbols": [
+      "Notification.cancel",
+      "notifyContext"
+    ]
+  },
+  {
+    "package": "path",
+    "client": "path_match",
+    "test": "test_path_match",
+    "expect": "Match the glob syntax and directory extraction corpus, including malformed patterns and separators.",
+    "symbols": [
+      "dir",
+      "match"
+    ]
+  },
+  {
+    "package": "path",
+    "client": "paths",
+    "test": "test_paths",
+    "expect": "Match lexical slash normalization, last element, directory, final extension and split on 462 paths. Verify joins, relative paths and incompatible roots.",
+    "symbols": [
+      "base",
+      "clean",
+      "dir",
+      "ext",
+      "isAbs",
+      "join",
+      "rel",
+      "split"
+    ]
+  },
+  {
+    "package": "regex",
+    "client": "regex",
+    "test": "test_regex",
+    "expect": "Match leftmost greedy byte patterns, named and optional captures, match limits, numeric references, substitutions and splits against a deterministic Python corpus. Check errors and the exact mustCompile panic.",
+    "symbols": [
+      "Match.group",
+      "Match.groupByName",
+      "Match.string",
+      "Regex.find",
+      "Regex.findAll",
+      "Regex.findN",
+      "Regex.isMatch",
+      "Regex.replace",
+      "Regex.replaceAll",
+      "Regex.replaceN",
+      "Regex.split",
+      "Regex.splitN",
+      "compile",
+      "matchString",
+      "mustCompile"
+    ]
+  },
+  {
+    "package": "runtime",
+    "client": "context",
+    "test": "test_native_no_dce_examples",
+    "expect": "Return to the original task count after timed children are cancelled.",
+    "symbols": [
+      "numGoroutine"
+    ]
+  },
+  {
+    "package": "runtime",
+    "client": "debug",
+    "test": "test_debug",
+    "expect": "Locate the line of caller(0) and the line in its parent when compiled with debug symbols.",
+    "symbols": [
+      "caller"
+    ]
+  },
+  {
+    "package": "runtime",
+    "client": "runtime_state",
+    "test": "test_runtime_state",
+    "expect": "Use one and two workers. Check live task counts, allocator and generation counter changes, invalid caller offsets and a formatted stack.",
+    "symbols": [
+      "gcDisable",
+      "gcEnable",
+      "gomaxprocs",
+      "memStats",
+      "numCpu",
+      "stack",
+      "version",
+      "yield"
+    ]
+  },
+  {
+    "package": "simd",
+    "client": "simd_functions",
+    "test": "test_simd_functions",
+    "expect": "Call all declared vector functions as values on the host and SIMD-enabled WASI. Check lane order, signed zero, target-specific conversion of fractions and halfway values through both call forms, dot product, sum and equality of direct and indirect widths.",
+    "symbols": [
+      "abs",
+      "broadcast",
+      "ceil",
+      "clamp",
+      "dot",
+      "f32ToI32",
+      "floor",
+      "fma",
+      "hadd",
+      "i32ToF32",
+      "load",
+      "loadUnaligned",
+      "max",
+      "min",
+      "round",
+      "select",
+      "shuffle",
+      "sqrt",
+      "store",
+      "width"
+    ],
+    "callbacks": [
+      "abs",
+      "broadcast",
+      "ceil",
+      "clamp",
+      "dot",
+      "f32ToI32",
+      "floor",
+      "fma",
+      "hadd",
+      "i32ToF32",
+      "load",
+      "loadUnaligned",
+      "max",
+      "min",
+      "round",
+      "select",
+      "shuffle",
+      "sqrt",
+      "store",
+      "width"
+    ]
+  },
+  {
+    "package": "simd",
+    "client": "simd_public",
+    "test": "test_simd_public",
+    "expect": "Compare lane operations, masks, reductions, load and store with scalar arithmetic for the default, scalar and 128-bit configurations.",
+    "symbols": [
+      "abs",
+      "broadcast",
+      "ceil",
+      "clamp",
+      "dot",
+      "f32ToI32",
+      "floor",
+      "fma",
+      "hadd",
+      "i32ToF32",
+      "load",
+      "loadUnaligned",
+      "max",
+      "min",
+      "round",
+      "select",
+      "shuffle",
+      "sqrt",
+      "store",
+      "width"
+    ]
+  },
+  {
+    "package": "slices",
+    "client": "collections",
+    "test": "test_collections",
+    "expect": "Check duplicate runs, first and last indices, grow, independent clone, ordered insertion and deletion, in-place sort and reverse, extrema, binary search, chunks and concatenation including empty inputs.",
+    "symbols": [
+      "binarySearchFunc",
+      "chunk",
+      "clone",
+      "compact",
+      "concat",
+      "contains",
+      "delete",
+      "equal",
+      "grow",
+      "index",
+      "insert",
+      "isSortedFunc",
+      "lastIndex",
+      "maxFunc",
+      "minFunc",
+      "reverse",
+      "sortFunc"
+    ]
+  },
+  {
+    "package": "sort",
+    "client": "sort",
+    "test": "test_sort",
+    "expect": "Order and search the fixture collections, preserving equal-key order for stable sorts and reporting the expected insertion indices.",
+    "symbols": [
+      "floats",
+      "ints",
+      "isSorted",
+      "isSortedFloats",
+      "isSortedInts",
+      "isSortedStrings",
+      "reverse",
+      "search",
+      "searchFloats",
+      "searchInts",
+      "searchStrings",
+      "sort",
+      "stable",
+      "stringsSort"
+    ]
+  },
+  {
+    "package": "strconv",
+    "client": "logging",
+    "test": "test_logging",
+    "expect": "Round trip all byte values and Unicode escapes and reject malformed string literals.",
+    "symbols": [
+      "quote",
+      "unquote"
+    ]
+  },
+  {
+    "package": "strconv",
+    "client": "numeric_values",
+    "test": "test_numeric_values",
+    "expect": "Accept exactly the documented boolean literals, preserve append prefixes and compare signed binary, decimal and base-36 conversion to arbitrary-precision arithmetic.",
+    "symbols": [
+      "appendBool",
+      "atoi",
+      "formatBool",
+      "formatInt",
+      "itoa",
+      "parseBool"
+    ]
+  },
+  {
+    "package": "strconv",
+    "client": "strconv_exact",
+    "test": "test_strconv_exact",
+    "expect": "Match decimal parsing and formatting reference bits and integer bases. Reject out-of-range and malformed numbers and preserve append prefixes.",
+    "symbols": [
+      "appendFloat",
+      "appendInt",
+      "atoi",
+      "formatFloat",
+      "formatUint",
+      "parseFloat",
+      "parseInt",
+      "parseUint"
+    ]
+  },
+  {
+    "package": "strings",
+    "client": "text_values",
+    "test": "test_text_values",
+    "expect": "Use byte indices and non-overlapping matches. Require Unicode character boundaries, whitespace and simple folding, ASCII case conversion, limited splits and replacements, empty matches, trim sets, repeated strings and draining builders.",
+    "symbols": [
+      "Builder.len",
+      "Builder.reset",
+      "Builder.string",
+      "Builder.writeByte",
+      "Builder.writeString",
+      "contains",
+      "count",
+      "endsWith",
+      "equalFold",
+      "fields",
+      "hasPrefix",
+      "hasSuffix",
+      "indexOf",
+      "join",
+      "lastIndexOf",
+      "repeat",
+      "replace",
+      "replaceN",
+      "split",
+      "splitN",
+      "startsWith",
+      "toLower",
+      "toTitle",
+      "toUpper",
+      "trim",
+      "trimChars",
+      "trimLeft",
+      "trimPrefix",
+      "trimRight",
+      "trimSuffix"
+    ]
+  },
+  {
+    "package": "sync",
+    "client": "synchronization",
+    "test": "test_synchronization",
+    "expect": "Under contention on one, two, four and eight workers verify exclusivity, reader snapshots, once-only publication, wait group reuse and atomic return values including overflow.",
+    "symbols": [
+      "Atomic.add",
+      "Atomic.compareAndSwap",
+      "Atomic.load",
+      "Atomic.store",
+      "Atomic.swap",
+      "AtomicBool.load",
+      "AtomicBool.store",
+      "AtomicBool.swap",
+      "Mutex.lock",
+      "Mutex.tryLock",
+      "Mutex.unlock",
+      "Once.do",
+      "RwMutex.readLock",
+      "RwMutex.readUnlock",
+      "RwMutex.writeLock",
+      "RwMutex.writeUnlock",
+      "WaitGroup.add",
+      "WaitGroup.done",
+      "WaitGroup.wait"
+    ]
+  },
+  {
+    "package": "testing",
+    "client": "testing_expect",
+    "test": "test_testing_operators",
+    "expect": "Report the expected pass, fail and skip state for positive and negative expectation operators on values and collections.",
+    "symbols": [
+      "T.all",
+      "T.any",
+      "T.approx",
+      "T.assert",
+      "T.assertEqual",
+      "T.assertNotEqual",
+      "T.assert_eq",
+      "T.assert_err",
+      "T.assert_ne",
+      "T.between",
+      "T.contains",
+      "T.containsAll",
+      "T.containsAny",
+      "T.eq",
+      "T.expect",
+      "T.failed",
+      "T.gt",
+      "T.gte",
+      "T.hasCap",
+      "T.hasLen",
+      "T.hasPrefix",
+      "T.hasSuffix",
+      "T.isEmpty",
+      "T.isErr",
+      "T.isFalse",
+      "T.isNil",
+      "T.isOk",
+      "T.isTrue",
+      "T.lt",
+      "T.lte",
+      "T.matches",
+      "T.ne",
+      "T.none",
+      "T.not",
+      "T.notEmpty",
+      "T.notNil",
+      "T.skipped",
+      "T.typeOf"
+    ]
+  },
+  {
+    "package": "testing",
+    "client": "testing_flow",
+    "test": "test_testing_flow",
+    "expect": "Run a mixed suite with known outcomes. Check exact failure and skip reports, early return and defers, parent propagation, parallel ordering, directory cleanup, benchmark metrics, typed seed replay and deduplication.",
+    "symbols": [
+      "B.bytesPerOp",
+      "B.reportMetric",
+      "B.resetTimer",
+      "B.run",
+      "B.startTimer",
+      "B.stopTimer",
+      "F.add",
+      "T.deadline",
+      "T.error",
+      "T.errorf",
+      "T.fail",
+      "T.failNow",
+      "T.fatal",
+      "T.fatalf",
+      "T.log",
+      "T.logf",
+      "T.name",
+      "T.parallel",
+      "T.run",
+      "T.skip",
+      "T.tempDir",
+      "TestResult.ok",
+      "TestResult.total"
+    ]
+  },
+  {
+    "package": "text/template",
+    "client": "template",
+    "test": "test_template_files",
+    "expect": "First basename is the root. Associate later files and their named definitions, reject missing files and an empty file list.",
+    "symbols": [
+      "Template.executeString",
+      "Template.getName",
+      "parseFiles"
+    ]
+  },
+  {
+    "package": "text/template",
+    "client": "template_engine",
+    "test": "test_template_engine",
+    "expect": "Accept both a ready Template and the result of parse in must. Panic on invalid syntax. Render control flow, builtins, nested scopes and callbacks against Go fixtures, report missing templates after a block, reject invalid actions, enforce nesting and call limits, handle stalled and partial writers and render 1 MB within 2 s.",
+    "symbols": [
+      "Template.addFuncs",
+      "Template.addTemplate",
+      "Template.execute",
+      "Template.executeString",
+      "Template.getName",
+      "must",
+      "new",
+      "parse"
+    ]
+  },
+  {
+    "package": "time",
+    "client": "calendar",
+    "test": "test_calendar",
+    "expect": "Check calendar arithmetic and formatting across epoch, offsets, rounding and truncation against independent values.",
+    "symbols": [
+      "Time.add",
+      "Time.equal",
+      "Time.format",
+      "Time.inLocation",
+      "Time.round",
+      "Time.string",
+      "Time.sub",
+      "Time.truncate",
+      "Time.unixSeconds",
+      "Time.weekday",
+      "Time.year",
+      "after",
+      "date",
+      "parse",
+      "unix"
+    ]
+  },
+  {
+    "package": "time",
+    "client": "clock_events",
+    "test": "test_clock_events",
+    "expect": "Compare wall time and calendar fields with UTC values, including negative epochs and leap days. Check monotonic delays, reset of an unread timer, successive ticks and invalid durations.",
+    "symbols": [
+      "Ticker.stop",
+      "Time.afterTime",
+      "Time.before",
+      "Time.day",
+      "Time.hour",
+      "Time.isZero",
+      "Time.minute",
+      "Time.month",
+      "Time.second",
+      "Time.unixMilli",
+      "Time.unixNano",
+      "Timer.reset",
+      "Timer.stop",
+      "monotonicNanos",
+      "newTicker",
+      "newTimer",
+      "now",
+      "since",
+      "sleep",
+      "until"
+    ]
+  },
+  {
+    "package": "unicode",
+    "client": "unicode",
+    "test": "test_unicode",
+    "expect": "Match the classification and simple case mappings for the Unicode reference corpus.",
+    "symbols": [
+      "isControl",
+      "isDigit",
+      "isGraphic",
+      "isLetter",
+      "isLower",
+      "isNumber",
+      "isPrint",
+      "isPunct",
+      "isSpace",
+      "isSymbol",
+      "isTitle",
+      "isUpper",
+      "toLower",
+      "toTitle",
+      "toUpper"
+    ]
+  },
+  {
+    "package": "unicode/utf8",
+    "client": "bufio",
+    "test": "test_bufio",
+    "expect": "Report malformed leading bytes as complete errors and valid partial multibyte prefixes as incomplete.",
+    "symbols": [
+      "fullRune"
+    ]
+  },
+  {
+    "package": "unicode/utf8",
+    "client": "text_values",
+    "test": "test_text_values",
+    "expect": "Encode boundary code points to exact UTF-8 bytes, reject surrogates and short destinations, recognize all starts, count errors individually and decode partial sequences.",
+    "symbols": [
+      "decode",
+      "decodeString",
+      "encode",
+      "fullRune",
+      "runeCount",
+      "runeCountString",
+      "runeLen",
+      "runeStart",
+      "valid",
+      "validRune",
+      "validString"
+    ]
+  },
+  {
+    "package": "unsafe",
+    "client": "unsafe_public",
+    "test": "test_unsafe_public",
+    "expect": "Match host C scalar, record and nested field layout, the timespec ABI and WASI word widths. Check borrowed views, null and aligned pointers, typed and boxed writes, overlap in both directions, signed loads, capacity and range failures.",
+    "symbols": [
+      "add",
+      "align",
+      "alignof",
+      "cast",
+      "copy",
+      "diff",
+      "eq",
+      "isNull",
+      "nullPtr",
+      "offsetof",
+      "ptr",
+      "read",
+      "sizeof",
+      "slice",
+      "sub",
+      "write",
+      "zero"
+    ]
+  },
+  {
+    "package": "unsafe/memory",
+    "client": "byte_memory",
+    "test": "test_byte_memory",
+    "expect": "Check first-match search, unsigned byte comparison, return addresses and complete buffers including guards against Python slice operations for unaligned, overlapping and empty ranges.",
+    "symbols": [
+      "indexByte",
+      "memcmp",
+      "memcpy",
+      "memmove",
+      "memset"
+    ]
+  },
+  {
+    "package": "url",
+    "client": "paths",
+    "test": "test_paths",
+    "expect": "Classify absolute URLs by scheme. Distinguish literal plus from query spaces, decode valid UTF-8 escapes and reject incomplete or nonhex escapes.",
+    "symbols": [
+      "Url.isAbs",
+      "pathUnescape",
+      "queryUnescape"
+    ]
+  },
+  {
+    "package": "url",
+    "client": "url_resolve",
+    "test": "test_url",
+    "expect": "Match the URL parse, escape and relative resolution fixtures, including malformed inputs and query parameters.",
+    "symbols": [
+      "Url.hostname",
+      "Url.requestUri",
+      "Url.resolveReference",
+      "Url.string",
+      "Values.add",
+      "Values.del",
+      "Values.encode",
+      "Values.get",
+      "Values.set",
+      "parse",
+      "parseQuery",
+      "pathEscape",
+      "queryEscape"
+    ]
+  }
+]

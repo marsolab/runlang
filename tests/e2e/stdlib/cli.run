@@ -1,0 +1,122 @@
+package main
+
+use "cli"
+use "errors"
+use "flag"
+use "fmt"
+use "os"
+use "strings"
+
+fun before(c &cli.Command, args []string) !void { fmt.println("before", c.fullName()) }
+
+fun mainAction(c &cli.Command, args []string) !void {
+    fmt.println("run", c.fullName(), strings.join(args, "|"))
+    if len(args) > 0 and args[0] == "error" { return errors.new("handler failed") }
+    if len(args) > 0 and args[0] == "silent" { return cli.CliError.silentError.asError() }
+}
+
+fun after(c &cli.Command, args []string) !void { fmt.println("after", c.fullName()) }
+
+fun show(info flag.FlagInfo) { fmt.println(info.name, info.kind, info.isSet) }
+
+fun validate(test cli.ArgsValidator, c @cli.Command, bad []string, good []string) !void {
+    try test(c, good)
+    switch test(c, bad) {
+        .ok :: { panic("validator accepted bad args") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun runApp() !void {
+    var root = cli.new("app")
+    root.setShort("short").setLong("Product tools").setVersion("1.2.3")
+    var server = cli.new("server")
+    server.setShort("Manage servers")
+    var start = cli.new("start")
+    start.setAliases([]string{"go", "up"}).setExample("  app server start a").setShort("Start it")
+    start.setPreRun(before).setRun(mainAction).setPostRun(after).setArgsValidator(cli.exactArgs(1))
+    var stop = cli.new("stop")
+    stop.setHidden(true).setRun(mainAction).setArgsValidator(cli.noArgs())
+    var list = cli.new("list")
+    list.setAliases([]string{"ls"}).setShort("List items").setRun(mainAction)
+    var old = cli.new("old")
+    old.setDeprecated("use list").setRun(mainAction)
+    let global = __builtin_unwrap(root.persistentFlags().stringFlag("config", "none", "config file"))
+    let debug = __builtin_unwrap(root.persistentFlags().boolFlag("debug", false, "debug mode"))
+    let color = __builtin_unwrap(root.persistentFlags().boolFlag("color", false, "use color"))
+    let local = __builtin_unwrap(start.flags().stringFlag("color", "auto", "output color"))
+    let port = __builtin_unwrap(start.flags().intFlag("port", 80, "port number"))
+    let address = __builtin_unwrap(server.persistentFlags().stringFlag("bind", "any", "bind address"))
+    root.addCommands(&server, &old, &list)
+    server.addCommand(&start)
+    server.addCommand(&stop)
+
+    let argv = os.args()
+    if len(argv) > 1 and argv[1] == "default" {
+        var cmd = cli.new("default")
+        cmd.setRun(mainAction)
+        cli.setVersion("1.0")
+        cli.addCommand(&cmd)
+        try cli.execute()
+        return
+    }
+    if len(argv) > 1 and argv[1] == "inspect" {
+        let a = __builtin_unwrap(start.parent())
+        let b = __builtin_unwrap(start.root())
+        fmt.println(root.root() == null, a.fullName(), b.fullName())
+        fmt.println(start.isRunnable(), server.isRunnable(), root.hasSubcommands())
+        fmt.println(start.hasFlags(), start.hasInheritedFlags(), server.hasPersistentFlags())
+        fmt.println(start.nameAndAliases())
+        let found = root.findCommand([]string{"--config", "server", "server", "--bind=a", "go", "-port", "30", "file"})
+        let target = __builtin_unwrap(found.cmd)
+        fmt.println(target.fullName(), strings.join(found.remaining, "|"))
+        let plain = root.findCommand([]string{"--", "server"})
+        fmt.println(__builtin_unwrap(plain.cmd).fullName(), strings.join(plain.remaining, "|"))
+        try root.executeWith(found.remaining[0..0])
+        try start.executeWith(found.remaining)
+        start.allFlags(show)
+        fmt.println(global.*, debug.*, color.*, local.*, port.*, address.*)
+        root.removeCommand("ls")
+        fmt.println(list.parent() == null)
+        server.addCommand(&list)
+        fmt.println(list.fullName())
+        return
+    }
+    if len(argv) > 1 and argv[1] == "validate" {
+        try validate(cli.noArgs(), @list, []string{"bad"}, []string{})
+        try validate(cli.exactArgs(1), @list, []string{}, []string{"a"})
+        try validate(cli.minArgs(2), @list, []string{"a"}, []string{"a", "b"})
+        try validate(cli.maxArgs(1), @list, []string{"a", "b"}, []string{"a"})
+        try validate(cli.rangeArgs(1, 2), @list, []string{}, []string{"a"})
+        var allowed = []string{"one", "two"}
+        let v = cli.validArgs(allowed)
+        allowed[0] = "other"
+        try validate(v, @list, []string{"other"}, []string{"two", "one"})
+        let anyArgs = cli.arbitraryArgs()
+        try anyArgs(@list, []string{"any"})
+        return
+    }
+    if len(argv) > 1 and argv[1] == "quiet" {
+        root.setSilenceUsage(true).setSilenceErrors(true)
+        try root.executeWith(argv[2..])
+        return
+    }
+    if len(argv) > 1 and argv[1] == "duplicate" {
+        var cmd = cli.new("ls")
+        root.addCommand(&cmd)
+        return
+    }
+    if len(argv) > 1 and argv[1] == "cycle" {
+        start.addCommand(&root)
+        return
+    }
+    try root.execute()
+    if start.flags().isSet("port") { fmt.println(global.*, debug.*, color.*, local.*, port.*, address.*) }
+}
+
+pub fun main() {
+    switch runApp() {
+        .ok :: {},
+        .err(e) :: { os.exit(2) },
+    }
+}

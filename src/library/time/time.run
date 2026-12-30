@@ -1,5 +1,7 @@
 package time
 
+use "strings"
+
 // Duration represents the elapsed time between two instants as a nanosecond count.
 pub type Duration = int
 
@@ -38,19 +40,21 @@ pub type Weekday = .sunday
 pub Time struct {
     seconds     int
     nanoseconds int
+    offset      int
 }
 
-// Location represents a time zone.
+// A fixed offset in seconds east of UTC. The name is descriptive.
 pub Location struct {
-    name   string
-    offset int
+    pub name   string
+    pub offset int
 }
 
 // utc is the UTC time zone.
 pub var utc = Location{ name: "UTC", offset: 0 }
 
-// local is the system's local time zone.
-pub var local = Location{ name: "Local", offset: 0 }
+// local snapshots the system offset (including DST) at program startup.
+// It does not project future or historical daylight saving transitions.
+pub var local = Location{ name: "Local", offset: __builtin_runtime_local_offset() }
 
 // Internal helper: convert a non-negative integer to a string.
 fun intToStr(n int) string {
@@ -88,6 +92,7 @@ fun intToStr(n int) string {
 
 // Internal helper: pad an integer with leading zeros to width w.
 fun padInt(n int, w int) string {
+    if n < 0 { return "-" + padInt(-n, w) }
     var s = intToStr(n)
     var slen = len(s)
     for slen < w {
@@ -96,15 +101,6 @@ fun padInt(n int, w int) string {
     }
     return s
 }
-
-// Internal constants for date calculations.
-// Days from Unix epoch (1970-01-01) to the internal epoch (0001-01-01).
-// There are 719162 days from 0001-01-01 to 1970-01-01.
-let daysPerYear = 365
-let daysPer4Years = 1461
-let daysPer100Years = 36524
-let daysPer400Years = 146097
-let unixEpochDays = 719162
 
 // isLeapYear reports whether the given year is a leap year.
 fun isLeapYear(year int) bool {
@@ -243,7 +239,7 @@ pub fun sleep(d int) { __builtin_runtime_sleep(d) }
 
 // after returns a channel that receives the current time after duration d.
 pub fun after(d int) chan Time {
-    return __builtin_runtime_new_timer(d)
+    return __builtin_runtime_new_zoned_timer(d)
 }
 
 // unix returns the Time corresponding to the given Unix time,
@@ -256,123 +252,215 @@ pub fun unix(sec int, nsec int) Time {
         s = s - 1
         ns = ns + 1000000000
     }
-    return Time{ seconds: s, nanoseconds: ns }
+    return Time{ seconds: s, nanoseconds: ns, offset: 0 }
 }
 
 // date returns the Time corresponding to the given date and time
 // in the given location.
 pub fun date(year int, month int, day int, hour int, min int, sec int, nsec int, loc @Location) Time {
-    var days = daysFromCivil(year, month, day)
-    var totalSec = days * 86400 + hour * 3600 + min * 60 + sec - loc.offset
-    return unix(totalSec, nsec)
+    // Constructors normalize calendar overflow. Parsing rejects it.
+    let shift = floorDiv(month - 1, 12)
+    let days = daysFromCivil(year + shift, month - 12 * shift, day)
+    let stamp = unix(days * 86400 + hour * 3600 + min * 60 + sec - loc.offset, nsec)
+    return stamp.inLocation(loc)
 }
 
-// parse parses a formatted string and returns the time value it represents.
-// The layout defines the format by showing how the reference time
-// "2006-01-02 15:04:05" would be represented.
-// Supported layout tokens: 2006 (year), 01 (month), 02 (day),
-// 15 (hour), 04 (minute), 05 (second).
+pub type TimeError = .invalidFormat
+
+fun digit(b byte) bool { return b >= '0' and b <= '9' }
+
+fun token(layout string, i int) string {
+    let n = len(layout) - i
+    let c = layout[i]
+    if c == '.' or c == ',' {
+        if n >= 2 and (layout[i + 1] == '0' or layout[i + 1] == '9') {
+            var end = i + 2
+            for end < len(layout) and layout[end] == layout[i + 1] { end = end + 1 }
+            if end - i <= 10 { return layout[i..end] }
+        }
+        return ""
+    }
+    if c == 'Z' or c == '-' {
+        if n >= 6 and layout[i + 1..i + 6] == "07:00" { return layout[i..i + 6] }
+        if n >= 5 and layout[i + 1..i + 5] == "0700" { return layout[i..i + 5] }
+        if n >= 3 and layout[i + 1..i + 3] == "07" { return layout[i..i + 3] }
+    }
+    if n >= 7 and layout[i..i + 7] == "January" { return "January" }
+    if n >= 6 and layout[i..i + 6] == "Monday" { return "Monday" }
+    if n >= 4 and layout[i..i + 4] == "2006" { return "2006" }
+    if n >= 3 {
+        let word = layout[i..i + 3]
+        if word == "Mon" or word == "Jan" or word == "MST" { return word }
+    }
+    if n >= 2 {
+        let pair = layout[i..i + 2]
+        switch pair {
+            "01", "02", "_2", "03", "04", "05", "06", "15", "PM", "pm" :: { return pair },
+        }
+    }
+    if c >= '1' and c <= '5' { return layout[i..i + 1] }
+    return ""
+}
+
+DateInput struct {
+    text string
+    pos int
+}
+
+fun (s &DateInput) eat(expected string) bool {
+    let end = s.pos + len(expected)
+    if end > len(s.text) or s.text[s.pos..end] != expected { return false }
+    s.pos = end
+    return true
+}
+
+fun (s &DateInput) number(min int, max int) !int {
+    let start = s.pos
+    var value = 0
+    for s.pos - start < max and s.pos < len(s.text) and digit(s.text[s.pos]) {
+        value = value * 10 + int(s.text[s.pos]) - 48
+        s.pos = s.pos + 1
+    }
+    if s.pos - start < min { return TimeError.invalidFormat }
+    return value
+}
+
+fun (s &DateInput) name(month bool, long bool) !int {
+    let count = if month :: 12 else 7
+    for i in 0..count {
+        let text = if month :: monthName(i + 1) else weekdayName(i)
+        let name = if long :: text else text[..3]
+        let end = s.pos + len(name)
+        if end <= len(s.text) and strings.equalFold(s.text[s.pos..end], name) {
+            s.pos = end
+            return if month :: i + 1 else i
+        }
+    }
+    return TimeError.invalidFormat
+}
+
+fun (s &DateInput) zone(part string) !int {
+    if part == "MST" {
+        if s.eat("UTC") or s.eat("GMT") { return 0 }
+        if s.pos >= len(s.text) or (s.text[s.pos] != '+' and s.text[s.pos] != '-') { return TimeError.invalidFormat }
+    }
+    if part[0] == 'Z' and s.eat("Z") { return 0 }
+    let minus = s.eat("-")
+    if not minus and not s.eat("+") { return TimeError.invalidFormat }
+    let hour = try s.number(2, 2)
+    var minute = 0
+    if len(part) >= 5 or part == "MST" {
+        if len(part) == 6 and not s.eat(":") { return TimeError.invalidFormat }
+        minute = try s.number(2, 2)
+    }
+    if hour > 23 or minute > 59 { return TimeError.invalidFormat }
+    let offset = 3600 * hour + minute * 60
+    return if minus :: -offset else offset
+}
+
+fun (s &DateInput) fraction(part string) !int {
+    let fixed = part[1] == '0'
+    if not s.eat(part[..1]) {
+        if fixed { return TimeError.invalidFormat }
+        return 0
+    }
+    let n = len(part) - 1
+    let start = s.pos
+    var value = try s.number(if fixed :: n else 1, n)
+    for i in s.pos - start..9 { value = value * 10 }
+    return value
+}
+
+// Parse the complete value using Go's reference date. Omitted calendar
+// fields default to 1970-01-01. Named zones are limited to UTC and GMT.
 pub fun parse(layout string, value string) !Time {
-    // Simple positional parser: walk layout and value in parallel,
-    // extracting numeric fields where reference tokens appear.
-    var ldata = layout
-    var vdata = value
+    var src = DateInput{text: value, pos: 0}
     var yr = 1970
     var mo = 1
     var dy = 1
     var hr = 0
     var mi = 0
     var sc = 0
-    var li = 0
-    var vi = 0
-    var llen = len(ldata)
-    var vlen = len(vdata)
-
-    for li < llen {
-        // Try to match "2006" (year).
-        if li + 4 <= llen and ldata[li] == 50 and ldata[li + 1] == 48 and ldata[li + 2] == 48 and ldata[li + 3] == 54 {
-            if vi + 4 <= vlen {
-                yr = (vdata[vi] - 48) * 1000 + (vdata[vi + 1] - 48) * 100 + (vdata[vi + 2] - 48) * 10 + (vdata[vi + 3] - 48)
-                li = li + 4
-                vi = vi + 4
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
-        // Match "01" (month) — "0" is 48, "1" is 49.
-        } else if li + 2 <= llen and ldata[li] == 48 and ldata[li + 1] == 49 {
-            if vi + 2 <= vlen {
-                mo = (vdata[vi] - 48) * 10 + (vdata[vi + 1] - 48)
-                li = li + 2
-                vi = vi + 2
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
-        // Match "02" (day) — "0" is 48, "2" is 50.
-        } else if li + 2 <= llen and ldata[li] == 48 and ldata[li + 1] == 50 {
-            if vi + 2 <= vlen {
-                dy = (vdata[vi] - 48) * 10 + (vdata[vi + 1] - 48)
-                li = li + 2
-                vi = vi + 2
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
-        // Match "15" (hour) — "1" is 49, "5" is 53.
-        } else if li + 2 <= llen and ldata[li] == 49 and ldata[li + 1] == 53 {
-            if vi + 2 <= vlen {
-                hr = (vdata[vi] - 48) * 10 + (vdata[vi + 1] - 48)
-                li = li + 2
-                vi = vi + 2
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
-        // Match "04" (minute) — "0" is 48, "4" is 52.
-        } else if li + 2 <= llen and ldata[li] == 48 and ldata[li + 1] == 52 {
-            if vi + 2 <= vlen {
-                mi = (vdata[vi] - 48) * 10 + (vdata[vi + 1] - 48)
-                li = li + 2
-                vi = vi + 2
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
-        // Match "05" (second) — "0" is 48, "5" is 53.
-        } else if li + 2 <= llen and ldata[li] == 48 and ldata[li + 1] == 53 {
-            if vi + 2 <= vlen {
-                sc = (vdata[vi] - 48) * 10 + (vdata[vi + 1] - 48)
-                li = li + 2
-                vi = vi + 2
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
-        } else {
-            // Literal character — must match.
-            if vi < vlen and ldata[li] == vdata[vi] {
-                li = li + 1
-                vi = vi + 1
-            } else {
-                return Time{ seconds: 0, nanoseconds: 0 }
-            }
+    var ns = 0
+    var offset = 0
+    var am = false
+    var pm = false
+    var hour12 = false
+    var pos = 0
+    for pos < len(layout) {
+        let part = token(layout, pos)
+        if part == "" {
+            if not src.eat(layout[pos..pos + 1]) { return TimeError.invalidFormat }
+            pos = pos + 1
+            continue
+        }
+        pos = pos + len(part)
+        switch part {
+            "2006" :: { yr = try src.number(4, 4) },
+            "06" :: {
+                yr = try src.number(2, 2)
+                yr = yr + (if yr < 69 :: 2000 else 1900)
+            },
+            "January", "Jan" :: { mo = try src.name(true, part == "January") },
+            "Monday", "Mon" :: { try src.name(false, part == "Monday") },
+            "01", "1" :: { mo = try src.number(len(part), 2) },
+            "02", "2" :: { dy = try src.number(len(part), 2) },
+            "_2" :: {
+                src.eat(" ")
+                dy = try src.number(1, 2)
+            },
+            "15" :: { hr = try src.number(1, 2) },
+            "03", "3" :: {
+                hr = try src.number(len(part), 2)
+                hour12 = true
+            },
+            "04", "4" :: { mi = try src.number(len(part), 2) },
+            "05", "5" :: { sc = try src.number(len(part), 2) },
+            "PM", "pm" :: {
+                am = src.eat(if part == "PM" :: "AM" else "am")
+                pm = not am and src.eat(part)
+                if not am and not pm { return TimeError.invalidFormat }
+            },
+            _ :: {
+                if part[0] == '.' or part[0] == ',' { ns = try src.fraction(part) }
+                else { offset = try src.zone(part) }
+            },
         }
     }
-
-    return date(yr, mo, dy, hr, mi, sc, 0, &utc)
+    if src.pos != len(value) or mo < 1 or mo > 12 or dy < 1 or dy > daysInMonth(yr, mo) { return TimeError.invalidFormat }
+    if hr >= 24 or (hour12 and (hr == 0 or hr > 12)) or mi >= 60 or sc >= 60 { return TimeError.invalidFormat }
+    if pm and hr < 12 { hr = hr + 12 }
+    if am and hr == 12 { hr = 0 }
+    let loc = Location{name: "", offset: offset}
+    return date(yr, mo, dy, hr, mi, sc, ns, @loc)
 }
 
 // add returns the time t+d.
 pub fun (t Time) add(d int) Time {
-    var totalNs = t.nanoseconds + d
-    var extraSec = totalNs / 1000000000
-    var ns = totalNs - extraSec * 1000000000
-    if ns < 0 {
-        extraSec = extraSec - 1
-        ns = ns + 1000000000
-    }
-    return Time{ seconds: t.seconds + extraSec, nanoseconds: ns }
+    // Split first so adding the fractional second cannot overflow d.
+    var result = unix(t.seconds + d / 1000000000, t.nanoseconds + d % 1000000000)
+    result.offset = t.offset
+    return result
 }
 
-// sub returns the duration t-u.
+// sub returns t-u, saturating at the limits of Duration.
 pub fun (t Time) sub(u Time) Duration {
+    let max = 9223372036854775807
+    let min = -9223372036854775808
     var secDiff = t.seconds - u.seconds
     var nsDiff = t.nanoseconds - u.nanoseconds
+    if t.seconds > u.seconds and secDiff < 0 { return Duration(max) }
+    if t.seconds < u.seconds and secDiff > 0 { return Duration(min) }
+    if secDiff > 0 and nsDiff < 0 {
+        secDiff = secDiff - 1
+        nsDiff = nsDiff + 1000000000
+    }
+    if secDiff < 0 and nsDiff > 0 {
+        secDiff = secDiff + 1
+        nsDiff = nsDiff - 1000000000
+    }
+    if secDiff > 9223372036 or (secDiff == 9223372036 and nsDiff > 854775807) { return Duration(max) }
+    if secDiff < -9223372036 or (secDiff == -9223372036 and nsDiff < -854775808) { return Duration(min) }
     return Duration(secDiff * 1000000000 + nsDiff)
 }
 
@@ -423,194 +511,149 @@ pub fun (t Time) unixNano() int {
     return t.seconds * 1000000000 + t.nanoseconds
 }
 
-// year returns the year.
-pub fun (t Time) year() int {
-    var days = t.seconds / 86400
-    if t.seconds < 0 and t.seconds - days * 86400 != 0 {
-        days = days - 1
-    }
-    var packed = civilFromDays(days)
-    return packed / 10000
+fun floorDiv(v int, unit int) int {
+    let q = v / unit
+    if v < 0 and v % unit != 0 { return q - 1 }
+    return q
 }
 
-// month returns the month of the year (1-12).
+fun (t Time) days() int {
+    let day = floorDiv(t.seconds, 86400)
+    let within = t.seconds - day * 86400
+    return day + floorDiv(within + t.offset, 86400)
+}
+
+fun (t Time) daytime() int {
+    let value = (t.seconds % 86400 + t.offset) % 86400
+    return if value < 0 :: value + 86400 else value
+}
+
+pub fun (t Time) year() int { return floorDiv(civilFromDays(t.days()), 10000) }
+
 pub fun (t Time) month() int {
-    var days = t.seconds / 86400
-    if t.seconds < 0 and t.seconds - days * 86400 != 0 {
-        days = days - 1
-    }
-    var packed = civilFromDays(days)
-    return (packed / 100) - (packed / 10000) * 100
+    let packed = civilFromDays(t.days())
+    return (packed - floorDiv(packed, 10000) * 10000) / 100
 }
 
-// day returns the day of the month (1-31).
 pub fun (t Time) day() int {
-    var days = t.seconds / 86400
-    if t.seconds < 0 and t.seconds - days * 86400 != 0 {
-        days = days - 1
-    }
-    var packed = civilFromDays(days)
-    return packed - (packed / 100) * 100
+    let packed = civilFromDays(t.days())
+    return packed - floorDiv(packed, 100) * 100
 }
 
-// hour returns the hour within the day (0-23).
-pub fun (t Time) hour() int {
-    var daySeconds = t.seconds - (t.seconds / 86400) * 86400
-    if daySeconds < 0 {
-        daySeconds = daySeconds + 86400
-    }
-    return daySeconds / 3600
-}
+pub fun (t Time) hour() int { return t.daytime() / 3600 }
+pub fun (t Time) minute() int { return t.daytime() / 60 % 60 }
+pub fun (t Time) second() int { return t.daytime() % 60 }
 
-// minute returns the minute offset within the hour (0-59).
-pub fun (t Time) minute() int {
-    var daySeconds = t.seconds - (t.seconds / 86400) * 86400
-    if daySeconds < 0 {
-        daySeconds = daySeconds + 86400
-    }
-    return (daySeconds - (daySeconds / 3600) * 3600) / 60
-}
-
-// second returns the second offset within the minute (0-59).
-pub fun (t Time) second() int {
-    var daySeconds = t.seconds - (t.seconds / 86400) * 86400
-    if daySeconds < 0 {
-        daySeconds = daySeconds + 86400
-    }
-    return daySeconds - (daySeconds / 60) * 60
-}
-
-// weekday returns the day of the week (0=Sunday ... 6=Saturday).
+// Sunday is zero. The Unix epoch falls on Thursday.
 pub fun (t Time) weekday() int {
-    // January 1, 1970 was a Thursday (weekday 4).
-    var days = t.seconds / 86400
-    if t.seconds < 0 and t.seconds - days * 86400 != 0 {
-        days = days - 1
-    }
-    // (days + 4) mod 7, handling negative values.
-    var wd = (days + 4) - ((days + 4) / 7) * 7
-    if wd < 0 {
-        wd = wd + 7
-    }
-    return wd
+    let wd = (t.days() + 4) % 7
+    return if wd < 0 :: wd + 7 else wd
 }
 
-// format returns a textual representation of the time value formatted
-// according to the layout defined by the reference time.
-// Supported tokens: 2006 (year), 01 (month), 02 (day),
-// 15 (hour), 04 (minute), 05 (second).
-pub fun (t Time) format(layout string) string {
-    var result = ""
-    var i = 0
-    var llen = len(layout)
-    var yr = t.year()
-    var mo = t.month()
-    var dy = t.day()
-    var hr = t.hour()
-    var mi = t.minute()
-    var sc = t.second()
+fun zoneText(offset int, layout string) string {
+    if offset == 0 {
+        if layout[0] == 'Z' { return "Z" }
+        if layout == "MST" { return "UTC" }
+    }
+    let value = if offset < 0 :: -offset else offset
+    let sign = if offset < 0 :: "-" else "+"
+    let hour = sign + padInt(value / 3600, 2)
+    if len(layout) == 3 and layout != "MST" { return hour }
+    let sep = if len(layout) == 6 :: ":" else ""
+    return hour + sep + padInt(value / 60 % 60, 2)
+}
 
-    for i < llen {
-        // Match "2006" (year).
-        if i + 4 <= llen and layout[i] == 50 and layout[i + 1] == 48 and layout[i + 2] == 48 and layout[i + 3] == 54 {
-            result = result + padInt(yr, 4)
-            i = i + 4
-        // Match "01" (month) — '0'=48, '1'=49.
-        } else if i + 2 <= llen and layout[i] == 48 and layout[i + 1] == 49 {
-            result = result + padInt(mo, 2)
-            i = i + 2
-        // Match "02" (day) — '0'=48, '2'=50.
-        } else if i + 2 <= llen and layout[i] == 48 and layout[i + 1] == 50 {
-            result = result + padInt(dy, 2)
-            i = i + 2
-        // Match "15" (hour) — '1'=49, '5'=53.
-        } else if i + 2 <= llen and layout[i] == 49 and layout[i + 1] == 53 {
-            result = result + padInt(hr, 2)
-            i = i + 2
-        // Match "04" (minute) — '0'=48, '4'=52.
-        } else if i + 2 <= llen and layout[i] == 48 and layout[i + 1] == 52 {
-            result = result + padInt(mi, 2)
-            i = i + 2
-        // Match "05" (second) — '0'=48, '5'=53.
-        } else if i + 2 <= llen and layout[i] == 48 and layout[i + 1] == 53 {
-            result = result + padInt(sc, 2)
-            i = i + 2
-        } else {
-            // Literal character: copy byte as single-char string.
-            var ch = layout[i]
-            if ch == 45 { result = result + "-" }
-            else if ch == 32 { result = result + " " }
-            else if ch == 58 { result = result + ":" }
-            else if ch == 84 { result = result + "T" }
-            else if ch == 90 { result = result + "Z" }
-            else if ch == 47 { result = result + "/" }
-            else if ch == 46 { result = result + "." }
-            else if ch == 44 { result = result + "," }
-            else if ch == 40 { result = result + "(" }
-            else if ch == 41 { result = result + ")" }
-            else if ch == 91 { result = result + "[" }
-            else if ch == 93 { result = result + "]" }
-            else if ch == 48 { result = result + "0" }
-            else if ch == 49 { result = result + "1" }
-            else if ch == 50 { result = result + "2" }
-            else if ch == 51 { result = result + "3" }
-            else if ch == 52 { result = result + "4" }
-            else if ch == 53 { result = result + "5" }
-            else if ch == 54 { result = result + "6" }
-            else if ch == 55 { result = result + "7" }
-            else if ch == 56 { result = result + "8" }
-            else if ch == 57 { result = result + "9" }
-            else { result = result + "?" }
-            i = i + 1
+fun fractionText(ns int, layout string) string {
+    let digits = padInt(ns, 9)
+    var end = len(layout) - 1
+    if layout[1] == '9' {
+        for end > 0 and digits[end - 1] == '0' { end = end - 1 }
+        if end == 0 { return "" }
+    }
+    return layout[..1] + digits[..end]
+}
+
+// Numeric zones use the display offset. Without a zone database a named
+// zone is rendered as UTC or its signed numeric offset.
+pub fun (t Time) format(layout string) string {
+    var out strings.Builder
+    var pos = 0
+    for pos < len(layout) {
+        let part = token(layout, pos)
+        if part == "" {
+            out.writeByte(layout[pos])
+            pos = pos + 1
+            continue
+        }
+        pos = pos + len(part)
+        switch part {
+            "2006" :: { out.writeString(padInt(t.year(), 4)) },
+            "06" :: { out.writeString(padInt(t.year() % 100, 2)) },
+            "January" :: { out.writeString(monthName(t.month())) },
+            "Jan" :: { out.writeString(monthName(t.month())[..3]) },
+            "Monday" :: { out.writeString(weekdayName(t.weekday())) },
+            "Mon" :: { out.writeString(weekdayName(t.weekday())[..3]) },
+            "01", "1" :: { out.writeString(padInt(t.month(), len(part))) },
+            "02", "2" :: { out.writeString(padInt(t.day(), len(part))) },
+            "_2" :: {
+                if t.day() < 10 { out.writeByte(' ') }
+                out.writeString(intToStr(t.day()))
+            },
+            "15" :: { out.writeString(padInt(t.hour(), 2)) },
+            "03", "3" :: { out.writeString(padInt((t.hour() + 11) % 12 + 1, len(part))) },
+            "04", "4" :: { out.writeString(padInt(t.minute(), len(part))) },
+            "05", "5" :: { out.writeString(padInt(t.second(), len(part))) },
+            "PM" :: { out.writeString(if t.hour() < 12 :: "AM" else "PM") },
+            "pm" :: { out.writeString(if t.hour() < 12 :: "am" else "pm") },
+            _ :: {
+                if part[0] == '.' or part[0] == ',' { out.writeString(fractionText(t.nanoseconds, part)) }
+                else { out.writeString(zoneText(t.offset, part)) }
+            },
         }
     }
-    return result
+    return out.string()
 }
 
-// string returns the time formatted using the default layout "2006-01-02 15:04:05".
-pub fun (t Time) string() string {
-    return t.format("2006-01-02 15:04:05")
-}
+pub fun (t Time) string() string { return t.format("2006-01-02 15:04:05") }
 
-// inLocation returns the same instant in time with the given location.
-// Adjusts the seconds by the location offset.
+// inLocation changes calendar fields, preserving the instant and duration
+// arithmetic. A Location is a fixed offset, including the startup local zone.
 pub fun (t Time) inLocation(loc @Location) Time {
-    return Time{ seconds: t.seconds + loc.offset, nanoseconds: t.nanoseconds }
+    return Time{seconds: t.seconds, nanoseconds: t.nanoseconds, offset: loc.offset}
 }
 
-// truncate returns the result of rounding t down to a multiple of d.
-// If d <= 0, returns t unchanged.
+fun addMod(x int, y int, d int) int {
+    if x >= d - y { return x - (d - y) }
+    return x + y
+}
+
+// Compute the remainder relative to the Unix epoch even when nanoseconds
+// since that epoch would not fit in a signed integer.
+fun (t Time) remainder(d int) int {
+    var sec = t.seconds % d
+    if sec < 0 { sec = sec + d }
+    var r = t.nanoseconds % d
+    if sec < 9223372036 { return addMod(sec * 1000000000 % d, r, d) }
+    var scale = 1000000000
+    for scale > 0 {
+        if scale % 2 != 0 { r = addMod(r, sec, d) }
+        sec = addMod(sec, sec, d)
+        scale = scale / 2
+    }
+    return r
+}
+
 pub fun (t Time) truncate(d int) Time {
-    if d <= 0 {
-        return t
-    }
-    var totalNs = t.seconds * 1000000000 + t.nanoseconds
-    var rem = totalNs - (totalNs / d) * d
-    if rem < 0 {
-        rem = rem + d
-    }
-    var truncNs = totalNs - rem
-    return Time{ seconds: truncNs / 1000000000, nanoseconds: truncNs - (truncNs / 1000000000) * 1000000000 }
+    if d <= 0 { return t }
+    return t.add(-t.remainder(d))
 }
 
-// round returns the result of rounding t to the nearest multiple of d.
-// If d <= 0, returns t unchanged.
+// Round halfway values toward the later instant.
 pub fun (t Time) round(d int) Time {
-    if d <= 0 {
-        return t
-    }
-    var totalNs = t.seconds * 1000000000 + t.nanoseconds
-    var rem = totalNs - (totalNs / d) * d
-    if rem < 0 {
-        rem = rem + d
-    }
-    // Round to nearest: if remainder >= half of d, round up.
-    if rem * 2 >= d {
-        totalNs = totalNs + (d - rem)
-    } else {
-        totalNs = totalNs - rem
-    }
-    return Time{ seconds: totalNs / 1000000000, nanoseconds: totalNs - (totalNs / 1000000000) * 1000000000 }
+    if d <= 0 { return t }
+    let r = t.remainder(d)
+    if r >= d - r { return t.add(d - r) }
+    return t.add(-r)
 }
 
 // Timer fires once after a specified duration.
@@ -642,7 +685,7 @@ pub Ticker struct {
 // newTicker returns a new Ticker containing a channel that will send
 // the current time on the channel after each tick.
 pub fun newTicker(d int) Ticker {
-    return Ticker{ c: __builtin_runtime_new_ticker(d) }
+    return Ticker{ c: __builtin_runtime_new_zoned_ticker(d) }
 }
 
 // stop turns off a ticker. After stop, no more ticks will be sent.

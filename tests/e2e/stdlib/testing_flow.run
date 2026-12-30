@@ -1,0 +1,83 @@
+package main
+
+use "fmt"
+use "os"
+use "testing"
+use "time"
+
+test "describe" (t) {
+    let folder = t.tempDir()
+    try os.writeFile(folder + "/marker", "ok")
+    fmt.println("folder", folder)
+    t.log("log line")
+    t.logf("case %s %d", t.name(), 3)
+    t.assertEqual(folder, t.tempDir())
+    t.assert(t.deadline() > time.now().unixNano())
+    var result testing.TestResult
+    fmt.println("empty result", result.total(), result.ok())
+    t.run("skip here", fun(child &testing.T) {
+        child.log(child.name())
+        child.skip("intentional child")
+        fmt.println("unreachable child")
+    })
+    t.assert(not t.failed() and not t.skipped())
+}
+
+test "parallel worker" (t) {
+    t.parallel()
+    fmt.println("parallel resumed")
+}
+
+test "serial" (t) { fmt.println("serial before resume") }
+
+test "continued" (t) {
+    t.fail()
+    t.error("one")
+    t.errorf("two %d", 2)
+    t.logf("state %v", t.failed())
+}
+
+test "now" (t) {
+    defer fmt.println("cleanup ran")
+    t.failNow()
+    fmt.println("unreachable after failNow")
+}
+
+test "plain fatal" (t) {
+    t.fatal("fatal message")
+    fmt.println("unreachable plain")
+}
+
+test "formatted fatal" (t) {
+    t.fatalf("fatal number %d", 14)
+    fmt.println("unreachable format")
+}
+
+test "child failure" (t) {
+    t.run("failed leaf", fun(child &testing.T) { child.error("child error") })
+    fmt.println("parent observed", t.failed())
+}
+
+test "typed" fuzz(n int, text string) seed [(7, "seed")] (t) {
+    fmt.println("input", n, text)
+    f.add(11, "extra")
+    f.add(11, "extra")
+}
+
+bench "metrics" (b) {
+    b.stopTimer()
+    b.stopTimer()
+    b.bytesPerOp(41)
+    b.resetTimer()
+    b.startTimer()
+    b.startTimer()
+    time.sleep(time.millisecond)
+    b.reportMetric("count", 8.0, "items")
+    b.reportMetric("count", 9.0, "items")
+}
+
+bench "parent" (b) {
+    b.run("inner work", fun(child &testing.B) {
+        child.reportMetric("child", 5.0, "things")
+    })
+}

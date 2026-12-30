@@ -1,0 +1,143 @@
+package grpc
+
+use "context"
+use "net/internal/h2"
+use "sync"
+
+ClientCall struct {
+    implements { ClientStream }
+    stream h2.Stream
+    ctx context.Context
+    input []Receiver
+    output []Sender
+}
+
+Sender struct {
+    mu sync.Mutex
+    closed bool
+}
+
+Receiver struct {
+    mu sync.Mutex
+    started bool
+    encoding string
+    header Metadata
+    trailer Metadata
+    terminal string
+}
+
+fun (rx &Receiver) finish(stream h2.Stream, message string) {
+    rx.terminal = message
+    stream.release()
+}
+
+fun (rx &Receiver) end(stream h2.Stream, head h2.Head) {
+    let status = readStatus(head)
+    switch parseMetadata(head.fields) {
+        .ok(md) :: { rx.trailer = md },
+        .err(_) :: {
+            rx.finish(stream, newStatus(Code.internal, "invalid trailing metadata").message())
+            return
+        },
+    }
+    if status.code == Code.ok { rx.finish(stream, "GrpcError.endOfStream") }
+    else { rx.finish(stream, status.message()) }
+}
+
+fun (rx &Receiver) start(stream h2.Stream, ctx context.Context) {
+    if rx.started { return }
+    rx.started = true
+    switch stream.headers() {
+        .err(e) :: { rx.finish(stream, failed(ctx, e).message()) },
+        .ok(head) :: {
+            if head.status != 200 {
+                rx.finish(stream, httpStatus(head.status).message())
+                return
+            }
+            if not contentType(head.get("content-type")) {
+                rx.finish(stream, newStatus(Code.internal, "invalid gRPC content-type").message())
+                return
+            }
+            for item in head.fields {
+                if item.name == "grpc-status" {
+                    // A Trailers-Only response ends on the first HEADERS.
+                    switch stream.trailers() {
+                        .ok(_) :: { rx.end(stream, head) },
+                        .err(_) :: { rx.finish(stream, newStatus(Code.internal, "premature grpc-status").message()) },
+                    }
+                    return
+                }
+            }
+            rx.encoding = head.get("grpc-encoding")
+            switch parseMetadata(head.fields) {
+                .ok(md) :: { rx.header = md },
+                .err(_) :: { rx.finish(stream, newStatus(Code.internal, "invalid initial metadata").message()) },
+            }
+        },
+    }
+}
+
+fun (rx &Receiver) next(stream h2.Stream, ctx context.Context) ![]byte {
+    rx.start(stream, ctx)
+    if rx.terminal != "" { return .err(rx.terminal) }
+    switch readMessage(stream, rx.encoding) {
+        .ok(data) :: { return .ok(data) },
+        .err(e) :: {
+            if e == "GrpcError.endOfStream" {
+                switch stream.trailers() {
+                    .ok(tail) :: { rx.end(stream, tail) },
+                    .err(err) :: { rx.finish(stream, failed(ctx, err).message()) },
+                }
+            } else { rx.finish(stream, failed(ctx, e).message()) }
+            return .err(rx.terminal)
+        },
+    }
+}
+
+fun (call ClientCall) send(msg []byte) !void {
+    var tx = call.output
+    tx[0].mu.lock()
+    defer tx[0].mu.unlock()
+    if tx[0].closed { return .err(newStatus(Code.failedPrecondition, "send after closeSend").message()) }
+    switch sendMessage(call.stream, msg, false) {
+        .ok :: {},
+        .err(e) :: { return .err(failed(call.ctx, e).message()) },
+    }
+}
+
+fun (call ClientCall) recv() ![]byte {
+    var rx = call.input
+    rx[0].mu.lock()
+    defer rx[0].mu.unlock()
+    return try rx[0].next(call.stream, call.ctx)
+}
+
+fun (call ClientCall) closeSend() !void {
+    var tx = call.output
+    tx[0].mu.lock()
+    defer tx[0].mu.unlock()
+    if tx[0].closed { return }
+    tx[0].closed = true
+    switch call.stream.send([]byte{}, true) {
+        .ok :: {},
+        .err(e) :: { return .err(failed(call.ctx, e).message()) },
+    }
+}
+
+fun (call ClientCall) header() !Metadata {
+    var rx = call.input
+    rx[0].mu.lock()
+    defer rx[0].mu.unlock()
+    rx[0].start(call.stream, call.ctx)
+    if rx[0].terminal != "" and rx[0].terminal != "GrpcError.endOfStream" {
+        return .err(rx[0].terminal)
+    }
+    return rx[0].header.snapshot()
+}
+
+fun (call ClientCall) trailer() Metadata {
+    var rx = call.input
+    rx[0].mu.lock()
+    defer rx[0].mu.unlock()
+    return rx[0].trailer.snapshot()
+}

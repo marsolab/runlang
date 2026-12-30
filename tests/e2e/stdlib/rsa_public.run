@@ -1,0 +1,66 @@
+package main
+
+use "crypto/rsa"
+use "crypto/sha256"
+use "crypto/subtle"
+use "encoding/hex"
+use "fmt"
+
+fun check() !void {
+    switch rsa.generateKey(512) {
+        .ok(_) :: { panic("accepted short key") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let key = try rsa.generateKey(2048)
+    var params = try key.parameters()
+    let imported = try rsa.newPrivateKey(params)
+    params.dp[0] = 0
+    switch rsa.newPrivateKey(params) {
+        .ok(_) :: { panic("bad CRT component") },
+        .err(_) :: {},
+    }
+    params = try key.parameters()
+    params.e = 3
+    switch rsa.newPrivateKey(params) {
+        .ok(_) :: { panic("inconsistent exponent") },
+        .err(_) :: {},
+    }
+    let public = key.concretePublic()
+    let n = public.bytes()
+    if len(n) != 256 or len(key.bytes()) == 0 { panic("key size") }
+    if not subtle.constantTimeCompare(key.public().bytes(), n) { panic("public") }
+    if not subtle.constantTimeCompare(key.publicKey().bytes(), n) { panic("publicKey") }
+    let msg = "interoperability"
+    var hash = sha256.new()
+    try hash.write(msg)
+    let digest = hash.sum([]byte{})
+    let encrypted = try rsa.encryptOAEP(sha256.new(), @public, msg, "label")
+    let decrypted = try rsa.decryptOAEP(sha256.new(), @imported, encrypted, "label")
+    if string(decrypted) != msg { panic("OAEP") }
+    switch rsa.decryptOAEP(sha256.new(), @key, encrypted, "other") {
+        .ok(_) :: { panic("accepted wrong label") },
+        .err(_) :: {},
+    }
+    let pkcs = try rsa.signPKCS1v15(@key, sha256.new(), digest)
+    try rsa.verifyPKCS1v15(@public, sha256.new(), digest, pkcs)
+    var opts rsa.PSSOptions
+    let pss = try rsa.signPSS(@key, sha256.new(), digest, @opts)
+    try rsa.verifyPSS(@public, sha256.new(), digest, pss, @opts)
+    if len(pss) != len(n) or len(pkcs) != len(n) { panic("signature size") }
+    switch rsa.verifyPSS(@public, sha256.new(), digest, pkcs, @opts) {
+        .ok :: { panic("unexpected signature format") },
+        .err(_) :: {},
+    }
+    switch rsa.verifyPKCS1v15(@public, sha256.new(), digest, pss) {
+        .ok :: { panic("unexpected signature format") },
+        .err(_) :: {},
+    }
+    fmt.println(hex.encode(n))
+    fmt.println(hex.encode(pkcs))
+    fmt.println(hex.encode(pss))
+    fmt.println(hex.encode(try key.sign(msg)))
+}
+
+pub fun main() {
+    switch check() { .ok :: {}, .err(e) :: { panic(e) } }
+}

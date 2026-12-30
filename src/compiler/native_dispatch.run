@@ -16,7 +16,7 @@ fun nativeTypeId(b &Backend,ty string) int {
 // Structural types have no declaration node. Intern their checked type
 // names after the nominal tags so different element types never alias.
 fun nativeBoxTag(b &Backend,m &NativeLower,ty string) int {
-    if not (isSlice(ty) or isMap(ty) or rawFunctionType(ty)) { return nativeTypeId(b,ty) }
+    if not ((isRef(ty) and not dynamicConcrete(b,pointee(ty))) or isSlice(ty) or isMap(ty) or rawFunctionType(ty) or isFixedArray(ty) or isResult(ty) or isChannel(ty)) { return nativeTypeId(b,ty) }
     if not nativeSupported(b,ty) { return 0 }
     if m.dynamicTypes[ty] == 0 {
         m.dynamicTypes[ty] = 256 + len(b.nodes) + len(m.dynamicTypes)
@@ -38,6 +38,10 @@ fun nativeFillMethods(b &Backend,m &NativeLower,obj int,concrete string,view str
         method := b.methods[concrete+"."+backendText(b,sig.mainToken)]
         if method == 0 {
             backendError(b,b.interfaces[view],"missing method for " + concrete)
+            return
+        }
+        if nativeExternal(b,m,method) {
+            backendError(b,method,"unsupported external function in native code")
             return
         }
         receiver := backendType(b,b.nodes[receiverId(b,method)].lhs)
@@ -101,6 +105,10 @@ fun nativeBoxValue(b &Backend,m &NativeLower,id int,ty string,value int,want str
     tag := nativeBoxTag(b,m,ty)
     if tag == 0 { backendError(b,id,"cannot box " + ty)
         return -1 }
+    if tag >= 256 and not isRef(ty) and not m.inspectSeen[tag] {
+        m.inspectSeen[tag] = true
+        m.inspectTypes = append(m.inspectTypes,ty)
+    }
     contract := b.interfaces[want]
     var slots = 0
     if contract != 0 { slots = b.nodes[contract].rhs }
@@ -139,6 +147,20 @@ fun nativeAssertDynamic(b &Backend,m &NativeLower,ok int,name string,primitive b
     nativeTarget(b,end,nativeHere(b,m))
 }
 
+// Dynamic projections enumerate every matching declaration, including SDK
+// types only imported for their shapes. An unchecked contract method cannot
+// supply a code pointer. Require a complete table before emitting a branch.
+fun nativeProjectionAvailable(b &Backend,m &NativeLower,key string,view string) bool {
+    if not supportsProjection(b,key,view) { return false }
+    contract := b.nodes[b.interfaces[view]]
+    for i in 0..contract.rhs {
+        name := backendText(b,b.nodes[b.extra[contract.lhs+i]].mainToken)
+        method := b.methods[key+"."+name]
+        if method == 0 or nativeExternal(b,m,method) { return false }
+    }
+    return true
+}
+
 fun nativeDynamicView(b &Backend,m &NativeLower,source int,view string,optional bool) int {
     dst := nativeSlot(m)
     ty := if optional :: "?"+view else view
@@ -151,7 +173,7 @@ fun nativeDynamicView(b &Backend,m &NativeLower,source int,view string,optional 
         if decl.tag != "struct_decl" and decl.tag != "type_decl" { continue }
         key := backendSymbol(b,id,backendText(b,decl.mainToken+1))
         if decl.tag == "struct_decl" { key = backendSymbol(b,id,backendText(b,decl.mainToken)) }
-        if not supportsProjection(b,key,view) { continue }
+        if not nativeProjectionAvailable(b,m,key,view) { continue }
         var match = nativeBinary(b,m,"eq",actual,nativeConst(b,m,nativeTypeId(b,key)))
         if not declaresInterface(b,key,view) {
             same := nativeBinary(b,m,"eq",nativeObjectGet(b,m,source,3),nativeConst(b,m,b.interfaces[view]))
@@ -192,12 +214,21 @@ fun nativeAnyCast(b &Backend,m &NativeLower,id int,want string) int {
         if typeId == 0 { backendError(b,id,"unsupported dynamic conversion to " + ty)
             return -1 }
         ok = nativeBinary(b,m,"eq",tag,nativeConst(b,m,typeId))
+        if isRef(ty) {
+            // Nominal values and references share a type tag. A value
+            // payload must never be read as a reference descriptor.
+            mode := nativeObjectGet(b,m,value,2)
+            match := nativeBinary(b,m,"eq",mode,nativeConst(b,m,nativeReceiverMode(ty)))
+            ok = nativeBinary(b,m,"bit_and",ok,match)
+        }
     }
     var no = -1
     if optional { no = nativeJump(b,ok) }
     else { nativeAssertDynamic(b,m,ok,ty,not dynamicConcrete(b,ty)) }
     var payload = value
-    if ty != "any" {
+    if isRef(ty) {
+        payload = nativeObjectLoad(b,m,value,1,ty)
+    } else if ty != "any" {
         payload = nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_dynamic_get",true,[]int{value}))
     }
     if not optional { return payload }
@@ -212,14 +243,26 @@ fun nativeAnyCast(b &Backend,m &NativeLower,id int,want string) int {
 
 fun nativeInterfaceCall(b &Backend,m &NativeLower,id int,base int,ty string,name string) int {
     var obj = -1
+    baseType := nativeValueType(b,base)
+    // A value-backed interface owns its receiver. Loading a field with
+    // nativeExpr would dispatch on a copy and lose each mutation. Keep
+    // the original location through dispatch, just as for a local cell.
+    // A read-only path still needs the qualified copy for the runtime
+    // check against a dynamically selected mutating method.
+    if not isRef(baseType) and not readOnlyPath(b,base) {
+        tag := b.nodes[base].tag
+        if referencedGlobalId(b,base) != 0 or ((tag == "field_access" or tag == "index_access" or tag == "deref") and checkAddressable(b,base)) {
+            obj = nativeBorrowedValue(b,m,nativeAddress(b,m,base,false),true)
+        }
+    }
     if b.nodes[base].tag == "ident" {
         local := lookupLocal(b,backendText(b,b.nodes[base].mainToken))
         if local >= 0 and m.refCells[local] > 0 { obj = nativeInvoke(b,m,"run_native_ref_capture_get",true,[]int{m.refCells[local]-1}) }
         else if local >= 0 and m.cells[local] > 0 { obj = nativeObjectGet(b,m,m.cells[local]-1,0) }
     }
     if obj < 0 { obj = nativeExpr(b,m,base) }
-    baseType := nativeValueType(b,base)
-    if isRef(baseType) { obj = nativeReferenceLoad(b,m,obj,pointee(baseType)) }
+    if constRef(baseType) { obj = nativeReferenceLoad(b,m,obj,pointee(baseType)) }
+    else if isRef(baseType) { obj = nativeBorrowedValue(b,m,obj,true) }
     if isNullable(pointee(baseType)) { obj = nativeSomeValue(b,m,obj) }
     index := nativeConst(b,m,nativeInterfaceIndex(b,ty,name))
     prepared := nativeAdopt(b,m,3,nativeInvoke(b,m,"run_native_dispatch_prepare",true,[]int{obj,index}))

@@ -1,0 +1,102 @@
+package main
+
+use "io/fs"
+use "fmt"
+
+type Store struct {
+    implements { fs.FS, fs.ReadDirFS }
+}
+
+type Entry struct {
+    implements { fs.FileInfo, fs.DirEntry }
+    text string
+    dir bool
+}
+
+fun (e @Entry) name() string { return e.text }
+fun (e @Entry) size() int { return 10000 }
+fun (e @Entry) mod_time() int { return 0 }
+fun (e @Entry) is_dir() bool { return e.dir }
+fun (e @Entry) mode() fs.FileMode {
+    if e.dir { return .directory }
+    return .regular
+}
+fun (e @Entry) type_mode() fs.FileMode { return e.mode() }
+fun (e Entry) info() !fs.FileInfo { return e }
+
+type Handle struct {
+    implements { fs.File }
+    name string
+    pos int
+}
+
+var closes = 0
+
+fun (h @Handle) stat() !fs.FileInfo {
+    return Entry{text: h.name, dir: h.name == "." or h.name == "a"}
+}
+fun (h &Handle) read(buf []byte) !int {
+    if h.name == "fail" { return errors.new("unreadable") }
+    var n = len(buf)
+    if n > 61 { n = 61 }
+    if n > 10000 - h.pos { n = 10000 - h.pos }
+    for i in 0..n { buf[i] = (i + h.pos) % 251 }
+    h.pos = h.pos + n
+    return n
+}
+fun (h @Handle) close() !void { closes = closes + 1 }
+
+fun (s Store) open(name string) !fs.File {
+    if name != "." and name != "a" and name != "a/b.txt" and name != "fail" { return fs.FsError.not_found }
+    return Handle{name: name, pos: 0}
+}
+
+fun (s Store) readDir(name string) ![]fs.DirEntry {
+    if name == "." { return []fs.DirEntry{Entry{text: "z", dir: false}, Entry{text: "a", dir: true}} }
+    if name == "a" { return []fs.DirEntry{Entry{text: "b.txt", dir: false}, Entry{text: "a.md", dir: false}} }
+    return fs.FsError.not_directory
+}
+
+fun note(name string, entry fs.DirEntry, err any) any {
+    let message string? = err
+    if message != null { fmt.println("failed", name) }
+    else { fmt.println(name, entry.is_dir()) }
+    return null
+}
+
+fun exercise() !void {
+    let store = Store{}
+    let nested = try fs.sub(store, "a")
+    let data = try fs.readFile(nested, "b.txt")
+    if len(data) != 10000 { panic("short file") }
+    for i in 0..len(data) {
+        if data[i] != i % 251 { panic("file contents") }
+    }
+    fmt.println(len(data), closes)
+    switch fs.readFile(store, "fail") {
+        .ok(_) :: { panic("dropped read error") },
+        .err(e) :: { fmt.println(e, closes) },
+    }
+    switch nested.open("../z") {
+        .ok(_) :: { panic("escaped subdirectory") },
+        .err(e) :: { fmt.println(e) },
+    }
+    for name in []string{".", "a/b", "a//b", "", "/", "/a", "a/", "a/../b", "a/./b"} {
+        fmt.print(if fs.validPath(name) :: "1" else "0")
+    }
+    fmt.println("")
+    fs.walkDir(store, ".", note)
+    fs.walkDir(store, "missing", note)
+    for item in try fs.glob(store, "*/[a-z].*") { fmt.println(item) }
+    switch fs.glob(store, "missing/[") {
+        .ok(_) :: { panic("accepted invalid glob") },
+        .err(_) :: { fmt.println("invalid glob") },
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

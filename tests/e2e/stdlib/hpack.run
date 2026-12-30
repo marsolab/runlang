@@ -1,0 +1,45 @@
+package main
+
+use "encoding/hex"
+use "fmt"
+use "net/internal/h2"
+use "os"
+use "strconv"
+
+fun process() !void {
+    var reader = h2.decoder()
+    var writer = h2.encoder()
+    let args = os.args()
+    for i in 1..len(args) {
+        let item = args[i]
+        if item == "-" {
+            reader = h2.decoder()
+            writer = h2.encoder()
+            continue
+        }
+        if len(item) > 0 and item[0] == '=' {
+            writer.setLimit(try strconv.atoi(item[1..]))
+            continue
+        }
+        switch reader.decode(try hex.decode(item), 16384) {
+            .ok(fields) :: {
+                var result = ""
+                for f in fields {
+                    let prefix = if f.never :: "!" else "+"
+                    let key []byte = f.name
+                    let value []byte = f.value
+                    result = result + prefix + hex.encode(key) + ":" + hex.encode(value)
+                }
+                fmt.println(result + "|" + hex.encode(writer.encode(fields)))
+            },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch process() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

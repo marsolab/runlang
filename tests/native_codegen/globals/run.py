@@ -91,6 +91,32 @@ def verify(work, prefix, zig):
     observe(exe, b"balanced retained\n")
     print("native: balanced repeated teardown and live-task guard passed", flush=True)
 
+    # fmt imports io, whose empty discard value must not turn an otherwise
+    # stateless object into a library with permanent module storage.
+    stateless = work / "stateless.run"
+    stateless.write_text('package lib\nuse "fmt"\npub fun write() { fmt.println(42) }\n')
+    obj = work / "stateless.o"
+    build(stateless, obj, True, "-c")
+    if b"run_native_globals_begin" in obj.read_bytes():
+        raise AssertionError("unused empty record retained module storage")
+    module = work / "storage"
+    module.mkdir()
+    (module / "storage.run").write_text("""package storage
+use "fmt"
+pub Token struct {}
+pub var token = Token{}
+var effect = initialize()
+fun initialize() Token {
+    fmt.println("initialize")
+    return Token{}
+}
+pub fun (t @Token) value() int { return 42 }
+""")
+    user = work / "user.run"
+    user.write_text('package main\nuse "storage"\nuse "fmt"\npub fun main() { fmt.println(storage.token.value()) }\n')
+    build(user, exe, True)
+    observe(exe, b"initialize\n42\n")
+
     source = work / "bad.run"
     rejected = work / "bad.o"
     cycle = b"global initialization cycle"

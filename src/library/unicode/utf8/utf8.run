@@ -276,13 +276,16 @@ pub fun fullRune(buf []byte) bool {
     var n = len(buf)
     if n == 0 { return false }
 
-    var b0 = buf[0]
-    if b0 < runeSelf { return true }
-    if b0 < prefix2 { return true }
-    if b0 < prefix3 { return n >= 2 }
-    if b0 < prefix4 { return n >= 3 }
-    if b0 < 248 { return n >= 4 }
-    return true
+    let b0 = buf[0]
+    // An impossible prefix is already a complete error of width one.
+    if b0 < 0xc2 or b0 > 0xf4 { return true }
+    if n < 2 { return false }
+    let b1 = buf[1]
+    if b1 < 0x80 or b1 > 0xbf or b0 < 0xe0 { return true }
+    if b0 == 0xe0 and b1 < 0xa0 or b0 == 0xed and b1 > 0x9f { return true }
+    if b0 == 0xf0 and b1 < 0x90 or b0 == 0xf4 and b1 > 0x8f { return true }
+    if n < 3 { return false }
+    return b0 < 0xf0 or buf[2] < 0x80 or buf[2] > 0xbf or n >= 4
 }
 
 // runeStart reports whether the byte could be the first byte of an

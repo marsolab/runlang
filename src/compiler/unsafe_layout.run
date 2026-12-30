@@ -1,0 +1,217 @@
+package main
+
+// These operations consume syntax. A type name is never evaluated as an
+// expression, and a qualified name follows the normal visibility rules.
+fun layoutQuery(name string) bool {
+    return name == "sizeof" or name == "alignof" or name == "offsetof"
+}
+
+fun storageType(b &Backend, id int) string {
+    arg := b.nodes[id]
+    if arg.tag == "field_access" { return backendType(b,id) }
+    if arg.tag == "addr_of" or arg.tag == "addr_of_const" {
+        return (if arg.tag == "addr_of_const" :: "@" else "&") + storageType(b,arg.lhs)
+    }
+    if arg.tag == "ident" {
+        name := backendText(b,arg.mainToken)
+        if isNumber(name) or name == "bool" or name == "string" or simdElement(name) != "" { return name }
+        key := backendSymbol(b,id,name)
+        if b.records[key] != 0 or b.calls.aliases[key] != 0 { return key }
+    }
+    return checkFail(b,id,"expected a type name for unsafe layout or cast")
+}
+
+fun layoutMember(b &Backend, id int) string {
+    field := b.nodes[b.extra[b.nodes[id].rhs+1]]
+    if field.tag != "string_literal" { return checkFail(b,id,"unsafe.offsetof requires a string literal field name") }
+    text := backendText(b,field.mainToken)
+    return text[1..len(text)-1]
+}
+
+fun pointerCastType(b &Backend, id int) string {
+    ty := storageType(b,b.extra[b.nodes[id].rhs])
+    base := nativeScalarBase(b,pointee(ty))
+    if not isNumber(base) and base != "bool" {
+        return checkFail(b,id,"unsafe.cast requires a scalar pointee")
+    }
+    if not isRef(ty) { return "&" + ty }
+    return ty
+}
+
+fun checkMemoryQuery(b &Backend, id int, name string, imported int) string {
+    call := b.nodes[id]
+    count := listCount(b,call.rhs)
+    if layoutQuery(name) {
+        if count != (if name == "offsetof" :: 2 else 1) { return checkFail(b,id,"wrong argument count for unsafe." + name) }
+        ty := storageType(b,b.extra[call.rhs])
+        if ty == "invalid" { return ty }
+        if name == "offsetof" { fieldType(b,id,ty,layoutMember(b,id)) }
+        else if b.records[ty] != 0 and sumCount(b,ty) != 0 { return checkFail(b,id,"layout requires a scalar, vector or record type") }
+        return "int"
+    }
+    if imported <= 0 { return "" }
+    if name == "ptr" and count == 1 {
+        b.calls.rawBorrows = true
+        // Allow a primitive reference only for this synchronous borrow.
+        // It cannot be boxed for general use or sent to another task.
+        arg := b.extra[call.rhs]
+        ty := checkArgument(b,arg,"any",true)
+        if ty != "any" and ty != "[]byte" and ty != "&[]byte" and ty != "null" {
+            if not isRef(ty) or constRef(ty) or not (isNumber(nativeScalarBase(b,pointee(ty))) or pointee(ty) == "bool") {
+                return checkFail(b,arg,"unsafe.ptr requires a mutable scalar reference or byte slice")
+            }
+        }
+        return packageSymbol(imported,"Pointer")
+    }
+    if (name == "cast" or name == "slice") and count == 2 {
+        arg := b.extra[call.rhs + (if name == "cast" :: 1 else 0)]
+        pointer := packageSymbol(imported,"Pointer")
+        if checkExpr(b,arg,pointer) != pointer { return checkFail(b,arg,"expected unsafe.Pointer") }
+        if name == "cast" { return pointerCastType(b,id) }
+        checkExpected(b,b.extra[call.rhs+1],"int")
+        return "[]byte"
+    }
+    return ""
+}
+
+// Hosted storage mirrors the SDK's C layout. The scalar profile is shared
+// with raw ABI compilation. Managed handles are described by their ABI
+// records, never by the native compiler's temporary value slots.
+fun storageShapes(target string) RawTarget {
+    var rt RawTarget
+    rt.wasm = target == "wasm32-wasi" or target == "wasm32-freestanding"
+    rt.narrow = narrowTarget(target)
+    rt.intel = target == "x86-linux-android"
+    rt.shapes = alloc(map[string]RawShape)
+    rt.offsets = alloc(map[string]int)
+    rawBuiltinShapes(&rt)
+    rt.shapes["i64"] = rt.shapes["int"]
+    rt.shapes["uint"] = rt.shapes["u64"]
+    p := rt.shapes["pointer"].size
+    rt.shapes["string"] = rawShape(3*p,p,"record")
+    return rt
+}
+
+fun storageLayout(b &Backend, rt &RawTarget, id int, ty string) RawShape {
+    known := rt.shapes[ty]
+    if known.alignment > 0 { return known }
+    if known.alignment < 0 or b.diagnostic != "" {
+        if b.diagnostic == "" { backendError(b,id,"recursive type in unsafe layout") }
+        return rawShape(0,1,"invalid")
+    }
+    if isRef(ty) or isSlice(ty) {
+        p := rt.shapes["pointer"].size
+        align := rt.shapes["int"].alignment
+        total := machineAlign(p,align) + 8
+        if isRef(ty) { total = total + p + 4 + 1 }
+        else { total = total + 6*p + 2 }
+        return rawShape(machineAlign(total,align),align,"record")
+    }
+    if isChannel(ty) { return rt.shapes["pointer"] }
+    if simdElement(ty) != "" {
+        width := simdAlignment(ty)
+        return rawShape(width,width,"vector")
+    }
+    rt.shapes[ty] = rawShape(0,-1,"pending")
+    if b.calls.aliases[ty] != 0 {
+        shape := storageLayout(b,rt,id,nativeScalarBase(b,ty))
+        rt.shapes[ty] = shape
+        return shape
+    }
+    if isFixedArray(ty) {
+        child := storageLayout(b,rt,id,arrayElementType(ty))
+        count := arrayLength(arrayLengthText(ty))
+        if child.size > 0 and count > 9223372036854775807 / child.size { backendError(b,id,"array layout overflow") }
+        shape := rawShape(child.size * count,child.alignment,"record")
+        rt.shapes[ty] = shape
+        return shape
+    }
+    if b.records[ty] == 0 or sumCount(b,ty) > 0 {
+        backendError(b,id,"no fixed storage layout for " + ty)
+        return rawShape(0,1,"invalid")
+    }
+    fields := recordFields(b,ty)
+    var size = 0
+    var alignment = 1
+    for i in 0..fields.rhs {
+        shape := storageLayout(b,rt,id,fieldTypeAt(b,fields,i))
+        if shape.alignment > alignment { alignment = shape.alignment }
+        size = machineAlign(size,shape.alignment)
+        rt.offsets[ty+"."+fieldNameAt(b,fields,i)] = size
+        size = size + shape.size
+    }
+    if fields.rhs == 0 { size = 1 }
+    shape := rawShape(machineAlign(size,alignment),alignment,"record")
+    rt.shapes[ty] = shape
+    return shape
+}
+
+fun nativeMemoryQuery(b &Backend,m &NativeLower,id int,name string) int {
+    call := b.nodes[id]
+    rt := storageShapes(m.target)
+    if name == "slice" {
+        address := nativeObjectGet(b,m,nativeExpr(b,m,b.extra[call.rhs]),0)
+        length := nativeExpectedValue(b,m,b.extra[call.rhs+1],"int")
+        return nativeResult(b,m,"[]byte",nativeInvoke(b,m,"run_native_runtime_memory_view",true,[]int{address,length,length}))
+    }
+    if name == "cast" {
+        ty := pointerCastType(b,id)
+        shape := storageLayout(b,&rt,id,pointee(ty))
+        address := nativeObjectGet(b,m,nativeExpr(b,m,b.extra[call.rhs+1]),0)
+        width := if shape.kind == "signed" and shape.size < 8 :: -shape.size else shape.size
+        ro := if constRef(ty) :: 1 else 0
+        return nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_runtime_memory_ref",true,[]int{address,
+            nativeConst(b,m,width),nativeConst(b,m,shape.alignment),nativeConst(b,m,ro)}))
+    }
+    ty := storageType(b,b.extra[call.rhs])
+    shape := storageLayout(b,&rt,id,ty)
+    if name == "offsetof" { return nativeConst(b,m,rt.offsets[ty+"."+layoutMember(b,id)]) }
+    return nativeConst(b,m,if name == "alignof" :: shape.alignment else shape.size)
+}
+
+fun pointerOperation(name string) bool {
+    switch name {
+        "Pointer","ptr","cast","slice","nullPtr","isNull","add","sub","eq","diff","read","write","copy","zero","align" :: { return true }
+    }
+    return false
+}
+
+fun cLayoutQuery(b &Backend,id int,name string) CValue {
+    call := b.nodes[id]
+    if listCount(b,call.rhs) != (if name == "offsetof" :: 2 else 1) { return badValue(b,id,"wrong argument count for unsafe." + name) }
+    ty := storageType(b,b.extra[call.rhs])
+    if name == "offsetof" {
+        field := layoutMember(b,id)
+        fieldType(b,id,ty,field)
+        return tempValue(b,"int","__builtin_offsetof(" + backendCType(ty) + ", " + cField(b,field) + ")")
+    }
+    op := if name == "sizeof" :: "sizeof" else "_Alignof"
+    return tempValue(b,"int",op + "(" + backendCType(ty) + ")")
+}
+
+fun cPointerQuery(b &Backend,id int,name string) CValue {
+    call := b.nodes[id]
+    pointer := packageSymbol(b.targets["unsafe"],"Pointer")
+    if name == "ptr" {
+        arg := backendExpr(b,b.extra[call.rhs])
+        var address = ""
+        if arg.ty == "[]byte" { address = "run_slice_byte_address(" + arg.code + ")" }
+        else if arg.ty == "&[]byte" { address = "run_slice_byte_address(*(run_slice_t*)run_gen_ref_deref(" + arg.code + "))" }
+        else if isRef(arg.ty) and not constRef(arg.ty) and (isNumber(nativeScalarBase(b,pointee(arg.ty))) or pointee(arg.ty) == "bool") {
+            address = "(int64_t)(uintptr_t)run_gen_ref_deref(" + arg.code + ")"
+        } else if arg.ty == "any" { address = "run_runtime_memory_address(" + arg.code + ")" }
+        else if arg.ty == "null" { address = "0" }
+        else { return badValue(b,id,"unsafe.ptr requires a mutable scalar reference or byte slice") }
+        return tempValue(b,pointer,"(" + backendCType(pointer) + "){.m_addr=" + address + "}")
+    }
+    if name == "slice" {
+        p := backendExpected(b,b.extra[call.rhs],pointer)
+        length := backendExpected(b,b.extra[call.rhs+1],"int")
+        return tempValue(b,"[]byte","run_runtime_memory_view(" + p.code + ".m_addr, " + length.code + ", " + length.code + ")")
+    }
+    ty := pointerCastType(b,id)
+    ct := backendCType(pointee(ty))
+    p := backendExpected(b,b.extra[call.rhs+1],pointer)
+    ro := if constRef(ty) :: "1" else "0"
+    return tempValue(b,ty,"run_runtime_memory_ref(" + p.code + ".m_addr, sizeof(" + ct + "), _Alignof(" + ct + "), " + ro + ")")
+}

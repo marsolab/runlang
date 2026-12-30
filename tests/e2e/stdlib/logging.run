@@ -1,0 +1,72 @@
+package main
+
+use "bytes"
+use "fmt"
+use "io"
+use "log"
+use "strconv"
+
+type Chunk struct {
+    implements { io.Writer }
+    buf bytes.Buffer
+    limit int
+}
+
+fun (c &Chunk) write(data []byte) !int {
+    var n = c.limit
+    if len(data) < n { n = len(data) }
+    return c.buf.write(data[..n])
+}
+
+fun example() !void {
+    var sink Chunk
+    sink.limit = 2
+    var logger = log.new(log.newTextHandler(&sink))
+    logger.debug("hidden")
+    logger.setLevel(.debug)
+    logger.debug("visible")
+    var child = logger.with(log.Attr{key:"user", value:"Анна К."})
+    child.info("hello world", log.Attr{key:"a=b", value:"\"quoted\""}, log.Attr{key:"empty", value:""})
+    child.setLevel(.error)
+    child.warn("hidden")
+    child.error("x\ny")
+    log.setDefault(logger)
+    log.debug("base")
+    log.warn("careful")
+    log.error("error")
+    var json = log.new(log.newJsonHandler(&sink))
+    log.setDefault(json)
+    log.info("a\"b\\c\n🌐", log.Attr{key:"k\"ey", value:string([]byte{0,8,9,10,12,13,26,127,255})})
+    json.setLevel(.debug)
+    json.debug("converted", log.Attr{key:"unicode", value:try strconv.unquote("\"\\U0001f310\"")})
+    fmt.print(sink.buf.string())
+    for i in 0..256 {
+        let s = string([]byte{i})
+        if (try strconv.unquote(strconv.quote(s))) != s { panic("quote failed") }
+    }
+    for bad in []string{"\"\\u123\"", "\"\\uZZZZ\"", "\"\\ud800\"", "\"\\udfff\"", "\"\\ud800\\u0000\"", "\"\n\"", "\"a\"b\""} {
+        switch strconv.unquote(bad) {
+            .ok(_) :: { panic("bad escape accepted") },
+            .err(_) :: {},
+        }
+    }
+    sink.limit = 0
+    let handler = log.newTextHandler(&sink)
+    let structured = log.newJsonHandler(&sink)
+    if not handler.enabled(.info) or not structured.enabled(.error) { panic("handler disabled") }
+    switch structured.handle(.error, "no room", []log.Attr{}) {
+        .ok :: { panic("short JSON write") },
+        .err(_) :: {},
+    }
+    switch handler.handle(.warn, "no room", []log.Attr{}) {
+        .ok :: { panic("short write") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    switch example() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

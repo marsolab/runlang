@@ -46,7 +46,10 @@ pub fun runLoopPoll() {
 pub fun runPreemptTick(arg CPtr) {
     alone := not abiWindows() and unsafe.atomicLoad(&liveCount, relaxed) < 2
     if alone and not unsafe.atomicLoad(&requestsPending, relaxed) { return }
-    work := not alone and (abiWindows() or runGlobalQueueLen() > 0 or localQueueCount() > 0)
+    // A sleeping peer may be the only other live task. With every
+    // processor busy, no worker is in the poller to make it runnable.
+    waiting := runPollerHasWaiters() and unsafe.atomicLoad(&polling, seqCst) == 0
+    work := not alone and (abiWindows() or waiting or runGlobalQueueLen() > 0 or localQueueCount() > 0)
     lock := &machineLock
     runMutexLock(lock)
     pending := false

@@ -1,0 +1,123 @@
+package main
+
+use "bytes"
+use "compress/zstd"
+use "fmt"
+use "io"
+use "os"
+use "strconv"
+
+Sink struct {
+    implements { io.Writer }
+    out bytes.Buffer
+    step int
+    count int
+}
+
+fun (s &Sink) write(data []byte) !int {
+    s.count = s.count + 1
+    if s.step < 0 and s.count > 1 {
+        if s.step == -1 { return errors.new("sink failed") }
+        if s.step == -2 { return 0 }
+        return len(data) + 1
+    }
+    if s.step > 0 and len(data) > s.step { return s.out.write(data[..s.step]) }
+    return s.out.write(data)
+}
+
+fun expect(v !void) {
+    switch v {
+        .ok :: { panic("expected failure") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun expectWrite(v !int) {
+    switch v {
+        .ok(_) :: { panic("unexpected write") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+Input struct { data []byte }
+
+fun checkReadOnly(input @Input) !void {
+    let frame = try zstd.compress(input.data)
+    if string(try zstd.decompress(frame)) != string(input.data) { panic("read-only Zstandard input") }
+}
+
+fun errorsAndReset() !void {
+    let field = Input{data: "read-only input longer than a single 32-byte checksum stripe"}
+    try checkReadOnly(@field)
+    var dst bytes.Buffer
+    var w = zstd.newWriter(&dst)
+    try w.write("abc")
+    try w.close()
+    expect(w.close())
+    expect(w.flush())
+    expectWrite(w.write("later"))
+    var next bytes.Buffer
+    w.reset(&next)
+    try w.write("a")
+    try w.write("bc")
+    try w.close()
+    fmt.println(dst.string() == next.string(), string(try zstd.decompress(next.bytes())))
+    for step in []int{-1, -2, -3} {
+        var bad Sink
+        bad.step = step
+        w.reset(&bad)
+        try w.write("payload")
+        expect(w.flush())
+        expectWrite(w.write("ignored"))
+        expect(w.close())
+        fmt.println(bad.count)
+    }
+}
+
+fun exercise(args []string) !void {
+    if args[1] == "check" {
+        try errorsAndReset()
+        return
+    }
+    let src = try os.readFile(args[1])
+    if len(args) == 3 {
+        try os.writeFile(args[2], try zstd.compress(src))
+        return
+    }
+    let level = try strconv.atoi(args[3])
+    if len(args) == 4 {
+        try os.writeFile(args[2], try zstd.compressLevel(src, level))
+        return
+    }
+    let chunk = try strconv.atoi(args[4])
+    var sink Sink
+    sink.step = 7
+    var w zstd.Writer
+    if len(args) > 5 { w = try zstd.newWriterDict(&sink, level, try os.readFile(args[5])) }
+    else { w = try zstd.newWriterLevel(&sink, level) }
+    var pos = 0
+    for pos < len(src) {
+        let end = if pos + chunk > len(src) :: len(src) else pos + chunk
+        if try w.write(src[pos..end]) != end - pos { panic("short write") }
+        let previous = pos
+        pos = end
+        if pos >= len(src) / 2 and previous < len(src) / 2 {
+            try w.flush()
+            try os.writeFile(args[2] + ".prefix", sink.out.bytes())
+        }
+    }
+    try w.close()
+    try os.writeFile(args[2], sink.out.bytes())
+    var second bytes.Buffer
+    w.reset(&second)
+    try w.write(src)
+    try w.close()
+    try os.writeFile(args[2] + ".again", second.bytes())
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

@@ -43,14 +43,20 @@ fun field(obj &Object, index int) &CCell {
 }
 
 fun visitRecord(ptr CPtr, target &CTarget) bool {
+    var walk OwnerWalk
+    if visitFields(ptr, target, &walk) { return finishWalk(&walk, true) }
+    return drainOwners(&walk, target)
+}
+
+fun visitFields(ptr CPtr, target &CTarget, walk &OwnerWalk) bool {
     obj := objectAt(int(ptr))
-    if int(obj.resource.ptr) != 0 and runOwnerVisitRef(&obj.resource, target) { return true }
+    if int(obj.resource.ptr) != 0 and visitRefOwner(&obj.resource, target, walk) { return true }
     cells := unsafe.pointer(CCell, unsafe.address(obj) + unsafe.sizeOf(Object))
     for i in 0..obj.count {
         cell := unsafe.offset(cells, i)
         if cell.kind == wordKind or cell.word == 0 { continue }
         if unsafe.address(target) != 0 and (cell.kind == stringKind or cell.kind == channelKind) { continue }
-        if runNativeCellVisit(cell, target) { return true }
+        if visitCell(cell, target, walk) { return true }
     }
     return false
 }
@@ -167,6 +173,10 @@ pub fun runNativeValueCopy(kind int, value int, readOnly int) int {
 }
 
 pub fun runNativeCellVisit(cell &CCell, target &CTarget) bool {
+    return visitCell(cell, target, unsafe.pointer(OwnerWalk, 0))
+}
+
+fun visitCell(cell &CCell, target &CTarget, walk &OwnerWalk) bool {
     if cell.word == 0 { return false }
     if shared(cell.*) {
         if unsafe.address(target) == 0 {
@@ -181,19 +191,16 @@ pub fun runNativeCellVisit(cell &CCell, target &CTarget) bool {
     } else if cell.kind == stringKind {
         if drop { runNativeStrDrop(cell.word) }
     } else if cell.kind == sliceKind {
-        if not drop { return runOwnerVisitSlice(runNativeSlicePtr(cell.word), target) }
-        runNativeSliceDrop(cell.word)
+        if visitSliceOwner(runNativeSlicePtr(cell.word), target, walk) { return true }
+        if drop { free(CPtr(cell.word)) }
     } else if cell.kind == objectKind {
-        if not drop {
-            if int(target.value) == 0 { return runOwnerContains(CPtr(cell.word), target.destination) }
-            return visitRecord(CPtr(cell.word), target)
-        }
-        runNativeObjectDrop(cell.word)
+        if not drop { return visitOwnerChildren(CPtr(cell.word), target, walk) }
+        if unsafe.address(walk) != 0 { queueOwner(walk, CPtr(cell.word)) }
+        else { runNativeObjectDrop(cell.word) }
     } else if cell.kind == refKind {
         ref := referenceAt(cell.word)
-        if not drop { return runOwnerVisitRef(&ref.root, target) }
-        runOwnerVisitRef(&ref.root, target)
-        free(CPtr(cell.word))
+        if visitRefOwner(&ref.root, target, walk) { return true }
+        if drop { free(CPtr(cell.word)) }
     } else if cell.kind != wordKind { failRuntime(CString("invalid native value kind")) }
     if drop {
         cell.kind = wordKind

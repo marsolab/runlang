@@ -1,0 +1,270 @@
+package http
+
+use "bytes"
+use "context"
+use "encoding/base64"
+use "io"
+use "strings"
+use "url"
+
+pub FormFile struct {
+    pub filename string
+    pub header Header
+    pub size int
+    pub content io.Reader?
+}
+
+// MultipartForm represents a parsed multipart form.
+pub MultipartForm struct {
+    pub values map[string][]string
+    pub files map[string][]FormFile
+}
+
+// Request represents an HTTP request.
+pub Request struct {
+    pub method Method
+    pub url url.Url
+    pub header Header
+    pub body io.ReadCloser?
+    pub host string
+    pub proto string
+    pub contentLength int
+    pub transferEncoding []string
+    pub close bool
+    pub form url.Values?
+    pub remoteAddr string
+    pub requestUri string
+    pub ctx context.Context?
+    pub multipartForm MultipartForm?
+    formInput (chan CachedInput)?
+    formError HttpError?
+    params map[string]string
+    pattern string
+    replay string?
+}
+
+// Response represents an HTTP response.
+pub Response struct {
+    pub status Status
+    pub header Header
+    // Own the shared map before the body, which populates trailers through EOF.
+    pub trailer Header
+    pub body io.ReadCloser?
+    pub proto string
+    pub contentLength int
+    pub request (@Request)?
+    pub uncompressed bool
+    original []Request
+}
+
+// The string owns a snapshot of the caller's unread bytes. Each redirect
+// can create a new cursor. Ordinary request copies share one cursor.
+MemoryBody struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    data string
+    cursor chan int
+}
+
+fun memoryBody(text string) io.ReadCloser {
+    let cursor = alloc(chan int, 1)
+    cursor <- 0
+    return MemoryBody{data: text, cursor: cursor}
+}
+
+fun (b MemoryBody) read(buf []byte) !int {
+    let offset = <-b.cursor
+    if offset < 0 {
+        b.cursor <- offset
+        return io.IoError.closed
+    }
+    var n = len(b.data) - offset
+    if n > len(buf) { n = len(buf) }
+    for i in 0..n { buf[i] = b.data[offset + i] }
+    b.cursor <- offset + n
+    return n
+}
+
+fun (b MemoryBody) close() !void {
+    <-b.cursor
+    b.cursor <- -1
+}
+
+fun asCloser(value any) io.Closer? { return value }
+fun asBuffer(value any) bytes.Buffer? { return value }
+
+NoClose struct {
+    implements { io.Closer }
+}
+
+fun (n NoClose) close() !void {}
+
+InputBody struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    access fun(buf []byte, closing bool) !int
+}
+
+fun (b InputBody) read(buf []byte) !int { return try b.access(buf, false) }
+fun (b InputBody) close() !void { try b.access([]byte{}, true) }
+
+// Request is a read-only argument to the transport. Its body is a
+// separate stream. The closure owns the mutable cursor across copies.
+fun inputBody(source io.Reader) io.ReadCloser {
+    let closed = alloc(chan bool, 1)
+    closed <- false
+    var closer io.Closer = NoClose{}
+    switch asCloser(source) {
+        .some(c) :: { closer = c },
+        .null :: {},
+    }
+    let access = fun(buf []byte, closing bool) !int {
+        let done = <-closed
+        closed <- (done or closing)
+        if closing {
+            if not done { try closer.close() }
+            return 0
+        }
+        if done { return io.IoError.closed }
+        let n = try source.read(buf)
+        if n < 0 or n > len(buf) { return HttpError.bodyReadError }
+        return n
+    }
+    return InputBody{access: access}
+}
+
+fun (r &Request) setBody(source io.Reader) {
+    switch asBuffer(source) {
+        .some(buffer) :: {
+            let text = buffer.string()
+            r.body = memoryBody(text)
+            r.contentLength = len(text)
+            r.replay = text
+        },
+        .null :: {
+            r.body = inputBody(source)
+            r.contentLength = -1
+            r.replay = null
+        },
+    }
+}
+
+fun authority(u @url.Url) string {
+    if u.port != "" { return u.host + ":" + u.port }
+    return u.host
+}
+
+fun parseUrl(text string) !url.Url {
+    switch url.parse(text) {
+        .ok(u) :: { return u },
+        .err(_) :: { return HttpError.invalidUrl },
+    }
+}
+
+pub fun newRequest(method Method, rawUrl string, body io.Reader?) !Request {
+    var r Request
+    r.method = method
+    r.url = try parseUrl(rawUrl)
+    r.host = authority(@r.url)
+    r.proto = "HTTP/1.1"
+    r.header = newHeader()
+    r.formInput = formInput()
+    switch body {
+        .some(source) :: { r.setBody(source) },
+        .null :: {},
+    }
+    return r
+}
+
+pub fun newRequestWithContext(ctx context.Context, method Method, rawUrl string, body io.Reader?) !Request {
+    var r = try newRequest(method, rawUrl, body)
+    r.ctx = ctx
+    return r
+}
+
+pub fun (r @Request) withContext(ctx context.Context) Request {
+    var result = r.*
+    result.ctx = ctx
+    return result
+}
+
+pub fun (r @Request) context() context.Context? { return r.ctx }
+pub fun (r @Request) userAgent() string { return r.header.get("User-Agent") }
+pub fun (r @Request) referer() string { return r.header.get("Referer") }
+
+pub fun (r @Request) basicAuth() struct { pub username string, pub password string, pub ok bool } {
+    let auth = r.header.get("Authorization")
+    if len(auth) >= 6 and equalASCII(auth[..6], "Basic ") and validValue(auth) {
+        switch base64.stdEncoding.decode(auth[6..]) {
+            .ok(data) :: {
+                let pair = string(data)
+                let i = index(pair, ':')
+                if i >= 0 { return .{username: pair[..i], password: pair[i + 1..], ok: true} }
+            },
+            .err(_) :: {},
+        }
+    }
+    return .{username: "", password: "", ok: false}
+}
+
+pub fun (r &Request) setBasicAuth(username string, password string) {
+    let pair []byte = username + ":" + password
+    r.header.set("Authorization", "Basic " + base64.stdEncoding.encode(pair))
+}
+
+// Headers, parameters, encodings and parsed form values are independent.
+// The body keeps its original read position and is shared with the caller.
+pub fun (r @Request) clone() Request {
+    var result Request
+    result.method = r.method
+    result.url = r.url
+    result.body = r.body
+    result.host = r.host
+    result.proto = r.proto
+    result.contentLength = r.contentLength
+    result.close = r.close
+    result.remoteAddr = r.remoteAddr
+    result.requestUri = r.requestUri
+    result.ctx = r.ctx
+    result.formInput = r.formInput
+    result.formError = r.formError
+    result.pattern = r.pattern
+    result.replay = r.replay
+    result.header = r.header.clone()
+    result.transferEncoding = copyStrings(r.transferEncoding)
+    result.params = alloc(map[string]string)
+    for key, value in r.params { result.params[key] = value }
+    switch r.form {
+        .some(values) :: { result.form = cloneValues(values) },
+        .null :: {},
+    }
+    switch r.multipartForm {
+        .some(parts) :: { result.multipartForm = cloneParts(parts) },
+        .null :: {},
+    }
+    return result
+}
+
+pub fun (r @Response) location() !string {
+    let location = r.header.get("Location")
+    if location == "" { return HttpError.protocolError }
+    let ref = try parseUrl(location)
+    switch r.request {
+        .some(req) :: { return req.url.resolveReference(@ref).string() },
+        .null :: { return ref.string() },
+    }
+}
+
+pub fun (r &Response) close() !void {
+    switch r.body {
+        .some(b) :: {
+            // Keep the owning interface live while close runs its release callback.
+            switch b.close() {
+                .ok :: { r.body = null },
+                .err(e) :: {
+                    r.body = null
+                    return .err(e)
+                },
+            }
+        },
+        .null :: {},
+    }
+}

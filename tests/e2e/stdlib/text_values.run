@@ -1,0 +1,145 @@
+package main
+
+use "bytes"
+use "fmt"
+use "strings"
+use "unicode/utf8"
+
+fun check(ok bool, name string) {
+    if not ok { panic(name) }
+}
+
+fun at(value int?) int {
+    switch value { .some(i) :: { return i }, .null :: { return -1 } }
+}
+
+fun builders() !void {
+    var b strings.Builder
+    b.writeString("hé")
+    b.writeByte(33)
+    check(b.len() == 4 and b.string() == "hé!" and b.len() == 0, "builder drain")
+    b.writeString("again")
+    b.reset()
+    check(b.string() == "", "builder reset")
+
+    var buf bytes.Buffer
+    check(buf.cap() == 0 and buf.len() == 0, "zero buffer")
+    check(try buf.write([]byte{0, 1}) == 2 and try buf.writeString("AB") == 2, "write count")
+    try buf.writeByte(33)
+    let capacity = buf.cap()
+    check(capacity >= 5 and buf.len() == 5, "buffer growth")
+    var prefix = []byte{0, 0}
+    check(try buf.read(prefix) == 2 and prefix[1] == 1, "buffer read")
+    check(buf.cap() == capacity and buf.len() == 3 and buf.string() == "AB!", "buffer unread")
+    check(try buf.read([]byte{}) == 0 and buf.len() == 3, "zero read")
+    check(try buf.write(buf.bytes()) == 3 and buf.string() == "AB!AB!", "self write")
+    var large = []byte{0, 0, 0, 0, 0, 0, 99}
+    check(try buf.read(large) == 6 and large[6] == 99 and try buf.read(large) == 0, "read to EOF")
+    buf.reset()
+    check(buf.len() == 0 and buf.string() == "", "reset")
+    let chunk = strings.repeat("abcd", 40)
+    try buf.writeString(chunk)
+    try buf.write(buf.bytes())
+    check(buf.string() == chunk + chunk, "alias on growth")
+    buf.reset()
+    for i in 0..100 {
+        try buf.writeString("1234567")
+        check(try buf.read(large) == 7 and string(large) == "1234567", "reused buffer")
+    }
+    check(buf.cap() <= capacity and buf.len() == 0, "consumed history")
+}
+
+ByteField struct { data []byte }
+
+fun countFromField(field @ByteField) {
+    check(bytes.countByte(field.data[..0], 255) == 0, "empty count")
+    check(bytes.countByte(field.data, 255) == 32769, "count across chunks")
+    check(bytes.countByte(field.data[1..32769], 255) == 32768, "offset count")
+    check(bytes.countByte(field.data[1..], 1) == 1, "tail count")
+}
+
+fun binary() {
+    var field = ByteField{data: alloc([]byte, 32770)}
+    for i in 0..32769 { field.data = append(field.data, 255) }
+    field.data = append(field.data, 1)
+    countFromField(@field)
+    let data = []byte{65, 0, 90, 255, 97}
+    check(bytes.contains(data, []byte{0, 90}) and not bytes.contains(data, "AA"), "contains")
+    check(bytes.countByte(data, 0) == 1 and bytes.countByte("aaabaa", 'a') == 5, "countByte")
+    check(at(bytes.index(data, "Z")) == 2 and bytes.index(data, "z") == null, "index")
+    check(at(bytes.index(data, "")) == 0 and bytes.contains("", ""), "index empty")
+    check(bytes.hasPrefix(data, "A") and not bytes.hasPrefix(data, "ab"), "prefix")
+    check(bytes.hasSuffix(data, "a") and not bytes.hasSuffix(data, "za"), "suffix")
+    check(bytes.equal(bytes.join(bytes.split(data, []byte{0}), []byte{0}), data), "binary round trip")
+    check(len(bytes.split(data, "")) == len(data) and len(bytes.split("", "")) == 0, "empty binary sep")
+    check(len(bytes.split(",,x,", ",")) == 4 and len(bytes.join([][]byte{}, ",")) == 0, "empty fields")
+    check(bytes.equal(bytes.trim(" \t\rx\n "), "x") and not bytes.equal("x", "xx"), "trim")
+    check(bytes.equal(bytes.repeat(data, 2)[len(data)..], data) and len(bytes.repeat("ab", -1)) == 0, "repeat")
+    check(bytes.equal(bytes.toUpper(data), []byte{65, 0, 90, 255, 65}), "upper")
+    check(bytes.equal(bytes.toLower(data), []byte{97, 0, 122, 255, 97}) and data[0] == 65, "lower")
+}
+
+fun text() {
+    let input = "éababa"
+    check(strings.contains(input, "aba") and not strings.contains(input, "aaa"), "string search")
+    check(at(strings.indexOf(input, "aba")) == 2 and at(strings.lastIndexOf(input, "aba")) == 4, "byte indices")
+    check(strings.indexOf("", "z") == null and at(strings.lastIndexOf(input, "")) == len(input), "no match")
+    check(strings.hasPrefix(input, "é") and strings.startsWith(input, "éa"), "starts with")
+    check(strings.hasSuffix(input, "ba") and strings.endsWith(input, "aba"), "ends with")
+    check(not strings.startsWith("", "x") and not strings.endsWith("", "x"), "prefix length")
+    check(strings.count(input, "aba") == 1 and strings.count("aaaa", "aa") == 2, "overlaps")
+    check(strings.join(strings.split(",a,,b,", ","), ":") == ":a::b:", "separator")
+    check(strings.join(strings.splitN("a,b,c", ",", 2), "|") == "a|b,c", "limit")
+    check(strings.replace("abaaba", "aba", "x") == "xx", "replace")
+    check(strings.replaceN("aaaa", "aa", "x", 1) == "xaa" and strings.replaceN("a", "a", "x", 0) == "a", "replace limit")
+    check(strings.trim(" \t abc \r\n") == "abc" and strings.trim("  ") == "", "trim")
+    check(strings.trimLeft(" x ") == "x " and strings.trimRight(" x ") == " x", "side trim")
+    check(strings.trimPrefix("abab", "ab") == "ab" and strings.trimPrefix("ba", "ab") == "ba", "trim prefix")
+    check(strings.trimSuffix("a.", ".") == "a" and strings.trimSuffix("a", "aa") == "a", "trim suffix")
+    check(strings.toUpper("aéZ") == "AéZ" and strings.toLower("AÉz") == "aÉz", "ASCII case")
+    check(strings.toTitle("roCK\tstAR") == "Rock\tStar", "word case")
+    check(strings.repeat("🌱@", 5) == "🌱@🌱@🌱@🌱@🌱@" and strings.repeat("abc", -1) == "", "repeat")
+    check(strings.join(strings.split("é🌱", ""), "|") == "é|🌱", "UTF-8 split")
+    check(strings.count("é🌱", "") == 3 and len(strings.splitN("text", "", 0)) == 0, "empty separator")
+    check(strings.replaceN("é🌱", "", ".", 2) == ".é.🌱" and strings.replace("", "", "x") == "x", "insertions")
+    check(strings.trimChars("éêé", "é") == "ê", "UTF-8 cutset")
+    check(strings.join(strings.fields(" a\n β  🌱\t"), ",") == "a,β,🌱" and strings.trim(" z ") == "z", "spaces")
+    check(strings.equalFold("KΣß", "Kςẞ") and not strings.equalFold("İ", "i"), "simple folding")
+    check(not strings.equalFold("aa", "ab") and not strings.equalFold("ß", "ss"), "distinct strings")
+}
+
+fun runes() {
+    let text = "aé🌱中"
+    check(utf8.validString(text) and utf8.valid(text), "UTF-8 valid")
+    check(utf8.runeCountString(text) == 4 and utf8.runeCount(text) == 4, "rune count")
+    let bad = []byte{0xc0, 0x80, 0xf5, 0xed, 0xa0, 0x80, 0xe1, 0x80}
+    check(not utf8.valid(bad) and not utf8.validString(string(bad)) and utf8.runeCount(bad) == len(bad), "invalid bytes")
+    let zero = utf8.decode("")
+    check(zero.rune == 65533 and zero.size == 0, "empty rune")
+    for i in 0..256 {
+        check(utf8.runeStart(byte(i)) == (i < 128 or i >= 192), "runeStart")
+    }
+    for r in []int{-1, 0xd800, 0xdfff, 0x110000} {
+        var buf = []byte{1, 2, 3, 4}
+        check(not utf8.validRune(r) and utf8.runeLen(r) == -1 and utf8.encode(buf, r) == 0 and buf[0] == 1, "surrogate")
+    }
+    for r in []int{0, 127, 128, 2047, 2048, 0xd7ff, 0xe000, 0xfffd, 0xffff, 0x10000, 0x10ffff} {
+        var buf = []byte{0, 0, 0, 0}
+        let n = utf8.encode(buf, r)
+        check(utf8.validRune(r) and n == utf8.runeLen(r), "encoded width")
+        check(not utf8.fullRune(buf[..n - 1]) and utf8.fullRune(buf[..n]), "partial")
+        check(utf8.encode(buf[..n - 1], r) == 0, "short encoding buffer")
+        let decoded = utf8.decode(buf)
+        let other = utf8.decodeString(string(buf))
+        check(decoded.rune == r and decoded.size == n and other.rune == r and other.size == n, "decode")
+        fmt.printf("%d %d %d %d %d %d\n", r, n, int(buf[0]), int(buf[1]), int(buf[2]), int(buf[3]))
+    }
+}
+
+pub fun main() {
+    switch builders() { .ok :: {}, .err(e) :: { panic(e) } }
+    binary()
+    runes()
+    text()
+    fmt.println("ok")
+}

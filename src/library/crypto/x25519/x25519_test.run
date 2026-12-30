@@ -48,7 +48,7 @@ test "isZero detects zero and nonzero" (t &testing.T) {
     t.assert(isZero(zeros))
 
     zeros[1] = 0x01
-    t.assert(!isZero(zeros))
+    t.assert(not isZero(zeros))
 }
 
 test "scalarMult produces 32-byte result" (t &testing.T) {
@@ -69,8 +69,7 @@ test "scalarMult rejects wrong scalar size" (t &testing.T) {
     shortScalar = append(shortScalar, 0x01)
 
     var point = basePoint()
-    var result = try scalarMult(shortScalar, point)
-    t.assert(len(result) == 0)
+    t.assert_err(scalarMult(shortScalar, point))
 }
 
 test "scalarMult rejects wrong point size" (t &testing.T) {
@@ -84,8 +83,7 @@ test "scalarMult rejects wrong point size" (t &testing.T) {
     var shortPoint = alloc([]byte, 0)
     shortPoint = append(shortPoint, 0x01)
 
-    var result = try scalarMult(scalar, shortPoint)
-    t.assert(len(result) == 0)
+    t.assert_err(scalarMult(scalar, shortPoint))
 }
 
 test "scalarBaseMult produces 32-byte result" (t &testing.T) {
@@ -104,29 +102,29 @@ test "scalarBaseMult rejects wrong scalar size" (t &testing.T) {
     var shortScalar = alloc([]byte, 0)
     shortScalar = append(shortScalar, 0x01)
 
-    var result = try scalarBaseMult(shortScalar)
-    t.assert(len(result) == 0)
+    t.assert_err(scalarBaseMult(shortScalar))
 }
 
 test "ecdh produces shared secret" (t &testing.T) {
     var aliceKeys = try generateKey()
-    var alicePub = aliceKeys.0
-    var alicePriv = aliceKeys.1
+    var alicePub = aliceKeys[0]
+    var alicePriv = aliceKeys[1]
 
     var bobKeys = try generateKey()
-    var bobPub = bobKeys.0
-    var bobPriv = bobKeys.1
+    var bobPub = bobKeys[0]
+    var bobPriv = bobKeys[1]
 
     var secretA = try alicePriv.ecdh(@bobPub)
     t.assert(len(secretA) == pointSize)
 
     var secretB = try bobPriv.ecdh(@alicePub)
     t.assert(len(secretB) == pointSize)
+    t.assert_eq(secretA, secretB)
 }
 
 test "ecdh rejects all-zero public key" (t &testing.T) {
     var keys = try generateKey()
-    var priv = keys.1
+    var priv = keys[1]
 
     var zeroPub = alloc([]byte, 0)
     var i = 0
@@ -134,18 +132,17 @@ test "ecdh rejects all-zero public key" (t &testing.T) {
         zeroPub = append(zeroPub, 0)
         i = i + 1
     }
-    var pub = PublicKey{ data: zeroPub }
+    var publicKey = PublicKey{ data: zeroPub }
 
-    var secret = try priv.ecdh(@pub)
-    t.assert(len(secret) == 0)
+    t.assert_err(priv.ecdh(@publicKey))
 }
 
 test "publicKey returns valid public key" (t &testing.T) {
     var keys = try generateKey()
-    var priv = keys.1
+    var priv = keys[1]
 
-    var pub = priv.publicKey()
-    t.assert(len(pub.data) == pointSize)
+    var publicKey = priv.publicKey()
+    t.assert(len(publicKey.data) == pointSize)
 }
 
 test "montgomeryLadder is deterministic" (t &testing.T) {

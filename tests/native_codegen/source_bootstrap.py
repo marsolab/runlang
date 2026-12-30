@@ -31,9 +31,11 @@ def sources(src, dst, suffixes, names=()):
             shutil.copyfile(item, target)
 
 
-def run(folder, *argv, output=None, procs=1, fails=False, umask=-1):
+def run(folder, *argv, output=None, procs=1, fails=False, umask=-1, cache=None):
     # Do not inherit SDK paths, compiler overrides, launch wrappers or caches.
     env = {"PATH": "", "HOME": str(folder), "TMPDIR": str(folder), "RUN_MAXPROCS": str(procs)}
+    if cache is not None:
+        env["RUN_CACHE_DIR"] = str(cache)
     if WINDOWS:
         env.update(SystemRoot=os.environ["SystemRoot"], TEMP=str(folder), TMP=str(folder))
     p = subprocess.run(argv, cwd=folder, env=env, capture_output=True, timeout=900,
@@ -235,13 +237,17 @@ def verify(seed, prefix, root, unchecked_profile=None):
     error = run(folder, exe, "build", "--emit-c", policy, "-o", "unchanged", entry, fails=True)
     if b"collides" not in error or policy.read_bytes() != source or (folder / "unchanged").exists():
         raise AssertionError(f"C sidecar overwrote a runtime input: {error!r}")
-    policy.write_text(policy.read_text().replace("return count", "return 37"))
+    cache = folder / "private" / "cache"
+    policy.write_bytes(source.replace(b"return count", b"return 36"))
+    run(folder, exe, "build", entry, cache=cache)
+    run(folder, folder / ("policy" + EXE), output=b"36\n")
+    policy.write_bytes(source.replace(b"return count", b"return 37"))
     # Poison leftovers in a reused prefix must not influence target choice,
     # default output names or the implementation selected by the linker.
     (folder / "lib").mkdir()
     for name in ("bin/runrt-link.dll", "lib/librunrt.a", "lib/runrt.lib", "lib/runtime.o"):
         (folder / name).write_bytes(b"obsolete")
-    run(folder, exe, "build", entry)
+    run(folder, exe, "build", entry, cache=cache)
     fresh = folder / ("policy" + EXE)
     verify_dependencies(fresh)
     run(folder, fresh, output=b"37\n")
@@ -253,21 +259,27 @@ def verify(seed, prefix, root, unchecked_profile=None):
     linked = folder / ("linked" + EXE)
     run(folder, exe, "build", "-c", "-o", obj, HERE / "runtime/policy.run", umask=0o077)
     run(folder, exe, "build-runtime", "-o", rt, runtime, umask=0o022)
-    run(folder, exe, "link", "-o", linked, obj, umask=0o077)
+    run(folder, exe, "link", "-o", linked, obj, umask=0o077, cache=cache)
     if not WINDOWS:
         for file, mode in ((obj, 0o600), (rt, 0o644), (linked, 0o700)):
             if file.stat().st_mode & 0o777 != mode:
                 raise AssertionError(f"{file}: expected {mode:o} after applying umask")
     run(folder, linked, output=b"37\n")
     policy.write_text("package runtimepolicy\npub fun malformed(\n")
-    error = run(folder, exe, "link", "-o", linked, obj, fails=True)
-    if b"policy.run" not in error:
-        raise AssertionError(f"implicit link did not rebuild the runtime: {error!r}")
-    run(folder, exe, "link", "-o", linked, obj, rt)
+    before = linked.read_bytes()
+    error = run(folder, exe, "link", "-o", linked, obj, fails=True, cache=cache)
+    if b"policy.run" not in error or linked.read_bytes() != before:
+        raise AssertionError(f"implicit link did not rebuild the runtime safely: {error!r}")
+    hidden = runtime.with_name("hidden-runtime")
+    runtime.rename(hidden)
+    try:
+        run(folder, exe, "link", "-o", linked, obj, rt, cache=cache)
+    finally:
+        hidden.rename(runtime)
     verify_dependencies(linked)
     run(folder, linked, output=b"37\n")
     old = (folder / ("app" + EXE)).read_bytes()
-    error = run(folder, exe, "build", "-o", program, "app.run", fails=True)
+    error = run(folder, exe, "build", "-o", program, "app.run", fails=True, cache=cache)
     if b"policy.run" not in error or (folder / ("app" + EXE)).read_bytes() != old:
         raise AssertionError(f"failed source build did not preserve destination: {error!r}")
     print("Verified object round trips, source changes, invalid input, system libraries, OS calls, stack traces, interfaces and channels")

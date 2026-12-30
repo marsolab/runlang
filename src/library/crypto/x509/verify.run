@@ -1,0 +1,169 @@
+package x509
+
+use "time"
+
+Chain struct {
+    at time.Time
+    purpose ExtKeyUsage
+    path []Certificate
+    remaining int
+    comparisons int
+    failure CertError
+}
+
+fun (cert @Certificate) allows(purpose ExtKeyUsage) bool {
+    if not cert.extendedSet or cert.anyUsage { return true }
+    for usage in cert.extKeyUsage { if usage == purpose { return true } }
+    return false
+}
+
+fun (cert @Certificate) canIssue() bool {
+    if not cert.basic or not cert.isCA { return false }
+    if not cert.usageSet { return true }
+    for usage in cert.keyUsage { if usage == KeyUsage.certSign { return true } }
+    return false
+}
+
+fun (s &Chain) valid(cert @Certificate) bool {
+    if cert.unhandled {
+        s.failure = CertError.malformedCertificate
+        return false
+    }
+    if not cert.isValidAt(s.at) {
+        s.failure = CertError.expiredCertificate
+        return false
+    }
+    if not cert.allows(s.purpose) or not acceptableKey(cert.publicKey) {
+        s.failure = CertError.incompatibleUsage
+        return false
+    }
+    return true
+}
+
+fun (s &Chain) checkParent(child @Certificate, parent @Certificate) bool {
+    if not s.valid(parent) { return false }
+    if not parent.canIssue() {
+        s.failure = CertError.incompatibleUsage
+        return false
+    }
+    var below = 0
+    for i in 0..len(s.path) {
+        let cert = s.path[i]
+        if i > 0 {
+            if string(cert.rawIssuer) == string(cert.rawSubject) { continue }
+            below = below + 1
+        }
+        if not cert.within(parent.constraints, &s.comparisons) {
+            s.failure = CertError.nameNotAllowed
+            return false
+        }
+    }
+    if parent.pathLimit >= 0 and below > parent.pathLimit {
+        s.failure = CertError.incompatibleUsage
+        return false
+    }
+    switch child.signedBy(parent.publicKey) {
+        .ok(ok) :: { if ok { return true } },
+        .err(_) :: {},
+    }
+    s.failure = CertError.invalidSignature
+    return false
+}
+
+// Key identifiers prioritize candidates. They are not a substitute for
+// matching the issuer and verifying the signature.
+fun (s @Chain) alreadySeen(raw string) bool {
+    for item in s.path { if item.encoded == raw { return true } }
+    return false
+}
+
+fun (s &Chain) search(child @Certificate, roots @CertPool, others @CertPool) bool {
+    if hasKey(roots.encoded, child.encoded) { return true }
+    if len(s.path) >= 10 { return false }
+    let name = string(child.rawIssuer)
+    let keyId = string(child.authorityKeyId)
+    for rank in 0..3 {
+        if s.candidates(child, roots, roots, others, name, keyId, rank, true) { return true }
+        if s.candidates(child, others, roots, others, name, keyId, rank, false) { return true }
+    }
+    return false
+}
+
+fun (s &Chain) candidates(child @Certificate, pool @CertPool, roots @CertPool, others @CertPool, name string, keyId string, rank int, anchor bool) bool {
+    if not hasKey(pool.subjects, name) { return false }
+    for index in pool.subjects[name] {
+        let entry = pool.certs[index]
+        var priority = 0
+        if entry.keyId != keyId {
+            priority = if entry.keyId == "" or keyId == "" :: 1 else 2
+        }
+        if priority != rank or s.alreadySeen(entry.encoded) { continue }
+        if s.remaining == 0 { return false }
+        s.remaining = s.remaining - 1
+        switch decodeCertificate(entry.encoded) {
+            .err(_) :: { continue },
+            .ok(parent) :: {
+                if not s.checkParent(child, @parent) { continue }
+                if anchor { return true }
+                let count = len(s.path)
+                s.path = append(s.path, parent)
+                let ok = s.search(@s.path[count], roots, others)
+                s.path = s.path[..count]
+                if ok { return true }
+            },
+        }
+    }
+    return false
+}
+
+fun (c @Certificate) verifyChain(roots @CertPool, others @CertPool, at time.Time, usages []ExtKeyUsage) !bool {
+    var chain Chain
+    chain.at = at
+    chain.remaining = 100
+    chain.comparisons = 250000
+    chain.failure = CertError.untrustedRoot
+    chain.path = alloc([]Certificate, 10)
+    chain.path = append(chain.path, c.*)
+    for purpose in usages {
+        chain.purpose = purpose
+        if chain.valid(c) and chain.search(c, roots, others) { return true }
+    }
+    switch chain.failure {
+        .invalidSignature :: { return CertError.invalidSignature },
+        .incompatibleUsage :: { return CertError.incompatibleUsage },
+        .expiredCertificate :: { return CertError.expiredCertificate },
+        .nameNotAllowed :: { return CertError.nameNotAllowed },
+        .malformedCertificate :: { return CertError.malformedCertificate },
+        _ :: { return CertError.untrustedRoot },
+    }
+}
+
+fun (c @Certificate) verifyWith(roots @CertPool, opts VerifyOptions, at time.Time) !bool {
+    var usages = opts.keyUsages
+    if len(usages) == 0 { usages = []ExtKeyUsage{ExtKeyUsage.serverAuth} }
+    switch opts.intermediates {
+        .some(others) :: { return try c.verifyChain(roots, others, at, usages) },
+        .null :: {
+            let empty = newCertPool()
+            return try c.verifyChain(roots, @empty, at, usages)
+        },
+    }
+}
+
+// A successful path must reach a configured anchor. Only DNS and IP SANs
+// establish host identity. Online revocation checks are outside this API.
+pub fun (cert @Certificate) verify(opts VerifyOptions) !bool {
+    if cert.encoded == "" { return CertError.malformedCertificate }
+    let c = try decodeCertificate(cert.encoded)
+    var at = opts.currentTime
+    if at.isZero() { at = time.now() }
+    if not c.isValidAt(at) { return CertError.expiredCertificate }
+    if not c.matches(opts.dnsName) { return CertError.nameNotAllowed }
+    switch opts.roots {
+        .some(pool) :: { return try c.verifyWith(pool, opts, at) },
+        .null :: {
+            let system = try systemCertPool()
+            return try c.verifyWith(@system, opts, at)
+        },
+    }
+}

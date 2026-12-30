@@ -1,0 +1,185 @@
+package yaml
+
+use "strings"
+
+// A node begins with either a scalar or a collection header. Keep
+// scanning separate from descent so large lexical temporaries do not
+// accumulate on the native stack at every level of nesting.
+Child struct {
+    parent int = 0
+    compact bool = false
+    indentless bool = false
+    flow bool = false
+    explicit bool = false
+    missing bool = false
+    stop bool = false
+    key string = ""
+}
+
+Head struct {
+    props Properties
+    value Value
+    collection bool
+    mapping bool
+    closing byte
+    indent int
+}
+
+fun (p &Parser) head(child Child, depth int) !Head {
+    var h Head
+    try p.charge(depth)
+    if child.missing {
+        h.value = Value.null
+        return .ok(h)
+    }
+    var collection = child.compact
+    p.spaces()
+    for {
+        if child.flow {
+            try p.flowSpace(child.parent)
+            if p.peek() == 0 { return YamlError.unexpected_eof }
+        } else {
+            if p.peek() == '#' or p.peek() == 10 or p.peek() == 0 {
+                try p.lines()
+                collection = true
+                let col = p.column()
+                if p.peek() == 0 or col < child.parent or (col == child.parent and not (child.indentless and p.indicator('-'))) {
+                    h.value = try scalar("", h.props.tag, true)
+                    return .ok(h)
+                }
+                if col > child.parent and p.indentation() <= child.parent { return YamlError.syntax_error }
+            }
+            if collection and (p.indicator('-') or p.pair()) {
+                if p.afterTab() { return YamlError.syntax_error }
+                h.indent = p.column()
+                h.collection = true
+                h.mapping = not p.indicator('-')
+                return .ok(h)
+            }
+        }
+        if p.peek() != '&' and p.peek() != '!' { break }
+        try p.property(&h.props)
+        collection = false
+    }
+    if p.peek() == '[' or p.peek() == '{' {
+        h.collection = true
+        h.mapping = p.peek() == '{'
+        h.closing = if h.mapping :: '}' else ']'
+        h.indent = child.parent
+        p.pos = p.pos + 1
+        return .ok(h)
+    }
+    var endLine = not child.flow
+    if p.take('*') {
+        if h.props.anchor != "" or h.props.tag != "" { return YamlError.syntax_error }
+        h.value = try p.alias(depth)
+    } else if p.peek() == 34 or p.peek() == 39 {
+        h.value = try scalar(try p.quoted(child.parent), h.props.tag, false)
+    } else if child.flow {
+        if p.peek() == ',' or p.peek() == ']' or p.peek() == '}' or p.indicator(':') {
+            h.value = try scalar("", h.props.tag, true)
+        } else { h.value = try scalar(try p.flowPlain(child.parent), h.props.tag, true) }
+    } else if p.peek() == '|' or p.peek() == '>' {
+        h.value = try scalar(try p.literal(child.parent), h.props.tag, false)
+        endLine = false
+    } else {
+        h.value = try scalar(try p.blockPlain(child.parent), h.props.tag, true)
+        endLine = false
+    }
+    if endLine { try p.finish() }
+    return .ok(h)
+}
+
+fun (p &Parser) scalarKey(child Child, depth int) !string {
+    let h = try p.head(child, depth)
+    if h.collection { return YamlError.type_mismatch }
+    return keyOf(try p.complete(h.props, h.value))
+}
+
+fun (p &Parser) flowChild(h Head, depth int, first bool) !Child {
+    try p.flowSpace(h.indent)
+    if p.take(h.closing) { return .ok(Child{stop: true}) }
+    if not first {
+        if not p.take(',') { try p.expected() }
+        try p.flowSpace(h.indent)
+        if p.take(h.closing) { return .ok(Child{stop: true}) }
+    }
+    if p.peek() == ',' or p.peek() == ']' or p.peek() == '}' { return YamlError.syntax_error }
+    var child = Child{flow: true, parent: h.indent}
+    if p.indicator('?') {
+        child.explicit = true
+        p.pos = p.pos + 1
+        try p.flowSpace(h.indent)
+    }
+    if h.mapping {
+        child.key = try p.scalarKey(child, depth + 1)
+        try p.flowSpace(h.indent)
+        child.missing = not p.take(':')
+    }
+    return .ok(child)
+}
+
+fun (p &Parser) blockChild(h Head, depth int) !Child {
+    if p.pos == len(p.s) or p.column() != h.indent or h.mapping == p.indicator('-') {
+        return .ok(Child{stop: true})
+    }
+    if p.afterTab() { return YamlError.syntax_error }
+    if not h.mapping {
+        p.pos = p.pos + 1
+        return .ok(Child{parent: h.indent, compact: true})
+    }
+    var child = Child{parent: h.indent, indentless: true}
+    if p.indicator('?') {
+        p.pos = p.pos + 1
+        child.key = try p.scalarKey(Child{parent: h.indent, compact: true, indentless: true}, depth + 1)
+        child.missing = p.column() != h.indent or not p.indicator(':')
+        child.compact = true
+    } else {
+        if not p.pair() { return YamlError.syntax_error }
+        child.key = try p.blockKey(depth + 1)
+    }
+    if not child.missing { p.pos = p.pos + 1 }
+    return .ok(child)
+}
+
+fun (p &Parser) nextChild(h Head, depth int, first bool) !Child {
+    if h.closing != 0 { return p.flowChild(h, depth, first) }
+    return p.blockChild(h, depth)
+}
+
+fun (p &Parser) closeNode(h Head, value Value, flow bool) !Value {
+    if h.closing != 0 and not flow { try p.finish() }
+    return p.complete(h.props, value)
+}
+
+fun (p &Parser) node(child Child, depth int) !Value {
+    let h = try p.head(child, depth)
+    if not h.collection { return p.complete(h.props, h.value) }
+    if h.mapping {
+        var fields = alloc(map[string]Value)
+        for {
+            let next = try p.nextChild(h, depth, len(fields) == 0)
+            if next.stop { break }
+            if hasKey(fields, next.key) { return YamlError.duplicate_key }
+            fields[next.key] = try p.node(next, depth + 1)
+        }
+        return p.closeNode(h, Value.mapping(fields), child.flow)
+    }
+    var items = alloc([]Value, 0)
+    for {
+        let next = try p.nextChild(h, depth, len(items) == 0)
+        if next.stop { break }
+        let start = p.pos
+        let item = try p.node(next, depth + 1)
+        if next.flow { try p.flowSpace(h.indent) }
+        if next.flow and (next.explicit or p.peek() == ':') {
+            if not next.explicit and strings.contains(p.s[start..p.pos], "\n") { return YamlError.syntax_error }
+            let key = try keyOf(item)
+            var pair = alloc(map[string]Value)
+            if p.take(':') { pair[key] = try p.node(next, depth + 2) }
+            else { pair[key] = Value.null }
+            items = append(items, Value.mapping(pair))
+        } else { items = append(items, item) }
+    }
+    return p.closeNode(h, Value.sequence(items), child.flow)
+}

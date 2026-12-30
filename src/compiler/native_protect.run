@@ -1,0 +1,35 @@
+package main
+
+use "fmt"
+
+// Only this indirect call consumes a panic. Evaluate the callback before
+// entering the scope so argument evaluation retains the caller's semantics.
+fun nativeProtect(b &Backend,m &NativeLower,arg int) int {
+    m.needsProtect = true
+    if not m.protect { return nativeConst(b,m,0) }
+    pointer := nativeExpr(b,m,arg)
+    code := nativeObjectGet(b,m,pointer,0)
+    nativeInvoke(b,m,"run_runtime_protect_begin",false,[]int{})
+    backendLine(b,fmt.sprintf("indirect %d 0 %d",code,pointer))
+    return nativeInvoke(b,m,"run_runtime_protect_end",true,[]int{})
+}
+
+// Emit one cleanup path per live defer prefix. A defer's own panic can
+// only reach earlier defers. The ordinary return epilogue releases frames
+// and callers check for propagation before adopting the dummy result.
+fun nativeCheckPanic(b &Backend,m &NativeLower,raising bool) {
+    query := if raising :: "run_runtime_protected" else "run_runtime_panic_take"
+    normal := nativeJump(b,nativeInvoke(b,m,query,true,[]int{}))
+    var key = 0
+    if b.calls.deferCount > 0 { key = b.calls.defers[b.calls.deferCount-1].expr }
+    if m.exits[key] != 0 {
+        nativeTarget(b,nativeJump(b,-1),m.exits[key]-1)
+    } else {
+        m.exits[key] = nativeHere(b,m)+1
+        nativeEmitDefers(b,m,0)
+        nativeInvoke(b,m,"run_runtime_panic_resume",false,[]int{})
+        if b.returnType == "void" { backendLine(b,"ret 0") }
+        else { backendLine(b,fmt.sprintf("ret 1 %d",nativeConst(b,m,0))) }
+    }
+    nativeTarget(b,normal,nativeHere(b,m))
+}

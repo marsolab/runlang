@@ -1,0 +1,223 @@
+package yaml
+
+use "encoding/base64"
+use "math"
+use "strconv"
+use "strings"
+use "unicode/utf8"
+
+// YAML 1.2 core schema. Keep this resolver shared with the emitter so a
+// string such as "true" or "0o10" cannot change kind during a round trip.
+fun digit(c byte) int {
+    if c >= '0' and c <= '9' { return int(c) - 48 }
+    if c >= 'a' and c <= 'f' { return int(c) - 87 }
+    if c >= 'A' and c <= 'F' { return int(c) - 55 }
+    return 16
+}
+
+fun digits(s string, start int) int {
+    var i = start
+    for i < len(s) and digit(s[i]) < 10 { i = i + 1 }
+    return i
+}
+
+fun resolve(s string) Value {
+    if s == "" or s == "~" or s == "null" or s == "Null" or s == "NULL" { return .null }
+    if s == "true" or s == "True" or s == "TRUE" { return .bool(true) }
+    if s == "false" or s == "False" or s == "FALSE" { return .bool(false) }
+    if s == ".nan" or s == ".NaN" or s == ".NAN" { return .float(math.nan) }
+    let start = if s[0] == '+' or s[0] == '-' :: 1 else 0
+    if start == len(s) { return .string(s) }
+    if s[start] == '.' {
+        let rest = s[start..]
+        if rest == ".inf" or rest == ".Inf" or rest == ".INF" {
+            if s[0] == '-' { return .float(-math.inf) }
+            return .float(math.inf)
+        }
+    }
+    if len(s) > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'o') {
+        let base = if s[1] == 'x' :: 16 else 8
+        for i in 2..len(s) { if digit(s[i]) >= base { return .string(s) } }
+        switch strconv.parseInt(s[2..], base) {
+            .ok(n) :: { return .int(n) },
+            .err(_) :: {
+                var x = 0.0
+                for i in 2..len(s) { x = x * f64(base) + f64(digit(s[i])) }
+                return .float(x)
+            },
+        }
+    }
+    var end = digits(s, start)
+    if end == len(s) {
+        switch strconv.parseInt(s, 10) {
+            .ok(n) :: { return .int(n) },
+            .err(_) :: {},
+        }
+    } else {
+        if s[end] == '.' {
+            let before = end
+            end = digits(s, end + 1)
+            if before == start and end == before + 1 { return .string(s) }
+        } else if end == start { return .string(s) }
+        if end < len(s) and (s[end] == 'e' or s[end] == 'E') {
+            end = end + 1
+            if end < len(s) and (s[end] == '+' or s[end] == '-') { end = end + 1 }
+            let before = end
+            end = digits(s, end)
+            if end == before { return .string(s) }
+        }
+        if end != len(s) { return .string(s) }
+    }
+    switch strconv.parseFloat(s) {
+        .ok(x) :: { return .float(x) },
+        .err(_) :: {
+            if s[0] == '-' { return .float(-math.inf) }
+            return .float(math.inf)
+        },
+    }
+}
+
+fun scalar(text string, tag string, plain bool) !Value {
+    if tag == "str" or tag == "!" or (tag == "" and not plain) { return .ok(Value.string(text)) }
+    if tag == "binary" {
+        var data = alloc([]byte, len(text))
+        for i in 0..len(text) {
+            if not separated(text[i]) { data = append(data, text[i]) }
+        }
+        switch base64.stdEncoding.decodeBytes(data) {
+            .ok(b) :: { return .ok(Value.string(string(b))) },
+            .err(_) :: { return YamlError.type_mismatch },
+        }
+    }
+    let v = resolve(text)
+    if tag == "" { return .ok(v) }
+    if tag == "int" and v.isInt() { return .ok(v) }
+    if tag == "bool" and v.isBool() { return .ok(v) }
+    if tag == "null" and v.isNull() { return .ok(v) }
+    if tag == "float" {
+        switch v {
+            .int(x) :: { return .ok(Value.float(f64(x))) },
+            .float(_) :: { return .ok(v) },
+            _ :: {},
+        }
+    }
+    return YamlError.type_mismatch
+}
+
+fun floatText(x f64) string {
+    if math.isNan(x) { return ".nan" }
+    if math.isInf(x) { return if x < 0.0 :: "-.inf" else ".inf" }
+    let text = strconv.formatFloat(x, 'g', -1)
+    if strings.contains(text, ".") or strings.contains(text, "e") { return text }
+    return text + ".0"
+}
+
+fun keyOf(v Value) !string {
+    switch v {
+        .string(s) :: { return .ok(s) },
+        .int(x) :: { return .ok(strconv.itoa(x)) },
+        .float(x) :: { return .ok(floatText(x)) },
+        .bool(b) :: { return .ok(strconv.formatBool(b)) },
+        .null :: { return .ok("null") },
+        _ :: { return YamlError.type_mismatch },
+    }
+}
+
+fun printable(s string) bool {
+    if not utf8.validString(s) { return false }
+    var i = 0
+    for i < len(s) {
+        let c = s[i]
+        if c < 128 {
+            if (c < 32 and c != 9 and c != 10 and c != 13) or c == 127 { return false }
+            i = i + 1
+        } else {
+            let r = utf8.decodeString(s[i..])
+            if (r.rune < 160 and r.rune != 133) or r.rune == 65534 or r.rune == 65535 { return false }
+            i = i + r.size
+        }
+    }
+    return true
+}
+
+fun (p &Parser) rune(out &strings.Builder, r int) !void {
+    if not utf8.validRune(r) { return YamlError.syntax_error }
+    var bytes = []byte{0, 0, 0, 0}
+    let n = utf8.encode(bytes, r)
+    for i in 0..n { out.writeByte(bytes[i]) }
+}
+
+fun (p &Parser) escape(out &strings.Builder) !void {
+    let c = p.peek()
+    if c == 0 { return YamlError.unexpected_eof }
+    p.pos = p.pos + 1
+    switch c {
+        32, 9, 34, 47, 92 :: { out.writeByte(c) },
+        '0' :: { out.writeByte(0) },
+        'a' :: { out.writeByte(7) },
+        'b' :: { out.writeByte(8) },
+        't' :: { out.writeByte(9) },
+        'n' :: { out.writeByte(10) },
+        'v' :: { out.writeByte(11) },
+        'f' :: { out.writeByte(12) },
+        'r' :: { out.writeByte(13) },
+        'e' :: { out.writeByte(27) },
+        'N' :: { try p.rune(out, 133) },
+        '_' :: { try p.rune(out, 160) },
+        'L' :: { try p.rune(out, 8232) },
+        'P' :: { try p.rune(out, 8233) },
+        'x', 'u', 'U' :: {
+            let n = if c == 'x' :: 2 else if c == 'u' :: 4 else 8
+            var r = 0
+            for i in 0..n {
+                if p.pos == len(p.s) { return YamlError.unexpected_eof }
+                let d = digit(p.peek())
+                if d == 16 { return YamlError.syntax_error }
+                r = r * 16 + d
+                p.pos = p.pos + 1
+            }
+            try p.rune(out, r)
+        },
+        _ :: { return YamlError.syntax_error },
+    }
+}
+
+// A single line break folds to a space. Each additional blank line
+// contributes one LF. Escaped line breaks suppress the first space.
+fun (p &Parser) fold(out &strings.Builder, escaped bool, parent int) !void {
+    p.pos = p.pos + 1
+    try p.continuation(parent, false)
+    if p.peek() != 10 and not escaped { out.writeByte(32) }
+    for p.take(10) {
+        out.writeByte(10)
+        try p.continuation(parent, false)
+    }
+}
+
+fun (p &Parser) quoted(parent int) !string {
+    let quote = p.peek()
+    p.pos = p.pos + 1
+    var out strings.Builder
+    for p.pos < len(p.s) {
+        let c = p.peek()
+        if c == quote {
+            p.pos = p.pos + 1
+            if quote == 39 and p.take(39) { out.writeByte(39) }
+            else { return .ok(out.string()) }
+        } else if c == 92 and quote == 34 {
+            p.pos = p.pos + 1
+            if p.peek() == 10 { try p.fold(&out, true, parent) }
+            else { try p.escape(&out) }
+        } else if space(c) {
+            let begin = p.pos
+            p.spaces()
+            if p.peek() != 10 { out.writeString(p.s[begin..p.pos]) }
+        } else if c == 10 {
+            try p.fold(&out, false, parent)
+        } else {
+            out.writeByte(c)
+            p.pos = p.pos + 1
+        }
+    }
+    return YamlError.unexpected_eof
+}

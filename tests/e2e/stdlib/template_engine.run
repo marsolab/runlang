@@ -1,0 +1,132 @@
+package main
+
+use "bytes"
+use "errors"
+use "fmt"
+use "io"
+use "os"
+use "strconv"
+use "strings"
+use "text/template"
+use "time"
+
+Sink struct {
+    implements { io.Writer }
+    out bytes.Buffer
+    limit int
+}
+
+fun (s &Sink) write(chunk []byte) !int {
+    if s.limit == -1 { return errors.new("writer failed") }
+    if s.limit < 1 { return 0 }
+    if len(chunk) > s.limit { return try s.out.write(chunk[..s.limit]) }
+    return try s.out.write(chunk)
+}
+
+fun total(args ...any) any {
+    var result = 0
+    for arg in args {
+        let n int = arg
+        result = result + n
+    }
+    return result
+}
+
+fun count(args ...any) any { return len(args) }
+
+fun sample() map[string]any {
+    var data = alloc(map[string]any)
+    var obj = alloc(map[string]any)
+    obj["z"] = 3
+    obj["a"] = "a"
+    obj["x"] = true
+    data["name"] = "bob"
+    data["a"] = true
+    data["b"] = true
+    data["c"] = false
+    data["n"] = 7
+    data["pi"] = 3.125
+    data["m"] = obj
+    data["s"] = []any{1, 2, 3, 4, 5}
+    data["nested"] = []any{[]any{1, 2}, []any{"x", "y"}}
+    data["rows"] = []any{data["m"], data["m"]}
+    data["empty"] = []any{}
+    data["func"] = total
+    var missing any
+    data["nothing"] = missing
+    return data
+}
+
+fun one(text string, data any) {
+    switch template.parse(text) {
+        .err(e) :: { fmt.println(e) },
+        .ok(t) :: {
+            switch t.executeString(data) {
+                .err(e) :: { fmt.println(e) },
+                .ok(s) :: { fmt.println(strconv.quote(s)) },
+            }
+        },
+    }
+}
+
+fun verify() !void {
+    let empty = template.new("empty")
+    let mustResult fun(!template.Template) template.Template = template.must
+    if mustResult(empty).getName() != "empty" { panic("lost ready template") }
+    if (try mustResult(template.parse("typed")).executeString(0)) != "typed" { panic("lost parsed template") }
+    fmt.println(empty.getName(), (try empty.executeString(9)) == "")
+    var t = template.must(try template.parse("{{total}}+{{total 2}}+{{total 1 2 3}}+{{3 | total 1 2}} {{len 4 5}} {{template \"other\" .}}"))
+    var fm = alloc(map[string]any)
+    fm["total"] = total
+    fm["len"] = count
+    let sub = template.must(template.parse("[{{.}}]"))
+    t.addTemplate("other", sub)
+    let copy = t.addFuncs(fm)
+    fmt.println(try t.executeString("ok"), try copy.executeString(3))
+    var sink Sink
+    sink.limit = 1
+    try sub.execute(&sink, "chunked")
+    fmt.println(sink.out.string())
+    for limit in []int{-1, 0} {
+        sink.limit = limit
+        switch sub.execute(&sink, 5) {
+            .ok :: { panic("lost error") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    one("{{.}}", sink)
+    one("{{.}}", true)
+    one("{{.}}", []any{1, 2, "hi"})
+    one("{{.}}", []any{0.1, 1000000.0, 1e21, 1e-7})
+}
+
+fun bench() !void {
+    let t = try template.parse("{{range .}}{{.}}{{end}}")
+    let item = strings.repeat("x", 100)
+    var rows = alloc([]any, 10000)
+    for i in 0..10000 { rows = append(rows, item) }
+    let start = time.monotonicNanos()
+    let result = try t.executeString(rows)
+    let elapsed = time.monotonicNanos() - start
+    if result != strings.repeat(item, 10000) { panic("range mismatch") }
+    fmt.println(len(result), elapsed)
+}
+
+pub fun main() {
+    let args = os.args()
+    if len(args) == 1 {
+        switch verify() { .ok :: {}, .err(e) :: { panic(e) } }
+        return
+    }
+    if args[1] == "--bench" {
+        switch bench() { .ok :: {}, .err(e) :: { panic(e) } }
+        return
+    }
+    if args[1] == "--must-error" {
+        let invalid = template.must(template.parse("{{if .}}"))
+        fmt.println(invalid.getName())
+        return
+    }
+    let data = sample()
+    for i in 1..len(args) { one(args[i], data) }
+}

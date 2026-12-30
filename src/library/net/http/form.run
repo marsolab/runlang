@@ -1,0 +1,276 @@
+package http
+
+use "net/internal/httpwire"
+use "io"
+use "mime"
+use "strings"
+use "url"
+
+let maxForm = 10 * 1024 * 1024
+let maxMultipart = 32 * 1024 * 1024
+
+ParsedForm struct {
+    values url.Values
+    parts MultipartForm?
+    failure HttpError?
+}
+
+// Read-only handler arguments can ask for form data without mutating the
+// request or consuming its stream twice. The token owns an immutable copy
+// of the bounded input. Explicit parseForm also retains the decoded maps.
+CachedInput struct {
+    ready bool
+    data string
+    failure HttpError?
+}
+
+fun formInput() chan CachedInput {
+    let ch = alloc(chan CachedInput, 1)
+    var empty CachedInput
+    ch <- empty
+    return ch
+}
+
+fun cloneValues(values url.Values) url.Values {
+    var result = url.Values{data: alloc(map[string][]string)}
+    for k, v in values.data { result.data[k] = copyStrings(v) }
+    return result
+}
+
+fun cloneParts(parts MultipartForm) MultipartForm {
+    var result = MultipartForm{values: alloc(map[string][]string), files: alloc(map[string][]FormFile)}
+    for k, v in parts.values { result.values[k] = copyStrings(v) }
+    for k, files in parts.files {
+        var copies = alloc([]FormFile, len(files))
+        for file in files {
+            var copy = file
+            copy.header = file.header.clone()
+            copies = append(copies, copy)
+        }
+        result.files[k] = copies
+    }
+    return result
+}
+
+fun mergeValues(dst &url.Values, src url.Values) {
+    for key, values in src.data {
+        for value in values { dst.add(key, value) }
+    }
+}
+
+fun queryValues(data string) !url.Values {
+    var fields = 1
+    for c in data { if c == '&' { fields = fields + 1 } }
+    if fields > 65536 { return HttpError.bodyTooLarge }
+    switch url.parseQuery(data) {
+        .ok(v) :: { return v },
+        .err(_) :: { return HttpError.protocolError },
+    }
+}
+
+fun readFormBody(body io.Reader, size int, limit int) !string {
+    if size > limit { return HttpError.bodyTooLarge }
+    let data = try io.readAll(io.limitReader(body, limit + 1))
+    if len(data) > limit { return HttpError.bodyTooLarge }
+    if size > 0 and len(data) != size { return HttpError.unexpectedEof }
+    return string(data)
+}
+
+fun formData(req @Request, body io.Reader, limit int) !string {
+    switch req.formInput {
+        .null :: { return try readFormBody(body, req.contentLength, limit) },
+        .some(ch) :: {
+            var cached = <-ch
+            if not cached.ready {
+                cached.ready = true
+                switch readFormBody(body, req.contentLength, limit) {
+                    .ok(text) :: { cached.data = text },
+                    .err(e) :: {
+                        if e == "HttpError.bodyTooLarge" { cached.failure = HttpError.bodyTooLarge }
+                        else if e == "HttpError.unexpectedEof" { cached.failure = HttpError.unexpectedEof }
+                        else { cached.failure = HttpError.bodyReadError }
+                    },
+                }
+            }
+            ch <- cached
+            switch cached.failure {
+                .some(e) :: { return .err(e) },
+                .null :: {
+                    if len(cached.data) > limit { return HttpError.bodyTooLarge }
+                    return cached.data
+                },
+            }
+        },
+    }
+}
+
+// Delimiters must occupy a line. Prefixes in the middle of a file or
+// followed by more token bytes are part of the file, including the CRLF.
+fun nextBoundary(data string, marker string, start int) int {
+    var i = start
+    for i <= len(data) - len(marker) {
+        if data[i] == '-' and (i == 0 or (i >= 2 and data[i - 2] == '\r' and data[i - 1] == '\n')) {
+            if data[i..i + len(marker)] == marker {
+                var j = i + len(marker)
+                let last = j + 2 <= len(data) and data[j..j + 2] == "--"
+                if last { j = j + 2 }
+                for j < len(data) and (data[j] == ' ' or data[j] == '\t') { j = j + 1 }
+                if (last and j == len(data)) or (j + 2 <= len(data) and data[j..j + 2] == "\r\n") { return i }
+            }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fun checkBoundary(boundary string) !void {
+    if len(boundary) == 0 or len(boundary) > 70 or boundary[len(boundary) - 1] == ' ' { return HttpError.protocolError }
+    for c in boundary {
+        if not alpha(c) and not digit(c) and index("'()+_,-./:=? ", c) < 0 { return HttpError.protocolError }
+    }
+}
+
+fun addField(h &Header, line string) !void {
+    let pair = try httpwire.field(line)
+    h.add(pair.name, pair.value)
+}
+
+fun (parts &MultipartForm) addPart(h Header, content string) !void {
+    let field = h.values("Content-Disposition")
+    if len(field) != 1 { return HttpError.protocolError }
+    // Use the MIME quoted-string parser for disposition parameters.
+    let info = try mime.parseMediaType("part/" + field[0])
+    if info.subType != "form-data" or not hasKey(info.params, "name") { return HttpError.protocolError }
+    let name = info.params["name"]
+    if not hasKey(info.params, "filename") {
+        if not hasKey(parts.values, name) { parts.values[name] = []string{content} }
+        else { parts.values[name] = append(parts.values[name], content) }
+        return
+    }
+    let full = info.params["filename"]
+    var start = 0
+    for i in 0..len(full) { if full[i] == '/' or full[i] == '\\' { start = i + 1 } }
+    let filename = full[start..]
+    if filename == "." or filename == ".." { return HttpError.protocolError }
+    let reader io.Reader = memoryBody(content)
+    let file = FormFile{filename: filename, header: h.clone(), size: len(content), content: reader}
+    if not hasKey(parts.files, name) { parts.files[name] = []FormFile{file} }
+    else { parts.files[name] = append(parts.files[name], file) }
+}
+
+fun multipart(data string, boundary string) !MultipartForm {
+    var parts = MultipartForm{values: alloc(map[string][]string), files: alloc(map[string][]FormFile)}
+    let marker = "--" + boundary
+    var next = nextBoundary(data, marker, 0)
+    var count = 0
+    var totalFields = 0
+    for next >= 0 {
+        var i = next + len(marker)
+        if i + 2 <= len(data) and data[i..i + 2] == "--" { return parts }
+        count = count + 1
+        if count > 1000 { return HttpError.bodyTooLarge }
+        for data[i] != '\r' { i = i + 1 }
+        i = i + 2
+        let begin = i
+        var fields = 0
+        var h Header
+        for {
+            let start = i
+            for i < len(data) and data[i] != '\r' and data[i] != '\n' { i = i + 1 }
+            if i - begin > 65536 { return HttpError.headerTooLarge }
+            if i + 2 > len(data) or data[i..i + 2] != "\r\n" { return HttpError.protocolError }
+            let text = data[start..i]
+            i = i + 2
+            if text == "" { break }
+            fields = fields + 1
+            totalFields = totalFields + 1
+            if fields > 100 or totalFields > 10000 { return HttpError.headerTooLarge }
+            try addField(&h, text)
+        }
+        next = nextBoundary(data, marker, i)
+        if next < i + 2 { return HttpError.protocolError }
+        try parts.addPart(h, data[i..next - 2])
+    }
+    return HttpError.protocolError
+}
+
+fun parseBody(state &ParsedForm, req Request) !void {
+    if req.method != Method.post and req.method != Method.put and req.method != Method.patch { return }
+    let value = req.header.get("Content-Type")
+    if value == "" { return }
+    let kind = try mime.parseMediaType(value)
+    let name = kind.typeName + "/" + kind.subType
+    switch req.body {
+        .some(body) :: {
+            if name == contentTypeForm {
+                let data = try formData(@req, body, maxForm)
+                state.values = try queryValues(data)
+            } else if name == contentTypeMultipart {
+                if not hasKey(kind.params, "boundary") { return HttpError.protocolError }
+                let boundary = kind.params["boundary"]
+                try checkBoundary(boundary)
+                let data = try formData(@req, body, maxMultipart)
+                let parts = try multipart(data, boundary)
+                state.parts = parts
+                mergeValues(&state.values, url.Values{data: parts.values})
+            }
+        },
+        .null :: { if name == contentTypeMultipart { return HttpError.protocolError } },
+    }
+}
+
+fun (state &ParsedForm) load(req Request) {
+    switch parseBody(state, req) {
+        .ok :: {},
+        .err(e) :: {
+            if e == "HttpError.bodyTooLarge" { state.failure = HttpError.bodyTooLarge }
+            else if e == "HttpError.headerTooLarge" { state.failure = HttpError.headerTooLarge }
+            else if e == "HttpError.unexpectedEof" { state.failure = HttpError.unexpectedEof }
+            else if e == "HttpError.bodyReadError" { state.failure = HttpError.bodyReadError }
+            else { state.failure = HttpError.protocolError }
+        },
+    }
+    switch queryValues(req.url.query) {
+        .ok(q) :: { mergeValues(&state.values, q) },
+        .err(_) :: { if state.failure == null { state.failure = HttpError.protocolError } },
+    }
+}
+
+// Parsing is idempotent. Form values from the body precede query values.
+// A request body belongs to one reader. Handlers must serialize access.
+pub fun (r &Request) parseForm() !void {
+    if r.form == null {
+        var parsed ParsedForm
+        parsed.load(r.*)
+        r.form = parsed.values
+        r.multipartForm = parsed.parts
+        r.formError = parsed.failure
+    }
+    switch r.formError {
+        .some(e) :: { return .err(e) },
+        .null :: {},
+    }
+}
+
+pub fun (r @Request) formValue(key string) string {
+    var req = r.*
+    if req.form == null {
+        switch req.parseForm() { .ok :: {}, .err(_) :: {} }
+    }
+    switch req.form {
+        .some(form) :: { return form.get(key) },
+        .null :: { return "" },
+    }
+}
+
+pub fun (r @Request) formFile(key string) !FormFile {
+    var req = r.*
+    if req.multipartForm == null { try req.parseForm() }
+    switch req.multipartForm {
+        .some(parts) :: {
+            if hasKey(parts.files, key) and len(parts.files[key]) != 0 { return parts.files[key][0] }
+        },
+        .null :: {},
+    }
+    return HttpError.protocolError
+}

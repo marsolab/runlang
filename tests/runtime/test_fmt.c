@@ -294,6 +294,9 @@ static void test_format_boundaries(void) {
         "000000000000000000000000000000000000000000000000000000000000000000000000000000";
     RUN_ASSERT(run_string_eq(out, run_string_from_parts(expected, sizeof(expected) - 1)));
     free((void *)out.ptr);
+    out = run_fmt_sprintf_args(run_string_from_cstr("%T %T %T %T %T %T"), args, 6);
+    RUN_ASSERT(run_string_eq(out, run_string_from_cstr("string u64 bool int null f64")));
+    free((void *)out.ptr);
     out = run_fmt_sprintf_args(run_string_from_cstr("%z"), args + 3, 2);
     RUN_ASSERT(run_string_eq(out, run_string_from_cstr("%!z(BAD)%!(EXTRA null)")));
     free((void *)out.ptr);

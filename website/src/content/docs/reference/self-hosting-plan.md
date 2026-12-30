@@ -244,8 +244,7 @@ Built before stage 1 exists, so it can be validated by running stage 0 against s
 
 - `run ir` dump, giving the backend the oracle the frontend already has
 - Parameterize the e2e runner to compare two compiler binaries
-- Real test-body execution — `run test` now fails on malformed or unreadable input,
-  but discovered test functions still receive compile-only validation
+- Native test-body execution with `run test`, including failure reporting for malformed or unreadable inputs
 - A stated resource budget: stage 1 must compile the compiler within a fixed wall-clock
   and RSS. Maps are never freed, the allocator never returns memory to the OS, and
   strings are quadratic; discovering that at the end of Phase 6 would be fatal.

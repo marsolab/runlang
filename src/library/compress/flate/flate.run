@@ -1,179 +1,868 @@
 package flate
 
+use "compress/internal/huffman"
 use "io"
+use "strings"
+use "unsafe"
 
-// Compression levels.
+// Raw DEFLATE streams (RFC 1951). A read never consumes a byte of the
+// next stream. Wrap an unbuffered file in io.BufferedReader if needed.
 pub let noCompression = 0
 pub let bestSpeed = 1
 pub let bestCompression = 9
 pub let defaultCompression = -1
 pub let huffmanOnly = -2
 
-// FlateError represents errors during DEFLATE compression/decompression.
 pub type FlateError = .corruptInput
     | .internalError
     | .unexpectedEof
 
-// Reader reads and decompresses DEFLATE data.
-pub Reader struct {
-    implements {
-        io.Reader
-        io.Closer
+let windowSize = 32768
+let order = []int{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+let lengths = []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
+let distances = []int{1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+                      257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}
+
+fun lengthBits(i int) int {
+    if i < 8 or i == 28 { return 0 }
+    return i / 4 - 1
+}
+
+fun distanceBits(i int) int {
+    if i < 4 { return 0 }
+    return i / 2 - 1
+}
+
+fun ints(n int) []int {
+    var data = alloc([]int, n)
+    for i in 0..n { data = append(data, 0) }
+    return data
+}
+
+fun bytes(n int) []byte {
+    return strings.repeat(string([]byte{0}), n)
+}
+
+fun fixedWidths() []int {
+    var widths = ints(320)
+    for i in 0..144 { widths[i] = 8 }
+    for i in 144..256 { widths[i] = 9 }
+    for i in 256..280 { widths[i] = 7 }
+    for i in 280..288 { widths[i] = 8 }
+    for i in 288..320 { widths[i] = 5 }
+    return widths
+}
+
+// Codes arrive most significant bit first in a little-endian bit stream.
+fun reversed(value int, width int) int {
+    var n = value
+    var code = 0
+    for i in 0..width {
+        code = code * 2 + n % 2
+        n = n / 2
     }
+    return code
+}
+
+fun canonical(widths []int) []int {
+    var next = ints(16)
+    for width in widths { if width > 0 { next[width] = next[width] + 1 } }
+    var code = 0
+    for i in 1..16 {
+        let count = next[i]
+        next[i] = code
+        code = (code + count) * 2
+    }
+    var codes = ints(len(widths))
+    for i in 0..len(widths) {
+        let w = widths[i]
+        if w != 0 {
+            codes[i] = reversed(next[w], w)
+            next[w] = next[w] + 1
+        }
+    }
+    return codes
+}
+
+// Index by up to nine buffered bits. A positive entry packs a symbol
+// and its width. A negative entry points at the next two branches.
+// The table includes at most two extra slots per symbol, even for
+// streams that request the full 15-bit depth in every block.
+fun decodeTable(widths []int, allowSingle bool, allowEmpty bool) ![]int {
+    var balance = 32768
+    var used = 0
+    for width in widths {
+        if width > 0 {
+            balance = balance - unsafe.shiftRight(32768, width)
+            used = used + 1
+        }
+    }
+    if used == 0 and allowEmpty { return []int{} }
+    if balance != 0 and not (allowSingle and used == 1 and balance == 16384) {
+        return FlateError.corruptInput
+    }
+    let codes = canonical(widths)
+    var table = ints(512)
+    for i in 0..len(widths) {
+        let w = widths[i]
+        if w == 0 { continue }
+        let entry = i * 16 + w
+        let code = codes[i]
+        if w <= 9 {
+            let step = unsafe.shiftLeft(1, w)
+            var slot = code
+            for slot < 512 {
+                table[slot] = entry
+                slot = slot + step
+            }
+        } else {
+            var slot = code % 512
+            for j in 9..w {
+                if table[slot] == 0 {
+                    table[slot] = -len(table)
+                    table = append(table, 0)
+                    table = append(table, 0)
+                }
+                slot = -table[slot] + unsafe.shiftRight(code, j) % 2
+            }
+            table[slot] = entry
+        }
+    }
+    return table
+}
+
+pub Reader struct {
+    implements { io.Reader io.Closer }
 
     reader io.Reader
-    buf    []byte
-    pos    int
-    done   bool
+    one []byte
+    word int
+    count int
+    history []byte
+    cursor int
+    filled int
+    literal []int
+    distance []int
+    kind int
+    last bool
+    remaining int
+    offset int
+    done bool
     closed bool
+    failed bool
+    failure string
 }
 
-// newReader returns a new Reader that decompresses data from r.
-pub fun newReader(r io.Reader) Reader {
-    return Reader{
-        reader: r,
-        buf: alloc([]byte, 0),
-        pos: 0,
-        done: false,
-        closed: false,
-    }
+pub fun newReader(r io.Reader) Reader { return newReaderDict(r, []byte{}) }
+
+// newReaderDict seeds the history window with the end of the dictionary.
+pub fun newReaderDict(r io.Reader, dict []byte) Reader {
+    var reader Reader
+    reader.reader = r
+    reader.one = []byte{0}
+    reader.history = bytes(windowSize)
+    var n = len(dict)
+    if n > windowSize { n = windowSize }
+    copy(reader.history, dict[len(dict) - n..])
+    reader.cursor = n % windowSize
+    reader.filled = n
+    return reader
 }
 
-// read reads decompressed data into buf.
-// Returns the number of decompressed bytes read, or an error.
-pub fun (r &Reader) read(buf []byte) !int {
-    if r.closed {
-        return FlateError.internalError
-    }
+fun (r &Reader) more() !void {
+    let n = try r.reader.read(r.one)
+    if n == 0 { return FlateError.unexpectedEof }
+    if n != 1 { return FlateError.corruptInput }
+    r.word = r.word + unsafe.shiftLeft(r.one[0], r.count)
+    r.count = r.count + 8
+}
 
-    if r.done {
-        return 0
-    }
+fun (r &Reader) bits(n int) !int {
+    for r.count < n { try r.more() }
+    let value = unsafe.bitAnd(r.word, unsafe.shiftLeft(1, n) - 1)
+    r.word = unsafe.shiftRight(r.word, n)
+    r.count = r.count - n
+    return value
+}
 
-    // Read compressed data from the underlying reader into an internal buffer.
-    var compressed = alloc([]byte, len(buf))
-    var n = try r.reader.read(compressed)
-
-    if n == 0 {
-        r.done = true
-        return 0
-    }
-
-    // Native decompression would happen here.
-    // Copy available decompressed bytes into buf.
-    var copied = 0
-    for copied < n {
-        if copied >= len(buf) {
-            return copied
+fun (r &Reader) symbol(table []int) !int {
+    if len(table) == 0 { return FlateError.corruptInput }
+    for {
+        // Missing high bits are zero. A short code is replicated across
+        // every possible continuation, so no speculative read is needed.
+        var entry = table[r.word % 512]
+        if entry > 0 {
+            let width = entry % 16
+            if r.count >= width {
+                r.word = unsafe.shiftRight(r.word, width)
+                r.count = r.count - width
+                return entry / 16
+            }
         }
-        buf[copied] = compressed[copied]
-        copied = copied + 1
+        if r.count < 9 {
+            if entry == 0 and r.count > 0 { return FlateError.corruptInput }
+            try r.more()
+            continue
+        }
+        var index = 9
+        for entry < 0 {
+            if r.count == index { try r.more() }
+            entry = table[-entry + unsafe.shiftRight(r.word, index) % 2]
+            index = index + 1
+        }
+        if entry == 0 { return FlateError.corruptInput }
+        r.word = unsafe.shiftRight(r.word, index)
+        r.count = r.count - index
+        return entry / 16
     }
-
-    return copied
+    return FlateError.corruptInput
 }
 
-// close releases resources used by the Reader.
+fun (r &Reader) dynamicTables() !void {
+    let nl = 257 + try r.bits(5)
+    let nd = 1 + try r.bits(5)
+    let nc = 4 + try r.bits(4)
+    if nl > 286 or nd > 30 { return FlateError.corruptInput }
+    var header = ints(19)
+    for i in 0..nc { header[order[i]] = try r.bits(3) }
+    let codes = try decodeTable(header, false, false)
+    var widths = alloc([]int, nl + nd)
+    for len(widths) < nl + nd {
+        let code = try r.symbol(codes)
+        if code < 16 {
+            widths = append(widths, code)
+            continue
+        }
+        var width = 0
+        var count = 0
+        if code == 16 {
+            if len(widths) == 0 { return FlateError.corruptInput }
+            width = widths[len(widths) - 1]
+            count = 3 + try r.bits(2)
+        } else if code == 17 {
+            count = 3 + try r.bits(3)
+        } else {
+            count = 11 + try r.bits(7)
+        }
+        if count > nl + nd - len(widths) { return FlateError.corruptInput }
+        for i in 0..count { widths = append(widths, width) }
+    }
+    if widths[256] == 0 { return FlateError.corruptInput }
+    r.literal = try decodeTable(widths[..nl], true, false)
+    r.distance = try decodeTable(widths[nl..], true, true)
+}
+
+fun (r &Reader) beginBlock() !void {
+    r.last = try r.bits(1) == 1
+    let kind = try r.bits(2)
+    r.kind = kind + 1
+    if kind == 0 {
+        r.word = 0
+        r.count = 0
+        let size = try r.bits(16)
+        let inverse = try r.bits(16)
+        if size + inverse != 65535 { return FlateError.corruptInput }
+        r.remaining = size
+    } else if kind == 1 {
+        let widths = fixedWidths()
+        r.literal = try decodeTable(widths[..288], false, false)
+        r.distance = try decodeTable(widths[288..], false, false)
+    } else if kind == 2 {
+        try r.dynamicTables()
+    } else {
+        return FlateError.corruptInput
+    }
+}
+
+fun (r &Reader) endBlock() {
+    r.kind = 0
+    r.done = r.last
+}
+
+fun (r &Reader) inflate(buf []byte) !int {
+    var out = 0
+    var cursor = r.cursor
+    var filled = r.filled
+    let history = r.history
+    for out < len(buf) and not r.done {
+        if r.kind == 0 { try r.beginBlock() }
+        if r.kind == 1 {
+            if r.remaining == 0 {
+                r.endBlock()
+                if out > 0 { break }
+                continue
+            }
+            var size = len(buf) - out
+            if size > r.remaining { size = r.remaining }
+            if size > windowSize - cursor { size = windowSize - cursor }
+            let n = try r.reader.read(buf[out..out + size])
+            if n == 0 { return FlateError.unexpectedEof }
+            if n < 0 or n > size { return FlateError.corruptInput }
+            copy(history[cursor..], buf[out..out + n])
+            cursor = (cursor + n) % windowSize
+            r.remaining = r.remaining - n
+            filled = filled + n
+            out = out + n
+        } else if r.remaining > 0 {
+            // Read the newly emitted bytes again when length > distance.
+            var size = len(buf) - out
+            if size > r.remaining { size = r.remaining }
+            let offset = r.offset
+            for i in 0..size {
+                let value = history[(cursor + windowSize - offset) % windowSize]
+                history[cursor] = value
+                cursor = (cursor + 1) % windowSize
+                buf[out + i] = value
+            }
+            filled = filled + size
+            out = out + size
+            r.remaining = r.remaining - size
+        } else {
+            let literal = try r.symbol(r.literal)
+            if literal < 256 {
+                history[cursor] = byte(literal)
+                cursor = (cursor + 1) % windowSize
+                buf[out] = byte(literal)
+                out = out + 1
+                filled = filled + 1
+            } else if literal == 256 {
+                r.endBlock()
+                if out > 0 { break }
+            } else {
+                if literal > 285 { return FlateError.corruptInput }
+                let code = literal - 257
+                r.remaining = lengths[code] + try r.bits(lengthBits(code))
+                let d = try r.symbol(r.distance)
+                if d >= 30 { return FlateError.corruptInput }
+                r.offset = distances[d] + try r.bits(distanceBits(d))
+                if r.offset > filled { return FlateError.corruptInput }
+            }
+        }
+    }
+    r.cursor = cursor
+    r.filled = if filled > windowSize :: windowSize else filled
+    return out
+}
+
+pub fun (r &Reader) read(buf []byte) !int {
+    if r.closed { return FlateError.internalError }
+    if r.failed { return .err(r.failure) }
+    if r.done or len(buf) == 0 { return 0 }
+    switch r.inflate(buf) {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            r.failed = true
+            r.failure = e
+            return .err(e)
+        },
+    }
+    return 0
+}
+
 pub fun (r &Reader) close() !void {
-    if r.closed {
-        return FlateError.internalError
-    }
+    if r.closed { return FlateError.internalError }
     r.closed = true
+    r.history = []byte{}
+    r.literal = []int{}
+    r.distance = []int{}
 }
 
-// Writer compresses data using DEFLATE and writes it to an underlying writer.
+// A writer keeps the preceding window and at most one stored block.
+// Header, token and hash tables are bounded by the block size.
+let blockSize = 65535
+let hashSize = 16384
+
+BitWriter struct {
+    data []byte
+    word int
+    count int
+}
+
+fun (b &BitWriter) put(value int, width int) {
+    var word = b.word + unsafe.shiftLeft(value, b.count)
+    var used = b.count + width
+    for used >= 8 {
+        b.data = append(b.data, byte(word % 256))
+        word = unsafe.shiftRight(word, 8)
+        used = used - 8
+    }
+    b.word = word
+    b.count = used
+}
+
+fun (b &BitWriter) align() {
+    if b.count > 0 { b.put(0, 8 - b.count) }
+}
+
+fun cost(freq []int, widths []int) int {
+    var total = 0
+    for i in 0..len(freq) { total = total + freq[i] * widths[i] }
+    return total
+}
+
+// Pack the code-length symbol in the low five bits and its extra bits
+// above it. A run is allowed to cross from literal to distance lengths.
+fun codeRuns(widths []int) []int {
+    var runs = alloc([]int, len(widths))
+    var i = 0
+    for i < len(widths) {
+        let width = widths[i]
+        var count = 1
+        for i + count < len(widths) and widths[i + count] == width { count = count + 1 }
+        i = i + count
+        if width == 0 {
+            for count >= 11 {
+                let n = if count > 138 :: 138 else count
+                runs = append(runs, 18 + (n - 11) * 32)
+                count = count - n
+            }
+            if count >= 3 {
+                runs = append(runs, 17 + (count - 3) * 32)
+                count = 0
+            }
+        } else {
+            runs = append(runs, width)
+            count = count - 1
+            for count >= 3 {
+                let n = if count > 6 :: 6 else count
+                runs = append(runs, 16 + (n - 3) * 32)
+                count = count - n
+            }
+        }
+        for j in 0..count { runs = append(runs, width) }
+    }
+    return runs
+}
+
+fun repeatBits(sym int) int {
+    if sym == 16 { return 2 }
+    if sym == 17 { return 3 }
+    if sym == 18 { return 7 }
+    return 0
+}
+
+DynamicHeader struct {
+    literal []int
+    distance []int
+    runs []int
+    codes []int
+    nl int
+    nd int
+    nc int
+    bits int
+}
+
+fun dynamicHeader(literals []int, matches []int) DynamicHeader {
+    let lit = huffman.codeWidths(literals, 15)
+    let dist = huffman.codeWidths(matches, 15)
+    var nl = len(lit)
+    var nd = len(dist)
+    for nl > 257 and lit[nl - 1] == 0 { nl = nl - 1 }
+    for nd > 1 and dist[nd - 1] == 0 { nd = nd - 1 }
+    var widths = ints(nl + nd)
+    copy(widths[..nl], lit[..nl])
+    copy(widths[nl..], dist[..nd])
+    let runs = codeRuns(widths)
+    var freq = ints(19)
+    var extra = 0
+    var used = 0
+    for runCode in runs {
+        let sym = runCode % 32
+        if freq[sym] == 0 { used = used + 1 }
+        freq[sym] = freq[sym] + 1
+        extra = extra + repeatBits(sym)
+    }
+    if used == 1 {
+        if freq[0] == 0 { freq[0] = 1 }
+        else { freq[1] = 1 }
+    }
+    let codes = huffman.codeWidths(freq, 7)
+    var nc = len(codes)
+    for nc > 4 and codes[order[nc - 1]] == 0 { nc = nc - 1 }
+    let bits = 14 + nc * 3 + extra + cost(freq, codes)
+    return DynamicHeader{literal: lit, distance: dist, runs: runs, codes: codes,
+                         nl: nl, nd: nd, nc: nc, bits: bits}
+}
+
+fun (b &BitWriter) header(h @DynamicHeader) {
+    b.put(h.nl - 257, 5)
+    b.put(h.nd - 1, 5)
+    b.put(h.nc - 4, 4)
+    for i in 0..h.nc { b.put(h.codes[order[i]], 3) }
+    let codes = canonical(h.codes)
+    for v in h.runs {
+        let sym = v % 32
+        b.put(codes[sym], h.codes[sym])
+        if sym >= 16 { b.put(v / 32, repeatBits(sym)) }
+    }
+}
+
+// Store the three-byte key and the position together. Seventeen bits
+// suffice for a 32 KiB prefix plus a 65535-byte block, including the
+// empty-chain sentinel. Compare the keys before touching the input again.
+let linkBase = 131072
+
+inline fun hash(key int) int {
+    return unsafe.shiftRight(key * 2654435761, 18) % hashSize
+}
+
+// Encode the length and distance together. A zero result means literal.
+// Stop at the window boundary, on a maximal match or after a bounded
+// number of probes on a collision chain.
+fun findMatch(data []byte, prev int, at int, key int, first int, tries int, nice int) int {
+    var link = first
+    var pos = link % linkBase - 1
+    var steps = tries
+    var best = 2
+    var distance = 0
+    var limit = len(data) - at
+    if limit > 258 { limit = 258 }
+    for pos >= 0 and at - pos <= windowSize and steps > 0 {
+        if link / linkBase == key and (best == 2 or data[pos + best] == data[at + best]) {
+            var n = 3
+            for n < limit and data[pos + n] == data[at + n] { n = n + 1 }
+            if n > best {
+                best = n
+                distance = at - pos
+                if n >= nice or n == limit { break }
+            }
+        }
+        // Insertion at this position reused the oldest link.
+        if at - pos == windowSize { break }
+        link = unsafe.loadWord(prev + 8 * (pos % windowSize))
+        pos = link % linkBase - 1
+        steps = steps - 1
+    }
+    if distance == 0 or (best == 3 and distance > 4096) { return 0 }
+    return best * windowSize + distance - 1
+}
+
+// The upper distance codes change only on 128-byte boundaries.
+fun indexTable(bases []int, distance bool) []int {
+    let size = if distance :: 512 else 259
+    var table = ints(size)
+    var k = 0
+    for i in 0..size {
+        let value = if distance and i > 256 :: (i - 256) * 128 + 1 else i
+        for k + 1 < len(bases) and bases[k + 1] <= value { k = k + 1 }
+        table[i] = k
+    }
+    return table
+}
+
+let lengthIndex = indexTable(lengths, false)
+let distanceIndex = indexTable(distances, true)
+
+Tokens struct {
+    values []byte
+    literals []int
+    matches []int
+    extra int
+}
+
+fun tokenize(data []byte, start int, setting int) Tokens {
+    let level = if setting == defaultCompression :: 6 else setting
+    let chain = []int{0, 4, 8, 16, 24, 32, 64, 128, 512, 1024}
+    let nice = []int{0, 8, 16, 32, 32, 48, 64, 128, 258, 258}
+    let lazy = []int{0, 0, 0, 0, 4, 5, 8, 32, 128, 258}
+    // One 32-bit token per literal or match. Each consumes at least one
+    // byte of this block, and the largest packed match uses only 28 bits.
+    let length = len(data)
+    let values = bytes(4 * (length - start))
+    let output = unsafe.sliceData(values)
+    var used = 0
+    let histogram = bytes(256 * 4)
+    let counts = unsafe.sliceData(histogram)
+    var literals = ints(286)
+    var matches = ints(30)
+    literals[256] = 1
+    var extra = 0
+    var heads = []byte{}
+    var links = []byte{}
+    var key = 0
+    var cached = 0
+    var attempts = 0
+    var enough = 0
+    var lookAhead = 0
+    let searching = level > 0 and length - start >= 3
+    if searching {
+        key = int(data[0]) * 256 + data[1]
+        heads = bytes(8 * hashSize)
+        links = bytes(8 * windowSize)
+        attempts = chain[level]
+        enough = nice[level]
+        lookAhead = lazy[level]
+    }
+    // Each slot stores a 24-bit key plus a 17-bit link. The two fixed
+    // tables cannot move during the scan. hash() bounds the head offset
+    // and positions wrap within the 32 KiB history ring.
+    let table = unsafe.sliceData(heads)
+    let prev = unsafe.sliceData(links)
+    let input = unsafe.sliceData(data)
+    let lengthCode = lengthIndex
+    let distanceCode = distanceIndex
+    let lb = lengths
+    let db = distances
+    // Insert every prefix once, including history and bytes consumed by
+    // a match. Zero denotes an empty chain, positions are stored plus one.
+    var next = start
+    for pos in 0..length {
+        var match = 0
+        if searching and pos + 3 <= length {
+            key = (key % 65536) * 256 + unsafe.loadByte(input + pos + 2)
+            let slot = table + 8 * hash(key)
+            var first = unsafe.loadWord(slot)
+            unsafe.storeWord(prev + 8 * (pos % windowSize), first)
+            unsafe.storeWord(slot, key * linkBase + pos + 1)
+            if pos < next { continue }
+            match = cached
+            cached = 0
+            if match == 0 {
+                var steps = attempts
+                for first != 0 and first / linkBase != key and steps > 0 {
+                    let earlier = first % linkBase - 1
+                    if pos - earlier >= windowSize {
+                        first = 0
+                        break
+                    }
+                    first = unsafe.loadWord(prev + 8 * (earlier % windowSize))
+                    steps = steps - 1
+                }
+                if first != 0 { match = findMatch(data, prev, pos, key, first, steps, enough) }
+            }
+            if match != 0 and match / windowSize < lookAhead and pos + 4 <= length {
+                let following = (key % 65536) * 256 + data[pos + 3]
+                let head = unsafe.loadWord(table + 8 * hash(following))
+                let later = findMatch(data, prev, pos + 1, following, head, attempts, enough)
+                if later / windowSize > match / windowSize {
+                    cached = later
+                    match = 0
+                }
+            }
+        }
+        if pos < next { continue }
+        if match == 0 {
+            let value = unsafe.loadByte(input + pos)
+            let address = counts + 4 * value
+            unsafe.store32(address, unsafe.load32(address) + 1)
+            unsafe.store32(output + used, value)
+        } else {
+            let size = match / windowSize
+            let offset = match % windowSize + 1
+            let l = lengthCode[size]
+            let d = distanceCode[if offset <= 256 :: offset else 256 + (offset - 1) / 128]
+            literals[257 + l] = literals[257 + l] + 1
+            matches[d] = matches[d] + 1
+            extra = extra + lengthBits(l) + distanceBits(d)
+            // Store the two symbol indices with their extra values.
+            let packed = ((l * 32 + d) * 32 + size - lb[l]) * 8192 + offset - db[d]
+            unsafe.store32(output + used, 256 + packed)
+            next = pos + size
+        }
+        used = used + 4
+    }
+    for i in 0..256 { literals[i] = unsafe.load32(counts + 4 * i) }
+    return Tokens{values: values[..used], literals: literals, matches: matches, extra: extra}
+}
+
+fun (b &BitWriter) symbols(tokens []byte, lit []int, dist []int) {
+    let lc = canonical(lit)
+    let dc = canonical(dist)
+    // Even the longest length/distance pair fits in 48 bits. Drain
+    // whole bytes once per token and keep at most seven pending bits.
+    var data = b.data
+    var word = b.word
+    var used = b.count
+    let base = unsafe.sliceData(tokens)
+    for i in 0..len(tokens)/4 {
+        let token = unsafe.load32(base + 4 * i)
+        if token < 256 {
+            word = word + unsafe.shiftLeft(lc[token], used)
+            used = used + lit[token]
+        } else {
+            let value = token - 256
+            let l = value / 8388608
+            let d = value / 262144 % 32
+            word = word + unsafe.shiftLeft(lc[l + 257], used)
+            used = used + lit[l + 257]
+            word = word + unsafe.shiftLeft(value / 8192 % 32, used)
+            used = used + lengthBits(l)
+            word = word + unsafe.shiftLeft(dc[d], used)
+            used = used + dist[d]
+            word = word + unsafe.shiftLeft(value % 8192, used)
+            used = used + distanceBits(d)
+        }
+        for used >= 8 {
+            data = append(data, byte(word % 256))
+            word = unsafe.shiftRight(word, 8)
+            used = used - 8
+        }
+    }
+    b.data = data
+    b.word = word
+    b.count = used
+    b.put(lc[256], lit[256])
+}
+
 pub Writer struct {
-    implements {
-        io.Writer
-        io.Closer
-    }
+    implements { io.Writer io.Closer }
 
-    writer  io.Writer
-    level   int
-    buf     []byte
-    closed  bool
+    writer io.Writer
+    level int
+    dict []byte
+    data []byte
+    start int
+    end int
+    output BitWriter
+    closed bool
     written int
+    failed bool
+    failure string
 }
 
-// newWriter returns a new Writer that compresses data at the default level.
 pub fun newWriter(w io.Writer) Writer {
-    return Writer{
-        writer: w,
-        level: defaultCompression,
-        buf: alloc([]byte, 0),
-        closed: false,
-        written: 0,
-    }
+    var result Writer
+    result.level = defaultCompression
+    result.reset(w)
+    return result
 }
 
-// newWriterLevel returns a new Writer that compresses data at the given level.
-// Level must be between -2 (huffmanOnly) and 9 (bestCompression),
-// or -1 for default compression.
+// newWriterLevel accepts -2 (Huffman only), -1 (default) or 0..9.
+// Invalid levels return FlateError.internalError.
 pub fun newWriterLevel(w io.Writer, level int) !Writer {
-    if level < -2 {
-        return FlateError.internalError
-    }
-    if level > 9 {
-        return FlateError.internalError
-    }
-
-    return Writer{
-        writer: w,
-        level: level,
-        buf: alloc([]byte, 0),
-        closed: false,
-        written: 0,
-    }
+    return newWriterDict(w, level, []byte{})
 }
 
-// write compresses data from buf and writes it to the underlying writer.
-// Returns the number of uncompressed bytes consumed, or an error.
-pub fun (w &Writer) write(buf []byte) !int {
-    if w.closed {
-        return FlateError.internalError
-    }
-
-    if len(buf) == 0 {
-        return 0
-    }
-
-    // Native DEFLATE compression would happen here.
-    // Write compressed output to the underlying writer.
-    var n = try w.writer.write(buf)
-    w.written = w.written + n
-
-    return len(buf)
+// The caller may reuse the dictionary after construction. The writer
+// retains the last window for resets and for matches in the first block.
+pub fun newWriterDict(w io.Writer, level int, dict []byte) !Writer {
+    if level < -2 or level > 9 { return FlateError.internalError }
+    var result Writer
+    result.level = level
+    var size = len(dict)
+    if size > windowSize { size = windowSize }
+    result.dict = bytes(size)
+    copy(result.dict, dict[len(dict) - size..])
+    result.reset(w)
+    return result
 }
 
-// flush flushes any pending compressed data to the underlying writer.
-// This emits a sync flush point in the DEFLATE stream.
-pub fun (w &Writer) flush() !void {
-    if w.closed {
-        return FlateError.internalError
-    }
-
-    // Native flush of internal compression state would happen here.
-    // Force any buffered compressed data to the underlying writer.
-}
-
-// close flushes and closes the writer, writing any final compressed data.
-// After close, no more data may be written.
-pub fun (w &Writer) close() !void {
-    if w.closed {
-        return FlateError.internalError
-    }
-
-    // Flush remaining data and write the final DEFLATE block.
-    try w.flush()
-    w.closed = true
-}
-
-// reset discards the Writer's state and makes it equivalent to
-// the result of a newWriter or newWriterLevel call with w's current
-// level, but writing to the new writer dst instead.
 pub fun (w &Writer) reset(dst io.Writer) {
     w.writer = dst
-    w.buf = alloc([]byte, 0)
     w.closed = false
+    w.failed = false
+    w.failure = ""
     w.written = 0
+    w.start = len(w.dict)
+    w.end = w.start
+    w.data = bytes(windowSize + blockSize)
+    copy(w.data, w.dict)
+    w.output = BitWriter{data: alloc([]byte, blockSize + 8), word: 0, count: 0}
+}
+
+fun (w &Writer) send(buf []byte) !void {
+    var pos = 0
+    for pos < len(buf) {
+        switch w.writer.write(buf[pos..]) {
+            .ok(n) :: {
+                if n <= 0 or n > len(buf) - pos {
+                    w.failed = true
+                    w.failure = "FlateError.internalError"
+                    return FlateError.internalError
+                }
+                pos = pos + n
+            },
+            .err(e) :: {
+                w.failed = true
+                w.failure = e
+                return .err(e)
+            },
+        }
+    }
+}
+
+fun (w &Writer) drain() !void {
+    try w.send(w.output.data)
+    w.output.data = w.output.data[..0]
+}
+
+fun (w &Writer) stored(final bool, data []byte) !void {
+    w.output.put(if final :: 1 else 0, 3)
+    w.output.align()
+    w.output.put(len(data), 16)
+    w.output.put(65535 - len(data), 16)
+    try w.drain()
+    try w.send(data)
+}
+
+fun (w &Writer) block(final bool) !void {
+    let n = w.end - w.start
+    if n == 0 {
+        // An empty fixed block needs the header and the seven-bit EOB.
+        w.output.put(if final :: 3 else 2, 10)
+    } else if w.level == noCompression {
+        try w.stored(final, w.data[w.start..w.end])
+    } else {
+        let tokens = tokenize(w.data[..w.end], w.start, w.level)
+        let fixed = fixedWidths()
+        let dynamic = dynamicHeader(tokens.literals, tokens.matches)
+        let fixedCost = 3 + tokens.extra + cost(tokens.literals, fixed) + cost(tokens.matches, fixed[288..])
+        let dynamicCost = 3 + tokens.extra + dynamic.bits + cost(tokens.literals, dynamic.literal) + cost(tokens.matches, dynamic.distance)
+        let storedCost = 3 + (8 - (w.output.count + 3) % 8) % 8 + 32 + 8 * n
+        if storedCost <= fixedCost and storedCost <= dynamicCost {
+            try w.stored(final, w.data[w.start..w.end])
+        } else {
+            let last = if final :: 1 else 0
+            if fixedCost <= dynamicCost {
+                w.output.put(last + 2, 3)
+                w.output.symbols(tokens.values, fixed[..288], fixed[288..])
+            } else {
+                w.output.put(last + 4, 3)
+                w.output.header(@dynamic)
+                w.output.symbols(tokens.values, dynamic.literal, dynamic.distance)
+            }
+        }
+    }
+    if final { w.output.align() }
+    try w.drain()
+    if w.end > windowSize {
+        copy(w.data[..windowSize], w.data[w.end - windowSize..w.end])
+        w.end = windowSize
+    }
+    w.start = w.end
+}
+
+pub fun (w &Writer) write(buf []byte) !int {
+    if w.closed { return FlateError.internalError }
+    if w.failed { return .err(w.failure) }
+    var pos = 0
+    for pos < len(buf) {
+        if w.end - w.start == blockSize { try w.block(false) }
+        var n = blockSize - (w.end - w.start)
+        if n > len(buf) - pos { n = len(buf) - pos }
+        copy(w.data[w.end..w.end + n], buf[pos..pos + n])
+        w.end = w.end + n
+        pos = pos + n
+        w.written = w.written + n
+    }
+    return pos
+}
+
+// Finish all pending symbols and emit a byte-aligned sync point. Keep
+// the history intact for matches after the flush.
+pub fun (w &Writer) flush() !void {
+    if w.closed { return FlateError.internalError }
+    if w.failed { return .err(w.failure) }
+    if w.end != w.start { try w.block(false) }
+    try w.stored(false, []byte{})
+}
+
+pub fun (w &Writer) close() !void {
+    if w.closed { return FlateError.internalError }
+    if w.failed { return .err(w.failure) }
+    try w.block(true)
+    w.closed = true
+    w.data = []byte{}
+    w.output.data = []byte{}
 }

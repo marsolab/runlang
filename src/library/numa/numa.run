@@ -58,11 +58,8 @@ pub fun cpuCount(node int) int {
 
 // distance returns the relative distance between two NUMA nodes.
 // A distance of 10 indicates local access; higher values indicate
-// increasing latency.
+// increasing latency. Either invalid node returns -1.
 pub fun distance(nodeA int, nodeB int) int {
-    if nodeA == nodeB {
-        return 10
-    }
     var count = nodeCount()
     if nodeA < 0 {
         return -1
@@ -75,6 +72,9 @@ pub fun distance(nodeA int, nodeB int) int {
     }
     if nodeB >= count {
         return -1
+    }
+    if nodeA == nodeB {
+        return 10
     }
     return __builtin_numa_distance(nodeA, nodeB)
 }

@@ -140,7 +140,7 @@ STANDALONE = {
     "runtime": tuple(f'"run_{name}.h"' for name in (
         "alloc any atomic chan debug_api error exec fmt map memory numa os runtime_api scheduler "
         "signal simd slice string vmem").split()) + ('<stdbool.h>', '<stddef.h>', '<stdint.h>', '<stdio.h>', '<stdlib.h>'),
-    "runtime_api": ('"run_chan.h"', '"run_string.h"', '<stdbool.h>', '<stdint.h>'),
+    "runtime_api": ('"run_any.h"', '"run_chan.h"', '"run_slice.h"', '"run_string.h"', '<stdbool.h>', '<stdint.h>'),
     "scheduler": ('"run_platform.h"', '<stdatomic.h>', '<stdbool.h>', '<stddef.h>', '<stdint.h>'),
     "signal": ('"run_chan.h"', '<stddef.h>', '<stdint.h>'),
     "simd": ('"run_alloc.h"', '"run_memory.h"', '<math.h>', '<stdbool.h>', '<stdint.h>', '<stdio.h>', '<stdlib.h>'),

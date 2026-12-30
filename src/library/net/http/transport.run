@@ -1,0 +1,266 @@
+package http
+
+use "net/internal/httpwire"
+use "net/internal/h2"
+use "context"
+use "crypto/tls"
+use "net"
+use "strings"
+use "time"
+use "url"
+
+// A Transport shares its pool with copies made after first use. Configure
+// it before issuing requests. Each returned body must be read or closed.
+pub Transport struct {
+    implements { RoundTripper }
+
+    pub maxIdleConns int
+    pub maxIdleConnsPerHost int
+    pub maxConnsPerHost int
+    pub idleConnTimeout time.Duration
+    pub tlsHandshakeTimeout time.Duration
+    pub dialTimeout time.Duration
+    pub responseHeaderTimeout time.Duration
+    pub disableKeepAlives bool
+    pub forceAttemptHttp2 bool
+    pub tlsConfig tls.Config?
+    pub maxHeaderListSize u32
+    pool []Pool
+}
+
+fun checkContext(ctx context.Context?) !void {
+    switch ctx {
+        .some(c) :: {
+            switch c.err() {
+                .some(e) :: {
+                    if e == context.ContextError.deadlineExceeded { return HttpError.timeout }
+                    return HttpError.requestCancelled
+                },
+                .null :: {},
+            }
+            switch c.deadline() {
+                .some(end) :: { if int(time.until(end)) <= 0 { return HttpError.timeout } },
+                .null :: {},
+            }
+        },
+        .null :: {},
+    }
+}
+
+fun cutoff(ctx context.Context?, timeout time.Duration) time.Time {
+    var end time.Time
+    if int(timeout) > 0 { end = time.now().add(int(timeout)) }
+    switch ctx {
+        .some(c) :: {
+            switch c.deadline() {
+                .some(limit) :: { if end.isZero() or limit.before(end) { return limit } },
+                .null :: {},
+            }
+        },
+        .null :: {},
+    }
+    return end
+}
+
+fun endpoint(u @url.Url) !string {
+    if (u.scheme != "http" and u.scheme != "https") or u.host == "" or u.opaque != "" {
+        return HttpError.invalidUrl
+    }
+    let name = u.hostname()
+    if name == "" or not validHost(authority(u)) { return HttpError.invalidUrl }
+    var port = u.port
+    if port == "" { port = if u.scheme == "https" :: "443" else "80" }
+    return net.joinHostPort(name, port)
+}
+
+fun asSocket(conn any) net.TcpConn? { return conn }
+
+fun (t Transport) dial(addr string, ctx context.Context?) !Stream {
+    let end = cutoff(ctx, t.dialTimeout)
+    var delay = time.Duration(0)
+    if not end.isZero() {
+        delay = time.until(end)
+        if int(delay) <= 0 { return HttpError.timeout }
+    }
+    switch net.dialTimeout("tcp", addr, delay) {
+        .ok(c) :: {
+            switch asSocket(c) {
+                .some(socket) :: { return Stream{id: 0, socket: socket, conn: c, session: null} },
+                .null :: {
+                    c.close()
+                    return HttpError.protocolError
+                },
+            }
+        },
+        .err(e) :: {
+            try checkContext(ctx)
+            if e == "NetError.timeout" { return HttpError.timeout }
+            if e == "NetError.invalidAddress" { return HttpError.invalidUrl }
+            return HttpError.connectionRefused
+        },
+    }
+}
+
+fun (t Transport) negotiate(stream &Stream, req @Request) !void {
+    var cfg = tls.defaultConfig()
+    if t.tlsConfig != null { cfg = __builtin_unwrap(t.tlsConfig) }
+    if cfg.serverName == "" { cfg.serverName = req.url.hostname() }
+    cfg.nextProtos = []string{"h2", "http/1.1"}
+    if t.forceAttemptHttp2 { cfg.nextProtos = []string{"h2"} }
+    try stream.conn.setDeadline(cutoff(req.ctx, t.tlsHandshakeTimeout))
+    switch h2.negotiate(&stream.conn, @cfg, t.h2Options(), t.forceAttemptHttp2) {
+        .err(e) :: {
+            if e == "Http2Error.inadequateSecurity" { return HttpError.protocolError }
+            if e == "NetError.timeout" { return HttpError.timeout }
+            return HttpError.tlsHandshakeFailed
+        },
+        .ok(session) :: { stream.session = session },
+    }
+}
+
+fun (t Transport) exchange(stream Stream, key string, timer httpwire.Watch?, req @Request, cursor &httpwire.Cursor) !Response {
+    let end = cutoff(req.ctx, time.Duration(0))
+    try checkContext(req.ctx)
+    try stream.conn.setDeadline(end)
+    let closing = t.disableKeepAlives or req.close or req.header.contains("Connection", "close")
+    try writeRequest(stream.conn, req.*, closing)
+    try stream.conn.setReadDeadline(cutoff(req.ctx, t.responseHeaderTimeout))
+    let release = fun(reuse bool) {
+        if httpwire.disarm(timer) and reuse and not closing {
+            var zero time.Time
+            switch stream.conn.setDeadline(zero) {
+                .ok :: {
+                    t.release(key, stream, true)
+                    return
+                },
+                .err(_) :: {},
+            }
+        }
+        t.release(key, stream, false)
+    }
+    return try responseHead(cursor, stream.conn, req.method, release, req.ctx, true)
+}
+
+fun (t Transport) attempt(req @Request, addr string, key string, fresh bool, retry &bool) !Response {
+    let probe = req.url.scheme == "https" or t.forceAttemptHttp2
+    if probe and not t.disableKeepAlives {
+        switch try t.probe(key, req.ctx) {
+            .some(session) :: { return try t.exchangeH2(session, req, retry) },
+            .null :: {},
+        }
+    }
+    var idle Stream?
+    switch t.acquire(key, req.ctx, fresh) {
+        .ok(available) :: { idle = available },
+        .err(e) :: {
+            if probe { t.probed(key, null, 0) }
+            return .err(e)
+        },
+    }
+    var stream Stream
+    switch idle {
+        .some(conn) :: { stream = conn },
+        .null :: {
+            switch t.dial(addr, req.ctx) {
+                .ok(s) :: { stream = s },
+                .err(e) :: {
+                    t.release(key, null, false)
+                    if probe { t.probed(key, null, 0) }
+                    return .err(e)
+                },
+            }
+        },
+    }
+    var timer httpwire.Watch?
+    switch req.ctx {
+        .some(ctx) :: { timer = httpwire.watch(stream.socket, context.withCancel(ctx)) },
+        .null :: {},
+    }
+    if idle == null and req.url.scheme == "https" {
+        var slot = t.anchor(stream)
+        switch t.negotiate(&slot[0], req) {
+            .ok :: { stream = slot[0] },
+            .err(e) :: {
+                httpwire.disarm(timer)
+                t.release(key, slot[0], false)
+                t.probed(key, null, 0)
+                try checkContext(req.ctx)
+                return .err(e)
+            },
+        }
+    }
+    if stream.session != null or (t.forceAttemptHttp2 and req.url.scheme == "http") {
+        httpwire.disarm(timer)
+        t.release(key, null, false)
+        switch t.startH2(stream) {
+            .ok(session) :: {
+                t.probed(key, session, stream.id)
+                return try t.exchangeH2(session, req, retry)
+            },
+            .err(e) :: {
+                stream.conn.close()
+                t.probed(key, null, stream.id)
+                try checkContext(req.ctx)
+                return .err(e)
+            },
+        }
+    }
+    if probe { t.probed(key, null, 0) }
+    var cursor httpwire.Cursor
+    switch t.exchange(stream, key, timer, req, &cursor) {
+        .ok(response) :: {
+            var result = response
+            result.attach(req)
+            return result
+        },
+        .err(e) :: {
+            httpwire.disarm(timer)
+            t.release(key, stream, false)
+            try checkContext(req.ctx)
+            retry.* = idle != null and not cursor.seen and (e == "HttpError.unexpectedEof" or e == "HttpError.writeFailed" or e == "HttpError.bodyReadError" or e == "NetError.connectionClosed")
+            return .err(e)
+        },
+    }
+}
+
+fun (response &Response) attach(req @Request) {
+    response.original = []Request{req.clone()}
+    response.request = @response.original[0]
+}
+
+fun (r @Request) closeBody() {
+    switch r.body {
+        .some(body) :: { body.close() },
+        .null :: {},
+    }
+}
+
+fun (r &Request) rewind() !void {
+    if r.body == null { return }
+    switch r.replay {
+        .some(text) :: { r.body = memoryBody(text) },
+        .null :: { return HttpError.protocolError },
+    }
+}
+
+// A stale persistent connection is retried only once and only if no
+// response bytes were observed and the request can be reproduced.
+pub fun (t &Transport) roundTrip(req @Request) !Response {
+    defer req.closeBody()
+    let addr = try endpoint(@req.url)
+    let key = req.url.scheme + "://" + strings.toLower(addr)
+    let shared = t.shared()
+    var retry = false
+    switch shared.attempt(req, addr, key, false, &retry) {
+        .ok(response) :: { return response },
+        .err(e) :: {
+            let m = req.method
+            if not retry or m == Method.post or m == Method.patch or m == Method.connect { return .err(e) }
+            if req.body != null and req.replay == null { return .err(e) }
+            var again = req.clone()
+            try again.rewind()
+            defer again.closeBody()
+            return try shared.attempt(@again, addr, key, true, &retry)
+        },
+    }
+}

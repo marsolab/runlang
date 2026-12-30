@@ -1,0 +1,42 @@
+package main
+
+use "io"
+use "fmt"
+
+fun producer(w io.PipeWriter, done chan int) {
+    var writer = w
+    switch writer.write("abcdefgh") {
+        .ok(n) :: { done <- n },
+        .err(_) :: { done <- -1 },
+    }
+    writer.close()
+}
+
+fun exercise() !void {
+    var p = io.pipe()
+    let done = alloc(chan int, 1)
+    run producer(p.writer, done)
+    var pair = []byte{0, 0}
+    try io.readFull(&p.reader, pair)
+    fmt.println(string(pair), string(try io.readAll(&p.reader)), <-done)
+    try p.reader.close()
+    var q = io.pipe()
+    run producer(q.writer, done)
+    try io.readFull(&q.reader, pair)
+    try q.reader.close()
+    fmt.println(<-done)
+    var closed = io.pipe()
+    try closed.writer.close()
+    fmt.println(try closed.reader.read(pair))
+    switch closed.writer.write("x") {
+        .ok(_) :: { panic("closed writer") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

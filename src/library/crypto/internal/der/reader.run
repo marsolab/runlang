@@ -1,0 +1,186 @@
+package der
+
+use "errors"
+use "strconv"
+use "strings"
+use "unicode/utf8"
+use "unsafe"
+
+// A Reader borrows a definite-length region. Each child reader is confined
+// to its enclosing element. No indefinite or high-tag-number forms are used
+// by the supported certificate or key profiles.
+pub Reader struct {
+    data []byte
+    pos int
+}
+
+pub Element struct {
+    pub tag int
+    pub data []byte
+    pub raw []byte
+}
+
+pub fun input(data []byte) Reader { return Reader{data: data, pos: 0} }
+
+pub fun (r @Reader) more() bool { return r.pos < len(r.data) }
+
+pub fun (r @Reader) peek() int {
+    if not r.more() { return -1 }
+    return int(r.data[r.pos])
+}
+
+pub fun (r @Reader) end() !void {
+    if r.more() { return errors.new("der: extra input") }
+}
+
+pub fun (r &Reader) next() !Element {
+    let start = r.pos
+    if len(r.data) - start < 2 { return errors.new("der: truncated header") }
+    let tag = int(r.data[start])
+    if tag == 0 or tag % 32 == 31 { return errors.new("der: invalid tag") }
+    var n = int(r.data[start + 1])
+    var pos = start + 2
+    if n >= 128 {
+        let width = n - 128
+        if width == 0 or width > 4 or width > len(r.data) - pos or r.data[pos] == 0 {
+            return errors.new("der: invalid length")
+        }
+        n = 0
+        for i in 0..width {
+            n = n * 256 + int(r.data[pos])
+            pos = pos + 1
+        }
+        if n < 128 { return errors.new("der: nonminimal length") }
+    }
+    if n > len(r.data) - pos { return errors.new("der: truncated data") }
+    r.pos = pos + n
+    return Element{tag: tag, data: r.data[pos..r.pos], raw: r.data[start..r.pos]}
+}
+
+pub fun (r &Reader) take(tag int) ![]byte {
+    let item = try r.next()
+    if item.tag != tag { return errors.new("der: wrong type") }
+    return .ok(item.data)
+}
+
+pub fun (r &Reader) child(tag int) !Reader { return input(try r.take(tag)) }
+
+pub fun (r &Reader) sequence() !Reader { return try r.child(48) }
+
+fun validInteger(data []byte) bool {
+    if len(data) == 0 { return false }
+    if len(data) == 1 { return true }
+    if data[0] == 0 and data[1] < 128 { return false }
+    if data[0] == 255 and data[1] >= 128 { return false }
+    return true
+}
+
+pub fun (r &Reader) integer() ![]byte {
+    let data = try r.take(2)
+    if not validInteger(data) or data[0] >= 128 { return errors.new("der: invalid unsigned integer") }
+    if len(data) > 1 and data[0] == 0 { return .ok(data[1..]) }
+    return .ok(data)
+}
+
+pub fun (r &Reader) number() !int {
+    let data = try r.integer()
+    if len(data) > 8 or (len(data) == 8 and data[0] >= 128) { return errors.new("der: integer out of range") }
+    var n = 0
+    for b in data { n = n * 256 + int(b) }
+    return n
+}
+
+pub fun (r &Reader) boolean() !bool {
+    let data = try r.take(1)
+    if len(data) != 1 or (data[0] != 0 and data[0] != 255) { return errors.new("der: invalid boolean") }
+    return data[0] == 255
+}
+
+pub fun validBits(data []byte) bool {
+    if len(data) == 0 or data[0] > 7 { return false }
+    if data[0] == 0 { return true }
+    if len(data) == 1 { return false }
+    return int(data[len(data) - 1]) % unsafe.shiftLeft(1, int(data[0])) == 0
+}
+
+// Octet-aligned BIT STRINGs carry public keys and signatures.
+pub fun (r &Reader) bits() ![]byte {
+    let data = try r.take(3)
+    if len(data) == 0 or data[0] != 0 { return errors.new("der: unaligned bit string") }
+    return .ok(data[1..])
+}
+
+fun checkOid(data []byte) bool {
+    if len(data) == 0 or len(data) > 256 or data[len(data) - 1] >= 128 { return false }
+    var first = true
+    for b in data {
+        if first and b == 128 { return false }
+        first = b < 128
+    }
+    return true
+}
+
+pub fun (r &Reader) oid() !string {
+    let data = try r.take(6)
+    if not checkOid(data) { return errors.new("der: invalid oid") }
+    var text strings.Builder
+    var first = true
+    var n = 0
+    for c in data {
+        if n > 72057594037927935 { return errors.new("der: large oid component") }
+        n = n * 128 + int(c) % 128
+        if c < 128 {
+            if first {
+                let value = if n >= 80 :: 2 else n / 40
+                text.writeString(strconv.itoa(value))
+                n = n - value * 40
+                first = false
+            }
+            text.writeByte('.')
+            text.writeString(strconv.itoa(n))
+            n = 0
+        }
+    }
+    return .ok(text.string())
+}
+
+fun ordered(a []byte, b []byte) bool {
+    for i in 0..len(a) {
+        if i >= len(b) or a[i] > b[i] { return false }
+        if a[i] < b[i] { return true }
+    }
+    return true
+}
+
+fun checkItems(data []byte, set bool, depth int) !void {
+    if depth > 32 { return errors.new("der: nesting limit") }
+    var r = input(data)
+    var last []byte
+    for r.more() {
+        let item = try r.next()
+        if set {
+            if not ordered(last, item.raw) { return errors.new("der: unordered set") }
+            last = item.raw
+        }
+        let buf = item.data
+        let t = item.tag
+        if t == 48 or t == 49 or (t >= 160 and t < 192) {
+            try checkItems(buf, t == 49, depth + 1)
+        } else if t < 128 {
+            var ok = true
+            switch t {
+                1 :: { ok = len(buf) == 1 and (buf[0] == 0 or buf[0] == 255) },
+                2, 10 :: { ok = validInteger(buf) },
+                3 :: { ok = validBits(buf) },
+                4, 18, 19, 20, 22, 23, 24, 26, 28, 30 :: {},
+                5 :: { ok = len(buf) == 0 },
+                6 :: { ok = checkOid(buf) },
+                12 :: { ok = utf8.valid(buf) },
+                _ :: { ok = false },
+            }
+            if not ok { return errors.new("der: invalid primitive") }
+        } else if t >= 192 { return errors.new("der: invalid class") }
+    }
+}
+
+pub fun validate(data []byte) !void { try checkItems(data, false, 0) }

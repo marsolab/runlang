@@ -1,0 +1,75 @@
+package rsa
+
+use "crypto"
+use "crypto/internal/bigmod"
+use "crypto/subtle"
+
+// Parameters contains the unsigned big-endian components of a two-prime
+// PKCS #1 key. These are secrets. Do not log them or send them to peers.
+pub Parameters struct {
+    pub n []byte
+    pub e int
+    pub d []byte
+    pub p []byte
+    pub q []byte
+    pub dp []byte
+    pub dq []byte
+    pub qi []byte
+}
+
+fun minimal(data []byte) []byte {
+    var i = 0
+    for i + 1 < len(data) and data[i] == 0 { i = i + 1 }
+    return copyBytes(data[i..])
+}
+
+fun exponentFor(d []byte, prime @bigmod.Modulus) []byte {
+    let exponent = bigmod.reduceBytesBy(d, bigmod.natSubWord(prime.value(), 1))
+    return minimal(bigmod.toBytes(exponent, prime.size()))
+}
+
+// parameters returns independent copies suitable for private key export.
+pub fun (key @PrivateKey) parameters() !Parameters {
+    if len(key.primes) != 2 { return crypto.CryptoError.invalidKey }
+    let p = try bigmod.newModulus(key.primes[0])
+    let q = try bigmod.newModulus(key.primes[1])
+    let inverse = bigmod.inversePrime(bigmod.reduceBytes(key.primes[1], @p), @p)
+    return Parameters{n: copyBytes(key.publicKey.n), e: key.publicKey.e, d: minimal(key.d),
+        p: copyBytes(key.primes[0]), q: copyBytes(key.primes[1]), dp: exponentFor(key.d, @p),
+        dq: exponentFor(key.d, @q), qi: minimal(bigmod.toBytes(inverse, p.size()))}
+}
+
+fun validExponent(prime @bigmod.Modulus, ed []byte) bool {
+    let value = bigmod.reduceBytesBy(ed, bigmod.natSubWord(prime.value(), 1))
+    let one = bigmod.fromBytesLimbs([]byte{1}, prime.limbCount())
+    return bigmod.equalMask(value, one) != 0
+}
+
+// newPrivateKey imports a two-prime key, checking the modulus, exponent
+// congruences and all CRT parameters before returning a usable key.
+pub fun newPrivateKey(a Parameters) !PrivateKey {
+    if len(a.n) > maxKeyBits / 8 or len(a.n) < minKeyBits / 8 or a.e > 2147483647 {
+        return crypto.CryptoError.invalidKeyLength
+    }
+    for part in [][]byte{a.n, a.d, a.p, a.q, a.dp, a.dq, a.qi} {
+        if len(part) == 0 or len(part) > len(a.n) or part[0] == 0 { return crypto.CryptoError.invalidKey }
+    }
+    let public = PublicKey{n: copyBytes(a.n), e: a.e}
+    let n = try publicModulus(@public)
+    if n.bitLen() < minKeyBits { return crypto.CryptoError.invalidKeyLength }
+    let d = try bigmod.fromBytes(a.d, @n)
+    let p = try bigmod.newModulus(a.p)
+    let q = try bigmod.newModulus(a.q)
+    if bigmod.natCmp(bigmod.natMul(p.value(), q.value()), n.value()) != 0 or bigmod.natCmp(p.value(), q.value()) == 0 {
+        return crypto.CryptoError.invalidKey
+    }
+    let ed = bigmod.toBytes(bigmod.natMulWord(d, a.e), n.size() + 4)
+    if not validExponent(@p, ed) or not validExponent(@q, ed) { return crypto.CryptoError.invalidKey }
+    if not subtle.constantTimeCompare(a.dp, exponentFor(a.d, @p)) or not subtle.constantTimeCompare(a.dq, exponentFor(a.d, @q)) {
+        return crypto.CryptoError.invalidKey
+    }
+    let inverse = try bigmod.fromBytes(a.qi, @p)
+    let check = bigmod.mul(inverse, bigmod.reduceBytes(a.q, @p), @p)
+    if bigmod.equalMask(check, bigmod.fromBytesLimbs([]byte{1}, p.limbCount())) == 0 { return crypto.CryptoError.invalidKey }
+    return PrivateKey{publicKey: public, d: bigmod.toBytes(d, n.size()), primes: [][]byte{copyBytes(a.p), copyBytes(a.q)}}
+}

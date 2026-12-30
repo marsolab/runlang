@@ -4,14 +4,14 @@ package main
 // Resolve these at build time, without an import library or SDK DLL.
 fun peLibrary(name string) int {
     switch name {
-        "GetComputerNameA", "CreateSymbolicLinkA", "DeviceIoControl",
+        "GetComputerNameA", "CreateSymbolicLinkA", "DeviceIoControl", "DebugBreak", "IsDebuggerPresent",
         "AcquireSRWLockExclusive", "AddVectoredExceptionHandler", "CloseHandle", "CompareStringOrdinal",
         "ConnectNamedPipe", "CreateEventW", "CreateFileA", "CreateNamedPipeA", "CreateProcessW",
         "CreateThread", "CreateTimerQueueTimer", "DeleteProcThreadAttributeList", "DeleteTimerQueueTimer", "DuplicateHandle",
         "ExitProcess", "FindClose", "FindFirstFileA", "FindNextFileA", "FreeLibrary", "GetCurrentProcess",
         "GetCurrentProcessId", "GetCurrentThread", "GetCurrentThreadId", "GetExitCodeProcess", "GetFileAttributesW",
         "GetFileInformationByHandle", "GetFileType", "GetLastError", "GetModuleFileNameW", "GetModuleHandleExW",
-        "GetStdHandle", "GetSystemInfo", "GetSystemTimeAsFileTime", "GetTempFileNameA", "GetTempPathA",
+        "GetStdHandle", "GetSystemInfo", "GetDynamicTimeZoneInformation", "GetSystemTimeAsFileTime", "GetTempFileNameA", "GetTempPathA",
         "GetTickCount64", "InitializeConditionVariable", "InitializeProcThreadAttributeList", "InitializeSRWLock",
         "MoveFileA", "MoveFileExA", "MultiByteToWideChar", "PeekNamedPipe", "QueryPerformanceCounter",
         "QueryPerformanceFrequency", "ReleaseSRWLockExclusive", "RtlCaptureStackBackTrace", "SearchPathW",
@@ -23,6 +23,7 @@ fun peLibrary(name string) int {
             return 1
         }
         "WSAStartup", "WSACleanup", "WSAGetLastError", "WSAPoll", "ioctlsocket", "closesocket",
+        "accept", "bind", "listen", "recvfrom", "sendto", "shutdown",
         "connect", "getaddrinfo", "freeaddrinfo", "getsockname", "getsockopt", "setsockopt", "socket", "recv", "send" :: { return 3 }
         "_open", "_lseeki64", "_chdir", "_chmod", "_unlink", "__p__environ",
         "_Exit", "_assert", "_wassert", "__acrt_iob_func", "__p___argc", "__p___argv", "__p___wargv", "__stdio_common_vfprintf",

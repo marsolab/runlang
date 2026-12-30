@@ -1,0 +1,65 @@
+package main
+
+use "bufio"
+use "bytes"
+use "encoding/hex"
+use "fmt"
+use "io"
+use "unicode/utf8"
+
+type Chunked struct {
+    implements { io.Reader }
+    data []byte
+    pos int = 0
+}
+
+fun (r &Chunked) read(buf []byte) !int {
+    if r.pos == len(r.data) { return 0 }
+    buf[0] = r.data[r.pos]
+    r.pos = r.pos + 1
+    return 1
+}
+
+fun bad(data []byte, eof bool) struct { pub advance int, pub token []byte, pub err bool } {
+    return .{advance: len(data) + 1, token: []byte{}, err: false}
+}
+
+fun scan(data []byte, split bufio.SplitFunc) {
+    var src = Chunked{data: data}
+    var s = bufio.newScanner(&src)
+    s.split(split)
+    s.buffer([]byte{0, 0}, 100)
+    for s.scan() {
+        if string(s.bytes()) != s.text() { panic("token mismatch") }
+        fmt.print(hex.encode(s.bytes()), "|")
+    }
+    fmt.println(s.err())
+}
+
+fun exercise() !void {
+    scan("one\r\n\nthree\rlast\r", bufio.scanLines)
+    scan("  a\tb c　δ\n ", bufio.scanWords)
+    scan([]byte{0, 255, 10}, bufio.scanBytes)
+    scan([]byte{0xc3, 0xa9, 0xff, 0xe2, 0x82}, bufio.scanRunes)
+    scan("bad advance", bad)
+    if not utf8.fullRune([]byte{0xc0}) or not utf8.fullRune([]byte{0xf4, 0x90}) { panic("invalid prefix") }
+    if utf8.fullRune([]byte{0xe2, 0x82}) { panic("incomplete prefix") }
+    var source bytes.Buffer
+    try source.write(bytes.repeat("a", 10000))
+    try source.write("\r\nrest")
+    var reader = bufio.newScanner(&source)
+    for reader.scan() { fmt.println(len(reader.bytes())) }
+    if reader.err() { panic("scanner failed") }
+    source.reset()
+    try source.write("oversize")
+    var small = bufio.newScanner(&source)
+    small.buffer([]byte{}, 4)
+    fmt.println(small.scan(), small.err(), small.scan())
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

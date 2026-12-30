@@ -1,0 +1,24 @@
+// expect: 7 13
+// expect: true true
+package main
+
+use "fmt"
+
+fun boxed() any {
+    var table = alloc(map[string]any)
+    table["n"] = []int{7, 13}
+    return table
+}
+
+pub fun main() {
+    let value = boxed()
+    let table map[string]any = value
+    let data ([]int)? = table["n"]
+    switch data {
+        .some(xs) :: { fmt.println(xs[0], xs[1]) },
+        .null :: { panic("type mismatch") },
+    }
+    let wrong ([]string)? = table["n"]
+    let other (map[string]string)? = value
+    fmt.println(wrong == null, other == null)
+}

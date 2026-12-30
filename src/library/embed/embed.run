@@ -1,326 +1,120 @@
 package embed
 
-use "io/fs"
+use "path"
 
-// Package embed provides access to files embedded in the compiled binary.
+// Place #embed directly above a package variable. Paths are relative to
+// the declaring source file. Contents are part of the executable.
 //
-// Files are embedded using the embed directive in source code:
-//
-//   #embed "static/*"
-//   var staticFiles embed.Dir
-//
-//   #embed "config.json"
+//   #embed "static" "config/*.json"
+//   var assets embed.Dir
+//   #embed "config/site.json"
 //   var config embed.File
 //
-// The compiler populates Dir.files and File.data at compile time.
-// At runtime, embedded data is read-only and baked into the binary.
-// TODO: The #embed directive requires compiler support.
-
-// EmbedError represents errors from embed operations.
+// A directory match skips dot and underscore entries during recursion.
+// Use all:static to include them. The byte views are read-only.
 pub type EmbedError = .notFound
     | .invalidPattern
     | .empty
 
-// File represents a single embedded file.
 pub File struct {
-    name string
+    filename string
     data []byte
 }
 
-// Dir represents a directory of embedded files.
-// The files slice is populated at compile time by the #embed directive.
-pub Dir struct {
-    files []File
+pub fun (f @File) name() string { return f.filename }
+
+pub fun (f @File) string() string { return f.data }
+
+pub fun (f @File) bytes() []byte { return f.data }
+
+pub fun (f @File) size() int { return len(f.data) }
+
+pub fun (f @File) isEmpty() bool { return len(f.data) == 0 }
+
+// A directory holds a borrowed, immutable archive. The compiler writes a
+// little-endian file count and one triple of 32-bit offsets per file. Names
+// and bytes follow in path order. See src/compiler/embed.run.
+pub Dir struct { archive []byte }
+
+fun (d @Dir) word(pos int) int {
+    return int(d.archive[pos]) + 256 * (int(d.archive[pos + 1]) + 256 * (int(d.archive[pos + 2]) + 256 * int(d.archive[pos + 3])))
 }
 
-// string returns the contents of the file as a string.
-pub fun (f @File) string() string {
-    return bytesToString(f.data)
+pub fun (d @Dir) count() int {
+    if len(d.archive) == 0 { return 0 }
+    return d.word(0)
 }
 
-// bytes returns the raw contents of the file.
-pub fun (f @File) bytes() []byte {
-    return f.data
+fun (d @Dir) pathAt(i int) string {
+    let p = 4 + i * 12
+    return d.archive[d.word(p)..d.word(p + 4)]
 }
 
-// size returns the size of the file in bytes.
-pub fun (f @File) size() int {
-    return len(f.data)
+fun (d @Dir) fileAt(i int) File {
+    let p = 4 + i * 12
+    return File{filename:d.pathAt(i), data:d.archive[d.word(p + 4)..d.word(p + 8)]}
 }
 
-// isEmpty reports whether the file has no content.
-pub fun (f @File) isEmpty() bool {
-    return len(f.data) == 0
-}
-
-// open returns the embedded file with the given name, or an error
-// if the file is not found in the embedded directory.
-pub fun (d @Dir) open(name string) !File {
-    for f in d.files {
-        if f.name == name {
-            return f
-        }
+fun before(a string, b string) bool {
+    for i in 0..len(a) {
+        if i == len(b) { return false }
+        if a[i] != b[i] { return a[i] < b[i] }
     }
-    return EmbedError.notFound
+    return len(a) < len(b)
 }
 
-// readDir returns the list of files in the embedded directory.
-pub fun (d @Dir) readDir() []File {
-    return d.files
+fun (d @Dir) lowerBound(name string) int {
+    var lo = 0
+    var hi = d.count()
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if before(d.pathAt(mid), name) { lo = mid + 1 }
+        else { hi = mid }
+    }
+    return lo
 }
 
-// readFile returns the contents of the named embedded file.
-pub fun (d @Dir) readFile(name string) ![]byte {
-    var f = try d.open(name)
-    return f.data
-}
-
-// readFileString returns the contents of the named embedded file as a string.
-pub fun (d @Dir) readFileString(name string) !string {
-    var data = try d.readFile(name)
-    return bytesToString(data)
-}
-
-// lookup returns the embedded file with the given name, or null if not found.
+// lookup uses an exact, case-sensitive relative path.
 pub fun (d @Dir) lookup(name string) File? {
-    for f in d.files {
-        if f.name == name {
-            return .some(f)
-        }
-    }
+    let i = d.lowerBound(name)
+    if i < d.count() and d.pathAt(i) == name { return .some(d.fileAt(i)) }
     return null
 }
 
-// glob returns all files whose names match the given glob pattern.
-// Supports '*' (matches any sequence of non-/ characters) and '?'
-// (matches exactly one non-/ character). Returns an error for invalid patterns.
-pub fun (d @Dir) glob(pattern string) ![]File {
-    var patBytes = stringToBytes(pattern)
-    if not validPattern(patBytes) {
-        return EmbedError.invalidPattern
-    }
-    var result = alloc([]File, 0)
-    for f in d.files {
-        if globMatch(patBytes, stringToBytes(f.name)) {
-            result = append(result, f)
-        }
-    }
+pub fun (d @Dir) open(name string) !File {
+    let result = d.lookup(name)
+    if result == null { return EmbedError.notFound }
+    return __builtin_unwrap(result)
+}
+
+// readDir lists all files recursively in bytewise path order.
+pub fun (d @Dir) readDir() []File {
+    let n = d.count()
+    var result = alloc([]File, n)
+    for i in 0..n { result = append(result, d.fileAt(i)) }
     return result
 }
 
-// count returns the number of files in the embedded directory.
-pub fun (d @Dir) count() int {
-    return len(d.files)
+pub fun (d @Dir) readFile(name string) ![]byte {
+    let f = try d.open(name)
+    return f.data
 }
 
-// --- io/fs interface conformance ---
-
-// EmbedFile wraps an embedded File to implement the fs.File interface,
-// providing a read position for sequential reading.
-EmbedFile struct {
-    implements(
-        fs.File
-    )
-
-    file File
-    pos  int
+pub fun (d @Dir) readFileString(name string) !string {
+    let f = try d.open(name)
+    return f.data
 }
 
-// stat returns the FileInfo for the embedded file.
-pub fun (ef @EmbedFile) stat() !fs.FileInfo {
-    return EmbedFileInfo{ file: ef.file }
-}
-
-// read reads up to len(buf) bytes from the embedded file.
-// Returns the number of bytes read, or 0 when the end is reached.
-pub fun (ef &EmbedFile) read(buf []byte) !int {
-    if ef.pos >= len(ef.file.data) {
-        return 0
+// Validate even when the directory is empty. A star or question mark
+// cannot consume a slash. Classes and escapes follow path.match.
+pub fun (d @Dir) glob(pattern string) ![]File {
+    switch path.match(pattern, "") {
+        .err(_) :: { return EmbedError.invalidPattern },
+        .ok(_) :: {},
     }
-    var remaining = len(ef.file.data) - ef.pos
-    var n = len(buf)
-    if n > remaining {
-        n = remaining
+    var result = alloc([]File, 0)
+    for i in 0..d.count() {
+        if try path.match(pattern, d.pathAt(i)) { result = append(result, d.fileAt(i)) }
     }
-    var i = 0
-    for i < n {
-        buf[i] = ef.file.data[ef.pos + i]
-        i = i + 1
-    }
-    ef.pos = ef.pos + n
-    return n
+    return result
 }
-
-// close is a no-op for embedded files (they are read-only memory).
-pub fun (ef @EmbedFile) close() !void {
-}
-
-// EmbedFileInfo wraps an embedded File to implement the fs.FileInfo interface.
-EmbedFileInfo struct {
-    implements(
-        fs.FileInfo
-    )
-
-    file File
-}
-
-// name returns the base name of the embedded file.
-pub fun (i @EmbedFileInfo) name() string {
-    return i.file.name
-}
-
-// size returns the size of the embedded file in bytes.
-pub fun (i @EmbedFileInfo) size() int {
-    return len(i.file.data)
-}
-
-// mode returns the file mode for the embedded file.
-// Embedded files are always regular files.
-pub fun (i @EmbedFileInfo) mode() fs.FileMode {
-    return fs.FileMode.regular
-}
-
-// modTime returns 0 for embedded files (no modification time is preserved).
-pub fun (i @EmbedFileInfo) modTime() int {
-    return 0
-}
-
-// isDir returns false for embedded files.
-pub fun (i @EmbedFileInfo) isDir() bool {
-    return false
-}
-
-// EmbedDirEntry wraps an embedded File to implement the fs.DirEntry interface.
-EmbedDirEntry struct {
-    implements(
-        fs.DirEntry
-    )
-
-    file File
-}
-
-// name returns the name of the embedded file.
-pub fun (e @EmbedDirEntry) name() string {
-    return e.file.name
-}
-
-// isDir returns false for embedded file entries.
-pub fun (e @EmbedDirEntry) isDir() bool {
-    return false
-}
-
-// typeMode returns the type bits for the embedded file entry.
-pub fun (e @EmbedDirEntry) typeMode() fs.FileMode {
-    return fs.FileMode.regular
-}
-
-// info returns the FileInfo for the embedded file entry.
-pub fun (e @EmbedDirEntry) info() !fs.FileInfo {
-    return EmbedFileInfo{ file: e.file }
-}
-
-// --- Private helpers ---
-
-// bytesToString converts a byte slice to a string.
-fun bytesToString(b []byte) string { return b }
-
-// stringToBytes converts a string to a byte slice.
-fun stringToBytes(s string) []byte { return s }
-
-// validPattern checks whether a glob pattern is well-formed.
-fun validPattern(pattern []byte) bool {
-    var i = 0
-    for i < len(pattern) {
-        var c = pattern[i]
-        if c == 91 {
-            // '[' bracket expression — check for matching ']'
-            i = i + 1
-            if i >= len(pattern) {
-                return false
-            }
-            // Allow leading '^' or '!'
-            if i < len(pattern) {
-                if pattern[i] == 94 or pattern[i] == 33 {
-                    i = i + 1
-                }
-            }
-            // Must have at least one character before ']'
-            if i >= len(pattern) or pattern[i] == 93 {
-                return false
-            }
-            for i < len(pattern) {
-                if pattern[i] == 93 {
-                    break
-                }
-                i = i + 1
-            }
-            if i >= len(pattern) {
-                return false
-            }
-        }
-        i = i + 1
-    }
-    return true
-}
-
-// globMatch reports whether name matches the glob pattern.
-// Supports '*' (any sequence of non-/ chars) and '?' (one non-/ char).
-fun globMatch(pattern []byte, name []byte) bool {
-    var px = 0
-    var nx = 0
-    var nextPx = 0
-    var nextNx = 0
-    var hasStar = false
-
-    for px < len(pattern) or nx < len(name) {
-        if px < len(pattern) {
-            var c = pattern[px]
-            if c == 42 {
-                // '*' — record restart point and advance pattern
-                hasStar = true
-                nextPx = px
-                nextNx = nx + 1
-                px = px + 1
-                continue
-            }
-            if nx < len(name) {
-                if c == 63 {
-                    // '?' — match any single non-/ character
-                    if name[nx] != 47 {
-                        px = px + 1
-                        nx = nx + 1
-                        continue
-                    }
-                } else {
-                    // Literal character match
-                    if c == name[nx] {
-                        px = px + 1
-                        nx = nx + 1
-                        continue
-                    }
-                }
-            }
-        }
-        // Mismatch — backtrack to last '*' if possible
-        if hasStar and nextNx <= len(name) {
-            // Don't let '*' match '/'
-            if nextNx > 0 and nextNx <= len(name) and name[nextNx - 1] == 47 {
-                return false
-            }
-            px = nextPx + 1
-            nx = nextNx
-            nextNx = nextNx + 1
-            continue
-        }
-        return false
-    }
-    return true
-}
-
-pub fun (entry @EmbedFileInfo) mod_time() int { return entry.modTime() }
-
-pub fun (entry @EmbedFileInfo) is_dir() bool { return entry.isDir() }
-
-pub fun (entry @EmbedDirEntry) is_dir() bool { return entry.isDir() }
-
-pub fun (entry @EmbedDirEntry) type_mode() fs.FileMode { return entry.typeMode() }

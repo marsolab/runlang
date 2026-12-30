@@ -7,3 +7,4 @@ loop-poll-v2
 unsigned-conditions-v1
 simd-cells-v1
 simd-map-v1
+byte-count-v1

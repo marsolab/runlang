@@ -1,0 +1,142 @@
+package zstd
+
+use "unsafe"
+use "unsafe/memory"
+
+Huffman struct {
+    log int
+    entries []int
+}
+
+// The two alternating ANS chains have no explicit symbol count. On the
+// first incomplete transition emit the other state's last symbol too.
+fun unpackWeights(data []byte) ![]int {
+    var s = Section{data: data, pos: 0}
+    let fse = try s.distribution(11, 6)
+    var bits = try reverseStream(data[s.pos..])
+    var a = try bits.back(fse.log)
+    var b = try bits.back(fse.log)
+    var weights = alloc([]int, 256)
+    for len(weights) < 254 {
+        let cell = fse.states[a]
+        weights = append(weights, cell.symbol)
+        if bits.pos < cell.width {
+            weights = append(weights, fse.states[b].symbol)
+            return .ok(weights)
+        }
+        a = b
+        b = cell.base + try bits.back(cell.width)
+    }
+    return ZstdError.corruptInput
+}
+
+fun (s &Section) tree() !Huffman {
+    let first = try s.number(1)
+    var weights = alloc([]int, 256)
+    if first < 128 { weights = try unpackWeights(try s.cut(first)) }
+    else {
+        let n = first - 127
+        let packed = try s.cut((n + 1) / 2)
+        for i in 0..n {
+            let v = packed[i / 2]
+            weights = append(weights, if i % 2 == 0 :: int(v) / 16 else int(v) % 16)
+        }
+    }
+    var used = 0
+    var rank = integers(12)
+    for w in weights {
+        if w > 11 { return ZstdError.corruptInput }
+        if w != 0 {
+            rank[w] = rank[w] + 1
+            used = used + power(w - 1)
+        }
+    }
+    if used == 0 or used >= 2048 { return ZstdError.corruptInput }
+    let log = 1 + log2(used)
+    let rest = power(log) - used
+    if unsafe.bitAnd(rest, rest - 1) != 0 { return ZstdError.corruptInput }
+    let last = 1 + log2(rest)
+    weights = append(weights, last)
+    rank[last] = rank[last] + 1
+    if rank[1] < 2 or rank[1] % 2 != 0 { return ZstdError.corruptInput }
+    var firstCode = 0
+    for w in 1..log+1 {
+        let count = rank[w]
+        rank[w] = firstCode
+        firstCode = firstCode + count * power(w - 1)
+    }
+    // One table lookup yields both the byte and the actual code length.
+    var entries = integers(power(log))
+    for symbol in 0..len(weights) {
+        let w = weights[symbol]
+        if w != 0 {
+            let end = rank[w] + power(w - 1)
+            for i in rank[w]..end { entries[i] = symbol * 16 + log + 1 - w }
+            rank[w] = end
+        }
+    }
+    return .ok(Huffman{log: log, entries: entries})
+}
+
+fun (h @Huffman) decode(data []byte, dst []byte) !void {
+    let bits = try reverseStream(data)
+    var pos = bits.pos
+    let width = h.log
+    let entries = h.entries
+    for i in 0..len(dst) {
+        var code = 0
+        if pos >= width { code = extract(data, pos - width, width) }
+        else { code = unsafe.shiftLeft(extract(data, 0, pos), width - pos) }
+        let entry = entries[code]
+        pos = pos - entry % 16
+        if pos < 0 { return ZstdError.corruptInput }
+        dst[i] = byte(entry / 16)
+    }
+    if pos != 0 { return ZstdError.corruptInput }
+}
+
+fun (h @Huffman) four(data []byte, dst []byte) !void {
+    let chunk = (len(dst) + 3) / 4
+    if len(data) < 10 or len(dst) < chunk * 3 { return ZstdError.corruptInput }
+    var start = 6
+    for i in 0..3 {
+        let end = start + little(data[i * 2..i * 2 + 2])
+        if end >= len(data) { return ZstdError.corruptInput }
+        try h.decode(data[start..end], dst[i * chunk..i * chunk + chunk])
+        start = end
+    }
+    try h.decode(data[start..], dst[3 * chunk..])
+}
+
+fun (s &Section) literals(ctx &Entropy, scratch []byte, limit int) ![]byte {
+    if s.remaining() == 0 { return ZstdError.corruptInput }
+    let first = int(s.data[s.pos])
+    let kind = first % 4
+    let format = first / 4 % 4
+    if kind < 2 {
+        var count = 0
+        if format % 2 == 0 { count = try s.number(1) / 8 }
+        else if format == 1 { count = try s.number(2) / 16 }
+        else { count = try s.number(3) / 16 }
+        if count > limit { return ZstdError.corruptInput }
+        if kind == 0 { return s.cut(count) }
+        let value = try s.number(1)
+        memory.memset(unsafe.sliceData(scratch), value, count)
+        return .ok(scratch[..count])
+    }
+    var width = 10
+    if format == 2 { width = 14 }
+    if format == 3 { width = 18 }
+    let header = try s.number((4 + width * 2) / 8)
+    let count = header / 16 % power(width)
+    let encoded = unsafe.shiftRight(header, width + 4)
+    if count > limit { return ZstdError.corruptInput }
+    var part = Section{data: try s.cut(encoded), pos: 0}
+    if kind == 2 { ctx.huff = try part.tree() }
+    if ctx.huff.log == 0 { return ZstdError.corruptInput }
+    let streams = part.data[part.pos..]
+    let dest = scratch[..count]
+    if format == 0 { try ctx.huff.decode(streams, dest) }
+    else { try ctx.huff.four(streams, dest) }
+    return .ok(dest)
+}

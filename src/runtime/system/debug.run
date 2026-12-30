@@ -19,9 +19,6 @@ type CFrame struct {
 }
 fun abiFunction(entry &CTraceEntry) CChars { return CChars(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, function)) }
 fun abiFile(entry &CTraceEntry) CChars { return CChars(unsafe.address(entry) + unsafe.fieldOffset(CTraceEntry, file)) }
-fun ___builtin_trap()
-fun ___builtin_debugtrap()
-fun raise(signal i32) i32
 fun abort()
 
 fun traceName(text CChars) CString {
@@ -106,6 +103,22 @@ pub fun runTraceFormat(entries CPtr, count int) CString {
     return finishStack(&buf)
 }
 
+// File names and function names can contain punctuation, spaces and
+// newlines. A NUL separator is unambiguous for these two C strings.
+pub fun runTracePack(entries CPtr, count int) CString {
+    var buf FormatBuffer
+    for i in 0..count {
+        entry := traceEntry(entries, i)
+        appendView(&buf, traceName(abiFunction(entry)))
+        appendChar(&buf, 0)
+        appendView(&buf, traceName(abiFile(entry)))
+        appendChar(&buf, 0)
+        appendInteger(&buf, u64(entry.line), true, 'd', 0, 0)
+        appendChar(&buf, 0)
+    }
+    return finishStack(&buf)
+}
+
 pub fun runTracePrint(entries CPtr, count int) {
     var buf FormatBuffer
     if count == 0 { appendView(&buf, CString("<stack trace unavailable>\n")) }
@@ -160,11 +173,19 @@ pub fun runDebugAssertEq(expected CAny, actual CAny) {
 pub fun runDebugUnreachable(msg CString) { debugFailure(CString("run: unreachable reached: "), msg) }
 pub fun runDebugTodo(msg CString) { debugFailure(CString("run: not implemented: "), msg) }
 pub fun runDebugBreakpoint() {
-    if unsafe.defined(__wasi__) {
-        ___builtin_trap()
-    } else if unsafe.hasBuiltin(__builtin_debugtrap) {
-        ___builtin_debugtrap()
-    } else {
-        raise(i32(unsafe.constant(SIGTRAP)))
+    runRuntimeBreakpoint()
+}
+
+fun _run_host_signal_breakpoint()
+fun _IsDebuggerPresent() i32
+fun _DebugBreak()
+
+pub fun runRuntimeBreakpoint() {
+    if unsafe.defined(RUN_POSIX_SIGNALS) {
+        runMutexLock(&signalLock)
+        _run_host_signal_breakpoint()
+        runMutexUnlock(&signalLock)
+    } else if unsafe.defined(_WIN32) {
+        if _IsDebuggerPresent() != 0 { _DebugBreak() }
     }
 }

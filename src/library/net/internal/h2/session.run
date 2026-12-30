@@ -1,0 +1,367 @@
+package h2
+
+use "bytes"
+use "context"
+use "crypto/rand"
+use "net"
+use "net/internal/httpwire"
+use "sync"
+use "time"
+
+pub Options struct {
+    pub grpc bool
+    pub maxStreams int
+    pub maxFrame int
+    pub maxList int
+    pub idle int
+    pub readTimeout int
+    pub writeTimeout int
+    pub settingsTimeout int
+    pub parent context.Context?
+}
+
+pub type Handler = fun(stream Stream, head Head, ctx context.Context) !void
+
+// Worker arguments and handles contain only IDs. Keep the socket and
+// mutable protocol state in one stable slot until the last borrower leaves.
+pub Session struct { id int }
+pub Stream struct { id int, sid int }
+
+var registry sync.Mutex
+var serial int
+var sessions = alloc(map[int][]State)
+
+State struct {
+    id int
+    users int
+    retiring bool
+    retired Event
+    mu sync.Mutex
+    writer sync.Mutex
+    opening sync.Mutex
+    priority int
+    socket net.Conn
+    options Options
+    handler Handler?
+    server bool
+    closed bool
+    draining bool
+    ready bool
+    acknowledged bool
+    last int
+    peerLast int
+    outWindow int
+    inWindow int
+    initial int
+    maxStreams int
+    maxFrame int
+    maxList int
+    encoder Encoder
+    pipes map[int][]Pipe
+    localResets map[int]bool
+    confirming bool
+    pings map[string]context.CancelResult
+    changed Event
+    timer context.CancelResult?
+    clock int
+}
+
+// Broadcast changes without polling or losing a wakeup between the
+// condition check and parking. Both operations require the session lock.
+Event struct { pending context.CancelResult? }
+
+fun (e &Event) signal() chan struct {} {
+    if e.pending == null { e.pending = context.withCancel(context.empty()) }
+    let wait = __builtin_unwrap(e.pending)
+    return wait.ctx.done()
+}
+
+fun (e &Event) notify() {
+    switch e.pending {
+        .some(wait) :: {
+            e.pending = null
+            var wake = wait
+            wake.cancel()
+        },
+        .null :: {},
+    }
+}
+
+fun pin(id int) []State {
+    registry.lock()
+    defer registry.unlock()
+    if not hasKey(sessions, id) { return []State{} }
+    var state = sessions[id]
+    if state[0].retiring { return []State{} }
+    state[0].users = state[0].users + 1
+    return state
+}
+
+fun unpin(id int) {
+    registry.lock()
+    defer registry.unlock()
+    var state = sessions[id]
+    state[0].users = state[0].users - 1
+    if state[0].retiring and state[0].users == 1 { state[0].retired.notify() }
+    if state[0].users == 0 and state[0].closed and len(state[0].pipes) == 0 {
+        delete(sessions, id)
+    }
+}
+
+// The server borrows its handler and socket from the caller of serve.
+// Removing the last stream can itself start a TLS close. Keep those
+// owners alive until the last worker (or concurrent closer) has unpinned.
+// The serving reader holds the remaining pin throughout this wait.
+fun (s &State) retire() {
+    registry.lock()
+    s.retiring = true
+    for s.users > 1 {
+        let done = s.retired.signal()
+        registry.unlock()
+        <-done
+        registry.lock()
+    }
+    registry.unlock()
+}
+
+fun create(socket net.Conn, options Options, handler Handler?) !Session {
+    var s State
+    s.server = handler != null
+    s.handler = handler
+    s.socket = socket
+    s.options = options
+    if s.options.maxStreams == 0 { s.options.maxStreams = 250 }
+    if s.options.maxFrame == 0 { s.options.maxFrame = if s.server :: 1048576 else normalFrame }
+    if s.options.maxList == 0 { s.options.maxList = if s.server :: 16384 else 10485760 }
+    if s.options.settingsTimeout <= 0 { s.options.settingsTimeout = 10 * time.second }
+    if s.options.maxFrame < normalFrame or s.options.maxFrame > largestFrame or s.options.maxStreams < 1 or s.options.maxStreams > 4294967295 or s.options.maxList < 1 or s.options.maxList > 4294967295 {
+        return Http2Error.protocolError
+    }
+    s.peerLast = maxWindow
+    s.outWindow = initialWindow
+    s.inWindow = initialWindow
+    s.initial = initialWindow
+    s.maxStreams = 4294967295
+    s.maxFrame = normalFrame
+    s.maxList = 4294967295
+    s.encoder = encoder()
+    s.pipes = alloc(map[int][]Pipe)
+    s.localResets = alloc(map[int]bool)
+    s.pings = alloc(map[string]context.CancelResult)
+    registry.lock()
+    defer registry.unlock()
+    serial = serial + 1
+    s.id = serial
+    sessions[serial] = []State{s}
+    return Session{id: serial}
+}
+
+fun (s &State) alarm() {
+    s.clock = s.clock + 1
+    switch s.timer {
+        .some(t) :: {
+            var prior = t
+            prior.cancel()
+            s.timer = null
+        },
+        .null :: {},
+    }
+    if s.closed { return }
+    var duration = s.options.settingsTimeout
+    if s.acknowledged {
+        if len(s.pipes) > 0 or s.options.idle <= 0 { return }
+        duration = s.options.idle
+    }
+    let wake = context.withTimeout(context.empty(), time.Duration(duration))
+    s.timer = wake
+    run expire(s.id, s.clock, wake.ctx.done())
+}
+
+fun expire(id int, key int, done chan struct {}) {
+    <-done
+    var states = pin(id)
+    if len(states) == 0 { return }
+    defer unpin(id)
+    states[0].mu.lock()
+    let expired = states[0].clock == key and not states[0].closed
+    let code = if states[0].acknowledged :: 0 else 4
+    if expired { states[0].draining = true }
+    states[0].mu.unlock()
+    if expired { states[0].shutdown(code, true) }
+}
+
+fun (s &State) initialSettings() []byte {
+    var settings bytes.Buffer
+    if not s.server { setting(&settings, 2, 0) }
+    setting(&settings, 3, s.options.maxStreams)
+    setting(&settings, 5, s.options.maxFrame)
+    setting(&settings, 6, s.options.maxList)
+    var data bytes.Buffer
+    if not s.server { data.writeString(preface) }
+    addFrame(&data, 4, 0, 0, settings.bytes())
+    return data.bytes()
+}
+
+// Only this lease writes bytes. No socket I/O happens while holding mu.
+// Control frames and HEADERS take precedence over the next DATA fragment.
+fun (s &State) output(data []byte) !void {
+    if s.options.writeTimeout > 0 {
+        try s.socket.setWriteDeadline(time.now().add(s.options.writeTimeout))
+    }
+    try httpwire.send(s.socket, data)
+}
+
+fun (s &State) control(data []byte) !void {
+    s.mu.lock()
+    s.priority = s.priority + 1
+    s.mu.unlock()
+    s.writer.lock()
+    s.mu.lock()
+    s.priority = s.priority - 1
+    let closed = s.closed
+    s.mu.unlock()
+    if closed {
+        s.writer.unlock()
+        return Http2Error.streamClosed
+    }
+    let result = s.output(data)
+    s.writer.unlock()
+    switch result {
+        .ok :: {},
+        .err(e) :: {
+            s.shutdown(2, false)
+            return .err(e)
+        },
+    }
+}
+
+fun goAway(last int, code int) []byte {
+    var data bytes.Buffer
+    data.write(word(last))
+    data.write(word(code))
+    return frame(7, 0, 0, data.bytes())
+}
+
+fun (s &State) shutdown(code int, notice bool) {
+    s.terminate(code, notice, false)
+}
+
+// Only the frame reader may drain after a peer's GOAWAY or a wire error.
+// Closing a TCP socket with unread bytes can turn GOAWAY and EOF into a
+// reset. Limit both the time and the amount of in-flight data discarded.
+fun (s &State) discardPending() {
+    switch s.socket.setReadDeadline(time.now().add(100 * time.millisecond)) {
+        .err(_) :: { return },
+        .ok :: {},
+    }
+    var cursor httpwire.Cursor
+    var left = initialWindow
+    for left > 0 {
+        switch cursor.fill(s.socket) {
+            .err(_) :: { return },
+            .ok :: { left = left - len(cursor.data) },
+        }
+    }
+}
+
+fun (s &State) terminate(code int, notice bool, fromReader bool) {
+    s.mu.lock()
+    if s.closed {
+        s.mu.unlock()
+        return
+    }
+    s.closed = true
+    s.alarm()
+    s.changed.notify()
+    for key, ping in s.pings {
+        var wake = ping
+        wake.cancel()
+    }
+    for sid, slot in s.pipes {
+        var p = slot
+        if not p[0].remoteEnd or not p[0].localEnd {
+            p[0].fail(if code == 0 :: message(5) else message(code))
+        }
+    }
+    let last = if s.server :: s.last else 0
+    s.mu.unlock()
+    // Closing must also interrupt a blocked writer. Only send a notice
+    // when there is no partial frame in progress.
+    s.socket.setWriteDeadline(time.now().add(time.second))
+    if notice and s.writer.tryLock() {
+        httpwire.send(s.socket, goAway(last, code))
+        s.writer.unlock()
+    }
+    if fromReader and s.server { s.discardPending() }
+    s.socket.close()
+}
+
+pub fun (session Session) close() {
+    var states = pin(session.id)
+    if len(states) == 0 { return }
+    defer unpin(session.id)
+    states[0].shutdown(0, true)
+}
+
+pub fun (session Session) available() bool {
+    var states = pin(session.id)
+    if len(states) == 0 { return false }
+    defer unpin(session.id)
+    states[0].mu.lock()
+    defer states[0].mu.unlock()
+    return not states[0].closed and not states[0].draining
+}
+
+pub fun (session Session) idle() bool {
+    var states = pin(session.id)
+    if len(states) == 0 { return true }
+    defer unpin(session.id)
+    states[0].mu.lock()
+    defer states[0].mu.unlock()
+    return len(states[0].pipes) == 0
+}
+
+pub fun (session Session) drain() {
+    var states = pin(session.id)
+    if len(states) == 0 { return }
+    defer unpin(session.id)
+    states[0].mu.lock()
+    if states[0].draining or states[0].closed {
+        states[0].mu.unlock()
+        return
+    }
+    states[0].draining = true
+    let last = if states[0].server :: states[0].last else 0
+    let idle = len(states[0].pipes) == 0
+    states[0].changed.notify()
+    states[0].mu.unlock()
+    if states[0].server { states[0].control(goAway(maxWindow, 0)) }
+    states[0].control(goAway(last, 0))
+    if idle { states[0].shutdown(0, false) }
+}
+
+pub fun (session Session) ping() !void {
+    var states = pin(session.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(session.id)
+    let payload = try rand.bytes(8)
+    let token = string(payload)
+    var wake = context.withTimeout(context.empty(), time.Duration(15 * time.second))
+    defer wake.cancel()
+    states[0].mu.lock()
+    if states[0].closed or hasKey(states[0].pings, token) {
+        states[0].mu.unlock()
+        return Http2Error.streamClosed
+    }
+    states[0].pings[token] = wake
+    states[0].mu.unlock()
+    states[0].control(frame(6, 0, 0, payload))
+    let done = wake.ctx.done()
+    <-done
+    states[0].mu.lock()
+    defer states[0].mu.unlock()
+    if not hasKey(states[0].pings, token) { return }
+    delete(states[0].pings, token)
+    if states[0].closed { return Http2Error.streamClosed }
+    return Http2Error.settingsTimeout
+}

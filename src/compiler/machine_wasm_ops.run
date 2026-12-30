@@ -365,6 +365,10 @@ fun wasmProcedure(image &MachineImage, f &MachineFunction) {
                 part.vectors = 4
                 wasmPacked(out, ins, part.params + part.locals)
             }
+            "count_bytes" :: {
+                image.wasm.memory = true
+                wasmCountBytes(out, f.args[ins.first], f.args[ins.first + 1], f.args[ins.first + 2], f.slots)
+            }
             "atomic" :: {
                 image.diagnostic = "invalid wide atomic operation on Wasm"
                 return

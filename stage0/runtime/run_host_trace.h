@@ -16,6 +16,7 @@ typedef struct {
 run_string_t run_trace_copy_name(char const * p_text);
 run_slice_t run_trace_frames(void * p_entries, int64_t p_count);
 run_string_t run_trace_format(void * p_entries, int64_t p_count);
+run_string_t run_trace_pack(void * p_entries, int64_t p_count);
 void run_trace_print(void * p_entries, int64_t p_count);
 void run_trace_symbol(run_stack_entry_t * p_entry, run_symbol_t const * p_symbol);
 

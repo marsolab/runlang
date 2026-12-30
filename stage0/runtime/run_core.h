@@ -34,6 +34,7 @@ enum {
     RUN_SLICE_READ_ONLY = -2,
     RUN_SLICE_BORROWED = -3,
 };
+int64_t run_rtcore__countByte(int64_t p_base, int64_t p_value, int64_t p_count);
 int64_t run_rtcore__memcpy(int64_t p_dst, int64_t p_src, int64_t p_count);
 int64_t run_rtcore__memmove(int64_t p_dst, int64_t p_src, int64_t p_count);
 int64_t run_rtcore__memset(int64_t p_dst, int64_t p_value, int64_t p_count);

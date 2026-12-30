@@ -275,14 +275,21 @@ fun machineBuild(opts &CliBuild, module string, prefix string, target string) in
     runtime := opts.linkRuntime
     if opts.runtimeSource != "" {
         runtime = ""
-        image.diagnostic = rawRuntime(&rt, opts.runtimeSource, prefix)
+        if opts.objectOnly or module == "" {
+            image.diagnostic = rawRuntime(&rt, opts.runtimeSource, prefix)
+        } else {
+            image.diagnostic = loadRuntime(&rt, opts.runtimeSource, prefix, false)
+        }
     }
+    loaded := len(image.objects.files) > 0
     if image.diagnostic == "" and module != "" {
+        start := profileStart()
         machineCompile(image, module)
+        profileEnd(start,"encode",1,"application")
     }
     if image.diagnostic == "" and opts.adapters != "" {
         root := if opts.runtimeSource == "" :: driverJoin(prefix, "share/run/runtime") else opts.runtimeSource
-        if opts.runtimeSource == "" {
+        if opts.runtimeSource == "" or loaded {
             image.diagnostic = rawProfile(&rt, root)
         }
         if image.diagnostic == "" {
@@ -291,10 +298,14 @@ fun machineBuild(opts &CliBuild, module string, prefix string, target string) in
             image.diagnostic = rawCompilePackage(&rt, driverJoin(root, "system"), prefix, false)
         }
     }
+    if loaded and image.diagnostic == "" {
+        image.diagnostic = objectFinalize(image, opts.shared)
+    }
     return machineOutput(image, opts, runtime, target)
 }
 
 fun machineOutput(image &MachineImage, opts &CliBuild, runtime string, target string) int {
+    start := profileStart()
     var out MachineBytes
     if image.diagnostic == "" {
         if wasmTarget(target) {
@@ -325,6 +336,7 @@ fun machineOutput(image &MachineImage, opts &CliBuild, runtime string, target st
             image.diagnostic = machLink(image, &out, runtime, opts.shared, opts.output)
         }
     }
+    profileEnd(start, if opts.objectOnly :: "object" else "link", out.used, "bytes")
     return machineWriteOutput(image, opts, &out)
 }
 

@@ -1,0 +1,219 @@
+package zstd
+
+use "hash/internal/xxh64"
+use "io"
+use "unsafe"
+
+// Writer emits a frame with a content checksum. flush makes partial
+// blocks available to the decoder. Only close terminates the frame.
+pub Writer struct {
+    implements { io.Writer io.Closer }
+    sink io.Writer
+    level int
+    window int
+    dict Dictionary
+    ctx Entropy
+    index Index
+    digest xxh64.Digest
+    data []byte
+    start int
+    end int
+    header bool
+    closed bool
+    failed bool
+    failure string
+}
+
+pub fun newWriter(w io.Writer) Writer {
+    var result Writer
+    result.level = defaultCompression
+    result.dict.initial.recent = 1
+    result.dict.initial.second = 4
+    result.dict.initial.third = 8
+    result.reset(w)
+    return result
+}
+
+pub fun newWriterLevel(w io.Writer, level int) !Writer {
+    return newWriterDict(w, level, []byte{})
+}
+
+pub fun newWriterDict(w io.Writer, level int, dict []byte) !Writer {
+    if level < bestSpeed or level > bestCompression { return ZstdError.corruptInput }
+    var result Writer
+    result.level = level
+    result.dict = try dictionary(dict)
+    result.reset(w)
+    return .ok(result)
+}
+
+fun windowLog(level int) int {
+    if level < 3 { return 20 }
+    if level < 10 { return 21 }
+    return 23
+}
+
+pub fun (w &Writer) reset(dst io.Writer) {
+    w.sink = dst
+    w.header = false
+    w.closed = false
+    w.failed = false
+    w.failure = ""
+    w.window = power(windowLog(w.level))
+    w.digest = xxh64.new(0)
+    w.ctx = w.dict.initial
+    var empty Index
+    w.index = empty
+    let dict = w.dict.content
+    let n = if len(dict) < w.window :: len(dict) else w.window
+    w.data = buffer(n + maxBlockSize)
+    copy(w.data, dict[len(dict) - n..])
+    w.start = n
+    w.end = n
+}
+
+fun (w &Writer) send(data []byte) !void {
+    var pos = 0
+    for pos < len(data) {
+        switch w.sink.write(data[pos..]) {
+            .err(e) :: {
+                w.failed = true
+                w.failure = e
+                return .err(e)
+            },
+            .ok(n) :: {
+                if n <= 0 or n > len(data) - pos {
+                    w.failed = true
+                    w.failure = "ZstdError.corruptInput"
+                    return ZstdError.corruptInput
+                }
+                pos = pos + n
+            },
+        }
+    }
+}
+
+fun (w &Writer) begin(size int) !void {
+    if w.closed { return ZstdError.corruptInput }
+    if w.failed { return .err(w.failure) }
+    if w.header { return }
+    let single = size >= 0 and size <= w.window
+    var desc = if single :: 36 else 4
+    var width = 0
+    if size >= 0 {
+        if size < 256 { width = 1 }
+        else if size < 65792 {
+            width = 2
+            desc = desc + 64
+        } else if size <= 0xffffffff {
+            width = 4
+            desc = desc + 128
+        } else {
+            width = 8
+            desc = desc + 192
+        }
+    }
+    let id = w.dict.id
+    var idWidth = 0
+    if id != 0 {
+        let flag = if id < 256 :: 1 else if id < 65536 :: 2 else 3
+        desc = desc + flag
+        idWidth = power(flag - 1)
+    }
+    var data = appendNumber([]byte{}, magic, 4)
+    data = append(data, byte(desc))
+    if not single { data = append(data, byte((windowLog(w.level) - 10) * 8)) }
+    data = appendNumber(data, id, idWidth)
+    data = appendNumber(data, if width == 2 :: size - 256 else size, width)
+    try w.send(data)
+    w.header = true
+}
+
+fun (w &Writer) emit(last bool) !void {
+    let src = w.data[w.start..w.end]
+    let n = len(src)
+    var kind = 0
+    var body = src
+    if n > 1 and common(unsafe.sliceData(w.data), w.start, w.start + 1, n - 1) == n - 1 {
+        kind = 1
+        body = src[..1]
+        w.index.next = w.end - 1
+    } else if n >= 8 {
+        if len(w.index.heads) == 0 { w.index.prepare(w.level, w.end) }
+        var candidate = w.ctx
+        let sequences = try w.index.parse(w.data, w.start, w.end, w.window, &candidate)
+        let literals = collectLiterals(src, sequences)
+        let packed = encodeSequences(encodeLiterals(literals), sequences, w.level)
+        if len(packed) < n {
+            kind = 2
+            body = packed
+            w.ctx = candidate
+        }
+    }
+    let size = if kind == 1 :: n else len(body)
+    let flag = if last :: 1 else 0
+    try w.send(appendNumber([]byte{}, size * 8 + kind * 2 + flag, 3))
+    try w.send(body)
+    w.start = w.end
+}
+
+// The match index uses absolute positions, so dropping expired history
+// never requires rebuilding it. Allocate larger buffers only as needed.
+fun (w &Writer) reserve() {
+    if w.start + maxBlockSize <= len(w.data) { return }
+    if w.start > w.window {
+        let drop = w.start - w.window
+        copy(w.data[..w.window], w.data[drop..w.start])
+        w.index.origin = w.index.origin + drop
+        w.index.next = w.index.next - drop
+        if w.index.next < 0 { w.index.next = 0 }
+        w.start = w.window
+        w.end = w.start
+    }
+    if w.start + maxBlockSize > len(w.data) {
+        var n = len(w.data) * 2
+        if n > w.window + maxBlockSize { n = w.window + maxBlockSize }
+        var next = buffer(n)
+        copy(next, w.data[..w.start])
+        w.data = next
+    }
+}
+
+pub fun (w &Writer) write(buf []byte) !int {
+    try w.begin(-1)
+    try w.digest.write(buf)
+    var pos = 0
+    for pos < len(buf) {
+        if w.end - w.start == maxBlockSize { try w.emit(false) }
+        if w.start == w.end { w.reserve() }
+        let n = copy(w.data[w.end..w.start + maxBlockSize], buf[pos..])
+        pos = pos + n
+        w.end = w.end + n
+    }
+    return len(buf)
+}
+
+pub fun (w &Writer) flush() !void {
+    try w.begin(-1)
+    if w.start != w.end { try w.emit(false) }
+}
+
+pub fun (w &Writer) close() !void {
+    try w.begin(-1)
+    try w.emit(true)
+    try w.send(appendNumber([]byte{}, int(w.digest.sum64()), 4))
+    w.closed = true
+}
+
+pub fun compressLevel(data []byte, level int) ![]byte {
+    var out Collector
+    var w = try newWriterLevel(&out, level)
+    try w.begin(len(data))
+    try w.write(data)
+    try w.close()
+    return .ok(out.data[..out.used])
+}
+
+pub fun compress(data []byte) ![]byte {
+    return compressLevel(data, defaultCompression)
+}

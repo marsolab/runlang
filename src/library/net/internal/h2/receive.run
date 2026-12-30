@@ -1,0 +1,166 @@
+package h2
+
+use "context"
+
+fun (p &Pipe) data(payload []byte, n int, end bool) !int {
+    if p.remoteEnd { return Http2Error.streamClosed }
+    if not p.headers { return Http2Error.protocolError }
+    if p.inWindow < n { return Http2Error.flowControlError }
+    p.inWindow = p.inWindow - n
+    p.received = p.received + len(payload)
+    if p.expected >= 0 and p.received > p.expected { return Http2Error.protocolError }
+    if len(payload) > 0 {
+        try p.body.write(payload)
+        p.changed.notify()
+    }
+    if end { try p.finish() }
+    // Padding is flow controlled but never exposed to the application.
+    return p.credit(n - len(payload))
+}
+
+fun (s &State) receiveData(f Frame) !void {
+    var ignored = false
+    let data = try f.content(&ignored)
+    let n = len(f.payload)
+    var update = 0
+    var connection = 0
+    var code = 0
+    var afterReset = false
+    s.mu.lock()
+    if f.sid > s.last or f.sid % 2 == 0 {
+        s.mu.unlock()
+        return Http2Error.protocolError
+    }
+    if n > s.inWindow {
+        s.mu.unlock()
+        return Http2Error.flowControlError
+    }
+    // Return connection credit when bytes enter a bounded stream buffer,
+    // stream credit only on read. A slow consumer cannot starve its peers.
+    s.inWindow = s.inWindow - n
+    if s.inWindow <= initialWindow / 2 {
+        connection = initialWindow - s.inWindow
+        s.inWindow = initialWindow
+    }
+    let discard = s.discard(f.sid, bit(f.flags, 1))
+    if discard {
+        // Connection flow control still includes these bytes.
+        s.mu.unlock()
+        if connection > 0 { try s.control(frame(8, 0, 0, word(connection))) }
+        return
+    }
+    if not hasKey(s.pipes, f.sid) { code = 5 }
+    else {
+        var slot = s.pipes[f.sid]
+        if slot[0].fault != "" { afterReset = true }
+        else {
+            switch slot[0].data(data, n, bit(f.flags, 1)) {
+                .ok(delta) :: { update = delta },
+                .err(e) :: { code = wireCode(e) },
+            }
+        }
+    }
+    s.mu.unlock()
+    if connection > 0 { try s.control(frame(8, 0, 0, word(connection))) }
+    if afterReset { try s.control(frame(3, 0, f.sid, word(5))) }
+    else if code != 0 { s.reset(f.sid, code) }
+    else if update > 0 { try s.control(frame(8, 0, f.sid, word(update))) }
+}
+
+fun (p &Pipe) accept(fields []Field, server bool, end bool, grpc bool) !void {
+    if p.remoteEnd { return Http2Error.streamClosed }
+    if p.headers {
+        if not end { return Http2Error.protocolError }
+        p.trailers = try parseFields(fields, server, true, grpc)
+        try p.finish()
+        return
+    }
+    let head = try parseFields(fields, server, false, grpc)
+    if not server and head.status < 200 {
+        if end { return Http2Error.protocolError }
+        p.interim = p.interim + 1
+        if p.interim > 16 { return Http2Error.enhanceYourCalm }
+        if head.status == 100 { p.proceed = true }
+        return
+    }
+    p.head = head
+    p.headers = true
+    p.expected = head.length
+    if server { p.method = head.method }
+    else if p.method == "HEAD" or head.status == 204 or head.status == 304 { p.expected = 0 }
+    if end { try p.finish() }
+    p.changed.notify()
+}
+
+fun (s &State) receiveHead(sid int, fields []Field, end bool, invalid bool) !void {
+    if sid % 2 == 0 { return Http2Error.protocolError }
+    s.mu.lock()
+    // HPACK state has already advanced in receive().
+    if s.discard(sid, end) {
+        s.mu.unlock()
+        return
+    }
+    let fresh = sid > s.last
+    if fresh {
+        if not s.server {
+            s.mu.unlock()
+            return Http2Error.protocolError
+        }
+        if s.draining or s.closed {
+            s.mu.unlock()
+            return
+        }
+        s.last = sid
+        if len(s.pipes) >= s.options.maxStreams {
+            if not end { s.localResets[sid] = false }
+            s.mu.unlock()
+            s.reset(sid, 7)
+            return
+        }
+        var ctx = context.empty()
+        switch s.options.parent {
+            .some(parent) :: { ctx = parent },
+            .null :: {},
+        }
+        s.attach(sid, ctx)
+    }
+    if not hasKey(s.pipes, sid) {
+        let skipped = sid < s.last
+        s.mu.unlock()
+        // Opening a lower, implicitly closed ID is a connection error.
+        // A second HEADERS on a completed request cannot start a stream.
+        if s.server {
+            if skipped { return Http2Error.protocolError }
+            return Http2Error.streamClosed
+        }
+        s.reset(sid, 5)
+        return
+    }
+    var slot = s.pipes[sid]
+    if slot[0].fault != "" {
+        s.mu.unlock()
+        try s.control(frame(3, 0, sid, word(5)))
+        return
+    }
+    if s.server and slot[0].remoteEnd and slot[0].localEnd {
+        s.mu.unlock()
+        return Http2Error.streamClosed
+    }
+    var code = 0
+    if invalid { code = 1 }
+    else {
+        switch slot[0].accept(fields, s.server, end, s.options.grpc) {
+            .err(e) :: { code = wireCode(e) },
+            .ok :: {
+                if fresh and not end and s.options.readTimeout > 0 {
+                    slot[0].startReadTimer(s.id, sid, s.options.readTimeout)
+                }
+            },
+        }
+    }
+    s.mu.unlock()
+    if code != 0 {
+        s.reset(sid, code)
+        if fresh { s.detach(sid) }
+    } else if fresh { run worker(s.id, sid) }
+}

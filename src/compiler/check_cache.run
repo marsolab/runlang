@@ -1,0 +1,252 @@
+package main
+
+use "os"
+use "unsafe"
+use "unsafe/memory"
+
+// One successful check is a snapshot of a particular entry point. A file's
+// position plus the declaration's ordinal within that file is stable only
+// while the file list, declaration names and their order stay unchanged.
+// Never store a token or node index from the combined syntax tree.
+type CheckSource struct {
+    identity CacheHash
+    content CacheHash
+    imports []int
+}
+
+type CheckFile struct {
+    input CheckSource
+    layout CacheHash
+    first int
+    count int
+    record int = 0
+    size int = 0
+}
+
+type CheckMiss struct {
+    key CacheHash
+    next int
+}
+
+type CheckDecl struct {
+    outer int
+    name int
+    nameEnd int
+    start int
+    open int
+    end int
+    signature CacheHash
+    body CacheHash
+    reads []int
+    misses []CacheHash
+    record bool = false
+    initializer bool = false
+    dirty bool = false
+}
+
+type CheckCache struct {
+    path string
+    key string
+    data []byte
+    files map[int]CheckFile
+    decls map[int]CheckDecl
+    lookup map[string]int
+    inputs map[string]CheckSource
+    fileCount int
+    declCount int
+    selective bool
+    onlyFunctions bool
+    omit map[int]int
+    at map[int]int
+    skip map[int]int
+    changed map[int]bool
+    candidates map[string]bool
+    checked int
+}
+
+fun sameFact(a CacheHash, b CacheHash) bool { return a.a == b.a and a.b == b.b }
+
+fun checkDigest(text string) CacheHash {
+    h := cacheHash()
+    cacheBytes(&h,text)
+    return h
+}
+
+fun checkWriteFact(out &MachineBytes, h CacheHash) {
+    machineQuad(out,h.a)
+    machineQuad(out,h.b)
+}
+
+fun checkReadFact(data []byte, at int) CacheHash {
+    return CacheHash{a:objectQuad(data,at),b:objectQuad(data,at+8)}
+}
+
+// Keep each record self-delimiting. Check lengths before reading a field or
+// reserving space. References are one-based, with zero reserved for no declaration.
+fun readCheckCache(c &CheckCache, data []byte) bool {
+    if len(data) < 12 { return false }
+    files := objectWord(data,0)
+    total := objectWord(data,4)
+    if files <= 0 or files > len(data)/56 or total < 0 or total > len(data)/64 { return false }
+    c.onlyFunctions = objectWord(data,8) == 1
+    pos := 12
+    for i in 0..files {
+        if pos > len(data)-56 { return false }
+        record := pos
+        key := checkReadFact(data,pos)
+        content := checkReadFact(data,pos+16)
+        layout := checkReadFact(data,pos+32)
+        count := objectWord(data,pos+48)
+        n := objectWord(data,pos+52)
+        pos = pos + 56
+        if n < 0 or n > (len(data)-pos)/4 or count < 0 or count > total-c.declCount { return false }
+        imports := alloc([]int,n)
+        last := -1
+        for j in 0..n {
+            start := objectWord(data,pos)
+            if start <= last { return false }
+            imports = append(imports,start)
+            last = start
+            pos = pos + 4
+        }
+        input := CheckSource{identity:key,content:content,imports:imports}
+        first := c.declCount+1
+        c.lookup[cacheName(&key)] = i+1
+        last = 0
+        for j in 0..count {
+            if pos > len(data)-64 { return false }
+            start := objectWord(data,pos)
+            open := objectWord(data,pos+4)
+            end := objectWord(data,pos+8)
+            sig := checkReadFact(data,pos+12)
+            body := checkReadFact(data,pos+28)
+            size := objectWord(data,pos+44)
+            bits := objectWord(data,pos+48)
+            isRecord := bits % 2 == 1
+            initializer := bits / 2 % 2 == 1
+            missing := bits / 4
+            outer := objectWord(data,pos+52)
+            name := objectWord(data,pos+56)
+            nameEnd := objectWord(data,pos+60)
+            pos = pos + 64
+            if name < start or nameEnd <= name or nameEnd > open { return false }
+            if outer < last or start < outer or open <= start or end <= open+1 or size < 0 or size > (len(data)-pos)/4 { return false }
+            reads := alloc([]int,size)
+            for k in 0..size {
+                target := objectWord(data,pos)
+                if target <= 0 or target > total { return false }
+                reads = append(reads,target)
+                pos = pos + 4
+            }
+            if bits < 0 or missing > (len(data)-pos)/16 { return false }
+            misses := alloc([]CacheHash,missing)
+            if missing > 0 {
+                for k in 0..missing {
+                    misses = append(misses,checkReadFact(data,pos))
+                    pos = pos + 16
+                }
+            }
+            c.declCount = c.declCount + 1
+            c.decls[c.declCount] = CheckDecl{outer:outer,name:name,nameEnd:nameEnd,start:start,open:open,end:end,signature:sig,body:body,reads:reads,initializer:initializer,record:isRecord,misses:misses}
+            last = end
+        }
+        c.files[i] = CheckFile{input:input,layout:layout,first:first,count:count,record:record,size:pos-record}
+    }
+    if pos != len(data) or total != c.declCount { return false }
+    c.fileCount = files
+    return true
+}
+
+fun writeCheckCache(c &CheckCache) bool {
+    var out MachineBytes
+    machineWord(&out,c.fileCount)
+    machineWord(&out,c.declCount)
+    machineWord(&out,if c.onlyFunctions :: 1 else 0)
+    for i in 0..c.fileCount {
+        f := c.files[i]
+        // Unchanged files whose readers were unaffected retain their
+        // complete record, including the original resolved edges.
+        if f.size > 0 {
+            pos := machineReserve(&out,f.size)
+            memory.memcpy(unsafe.sliceData(out.bytes)+pos,unsafe.sliceData(c.data)+f.record,f.size)
+            continue
+        }
+        checkWriteFact(&out,f.input.identity)
+        checkWriteFact(&out,f.input.content)
+        checkWriteFact(&out,f.layout)
+        machineWord(&out,f.count)
+        machineWord(&out,len(f.input.imports))
+        for offset in f.input.imports { machineWord(&out,offset) }
+        for j in f.first..f.first+f.count {
+            b := c.decls[j]
+            machineWord(&out,b.start)
+            machineWord(&out,b.open)
+            machineWord(&out,b.end)
+            checkWriteFact(&out,b.signature)
+            checkWriteFact(&out,b.body)
+            machineWord(&out,len(b.reads))
+            flags := 4 * len(b.misses)
+            if b.record { flags = flags + 1 }
+            if b.initializer { flags = flags + 2 }
+            machineWord(&out,flags)
+            machineWord(&out,b.outer)
+            machineWord(&out,b.name)
+            machineWord(&out,b.nameEnd)
+            for target in b.reads { machineWord(&out,target) }
+            for key in b.misses { checkWriteFact(&out,key) }
+        }
+    }
+    return cachePublish(c.path,c.key,&out)
+}
+
+fun checkCacheInit(c &CheckCache, input string, prefix string) {
+    dir := performanceEnv("RUN_CACHE_DIR")
+    if dir == "" { return }
+    start := profileStart()
+    h := checkDigest("check-2")
+    cacheBytes(&h,os.hostTarget())
+    cacheBytes(&h,prefix)
+    cacheBytes(&h,input)
+    switch os.cwd() {
+        .ok(path) :: cacheBytes(&h,path),
+        .err(_) :: { return },
+    }
+    if not cacheCompiler(&h,prefix) { return }
+    c.key = cacheName(&h)
+    c.path = driverJoin(dir,"check-" + c.key + ".bin")
+    c.files = alloc(map[int]CheckFile)
+    c.decls = alloc(map[int]CheckDecl)
+    c.lookup = alloc(map[string]int)
+    c.inputs = alloc(map[string]CheckSource)
+    c.at = alloc(map[int]int)
+    c.skip = alloc(map[int]int)
+    c.changed = alloc(map[int]bool)
+    c.candidates = alloc(map[string]bool)
+    c.omit = alloc(map[int]int)
+    c.data = cacheRead(c.path,c.key)
+    if not readCheckCache(c,c.data) {
+        c.fileCount = 0
+        c.declCount = 0
+        c.lookup = alloc(map[string]int)
+    }
+    profileEnd(start,"check-cache",c.fileCount,if c.fileCount > 0 :: "loaded" else "miss")
+}
+
+// The import lexer is skipped only for byte-identical files. Replay the
+// recorded import sites through the regular resolver, which still enumerates
+// every package directory and diagnoses missing files and dependency cycles.
+fun checkSourceInput(c &CheckCache, path string, source string, pkg int) bool {
+    key := checkDigest(path)
+    key.a = key.a + pkg
+    content := checkDigest(source)
+    prior := c.lookup[cacheName(&key)]
+    if prior > 0 {
+        old := c.files[prior-1].input
+        if sameFact(content,old.content) {
+            c.inputs[path] = old
+            return true
+        }
+    }
+    c.inputs[path] = CheckSource{identity:key,content:content,imports:alloc([]int,0)}
+    return false
+}

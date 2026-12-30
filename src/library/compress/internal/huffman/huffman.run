@@ -1,0 +1,88 @@
+package huffman
+
+use "unsafe"
+
+fun ints(n int) []int {
+    var data = alloc([]int, n)
+    for i in 0..n { data = append(data, 0) }
+    return data
+}
+
+// Construct a Huffman tree by merging two ordered queues of leaves
+// and internal nodes. Reassign clipped lengths by frequency if needed.
+pub fun codeWidths(freq []int, limit int) []int {
+    if limit < 1 or limit > 16 or len(freq) == 0 or len(freq) > unsafe.shiftLeft(1, limit) {
+        return []int{}
+    }
+    var symbols = ints(len(freq))
+    var n = 0
+    for i in 0..len(freq) {
+        if freq[i] == 0 { continue }
+        var j = n
+        for j > 0 and freq[symbols[j - 1]] > freq[i] {
+            symbols[j] = symbols[j - 1]
+            j = j - 1
+        }
+        symbols[j] = i
+        n = n + 1
+    }
+    var widths = ints(len(freq))
+    if n < 2 {
+        widths[symbols[0]] = 1
+        return widths
+    }
+    var weight = ints(2 * n)
+    var parents = ints(2 * n)
+    for i in 0..n { weight[i] = freq[symbols[i]] }
+    var leaf = 0
+    var branch = n
+    let root = 2 * n - 2
+    for node in n..root + 1 {
+        for pair in 0..2 {
+            var child = 0
+            if leaf < n and (branch == node or weight[leaf] <= weight[branch]) {
+                child = leaf
+                leaf = leaf + 1
+            } else {
+                child = branch
+                branch = branch + 1
+            }
+            weight[node] = weight[node] + weight[child]
+            parents[child] = node
+        }
+    }
+    weight[root] = 0
+    var histogram = ints(limit + 1)
+    var space = unsafe.shiftLeft(1, limit)
+    var node = root
+    for node > 0 {
+        node = node - 1
+        let depth = weight[parents[node]] + 1
+        weight[node] = depth
+        if node < n {
+            let width = if depth > limit :: limit else depth
+            histogram[width] = histogram[width] + 1
+            space = space - unsafe.shiftLeft(1, limit - width)
+        }
+    }
+    // Split a shorter leaf and remove a deepest one. Each step keeps
+    // the symbol count and frees exactly one unit at the depth limit.
+    for space < 0 {
+        var k = limit - 1
+        for histogram[k] == 0 { k = k - 1 }
+        histogram[k] = histogram[k] - 1
+        histogram[k + 1] = histogram[k + 1] + 2
+        histogram[limit] = histogram[limit] - 1
+        space = space + 1
+    }
+    var pos = 0
+    var width = limit
+    for width > 0 {
+        for i in 0..histogram[width] {
+            widths[symbols[pos]] = width
+            pos = pos + 1
+        }
+        width = width - 1
+    }
+    return widths
+}

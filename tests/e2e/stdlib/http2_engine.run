@@ -1,0 +1,106 @@
+package main
+
+use "context"
+use "fmt"
+use "net"
+use "net/internal/h2"
+use "net/internal/httpwire"
+use "os"
+use "strconv"
+use "strings"
+use "time"
+
+fun consume(s h2.Stream) !string {
+    var text strings.Builder
+    let buf []byte = strings.repeat(".", 7501)
+    for {
+        let n = try s.read(buf)
+        if n == 0 { break }
+        text.writeString(string(buf[..n]))
+    }
+    return text.string()
+}
+
+fun echo(stream h2.Stream, head h2.Head, ctx context.Context) !void {
+    if head.path == "/stall" {
+        let done = ctx.done()
+        <-done
+        return
+    }
+    if head.path == "/panic" { panic("h2 test") }
+    if head.path == "/slow" { time.sleep(100 * time.millisecond) }
+    let body = try consume(stream)
+    let data []byte = head.path + ":" + body
+    try stream.sendHeaders([]h2.Field{h2.field(":status", "200"), h2.field("x-test", head.get("cookie"))}, false, false)
+    try stream.send(data, false)
+    try stream.sendHeaders([]h2.Field{h2.field("size", strconv.itoa(len(data)))}, true, true)
+}
+
+fun request(path string) []h2.Field {
+    return []h2.Field{h2.field(":method", "POST"), h2.field(":scheme", "http"),
+        h2.field(":authority", "localhost"), h2.field(":path", path), h2.field("cookie", "a=b"), h2.field("cookie", "x=y")}
+}
+
+fun client(addr string) !void {
+    let conn = try net.dial("tcp", addr)
+    var options h2.Options
+    let session = try h2.client(conn, options)
+    defer session.close()
+    try session.ping()
+    let ctx = context.empty()
+    let slow = try session.open(ctx, request("/slow"), true)
+    defer slow.release()
+    let fast = try session.open(ctx, request("/fast"), false)
+    defer fast.release()
+    let large []byte = strings.repeat("abcde", 45000)
+    try fast.send(large, true)
+    let head = try fast.headers()
+    let data = try consume(fast)
+    let trailer = try fast.trailers()
+    if data != "/fast:" + string(large) { panic("wrong data") }
+    fmt.println(head.status, head.get("x-test"), len(data), trailer.get("size"))
+    fmt.println(try consume(slow))
+    try session.ping()
+    session.close()
+    switch session.ping() {
+        .ok :: { panic("closed ping") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun serve(count int) !void {
+    let listener = try net.listen("tcp", "127.0.0.1:0")
+    defer listener.close()
+    let addr = listener.addr()
+    let line []byte = addr.string() + "\n"
+    try os.writeFd(1, line)
+    for i in 0..count {
+        let conn = try listener.accept()
+        var cursor httpwire.Cursor
+        if not (try h2.detect(&cursor, conn)) { panic("missing preface") }
+        var options h2.Options
+        options.maxStreams = 4
+        options.maxFrame = 16384
+        options.settingsTimeout = 500 * time.millisecond
+        options.idle = 2 * time.second
+        let session = try h2.server(conn, options, echo)
+        switch session.serve(&cursor) {
+            .ok :: {},
+            .err(e) :: { fmt.println(e) },
+        }
+        session.close()
+    }
+}
+
+fun execute() !void {
+    let args = os.args()
+    if args[1] == "client" { try client(args[2]) }
+    else { try serve(try strconv.atoi(args[1])) }
+}
+
+pub fun main() {
+    switch execute() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

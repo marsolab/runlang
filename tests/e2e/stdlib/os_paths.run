@@ -1,0 +1,57 @@
+package main
+
+use "fmt"
+use "os"
+use "strconv"
+
+fun paths(args []string) !void {
+    for i in 2..len(args) {
+        let s = args[i]
+        let pair = os.splitPath(s)
+        if pair.dir != os.dir(s) or pair.file != os.base(s) { panic("split") }
+        fmt.printf("%s|%s|%s|%s|%s|%v\n", pair.dir, pair.file, os.ext(s), os.clean(s), try os.abs(s), os.isAbs(s))
+    }
+}
+
+fun files(args []string) !void {
+    let wd = try os.cwd()
+    fmt.println(wd, wd == (try os.getwd()))
+    fmt.println(try os.userHomeDir())
+    fmt.println(os.tempDir())
+    fmt.println(os.joinPath([]string{"left", "", "center/", "right"}))
+    var tmp = try os.tempFile("unit-")
+    let msg []byte = "scratch"
+    fmt.println(try tmp.write(msg))
+    try tmp.close()
+    let bytes = []byte{65, 0, 255, 10}
+    try os.writeFile("data", bytes)
+    var f = try os.openFile("data", 0, 0)
+    var buf = []byte{0, 0, 0, 0, 0}
+    fmt.println(try f.read(buf), int(buf[0]), int(buf[1]), int(buf[2]), int(buf[3]))
+    try f.close()
+    try os.chmod("data", 384)
+    try os.chown("data", try strconv.atoi(args[2]), try strconv.atoi(args[3]))
+    try os.symlink("data", "pointer")
+    fmt.println(try os.readLink("pointer"))
+    let info = try os.lstat("pointer")
+    let target = try os.stat("pointer")
+    fmt.println(info.name, info.isDir, info.mode == os.FileMode.symlink, target.size, target.mode == os.FileMode.regular)
+    switch os.readLink("data") {
+        .ok(_) :: { panic("link expected") },
+        .err(_) :: { fmt.println("not a link") },
+    }
+    switch os.chown("absent", 0, 0) {
+        .ok :: { panic("missing path") },
+        .err(_) :: { fmt.println("missing path") },
+    }
+}
+
+pub fun main() {
+    let args = os.args()
+    if args[1] == "exit" { os.exit(42) }
+    if args[1] == "paths" {
+        switch paths(args) { .ok :: {}, .err(e) :: { panic(e) } }
+        return
+    }
+    switch files(args) { .ok :: {}, .err(e) :: { panic(e) } }
+}

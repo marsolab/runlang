@@ -1,0 +1,162 @@
+package tls
+
+use "bytes"
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/internal/der"
+use "crypto/rsa"
+use "crypto/subtle"
+use "crypto/x509"
+use "os"
+
+fun rsaKey(raw []byte) !crypto.PrivateKey {
+    var input = der.input(raw)
+    var seq = try input.sequence()
+    try input.end()
+    if (try seq.number()) != 0 { return TlsError.certificateRejected }
+    var a rsa.Parameters
+    a.n = try seq.integer()
+    a.e = try seq.number()
+    a.d = try seq.integer()
+    a.p = try seq.integer()
+    a.q = try seq.integer()
+    a.dp = try seq.integer()
+    a.dq = try seq.integer()
+    a.qi = try seq.integer()
+    try seq.end()
+    if len(a.n) < 256 or (len(a.n) == 256 and a.n[0] < 128) { return TlsError.certificateRejected }
+    let key = try rsa.newPrivateKey(a)
+    return key
+}
+
+fun curveId(oid string) !ecdsa.Curve {
+    if oid == "1.2.840.10045.3.1.7" { return .p256 }
+    if oid == "1.3.132.0.34" { return .p384 }
+    if oid == "1.3.132.0.35" { return .p521 }
+    return TlsError.certificateRejected
+}
+
+fun ecKey(raw []byte, outer string) !crypto.PrivateKey {
+    var input = der.input(raw)
+    var seq = try input.sequence()
+    try input.end()
+    if (try seq.number()) != 1 { return TlsError.certificateRejected }
+    let d = try seq.take(4)
+    var name = outer
+    if seq.peek() == 160 {
+        var params = try seq.child(160)
+        name = try params.oid()
+        try params.end()
+        if outer != "" and name != outer { return TlsError.certificateRejected }
+    }
+    let curve = try curveId(name)
+    var size = 32
+    if curve == ecdsa.Curve.p384 { size = 48 }
+    if curve == ecdsa.Curve.p521 { size = 66 }
+    // Some SEC 1 writers omit leading zero octets. Normalize the
+    // unsigned scalar, then validate it and the optional public point.
+    if len(d) == 0 or len(d) > size { return TlsError.certificateRejected }
+    let scalar = concat([][]byte{bytes.repeat([]byte{0}, size - len(d)), d})
+    let key = try ecdsa.newPrivateKey(curve, scalar)
+    if seq.peek() == 161 {
+        var explicit = try seq.child(161)
+        let claimed = try explicit.bits()
+        try explicit.end()
+        if not subtle.constantTimeCompare(claimed, key.public().bytes()) { return TlsError.certificateRejected }
+    }
+    try seq.end()
+    return key
+}
+
+fun privateInfo(raw []byte) !crypto.PrivateKey {
+    var input = der.input(raw)
+    var seq = try input.sequence()
+    try input.end()
+    if (try seq.number()) != 0 { return TlsError.certificateRejected }
+    var algorithm = try seq.sequence()
+    let oid = try algorithm.oid()
+    let body = try seq.take(4)
+    try seq.end()
+    if oid == "1.2.840.113549.1.1.1" {
+        if len(try algorithm.take(5)) != 0 { return TlsError.certificateRejected }
+        try algorithm.end()
+        return try rsaKey(body)
+    }
+    if oid == "1.2.840.10045.2.1" {
+        let name = try algorithm.oid()
+        try algorithm.end()
+        return try ecKey(body, name)
+    }
+    if oid == "1.3.101.112" {
+        try algorithm.end()
+        var inner = der.input(body)
+        let seed = try inner.take(4)
+        try inner.end()
+        let key = try ed25519.newKeyFromSeed(seed)
+        return key
+    }
+    return TlsError.certificateRejected
+}
+
+fun parsePrivateKeyPEM(pem []byte) !crypto.PrivateKey {
+    var r = der.blocks(pem)
+    for {
+        let block = try r.nextBlock()
+        if block.label == "" { return TlsError.certificateRequired }
+        if block.label == "RSA PRIVATE KEY" { return try rsaKey(block.data) }
+        if block.label == "EC PRIVATE KEY" { return try ecKey(block.data, "") }
+        if block.label == "PRIVATE KEY" { return try privateInfo(block.data) }
+        if block.label != "CERTIFICATE" and block.label != "EC PARAMETERS" { return TlsError.certificateRejected }
+    }
+}
+
+fun keyMatches(public any, derived any) bool {
+    let a rsa.PublicKey? = public
+    let b rsa.PublicKey? = derived
+    if a != null and b != null {
+        let first = __builtin_unwrap(a)
+        let second = __builtin_unwrap(b)
+        return first.e == second.e and subtle.constantTimeCompare(first.n, second.n)
+    }
+    let x ecdsa.PublicKey? = public
+    let y ecdsa.PublicKey? = derived
+    if x != null and y != null {
+        let u = __builtin_unwrap(x)
+        let v = __builtin_unwrap(y)
+        return u.curve == v.curve and subtle.constantTimeCompare(u.bytes(), v.bytes())
+    }
+    let p ed25519.PublicKey? = public
+    let q ed25519.PublicKey? = derived
+    if p == null or q == null { return false }
+    let first = __builtin_unwrap(p)
+    let second = __builtin_unwrap(q)
+    return subtle.constantTimeCompare(first.bytes(), second.bytes())
+}
+
+fun decodePair(certData []byte, keyData []byte) !Certificate {
+    var certs = alloc([]x509.Certificate, 0)
+    var reader = der.blocks(certData)
+    for {
+        let block = try reader.nextBlock()
+        if block.label == "" { break }
+        if block.label != "CERTIFICATE" { continue }
+        if len(certs) >= 10 { return TlsError.certificateRejected }
+        certs = append(certs, try x509.parseCertificate(block.data))
+    }
+    if len(certs) == 0 { return TlsError.certificateRequired }
+    let key = try parsePrivateKeyPEM(keyData)
+    if not keyMatches(certs[0].publicKey, key.public()) { return TlsError.certificateRejected }
+    return Certificate{cert: certs, key: key}
+}
+
+// loadX509KeyPair reads a leaf-first certificate chain and a matching
+// unencrypted PKCS #8, PKCS #1 or SEC 1 private key.
+pub fun loadX509KeyPair(certFile string, keyFile string) !Certificate {
+    let certData = try os.readFileLimited(certFile, 16777216)
+    let keyData = try os.readFileLimited(keyFile, 2097152)
+    switch decodePair(certData, keyData) {
+        .ok(pair) :: { return pair },
+        .err(_) :: { return TlsError.certificateRejected },
+    }
+}

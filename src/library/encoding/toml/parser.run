@@ -1,0 +1,197 @@
+package toml
+
+// A header can explicitly declare an implicit parent once. Dotted keys
+// define their own parents. Inline tables and literal arrays are values
+// and cannot be extended by a later header.
+type Kind = .implicit | .dotted | .explicit | .series
+
+type Table struct {
+    kind Kind
+    depth int
+    previous int
+    values map[string]Value
+    children map[string]int
+}
+
+fun newTable(kind Kind, depth int, previous int) Table {
+    return Table{kind: kind, depth: depth, previous: previous, values: alloc(map[string]Value), children: alloc(map[string]int)}
+}
+
+type Builder struct {
+    tables []Table
+}
+
+fun builder(depth int) Builder {
+    return Builder{tables: []Table{newTable(Kind.explicit, depth, -1)}}
+}
+
+// children points at the last table for each name. Array headers link
+// consecutive elements backwards, so nested headers address the latest one.
+fun (b &Builder) child(parent int, name string, kind Kind) !int {
+    let table = b.tables[parent]
+    if table.depth >= maxDepth { return TomlError.syntax_error }
+    if hasKey(table.values, name) { return TomlError.duplicate_key }
+    var previous = -1
+    if hasKey(table.children, name) {
+        let existing = table.children[name]
+        let old = b.tables[existing].kind
+        if kind == Kind.implicit { return existing }
+        if kind == Kind.series and old == Kind.series {
+            previous = existing
+        } else if old == Kind.implicit and kind != Kind.series {
+            b.tables[existing].kind = kind
+            return existing
+        } else if old == Kind.dotted and kind == Kind.dotted {
+            return existing
+        } else {
+            return TomlError.duplicate_key
+        }
+    }
+    let index = len(b.tables)
+    var children = table.children
+    children[name] = index
+    b.tables[parent].children = children
+    b.tables = append(b.tables, newTable(kind, table.depth + 1, previous))
+    return index
+}
+
+// Maps and slices read through the table arena are borrowed. Rebuild
+// container values before releasing the arena, including inline tables.
+fun ownedValue(v Value) Value {
+    switch v {
+        .table(m) :: {
+            var fields = alloc(map[string]Value)
+            for k, child in m { fields[k] = ownedValue(child) }
+            return Value.table(fields)
+        },
+        .array(items) :: {
+            var list = alloc([]Value, len(items))
+            for child in items { list = append(list, ownedValue(child)) }
+            return Value.array(list)
+        },
+        _ :: { return v },
+    }
+}
+
+fun (b @Builder) finish(index int) Value {
+    let table = b.tables[index]
+    var result = alloc(map[string]Value)
+    for k, v in table.values { result[k] = ownedValue(v) }
+    for name, child in table.children {
+        if b.tables[child].kind == Kind.series {
+            var order = alloc([]int, 0)
+            var i = child
+            for i >= 0 {
+                order = append(order, i)
+                i = b.tables[i].previous
+            }
+            var items = alloc([]Value, len(order))
+            for j in 0..len(order) {
+                items = append(items, b.finish(order[len(order) - 1 - j]))
+            }
+            result[name] = Value.array(items)
+        } else {
+            result[name] = b.finish(child)
+        }
+    }
+    return Value.table(result)
+}
+
+fun (p &Parser) key() !string {
+    p.space()
+    if p.peek() == 34 or p.peek() == 39 { return p.quoted(false) }
+    let start = p.pos
+    for bare(p.peek()) { p.pos = p.pos + 1 }
+    if start == p.pos { return TomlError.syntax_error }
+    return .ok(p.data[start..p.pos])
+}
+
+fun (p &Parser) header(b &Builder) !int {
+    let series = p.take('[')
+    var parent = 0
+    for {
+        let name = try p.key()
+        p.space()
+        if p.take('.') {
+            parent = try b.child(parent, name, Kind.implicit)
+        } else {
+            try p.require(']')
+            if series {
+                try p.require(']')
+                return b.child(parent, name, Kind.series)
+            }
+            return b.child(parent, name, Kind.explicit)
+        }
+    }
+}
+
+fun (p &Parser) assignment(b &Builder, start int) !void {
+    var parent = start
+    for {
+        let name = try p.key()
+        p.space()
+        if p.take('.') {
+            parent = try b.child(parent, name, Kind.dotted)
+            continue
+        }
+        try p.require('=')
+        let table = b.tables[parent]
+        if hasKey(table.children, name) or hasKey(table.values, name) { return TomlError.duplicate_key }
+        p.space()
+        let value = try p.value(table.depth)
+        var entries = table.values
+        entries[name] = value
+        b.tables[parent].values = entries
+        return
+    }
+}
+
+fun (p &Parser) inlineTable(depth int) !Value {
+    var inner = builder(depth)
+    p.space()
+    if p.take('}') { return .ok(inner.finish(0)) }
+    for {
+        try p.assignment(&inner, 0)
+        p.space()
+        if p.take('}') { return .ok(inner.finish(0)) }
+        try p.require(',')
+        p.space()
+        if p.peek() == '}' { return TomlError.syntax_error }
+    }
+}
+
+fun (p &Parser) value(depth int) !Value {
+    if p.peek() != '[' and p.peek() != '{' { return p.scalar() }
+    if depth >= maxDepth { return TomlError.syntax_error }
+    if p.take('{') { return p.inlineTable(depth + 1) }
+    p.pos = p.pos + 1
+    var items = alloc([]Value, 0)
+    try p.lines()
+    for not p.take(']') {
+        let child = try p.value(depth + 1)
+        items = append(items, child)
+        try p.lines()
+        if p.take(']') { break }
+        try p.require(',')
+        try p.lines()
+    }
+    return .ok(Value.array(items))
+}
+
+fun (p &Parser) document() !Value {
+    var b = builder(0)
+    var current = 0
+    try p.lines()
+    for p.pos < len(p.data) {
+        if p.take('[') {
+            current = try p.header(&b)
+        } else {
+            try p.assignment(&b, current)
+        }
+        p.space()
+        let c = p.peek()
+        if p.pos < len(p.data) and c != '#' and c != 10 and c != 13 { return TomlError.syntax_error }
+        try p.lines()
+    }
+    return .ok(b.finish(0))
+}

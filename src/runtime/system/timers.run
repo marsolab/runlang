@@ -14,8 +14,11 @@ type Alarm struct {
     period int
     slot int
     task &CGoroutine
+    descriptor &CPoll
     channel &Channel
     native bool
+    zoned bool
+    cancel bool
 }
 
 type AlarmSlot struct { item &Alarm }
@@ -96,12 +99,20 @@ fun alarmTimeout(limit int) int {
     return limit
 }
 
+fun resumeAlarmTask(alarm &Alarm) {
+    if unsafe.address(alarm.descriptor) != 0 {
+        detachIo(alarm.descriptor, alarm.task, false)
+        detachIo(alarm.descriptor, alarm.task, true)
+    }
+    runGReady(alarm.task)
+}
+
 fun dropAlarms() {
     for alarmCount > 0 {
         alarm := alarmAt(alarmCount)
         alarm.slot = 0
         alarmCount = alarmCount - 1
-        if unsafe.address(alarm.task) != 0 { runGReady(alarm.task) }
+        if unsafe.address(alarm.task) != 0 { resumeAlarmTask(alarm) }
     }
     free(CPtr(unsafe.address(alarms)))
     alarms = unsafe.pointer(AlarmSlot, 0)
@@ -134,17 +145,24 @@ pub fun runRuntimeSleep(nanos int) {
 type TimeValue struct {
     seconds int
     nanoseconds int
+    offset int
 }
 
-fun newTimerChannel(delay int, periodic bool, native bool) &Channel {
+fun newTimerChannel(delay int, periodic bool, native bool, zoned bool) &Channel {
     if periodic and delay <= 0 { failRuntime(CString("ticker interval must be positive")) }
     ch := unsafe.pointer(Channel, 0)
     if native { ch = channelPtr(runNativeChanNew(1)) }
-    else { ch = runChanNew(CSize(unsafe.sizeOf(TimeValue)), CSize(1)) }
+    else {
+        // Earlier C clients consume exactly two int64 words. A Run Time
+        // now also carries a signed UTC offset for display.
+        width := if zoned :: unsafe.sizeOf(TimeValue) else 16
+        ch = runChanNew(CSize(width), CSize(1))
+    }
     alarm := unsafe.pointer(Alarm, zeroAlloc(unsafe.sizeOf(Alarm)))
     ch.alarm = alarm
     alarm.channel = ch
     alarm.native = native
+    alarm.zoned = zoned
     if periodic { alarm.period = delay }
     alarm.deadline = deadlineAfter(runRuntimeMonotonicNanos(), delay)
     lockPoller()
@@ -156,10 +174,15 @@ fun newTimerChannel(delay int, periodic bool, native bool) &Channel {
 
 /// Timer channels have a single buffered timestamp. A positive period
 /// coalesces missed ticks. Stop and reset serialize with publication.
-pub fun runRuntimeNewTimer(delay int) &Channel { return newTimerChannel(delay, false, false) }
-pub fun runRuntimeNewTicker(interval int) &Channel { return newTimerChannel(interval, true, false) }
-pub fun runNativeRuntimeNewTimer(delay int) int { return unsafe.address(newTimerChannel(delay, false, true)) }
-pub fun runNativeRuntimeNewTicker(interval int) int { return unsafe.address(newTimerChannel(interval, true, true)) }
+pub fun runRuntimeNewTimer(delay int) &Channel { return newTimerChannel(delay, false, false, false) }
+pub fun runRuntimeNewTicker(interval int) &Channel { return newTimerChannel(interval, true, false, false) }
+pub fun runNativeRuntimeNewTimer(delay int) int { return unsafe.address(newTimerChannel(delay, false, true, false)) }
+pub fun runNativeRuntimeNewTicker(interval int) int { return unsafe.address(newTimerChannel(interval, true, true, false)) }
+
+pub fun runRuntimeNewZonedTimer(delay int) &Channel { return newTimerChannel(delay, false, false, true) }
+pub fun runRuntimeNewZonedTicker(interval int) &Channel { return newTimerChannel(interval, true, false, true) }
+pub fun runNativeRuntimeNewZonedTimer(delay int) int { return unsafe.address(newTimerChannel(delay, false, true, true)) }
+pub fun runNativeRuntimeNewZonedTicker(interval int) int { return unsafe.address(newTimerChannel(interval, true, true, true)) }
 
 fun releaseAlarm(alarm &Alarm) {
     lockPoller()
@@ -211,7 +234,7 @@ fun deliverTime(alarm &Alarm) {
         return
     }
     nanos := runRuntimeWallNanos()
-    stamp := TimeValue{seconds: nanos / 1000000000, nanoseconds: nanos % 1000000000}
+    stamp := TimeValue{seconds: nanos / 1000000000, nanoseconds: nanos % 1000000000, offset: 0}
     // Match time.unix even before the epoch. Normalizing the remainder
     // directly also works for the minimum signed timestamp.
     if stamp.nanoseconds < 0 {
@@ -220,9 +243,10 @@ fun deliverTime(alarm &Alarm) {
     }
     if ch.receivers.len != 0 { woken = woken + 1 }
     if alarm.native {
-        value := runNativeObjectNew(2)
+        value := runNativeObjectNew(if alarm.zoned :: 3 else 2)
         runNativeObjectSet(value, 0, wordKind, stamp.seconds)
         runNativeObjectSet(value, 1, wordKind, stamp.nanoseconds)
+        if alarm.zoned { runNativeObjectSet(value, 2, wordKind, 0) }
         cell := CCell{kind: objectKind, word: value}
         publishChannel(ch, CConstPtr(unsafe.address(@cell)))
     } else {
@@ -239,7 +263,9 @@ fun expireAlarms() {
         removeAlarm(alarm)
         if unsafe.address(alarm.task) != 0 {
             woken = woken + 1
-            runGReady(alarm.task)
+            resumeAlarmTask(alarm)
+        } else if alarm.cancel {
+            woken = woken + cancelTree(alarm.channel.cancellation, deadlineExceeded)
         } else {
             deliverTime(alarm)
             // Keep the original phase when a worker misses several ticks.

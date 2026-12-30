@@ -1,0 +1,264 @@
+package grpc
+
+use "context"
+use "net/internal/h2"
+use "strconv"
+use "strings"
+use "sync"
+use "time"
+
+// Reader and writer state are independent, allowing a bidi handler to
+// alternate freely without buffering the entire RPC.
+Reply struct {
+    stream h2.Stream
+    ctx context.Context
+    encoding string
+    readLock sync.Mutex
+    writeLock sync.Mutex
+    clientStreams bool
+    serverStreams bool
+    received int
+    sent int
+    end bool
+    opened bool
+    trailers Metadata
+}
+
+fun initial(status int) []h2.Field {
+    return []h2.Field{h2.field(":status", strconv.itoa(status)), h2.field("content-type", "application/grpc"),
+        h2.field("grpc-accept-encoding", "identity")}
+}
+
+fun (r &Reply) open(md Metadata) !void {
+    if r.opened { return .err(newStatus(Code.failedPrecondition, "headers already sent").message()) }
+    let fields = try addMetadata(initial(200), md)
+    try r.stream.sendHeaders(fields, false, false)
+    r.opened = true
+}
+
+fun (r &Reply) sendHeader(md Metadata) !void {
+    r.writeLock.lock()
+    defer r.writeLock.unlock()
+    try r.open(md)
+}
+
+fun (r &Reply) setTrailer(md Metadata) {
+    r.writeLock.lock()
+    defer r.writeLock.unlock()
+    for key in md.keys() {
+        for value in md.values(key) { r.trailers.insert(key, value) }
+    }
+}
+
+fun (r &Reply) send(data []byte) !void {
+    r.writeLock.lock()
+    defer r.writeLock.unlock()
+    let error = cause(r.ctx)
+    if error.code != Code.ok { return .err(error.message()) }
+    if r.sent != 0 and not r.serverStreams { return .err(newStatus(Code.internal, "multiple unary responses").message()) }
+    if not r.opened { try r.open(newMetadata()) }
+    try sendMessage(r.stream, data, false)
+    r.sent = r.sent + 1
+}
+
+fun (r &Reply) recv() ![]byte {
+    r.readLock.lock()
+    defer r.readLock.unlock()
+    if r.end { return GrpcError.endOfStream }
+    let error = cause(r.ctx)
+    if error.code != Code.ok { return .err(error.message()) }
+    switch readMessage(r.stream, r.encoding) {
+        .ok(data) :: {
+            if r.received != 0 and not r.clientStreams { return .err(newStatus(Code.internal, "multiple unary requests").message()) }
+            r.received = r.received + 1
+            return .ok(data)
+        },
+        .err(e) :: {
+            if e == "GrpcError.endOfStream" {
+                r.end = true
+                return GrpcError.endOfStream
+            }
+            return .err(failed(r.ctx, e).message())
+        },
+    }
+}
+
+fun (r &Reply) finish(http int, status Status) !void {
+    var fields = alloc([]h2.Field, 0)
+    if not r.opened { fields = initial(http) }
+    for item in statusFields(status) { fields = append(fields, item) }
+    let tail = try addMetadata(fields, r.trailers)
+    try r.stream.sendHeaders(tail, true, r.opened)
+}
+
+// A read-only ServerStream can advance only its own RPC. The application
+// receives a handle, never a mutable reference to the response state.
+// Drop the binding when the handler returns, including during unwinding.
+ServerView struct {
+    implements { ServerStream }
+    id int
+}
+
+var callLock sync.Mutex
+var callNumber int
+var calls = alloc(map[int][]Reply)
+
+fun bind(owner []Reply) ServerView {
+    callLock.lock()
+    defer callLock.unlock()
+    callNumber = callNumber + 1
+    calls[callNumber] = owner
+    return ServerView{id: callNumber}
+}
+
+fun (v ServerView) unbind() {
+    callLock.lock()
+    defer callLock.unlock()
+    delete(calls, v.id)
+}
+
+fun (v ServerView) owner() ![]Reply {
+    callLock.lock()
+    defer callLock.unlock()
+    if not hasKey(calls, v.id) { return GrpcError.streamReset }
+    return .ok(calls[v.id])
+}
+
+fun (v ServerView) send(msg []byte) !void {
+    var active = try v.owner()
+    try active[0].send(msg)
+}
+
+fun (v ServerView) recv() ![]byte {
+    var active = try v.owner()
+    return try active[0].recv()
+}
+
+fun (v ServerView) sendHeader(md Metadata) !void {
+    var active = try v.owner()
+    try active[0].sendHeader(md)
+}
+
+fun (v ServerView) setTrailer(md Metadata) {
+    switch v.owner() {
+        .ok(r) :: {
+            var active = r
+            active[0].setTrailer(md)
+        },
+        .err(_) :: {},
+    }
+}
+
+fun runStream(owner []Reply, desc StreamDesc) !void {
+    var slot = owner
+    slot[0].clientStreams = desc.clientStreams
+    slot[0].serverStreams = desc.serverStreams
+    let view = bind(slot)
+    defer view.unbind()
+    let stream ServerStream = view
+    let handler = __builtin_unwrap(desc.handler)
+    try handler(slot[0].ctx, @stream)
+    if not desc.serverStreams and slot[0].sent != 1 { return .err(newStatus(Code.internal, "missing unary response").message()) }
+}
+
+fun (r &Reply) unary(handler UnaryHandler) !void {
+    var input = []byte{}
+    switch r.recv() {
+        .ok(data) :: { input = data },
+        .err(e) :: {
+            if e == "GrpcError.endOfStream" { return .err(newStatus(Code.internal, "missing unary request").message()) }
+            return .err(e)
+        },
+    }
+    switch r.recv() {
+        .ok(_) :: { return .err(newStatus(Code.internal, "multiple unary requests").message()) },
+        .err(e) :: { if e != "GrpcError.endOfStream" { return .err(e) } },
+    }
+    let result = try handler(r.ctx, input)
+    try r.send(result)
+}
+
+fun route(owner []Reply, services map[string]ServiceDesc, path string) !void {
+    var slot = owner
+    if validMethod(path) {
+        let parts = strings.splitN(path, "/", 3)
+        if hasKey(services, parts[1]) {
+            let service = services[parts[1]]
+            for method in service.methods {
+                if method.methodName == parts[2] {
+                    try slot[0].unary(__builtin_unwrap(method.handler))
+                    return
+                }
+            }
+            for desc in service.streams {
+                if desc.streamName == parts[2] {
+                    try runStream(slot, desc)
+                    return
+                }
+            }
+        }
+    }
+    return .err(newStatus(Code.unimplemented, "unknown service or method").message())
+}
+
+fun timeout(ctx context.Context, head h2.Head) !context.CancelResult {
+    var value = -1
+    for item in head.fields {
+        if item.name == "grpc-timeout" {
+            if value != -1 { return GrpcError.invalidMetadata }
+            value = try timeoutNanos(item.value)
+        }
+    }
+    if value < 0 { return context.withCancel(ctx) }
+    return context.withTimeout(ctx, time.Duration(value))
+}
+
+fun dispatch(services map[string]ServiceDesc, stream h2.Stream, head h2.Head, parent context.Context) !void {
+    var reply Reply
+    reply.stream = stream
+    if not contentType(head.get("content-type")) {
+        try reply.finish(415, newStatus(Code.internal, "unsupported content type"))
+        return
+    }
+    if head.method != "POST" or head.get("te") != "trailers" {
+        try reply.finish(200, newStatus(Code.internal, "expected POST with te: trailers"))
+        return
+    }
+    reply.encoding = head.get("grpc-encoding")
+    var ctx = parent
+    switch parseMetadata(head.fields) {
+        .ok(metadata) :: { ctx = context.withValue(parent, incomingKey, metadata) },
+        .err(_) :: {
+            try reply.finish(200, newStatus(Code.invalidArgument, "invalid metadata"))
+            return
+        },
+    }
+    var timer context.CancelResult
+    switch timeout(ctx, head) {
+        .ok(t) :: { timer = t },
+        .err(_) :: {
+            try reply.finish(200, newStatus(Code.invalidArgument, "invalid timeout"))
+            return
+        },
+    }
+    defer timer.cancel()
+    stream.limitData(timer.ctx)
+    reply.ctx = timer.ctx
+    var slot = []Reply{reply}
+    var status = cause(timer.ctx)
+    if status.code == Code.ok {
+        let success = __builtin_runtime_protect(fun() {
+            switch route(slot, services, head.path) {
+                .ok :: {},
+                .err(e) :: {
+                    status = fromError(e)
+                    if status.code == Code.ok { status = newStatus(Code.unknown, e) }
+                },
+            }
+        })
+        if not success { status = newStatus(Code.internal, "handler panic") }
+        let stopped = cause(timer.ctx)
+        if stopped.code != Code.ok { status = stopped }
+    }
+    try slot[0].finish(200, status)
+}

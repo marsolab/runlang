@@ -22,6 +22,9 @@ fun formatterHints(f &RunFormatter, p &Parser) {
         if n.tag == "import_decl" or n.tag == "package_decl" {
             start = start - 1
         }
+        if n.tag == "var_decl" and n.rhs != 0 and p.nodes[n.rhs].tag == "embed_literal" {
+            start = p.nodes[n.rhs].mainToken
+        }
         f.top[start] = true
     }
     // Keep a token pair table also for nested assembly and type expressions.

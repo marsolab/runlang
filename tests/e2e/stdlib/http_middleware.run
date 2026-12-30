@@ -1,0 +1,78 @@
+package main
+
+use "fmt"
+use "metrics"
+use "net/http"
+use "os"
+
+fun respond(w &http.ResponseWriter, r @http.Request) {
+    w.setHeader("X-Handled", "yes")
+    w.writeHeader(http.Status.created)
+    w.writeString("ack")
+}
+
+fun request(router @http.Router, path string, origin string, method string, headers string) !void {
+    let verb = if method == "" :: http.Method.get else http.Method.options
+    var req = try http.newRequest(verb, path, null)
+    req.remoteAddr = "127.0.0.1:8888"
+    if origin != "" { req.header.set("Origin", origin) }
+    if method != "" { req.header.set("Access-Control-Request-Method", method) }
+    if headers != "" { req.header.set("Access-Control-Request-Headers", headers) }
+    var w http.ResponseWriter
+    router.serveHttp(&w, @req)
+    let h = w.header()
+    if h.get("Vary") != "Origin" { panic("missing Vary") }
+    for key in []string{"X-Handled", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials",
+            "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Max-Age",
+            "Access-Control-Expose-Headers"} {
+        fmt.print(h.get(key) + "|")
+    }
+    fmt.println()
+}
+
+fun runChecks() !void {
+    var registry = metrics.newSet()
+    var tags = alloc(map[string]string)
+    tags["path"] = "a\n\"b\\c"
+    let counter = registry.newCounterWithLabels("labels", tags)
+    counter.inc()
+    registry.newCounterWithLabels("labels", tags).inc()
+    var measures http.MetricsOptions
+    measures.set = &registry
+    var cors http.CorsOptions
+    cors.allowedOrigins = []string{"https://allowed.test"}
+    cors.allowedHeaders = []string{"Content-Type", "X-Key"}
+    cors.exposedHeaders = []string{"X-Handled"}
+    cors.allowCredentials = true
+    cors.maxAge = 42
+    var router = http.newRouter()
+    router.use(http.logMiddleware(), http.metricsMiddleware(measures), http.corsMiddleware(cors))
+    router.handleFunc("/user/{id}", respond)
+    let origin = "https://allowed.test"
+    try request(@router, "/user/a", origin, "", "")
+    try request(@router, "/user/b", "https://refused.test", "", "")
+    try request(@router, "/user/c", origin, "POST", "x-key")
+    try request(@router, "/user/d", origin, "DELETE", "")
+    try request(@router, "/user/e", origin, "POST", "x-forbidden")
+    try request(@router, "/user/f", "https://refused.test", "GET", "")
+    var disabled http.MetricsOptions
+    cors.allowedOrigins = []string{"*"}
+    cors.allowedHeaders = []string{"*"}
+    var second = http.newRouter()
+    second.use(http.metricsMiddleware(disabled), http.corsMiddleware(cors))
+    second.handleFunc("/all", respond)
+    try request(@second, "/all", origin, "GET", "Accept, X-Meta")
+    cors.allowCredentials = false
+    var third = http.newRouter()
+    third.use(http.corsMiddleware(cors))
+    third.handleFunc("/wild", respond)
+    try request(@third, "/wild", origin, "", "")
+    try registry.writePrometheus(os.stdout)
+}
+
+pub fun main() {
+    switch runChecks() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

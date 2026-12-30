@@ -1,0 +1,156 @@
+package main
+
+// Test declarations have full syntax trees for tools, but aren't members
+// of the production file root. Only the test command registers bodies.
+fun testDeclaration(p &Parser) bool {
+    skip := if peekTag(p) == "kw_for" :: 1 else 0
+    if peekTagAt(p,skip) != "identifier" { return false }
+    word := tokenText(p,p.pos+skip)
+    if word != "test" and word != "bench" { return false }
+    if skip != 0 or peekTagAt(p,1) == "string_literal" { return true }
+    hook := tokenText(p,p.pos+1)
+    return word == "test" and (hook == "beforeAll" or hook == "afterAll" or hook == "beforeEach" or hook == "afterEach")
+}
+
+fun parseTestField(p &Parser, named bool) int {
+    name := p.pos
+    if named {
+        if not isNameToken(peekTag(p)) { report(p,"expected_identifier","")
+            return 0 }
+        advance(p)
+        expectToken(p,"colon")
+    }
+    start := p.pos
+    parseExpr(p)
+    return addNode(p,"test_field",name,start,p.pos)
+}
+
+fun parseTestRow(p &Parser, table bool) int {
+    name := p.pos
+    var end = ""
+    if table {
+        expectToken(p,"string_literal")
+        expectToken(p,"colon_colon")
+        expectToken(p,"l_brace")
+        end = "r_brace"
+    } else if peekTag(p) == "l_paren" {
+        advance(p)
+        end = "r_paren"
+    }
+    fields := alloc([]int,4)
+    skipNewlines(p)
+    for not isAtEnd(p) and peekTag(p) != end {
+        field := parseTestField(p,table)
+        if field == 0 or p.errorCount != 0 { return 0 }
+        fields = append(fields,field)
+        if end == "" or peekTag(p) != "comma" { break }
+        advance(p)
+        skipNewlines(p)
+    }
+    if end != "" { skipNewlines(p)
+        expectToken(p,end) }
+    start := p.extraCount
+    appendExtra(p,fields)
+    return addNode(p,"test_row",name,start,len(fields))
+}
+
+fun parseTestCases(p &Parser, table bool) int {
+    tok := p.pos
+    expectToken(p,"l_bracket")
+    skipNewlines(p)
+    rows := alloc([]int,4)
+    for not isAtEnd(p) and peekTag(p) != "r_bracket" {
+        row := parseTestRow(p,table)
+        if row == 0 or p.errorCount != 0 { return 0 }
+        rows = append(rows,row)
+        if peekTag(p) != "comma" { break }
+        advance(p)
+        skipNewlines(p)
+    }
+    skipNewlines(p)
+    expectToken(p,"r_bracket")
+    start := p.extraCount
+    appendExtra(p,rows)
+    return addNode(p,"test_cases",tok,start,len(rows))
+}
+
+fun parseTestParameters(p &Parser) int {
+    tok := p.pos
+    expectToken(p,"l_paren")
+    params := alloc([]int,4)
+    skipNewlines(p)
+    for not isAtEnd(p) and peekTag(p) != "r_paren" {
+        name := p.pos
+        expectToken(p,"identifier")
+        start := p.pos
+        parseType(p)
+        if p.errorCount != 0 { return 0 }
+        params = append(params,addNode(p,"test_input",name,start,p.pos))
+        if peekTag(p) != "comma" { break }
+        advance(p)
+        skipNewlines(p)
+    }
+    if len(params) == 0 { report(p,"expected_identifier","") }
+    expectToken(p,"r_paren")
+    start := p.extraCount
+    appendExtra(p,params)
+    return addNode(p,"test_inputs",tok,start,len(params))
+}
+
+fun parseTestDeclaration(p &Parser) {
+    tok := p.pos
+    table := peekTag(p) == "kw_for"
+    if table { advance(p) }
+    bench := tokenText(p,p.pos) == "bench"
+    advance(p)
+    name := p.pos
+    var context = -1
+    var cases = 0
+    var params = 0
+    var destructure = -1
+    if not table and peekTag(p) == "identifier" { advance(p) }
+    else {
+        expectToken(p,"string_literal")
+        if table {
+            expectToken(p,"kw_in")
+            cases = parseTestCases(p,true)
+            if tokenText(p,p.pos) == "as" {
+                advance(p)
+                expectToken(p,"l_brace")
+                destructure = p.pos
+                for peekTag(p) == "identifier" {
+                    advance(p)
+                    if peekTag(p) != "comma" { break }
+                    advance(p)
+                }
+                expectToken(p,"r_brace")
+            }
+        } else if not bench and tokenText(p,p.pos) == "fuzz" {
+            advance(p)
+            params = parseTestParameters(p)
+            if tokenText(p,p.pos) == "seed" {
+                advance(p)
+                cases = parseTestCases(p,false)
+            }
+        }
+        expectToken(p,"l_paren")
+        context = p.pos
+        expectToken(p,"identifier")
+        if peekTag(p) != "r_paren" {
+            expectToken(p,"ampersand")
+            if tokenText(p,p.pos) == "testing" { advance(p)
+                expectToken(p,"dot") }
+            want := if bench :: "B" else "T"
+            if tokenText(p,p.pos) != want { report(p,"expected_token",want) }
+            else { advance(p) }
+        }
+        expectToken(p,"r_paren")
+    }
+    skipNewlines(p)
+    if peekTag(p) != "l_brace" { report(p,"expected_block","")
+        return }
+    body := parseBlock(p)
+    header := p.extraCount
+    appendExtra(p,[]int{p.pos,name,context,cases,params,destructure})
+    addNode(p,"test_decl",tok,header,body)
+}

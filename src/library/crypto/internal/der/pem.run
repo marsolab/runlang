@@ -1,0 +1,61 @@
+package der
+
+use "encoding/base64"
+use "errors"
+use "strings"
+
+pub Block struct {
+    pub label string
+    pub data []byte
+}
+
+pub Pem struct {
+    text string
+    pos int
+}
+
+pub fun blocks(data []byte) Pem { return Pem{text: string(data), pos: 0} }
+
+fun (p &Pem) line() string {
+    let start = p.pos
+    for p.pos < len(p.text) and p.text[p.pos] != 10 { p.pos = p.pos + 1 }
+    let end = p.pos
+    if p.pos < len(p.text) { p.pos = p.pos + 1 }
+    return strings.trimChars(p.text[start..end], " \t\r")
+}
+
+// Return an empty label at EOF. Invalid framing and encrypted blocks
+// fail explicitly instead of falling through to a different key.
+pub fun (p &Pem) nextBlock() !Block {
+    for p.pos < len(p.text) {
+        let header = p.line()
+        if not strings.hasPrefix(header, "-----BEGIN ") { continue }
+        if len(header) <= 16 or not strings.hasSuffix(header, "-----") { return errors.new("pem: bad label") }
+        let label = header[11..len(header) - 5]
+        let footer = "-----END " + label + "-----"
+        var encoded strings.Builder
+        var reading = false
+        let start = p.pos
+        for p.pos < len(p.text) {
+            let line = p.line()
+            if p.pos - start > 2097152 { return errors.new("pem: block too large") }
+            if line == footer {
+                let text = encoded.string()
+                let data = try base64.stdEncoding.decode(text)
+                if len(data) == 0 or base64.stdEncoding.encode(data) != text { return errors.new("pem: invalid base64") }
+                return Block{label: label, data: data}
+            }
+            if strings.hasPrefix(line, "-----") { return errors.new("pem: label mismatch") }
+            if not reading and strings.contains(line, ":") {
+                if strings.contains(strings.toUpper(line), "ENCRYPTED") or strings.hasPrefix(line, "DEK-Info:") {
+                    return errors.new("pem: encrypted data")
+                }
+                continue
+            }
+            if line != "" { reading = true }
+            for b in line { if b != ' ' and b != 9 { encoded.writeByte(b) } }
+        }
+        return errors.new("pem: unterminated block")
+    }
+    return Block{label: "", data: []byte{}}
+}

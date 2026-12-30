@@ -1,0 +1,92 @@
+package h2
+
+use "net"
+use "net/internal/httpwire"
+
+pub fun client(socket net.Conn, options Options) !Session {
+    let session = try create(socket, options, null)
+    var states = pin(session.id)
+    defer unpin(session.id)
+    try states[0].begin()
+    run reader(session.id)
+    return session
+}
+
+fun reader(id int) {
+    var states = pin(id)
+    if len(states) == 0 { return }
+    defer unpin(id)
+    var cursor httpwire.Cursor
+    states[0].loop(&cursor)
+}
+
+fun (s &State) begin() !void {
+    s.mu.lock()
+    s.alarm()
+    s.mu.unlock()
+    try s.control(s.initialSettings())
+}
+
+fun (s &State) loop(c &httpwire.Cursor) !void {
+    switch s.receive(c) {
+        .ok :: { s.shutdown(0, true) },
+        .err(e) :: {
+            // drain(), close() and the idle timer wake a blocked read.
+            // A locally closed socket is not a new wire error.
+            s.mu.lock()
+            let closed = s.closed
+            s.mu.unlock()
+            if closed { return }
+            let code = wireCode(e)
+            let protocol = e == message(code)
+            s.terminate(if protocol :: code else 0, protocol, protocol)
+            return .err(e)
+        },
+    }
+}
+
+pub fun server(socket net.Conn, options Options, handler Handler) !Session {
+    return try create(socket, options, handler)
+}
+
+// detect consumed the preface but may already have buffered frames.
+// Retain the borrowed handler and socket until all workers have returned.
+pub fun (session Session) serve(c &httpwire.Cursor) !void {
+    var states = pin(session.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(session.id)
+    defer states[0].retire()
+    try states[0].begin()
+    let result = states[0].loop(c)
+    states[0].mu.lock()
+    for len(states[0].pipes) != 0 {
+        let signal = states[0].changed.signal()
+        states[0].mu.unlock()
+        <-signal
+        states[0].mu.lock()
+    }
+    states[0].mu.unlock()
+    try result
+}
+
+fun worker(id int, sid int) {
+    var states = pin(id)
+    if len(states) == 0 { return }
+    defer unpin(id)
+    defer states[0].detach(sid)
+    let stream = Stream{id: id, sid: sid}
+    states[0].mu.lock()
+    let slot = states[0].pipes[sid]
+    let head = slot[0].head
+    let ctx = slot[0].child.ctx
+    let handler = __builtin_unwrap(states[0].handler)
+    states[0].mu.unlock()
+    if ctx.err() != null { return }
+    let ok = __builtin_runtime_protect(fun() {
+        switch handler(stream, head, ctx) {
+            .err(_) :: { stream.reset(2) },
+            .ok :: {},
+        }
+    })
+    if not ok { stream.reset(2) }
+}

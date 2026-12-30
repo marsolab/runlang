@@ -1,0 +1,25 @@
+package main
+
+use "fmt"
+use "os"
+
+// Profiles are one record per completed phase. Keep timings out of stdout,
+// generated code and cache keys, even when a build launches another program.
+fun performanceEnv(name string) string {
+    if __builtin_is_wasm32() { return "" }
+    switch os.getenv(name) {
+        .some(value) :: { return value },
+        null :: { return "" },
+    }
+}
+
+fun profileStart() int {
+    if performanceEnv("RUN_PROFILE") != "1" { return -1 }
+    return os.monotonicMillis()
+}
+
+fun profileEnd(start int, phase string, count int, detail string) {
+    if start < 0 { return }
+    elapsed := os.monotonicMillis() - start
+    fmt.eprintln(fmt.sprintf("run-profile phase=%s ms=%d count=%d detail=%s", phase, elapsed, count, detail))
+}

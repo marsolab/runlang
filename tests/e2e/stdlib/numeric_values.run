@@ -1,0 +1,58 @@
+package main
+
+use "fmt"
+use "math/bits"
+use "os"
+use "strconv"
+use "strings"
+
+fun number(x int, y int, k int, carry int) {
+    let left = bits.rotateLeft(x, k)
+    let right = bits.rotateRight(x, k)
+    let leading = bits.leadingZeros(x)
+    let trailing = bits.trailingZeros(x)
+    let count = bits.onesCount(x)
+    let swapped = bits.reverseBytes(x)
+    if bits.leading_zeros(x) != leading or bits.trailing_zeros(x) != trailing or bits.ones_count(x) != count {
+        panic("count compatibility")
+    }
+    if bits.rotate_left(x, k) != left or bits.rotate_right(x, k) != right or bits.reverse_bytes(x) != swapped {
+        panic("ordering compatibility")
+    }
+    fmt.println(leading, trailing, count, bits.len(x), bits.leadingZeros32(x), bits.trailingZeros32(x), bits.onesCount32(x),
+                left, right, swapped, bits.reverse(x), bits.add(x, y, carry), bits.sub(x, y, carry),
+                bits.mul(x, y), bits.mulHigh(x, y), strconv.formatInt(x, 2), strconv.formatInt(x, 36), strconv.itoa(x))
+}
+
+fun plusBool(value bool) string {
+    return string(strconv.appendBool("flag=", value))
+}
+
+fun exercise() !void {
+    for text in []string{"1", "T", "t", "TRUE", "True", "true"} {
+        if not try strconv.parseBool(text) { panic("true") }
+    }
+    for text in []string{"0", "F", "f", "FALSE", "False", "false"} {
+        if try strconv.parseBool(text) { panic("false") }
+    }
+    for text in []string{"", "42", " True", "trUE", "yes", "on"} {
+        switch strconv.parseBool(text) {
+            .ok(_) :: { panic("unexpected bool") },
+            .err(e) :: { if e != "ParseError.invalidSyntax" { panic(e) } },
+        }
+    }
+    if strconv.formatInt(1, 1) != "" or strconv.formatInt(-1, 37) != "" { panic("base") }
+    fmt.println(strconv.formatBool(true), strconv.formatBool(false), plusBool(true), plusBool(false))
+    let values = try os.readFile(os.args()[1])
+    for line in strings.split(string(values), "\n") {
+        let pair = strings.fields(line)
+        number(try strconv.atoi(pair[0]), try strconv.atoi(pair[1]), try strconv.atoi(pair[2]), try strconv.atoi(pair[3]))
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

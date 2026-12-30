@@ -93,7 +93,10 @@ fun backendBinary(b &Backend, id int) CValue {
         backendLine(b, v.code + " = " + right.code + "; }")
         return v
     }
-    right := backendExpr(b, n.rhs)
+    var right CValue
+    if b.nodes[n.rhs].tag == "variant" and (op == "==" or op == "!=") and tagOnlySum(b, left.ty) {
+        right = backendContext(b, n.rhs, left.ty)
+    } else { right = backendExpr(b, n.rhs) }
     if (left.ty == "any" or right.ty == "any") and (op == "==" or op == "!=") {
         a := boxedValue(b, id, left)
         c := boxedValue(b, id, right)

@@ -1,0 +1,179 @@
+package tls
+
+use "bytes"
+use "crypto"
+use "net"
+use "unsafe"
+
+Traffic struct {
+    suite int
+    version int
+    sequence int
+    key []byte
+    iv []byte
+    secret []byte
+    aead crypto.AEAD
+}
+
+Record struct {
+    kind int
+    data []byte
+}
+
+Input struct {
+    keys Traffic
+    buffered []byte
+    remaining []byte
+    closed bool
+    empty int
+}
+
+fun recordHeader(kind int, n int) []byte {
+    return []byte{byte(kind), 3, 3, byte(n / 256), byte(n % 256)}
+}
+
+fun readExact(conn net.Conn, size int) ![]byte {
+    let data = bytes.repeat([]byte{0}, size)
+    var i = 0
+    for i < size {
+        let n = try conn.read(data[i..])
+        if n <= 0 or n > size - i { return TlsError.unexpectedEof }
+        i = i + n
+    }
+    return .ok(data)
+}
+
+fun sendAll(conn net.Conn, data []byte) !void {
+    var pos = 0
+    for pos < len(data) {
+        let n = try conn.write(data[pos..])
+        if n <= 0 or n > len(data) - pos { return TlsError.connectionClosed }
+        pos = pos + n
+    }
+}
+
+fun counter(n int) []byte {
+    var result = alloc([]byte, 8)
+    for i in 0..8 { result = append(result, byte(unsafe.bitAnd(unsafe.shiftRight(n, (7 - i) * 8), 255))) }
+    return result
+}
+
+fun (t @Traffic) nonce(seq []byte) []byte {
+    var out = alloc([]byte, 12)
+    for i in 0..4 { out = append(out, t.iv[i]) }
+    for i in 0..8 { out = append(out, byte(unsafe.bitXor(t.iv[i + 4], seq[i]))) }
+    return out
+}
+
+fun (t &Traffic) send(conn net.Conn, kind int, data []byte) !void {
+    if len(data) > maxPlain { return TlsError.recordOverflow }
+    if t.version == 0 {
+        try sendAll(conn, concat([][]byte{recordHeader(kind, len(data)), data}))
+        return
+    }
+    if t.sequence >= 23726566 { return TlsError.recordOverflow }
+    let seq = counter(t.sequence)
+    var out Packet
+    let empty = []byte{}
+    if t.version == versionTLS13 {
+        let header = recordHeader(applicationRecord, len(data) + 17)
+        let inner = concat([][]byte{data, []byte{byte(kind)}})
+        out.put(header)
+        out.put(t.aead.seal(empty, t.nonce(seq), inner, header))
+    } else {
+        let aad = concat([][]byte{seq, recordHeader(kind, len(data))})
+        if len(t.iv) == 4 {
+            out.put(recordHeader(kind, len(data) + 24))
+            out.put(seq)
+            out.put(t.aead.seal(empty, concat([][]byte{t.iv, seq}), data, aad))
+        } else {
+            out.put(recordHeader(kind, len(data) + 16))
+            out.put(t.aead.seal(empty, t.nonce(seq), data, aad))
+        }
+    }
+    // A failed transport write may have sent a prefix. Never reuse the
+    // nonce if the caller then tries to send an alert.
+    t.sequence = t.sequence + 1
+    try sendAll(conn, out.data())
+}
+
+fun (t @Traffic) open(header []byte, data []byte) ![]byte {
+    let seq = counter(t.sequence)
+    let empty = []byte{}
+    if t.version == versionTLS13 { return try t.aead.open(empty, t.nonce(seq), data, header) }
+    let skip = if len(t.iv) == 4 :: 8 else 0
+    if len(data) < skip + 16 { return TlsError.alertBadRecordMac }
+    let aad = concat([][]byte{seq, recordHeader(int(header[0]), len(data) - skip - 16)})
+    if skip == 8 { return try t.aead.open(empty, concat([][]byte{t.iv, data[..8]}), data[8..], aad) }
+    return try t.aead.open(empty, t.nonce(seq), data, aad)
+}
+
+fun (t &Traffic) receive(conn net.Conn, first bool, compatibility bool) !Record {
+    let header = try readExact(conn, 5)
+    var kind = int(header[0])
+    let size = int(header[3]) * 256 + int(header[4])
+    if header[1] != 3 or (header[2] != 3 and not (first and header[2] == 1)) {
+        return TlsError.protocolVersionMismatch
+    }
+    if kind < changeCipherSpec or kind > applicationRecord { return TlsError.alertUnexpectedMessage }
+    var max = maxPlain
+    if t.version == versionTLS12 { max = maxPlain + 2048 }
+    if t.version == versionTLS13 { max = maxPlain + 256 }
+    if size > max { return TlsError.recordOverflow }
+    if kind == changeCipherSpec and compatibility {
+        if size != 1 { return TlsError.alertUnexpectedMessage }
+        let one = try readExact(conn, 1)
+        if one[0] != 1 { return TlsError.alertUnexpectedMessage }
+        return Record{kind: kind, data: one}
+    }
+    if t.version == versionTLS13 and kind != applicationRecord { return TlsError.alertUnexpectedMessage }
+    let body = try readExact(conn, size)
+    var data = body
+    if t.version != 0 {
+        if t.sequence >= 23726566 { return TlsError.recordOverflow }
+        switch t.open(header, body) {
+            .ok(value) :: { data = value },
+            .err(_) :: { return TlsError.alertBadRecordMac },
+        }
+        t.sequence = t.sequence + 1
+        if t.version == versionTLS13 {
+            var end = len(data)
+            for end > 0 and data[end - 1] == 0 { end = end - 1 }
+            if end == 0 { return TlsError.alertUnexpectedMessage }
+            kind = int(data[end - 1])
+            if kind < alertRecord or kind > applicationRecord { return TlsError.alertUnexpectedMessage }
+            data = data[..end - 1]
+        }
+    }
+    if len(data) > maxPlain { return TlsError.recordOverflow }
+    if kind != applicationRecord and len(data) == 0 { return TlsError.alertUnexpectedMessage }
+    if kind == alertRecord {
+        if len(data) != 2 or (data[0] != 1 and data[0] != 2) { return TlsError.decodeError }
+        if data[1] != 0 or data[0] == 2 { return TlsError.peerAlert }
+    }
+    return Record{kind: kind, data: data}
+}
+
+fun alertFor(reason string) int {
+    switch reason {
+        "TlsError.peerAlert", "TlsError.unexpectedEof", "NetError.timeout", "NetError.connectionClosed" :: { return 0 },
+        "TlsError.alertUnexpectedMessage" :: { return 10 },
+        "TlsError.alertBadRecordMac" :: { return 20 },
+        "TlsError.recordOverflow" :: { return 22 },
+        "TlsError.certificateRejected", "TlsError.alertBadCertificate" :: { return 42 },
+        "TlsError.illegalParameter" :: { return 47 },
+        "TlsError.decodeError" :: { return 50 },
+        "TlsError.alertDecryptionFailed" :: { return 51 },
+        "TlsError.protocolVersionMismatch" :: { return 70 },
+        "TlsError.alertInternalError" :: { return 80 },
+        "TlsError.missingExtension" :: { return 109 },
+        "TlsError.unsupportedExtension" :: { return 110 },
+        "TlsError.noApplicationProtocol" :: { return 120 },
+        _ :: { return 40 },
+    }
+}
+
+fun (t &Traffic) fatal(conn net.Conn, reason string) {
+    let alert = alertFor(reason)
+    if alert != 0 { t.send(conn, alertRecord, []byte{2, byte(alert)}) }
+}

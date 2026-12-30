@@ -457,7 +457,10 @@ pub fn build(b: *std.Build) void {
             }
         }
         if (sanitize) {
-            if (target_info.os.tag == .linux) runtime_test_exe.bundle_ubsan_rt = false;
+            if (target_info.os.tag == .linux) {
+                addAsanHeaders(runtime_test_exe.root_module);
+                runtime_test_exe.bundle_ubsan_rt = false;
+            }
             runtime_test_exe.root_module.linkSystemLibrary("asan", .{});
             runtime_test_exe.root_module.linkSystemLibrary("ubsan", .{});
         }
@@ -900,6 +903,15 @@ fn addUnwindHeaders(b: *std.Build, artifact: *std.Build.Step.Compile) void {
     }
 }
 
+fn addAsanHeaders(module: *std.Build.Module) void {
+    const b = module.owner;
+    const gcc = findGccSanitizerLibDir(b) orelse return;
+    // Never put GCC's stdatomic.h on Clang's include path.
+    const headers = b.addWriteFiles();
+    _ = headers.addCopyDirectory(.{ .cwd_relative = b.pathJoin(&.{ gcc, "include/sanitizer" }) }, "sanitizer", .{});
+    module.addIncludePath(headers.getDirectory());
+}
+
 fn makeRuntime(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, options: RuntimeOptions) Runtime {
     const target_info = target.result;
     const is_wasi = target_info.os.tag == .wasi;
@@ -945,6 +957,9 @@ fn makeRuntime(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         sanitizer_flag_buf[sanitizer_flag_count] = "-fsanitize=address,undefined";
         sanitizer_flag_count += 1;
         if (target_info.os.tag == .linux) {
+            addAsanHeaders(runtime_lib.root_module);
+            sanitizer_flag_buf[sanitizer_flag_count] = "-DRUN_ASAN";
+            sanitizer_flag_count += 1;
             // GCC libubsan and Clang use different handler ABIs for this check.
             sanitizer_flag_buf[sanitizer_flag_count] = "-fsanitize-trap=function";
             sanitizer_flag_count += 1;

@@ -24,32 +24,12 @@ pub fun shuffle(v v4f32, i0 int, i1 int, i2 int, i3 int) v4f32 {
 
 // min returns the element-wise minimum of two vectors.
 pub fun min(a v4f32, b v4f32) v4f32 {
-    var r = v4f32{ 0.0, 0.0, 0.0, 0.0 }
-    var i = 0
-    for i < 4 {
-        if a[i] < b[i] {
-            r[i] = a[i]
-        } else {
-            r[i] = b[i]
-        }
-        i = i + 1
-    }
-    return r
+    return __builtin_simd_min(a, b)
 }
 
 // max returns the element-wise maximum of two vectors.
 pub fun max(a v4f32, b v4f32) v4f32 {
-    var r = v4f32{ 0.0, 0.0, 0.0, 0.0 }
-    var i = 0
-    for i < 4 {
-        if a[i] > b[i] {
-            r[i] = a[i]
-        } else {
-            r[i] = b[i]
-        }
-        i = i + 1
-    }
-    return r
+    return __builtin_simd_max(a, b)
 }
 
 // select blends two vectors using a mask: mask[i] ? a[i] : b[i].
@@ -82,19 +62,12 @@ pub fun store(ptr &v4f32, v v4f32) {
     __builtin_simd_store_aligned(ptr, v)
 }
 
+// Function values use the same operations as direct calls so that
+// target widths, signed zero and floating-point rounding agree.
 // width returns the compiled SIMD fast-path width in bits
 // (256 for AVX, 128 for SSE/NEON, 0 for scalar fallback).
 pub fun width() int {
-    if __builtin_has_avx() {
-        return 256
-    }
-    if __builtin_has_sse2() {
-        return 128
-    }
-    if __builtin_has_neon() {
-        return 128
-    }
-    return 0
+    return __builtin_simd_width()
 }
 
 // sqrt returns the element-wise square root. Float vectors only.
@@ -104,17 +77,7 @@ pub fun sqrt(v v4f32) v4f32 {
 
 // abs returns the element-wise absolute value. Float vectors only.
 pub fun abs(v v4f32) v4f32 {
-    var r = v4f32{ 0.0, 0.0, 0.0, 0.0 }
-    var i = 0
-    for i < 4 {
-        if v[i] < 0.0 {
-            r[i] = -v[i]
-        } else {
-            r[i] = v[i]
-        }
-        i = i + 1
-    }
-    return r
+    return __builtin_simd_abs(v)
 }
 
 // floor returns the element-wise floor. Float vectors only.
@@ -134,12 +97,12 @@ pub fun round(v v4f32) v4f32 {
 
 // fma returns fused multiply-add: a*b + c, element-wise. Float vectors only.
 pub fun fma(a v4f32, b v4f32, c v4f32) v4f32 {
-    return a * b + c
+    return __builtin_simd_fma(a, b, c)
 }
 
 // clamp returns element-wise clamping to the range [lo, hi].
 pub fun clamp(v v4f32, lo v4f32, hi v4f32) v4f32 {
-    return min(max(v, lo), hi)
+    return __builtin_simd_clamp(v, lo, hi)
 }
 
 // broadcast fills all lanes of vector type T with the given scalar value.

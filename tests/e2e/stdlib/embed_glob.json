@@ -1,0 +1,367 @@
+{
+  "": [],
+  "*": [],
+  "*/*": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "*/*/*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "*/*/*/*": [],
+  "*/*/???*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "*/?": [
+    "assets/β"
+  ],
+  "*/??": [],
+  "*/???": [
+    "assets/a-b"
+  ],
+  "*/[β-λ]*": [
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "*[/]*": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "*[a-z]*": [],
+  "assets/*": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/* file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/**": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/** file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/***": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/***.txt": [
+    "assets/a.txt",
+    "assets/λ file.txt"
+  ],
+  "assets/***/*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/***/*y": [
+    "assets/nested/binary"
+  ],
+  "assets/***/?*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/**-b": [
+    "assets/a-b"
+  ],
+  "assets/**.txt": [
+    "assets/a.txt",
+    "assets/λ file.txt"
+  ],
+  "assets/**/*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/**/*y": [
+    "assets/nested/binary"
+  ],
+  "assets/**/?*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/**?": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/**[β]": [
+    "assets/β"
+  ],
+  "assets/*-b": [
+    "assets/a-b"
+  ],
+  "assets/*.txt": [
+    "assets/a.txt",
+    "assets/λ file.txt"
+  ],
+  "assets/*?": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/*[β]": [
+    "assets/β"
+  ],
+  "assets/.": [],
+  "assets/. file.txt": [],
+  "assets/.*": [
+    "assets/.hidden"
+  ],
+  "assets/.*.txt": [],
+  "assets/.*/*": [],
+  "assets/.*/*y": [],
+  "assets/.*/?*": [],
+  "assets/.-b": [],
+  "assets/..txt": [],
+  "assets/.?": [],
+  "assets/.[β]": [],
+  "assets/?": [
+    "assets/β"
+  ],
+  "assets/? file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/?*": [
+    "assets/.hidden",
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/?*.txt": [
+    "assets/a.txt",
+    "assets/λ file.txt"
+  ],
+  "assets/?*/*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/?*/*y": [
+    "assets/nested/binary"
+  ],
+  "assets/?*/?*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/?-b": [
+    "assets/a-b"
+  ],
+  "assets/?.txt": [
+    "assets/a.txt"
+  ],
+  "assets/??": [],
+  "assets/??.txt": [],
+  "assets/?[β]": [],
+  "assets/[*?]": [],
+  "assets/[*]": [],
+  "assets/[\\-ab]": [],
+  "assets/[\\-ab] file.txt": [],
+  "assets/[\\-ab]*": [
+    "assets/a-b",
+    "assets/a.txt"
+  ],
+  "assets/[\\-ab]*.txt": [
+    "assets/a.txt"
+  ],
+  "assets/[\\-ab]*/*": [],
+  "assets/[\\-ab]*/*y": [],
+  "assets/[\\-ab]*/?*": [],
+  "assets/[\\-ab]-b": [
+    "assets/a-b"
+  ],
+  "assets/[\\-ab].txt": [
+    "assets/a.txt"
+  ],
+  "assets/[\\-ab]?": [],
+  "assets/[\\-ab][β]": [],
+  "assets/[^.]": [
+    "assets/β"
+  ],
+  "assets/[^.] file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/[^.]*": [
+    "assets/_under",
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty",
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/[^.]*.txt": [
+    "assets/a.txt",
+    "assets/λ file.txt"
+  ],
+  "assets/[^.]*/*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/[^.]*/*y": [
+    "assets/nested/binary"
+  ],
+  "assets/[^.]*/?*": [
+    "assets/_private/hide",
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/[^.]-b": [
+    "assets/a-b"
+  ],
+  "assets/[^.].txt": [
+    "assets/a.txt"
+  ],
+  "assets/[^.]?": [],
+  "assets/[^.]?????": [
+    "assets/_under"
+  ],
+  "assets/[^.][β]": [],
+  "assets/[a!b]*": [
+    "assets/a-b",
+    "assets/a.txt"
+  ],
+  "assets/[a-z]": [],
+  "assets/[a-z] file.txt": [],
+  "assets/[a-z]*": [
+    "assets/a-b",
+    "assets/a.txt",
+    "assets/empty"
+  ],
+  "assets/[a-z]*.txt": [
+    "assets/a.txt"
+  ],
+  "assets/[a-z]*/*": [
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/[a-z]*/*y": [
+    "assets/nested/binary"
+  ],
+  "assets/[a-z]*/?*": [
+    "assets/nested/.skip",
+    "assets/nested/binary"
+  ],
+  "assets/[a-z]-b": [
+    "assets/a-b"
+  ],
+  "assets/[a-z].txt": [
+    "assets/a.txt"
+  ],
+  "assets/[a-z]?": [],
+  "assets/[a-z][β]": [],
+  "assets/[a-z]\\-b": [
+    "assets/a-b"
+  ],
+  "assets/[z-a]": [],
+  "assets/[α-ω]": [
+    "assets/β"
+  ],
+  "assets/[α-ω] file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/[α-ω]*": [
+    "assets/β",
+    "assets/λ file.txt"
+  ],
+  "assets/[α-ω]*.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/[α-ω]*/*": [],
+  "assets/[α-ω]*/*y": [],
+  "assets/[α-ω]*/?*": [],
+  "assets/[α-ω]-b": [],
+  "assets/[α-ω].txt": [],
+  "assets/[α-ω]?": [],
+  "assets/[α-ω][β]": [],
+  "assets/[λ] file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/\\.hidden": [
+    "assets/.hidden"
+  ],
+  "assets/a": [],
+  "assets/a file.txt": [],
+  "assets/a*": [
+    "assets/a-b",
+    "assets/a.txt"
+  ],
+  "assets/a*.txt": [
+    "assets/a.txt"
+  ],
+  "assets/a*/*": [],
+  "assets/a*/*y": [],
+  "assets/a*/?*": [],
+  "assets/a-b": [
+    "assets/a-b"
+  ],
+  "assets/a.txt": [
+    "assets/a.txt"
+  ],
+  "assets/a?": [],
+  "assets/a[β]": [],
+  "assets/nested/binar?": [
+    "assets/nested/binary"
+  ],
+  "assets/λ": [],
+  "assets/λ file.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/λ*": [
+    "assets/λ file.txt"
+  ],
+  "assets/λ*.txt": [
+    "assets/λ file.txt"
+  ],
+  "assets/λ*/*": [],
+  "assets/λ*/*y": [],
+  "assets/λ*/?*": [],
+  "assets/λ-b": [],
+  "assets/λ.txt": [],
+  "assets/λ?": [],
+  "assets/λ[β]": []
+}

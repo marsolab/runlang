@@ -20,6 +20,7 @@ CASES = {
     UNIT / "simd_intrinsics.run": b"20 4 2 4 2\n12 2 1 12 3\n16 3 2\n20\n2.25 true true\n",
     HERE / "masks.run": b"true false false true\ntrue true true true\n4 -6 10 4\n2 2.5 true\n24\n",
     HERE / "memory.run": b"0\n2 12\n12 99 12\n-5 24\n",
+    HERE / "map2.run": b"9 0 8 32 0 128 0\n",
     HERE / "math.run": b"2 6 3 10 8\n3.75 -2 -4 2\n8 392\n6 3\n-0 -0\n" + (b"-0 0\n" if ARM64 else b"0 -0\n"),
 }
 BOUNDS = b"run: SIMD lane out of bounds\n"

@@ -5,300 +5,52 @@ pub type Less interface {
     less(other any) bool
 }
 
-// insertionSort sorts s[lo..hi] using the comparison function.
-fun insertionSort(s []any, lo int, hi int, cmp fun(a any, b any) bool) {
-    var i = lo + 1
-    for i < hi {
-        var j = i
-        for j > lo and cmp(s[j], s[j - 1]) {
-            var tmp = s[j]
-            s[j] = s[j - 1]
-            s[j - 1] = tmp
-            j = j - 1
-        }
-        i = i + 1
-    }
-}
-
-// partition partitions s[lo..hi] around a pivot and returns the pivot index.
-fun partition(s []any, lo int, hi int, cmp fun(a any, b any) bool) int {
-    // Use median-of-three for pivot selection.
-    var mid = lo + (hi - lo) / 2
-    // Sort lo, mid, hi-1 to find median.
-    if cmp(s[mid], s[lo]) {
-        var tmp = s[lo]
-        s[lo] = s[mid]
-        s[mid] = tmp
-    }
-    if cmp(s[hi - 1], s[lo]) {
-        var tmp = s[lo]
-        s[lo] = s[hi - 1]
-        s[hi - 1] = tmp
-    }
-    if cmp(s[mid], s[hi - 1]) {
-        var tmp = s[mid]
-        s[mid] = s[hi - 1]
-        s[hi - 1] = tmp
-    }
-    // Pivot is now at hi-1.
-    var pivot = s[hi - 1]
-    var i = lo
-    var j = lo
-    for j < hi - 1 {
-        if cmp(s[j], pivot) {
-            var tmp = s[i]
-            s[i] = s[j]
-            s[j] = tmp
-            i = i + 1
-        }
-        j = j + 1
-    }
-    var tmp = s[i]
-    s[i] = s[hi - 1]
-    s[hi - 1] = tmp
-    return i
-}
-
-// quicksort sorts s[lo..hi] using quicksort with insertion sort for small ranges.
-fun quicksort(s []any, lo int, hi int, cmp fun(a any, b any) bool) {
-    var low = lo
-    var high = hi
-    for high - low > 16 {
-        var p = partition(s, low, high, cmp)
-        // Recurse on the smaller side, loop on the larger side.
-        if p - low < high - p {
-            quicksort(s, low, p, cmp)
-            low = p + 1
-        } else {
-            quicksort(s, p + 1, high, cmp)
-            high = p
-        }
-    }
-    insertionSort(s, low, high, cmp)
-}
-
-// sort sorts the slice s using the provided comparison function.
-// The comparison function should return true if a should come before b.
-pub fun sort(s []any, cmp fun(a any, b any) bool) {
-    if len(s) <= 1 {
-        return
-    }
-    quicksort(s, 0, len(s), cmp)
-}
-
-// merge merges two sorted runs s[lo..mid] and s[mid..hi] using cmp.
-// Uses a temporary buffer for stability.
-fun merge(s []any, lo int, mid int, hi int, cmp fun(a any, b any) bool) {
-    var tmp = alloc([]any, mid - lo)
-    var i = 0
-    for i < mid - lo {
-        tmp[i] = s[lo + i]
-        i = i + 1
-    }
+// Sort indexes while s still owns every element. A single copy then
+// transfers the owners across the entire permutation. Swapping boxed
+// values by assignment can retire a nested slice before its next use.
+fun mergeOrder(s []any, order []int, tmp []int, lo int, hi int, cmp fun(a any, b any) bool) {
+    if hi - lo < 2 { return }
+    let mid = lo + (hi - lo) / 2
+    mergeOrder(s, order, tmp, lo, mid, cmp)
+    mergeOrder(s, order, tmp, mid, hi, cmp)
+    if not cmp(s[order[mid]], s[order[mid - 1]]) { return }
+    copy(tmp[..mid - lo], order[lo..mid])
     var left = 0
     var right = mid
     var k = lo
-    for left < len(tmp) and right < hi {
-        if cmp(tmp[left], s[right]) or !cmp(s[right], tmp[left]) {
-            s[k] = tmp[left]
-            left = left + 1
-        } else {
-            s[k] = s[right]
+    for left < mid - lo {
+        if right < hi and cmp(s[order[right]], s[tmp[left]]) {
+            order[k] = order[right]
             right = right + 1
+        } else {
+            order[k] = tmp[left]
+            left = left + 1
         }
         k = k + 1
     }
-    for left < len(tmp) {
-        s[k] = tmp[left]
-        left = left + 1
-        k = k + 1
-    }
 }
 
-// mergeSort sorts s[lo..hi] using a stable merge sort algorithm.
-fun mergeSort(s []any, lo int, hi int, cmp fun(a any, b any) bool) {
-    if hi - lo <= 16 {
-        insertionSort(s, lo, hi, cmp)
-        return
-    }
-    var mid = lo + (hi - lo) / 2
-    mergeSort(s, lo, mid, cmp)
-    mergeSort(s, mid, hi, cmp)
-    // Skip merge if already sorted.
-    if !cmp(s[mid], s[mid - 1]) {
-        return
-    }
-    merge(s, lo, mid, hi, cmp)
+// sort orders s according to the strict less-than comparison cmp.
+pub fun sort(s []any, cmp fun(a any, b any) bool) {
+    stable(s, cmp)
 }
 
-// stable sorts the slice s using a stable sort algorithm and the
-// provided comparison function.
+// stable preserves the order of equal elements.
 pub fun stable(s []any, cmp fun(a any, b any) bool) {
-    if len(s) <= 1 {
-        return
-    }
-    mergeSort(s, 0, len(s), cmp)
+    if len(s) < 2 or isSorted(s, cmp) { return }
+    var order = alloc([]int, len(s))
+    var tmp = alloc([]int, len(s) / 2)
+    for i in 0..len(s) { order = append(order, i) }
+    for i in 0..len(s) / 2 { tmp = append(tmp, 0) }
+    mergeOrder(s, order, tmp, 0, len(s), cmp)
+    var values = alloc([]any, len(s))
+    for i in order { values = append(values, s[i]) }
+    copy(s, values)
 }
 
-// ints sorts a slice of integers in ascending order.
-pub fun ints(s []int) {
-    if len(s) <= 1 {
-        return
-    }
-    // Insertion sort for small slices.
-    if len(s) <= 16 {
-        var i = 1
-        for i < len(s) {
-            var j = i
-            for j > 0 and s[j] < s[j - 1] {
-                var tmp = s[j]
-                s[j] = s[j - 1]
-                s[j - 1] = tmp
-                j = j - 1
-            }
-            i = i + 1
-        }
-        return
-    }
-    // Quicksort with median-of-three.
-    intsQuicksort(s, 0, len(s))
-}
-
-// intsQuicksort sorts s[lo..hi] of ints.
-fun intsQuicksort(s []int, lo int, hi int) {
-    var low = lo
-    var high = hi
-    for high - low > 16 {
-        var mid = low + (high - low) / 2
-        if s[mid] < s[low] {
-            var tmp = s[low]
-            s[low] = s[mid]
-            s[mid] = tmp
-        }
-        if s[high - 1] < s[low] {
-            var tmp = s[low]
-            s[low] = s[high - 1]
-            s[high - 1] = tmp
-        }
-        if s[mid] < s[high - 1] {
-            var tmp = s[mid]
-            s[mid] = s[high - 1]
-            s[high - 1] = tmp
-        }
-        var pivot = s[high - 1]
-        var i = low
-        var j = low
-        for j < high - 1 {
-            if s[j] < pivot {
-                var tmp = s[i]
-                s[i] = s[j]
-                s[j] = tmp
-                i = i + 1
-            }
-            j = j + 1
-        }
-        var tmp = s[i]
-        s[i] = s[high - 1]
-        s[high - 1] = tmp
-        if i - low < high - i {
-            intsQuicksort(s, low, i)
-            low = i + 1
-        } else {
-            intsQuicksort(s, i + 1, high)
-            high = i
-        }
-    }
-    // Insertion sort for small ranges.
-    var i = low + 1
-    for i < high {
-        var j = i
-        for j > lo and s[j] < s[j - 1] {
-            var tmp = s[j]
-            s[j] = s[j - 1]
-            s[j - 1] = tmp
-            j = j - 1
-        }
-        i = i + 1
-    }
-}
-
-// floats sorts a slice of floats in ascending order.
-pub fun floats(s []f64) {
-    if len(s) <= 1 {
-        return
-    }
-    if len(s) <= 16 {
-        var i = 1
-        for i < len(s) {
-            var j = i
-            for j > 0 and s[j] < s[j - 1] {
-                var tmp = s[j]
-                s[j] = s[j - 1]
-                s[j - 1] = tmp
-                j = j - 1
-            }
-            i = i + 1
-        }
-        return
-    }
-    floatsQuicksort(s, 0, len(s))
-}
-
-// floatsQuicksort sorts s[lo..hi] of f64.
-fun floatsQuicksort(s []f64, lo int, hi int) {
-    var low = lo
-    var high = hi
-    for high - low > 16 {
-        var mid = low + (high - low) / 2
-        if s[mid] < s[low] {
-            var tmp = s[low]
-            s[low] = s[mid]
-            s[mid] = tmp
-        }
-        if s[high - 1] < s[low] {
-            var tmp = s[low]
-            s[low] = s[high - 1]
-            s[high - 1] = tmp
-        }
-        if s[mid] < s[high - 1] {
-            var tmp = s[mid]
-            s[mid] = s[high - 1]
-            s[high - 1] = tmp
-        }
-        var pivot = s[high - 1]
-        var i = low
-        var j = low
-        for j < high - 1 {
-            if s[j] < pivot {
-                var tmp = s[i]
-                s[i] = s[j]
-                s[j] = tmp
-                i = i + 1
-            }
-            j = j + 1
-        }
-        var tmp = s[i]
-        s[i] = s[high - 1]
-        s[high - 1] = tmp
-        if i - low < high - i {
-            floatsQuicksort(s, low, i)
-            low = i + 1
-        } else {
-            floatsQuicksort(s, i + 1, high)
-            high = i
-        }
-    }
-    var i = low + 1
-    for i < high {
-        var j = i
-        for j > lo and s[j] < s[j - 1] {
-            var tmp = s[j]
-            s[j] = s[j - 1]
-            s[j - 1] = tmp
-            j = j - 1
-        }
-        i = i + 1
-    }
+// NaNs precede all numbers and form one equivalence class for search.
+fun floatLess(a f64, b f64) bool {
+    return a < b or (a != a and b == b)
 }
 
 // Compare UTF-8 strings in unsigned byte order, with a shorter prefix first.
@@ -313,23 +65,96 @@ fun stringLess(a string, b string) bool {
     return len(a) < len(b)
 }
 
-// stringsSort sorts a slice of strings in ascending order.
+// The typed sorts use a max heap. They need no auxiliary allocations
+// and bound comparisons even on duplicate keys or adversarial order.
+pub fun ints(s []int) {
+    if isSortedInts(s) { return }
+    var i = len(s) / 2
+    for i > 0 {
+        i = i - 1
+        siftInt(s, i, len(s))
+    }
+    var n = len(s)
+    for n > 1 {
+        n = n - 1
+        let top = s[0]
+        s[0] = s[n]
+        s[n] = top
+        siftInt(s, 0, n)
+    }
+}
+
+fun siftInt(s []int, start int, n int) {
+    let value = s[start]
+    var i = start
+    for i < n / 2 {
+        var child = i * 2 + 1
+        if child + 1 < n and s[child] < s[child + 1] { child = child + 1 }
+        if not (value < s[child]) { break }
+        s[i] = s[child]
+        i = child
+    }
+    s[i] = value
+}
+
+pub fun floats(s []f64) {
+    if isSortedFloats(s) { return }
+    var i = len(s) / 2
+    for i > 0 {
+        i = i - 1
+        siftFloat(s, i, len(s))
+    }
+    var n = len(s)
+    for n > 1 {
+        n = n - 1
+        let top = s[0]
+        s[0] = s[n]
+        s[n] = top
+        siftFloat(s, 0, n)
+    }
+}
+
+fun siftFloat(s []f64, start int, n int) {
+    let value = s[start]
+    var i = start
+    for i < n / 2 {
+        var child = i * 2 + 1
+        if child + 1 < n and floatLess(s[child], s[child + 1]) { child = child + 1 }
+        if not (floatLess(value, s[child])) { break }
+        s[i] = s[child]
+        i = child
+    }
+    s[i] = value
+}
+
 pub fun stringsSort(s []string) {
-    if len(s) <= 1 {
-        return
+    if isSortedStrings(s) { return }
+    var i = len(s) / 2
+    for i > 0 {
+        i = i - 1
+        siftString(s, i, len(s))
     }
-    // Use insertion sort for simplicity (strings comparison).
-    var i = 1
-    for i < len(s) {
-        var j = i
-        for j > 0 and stringLess(s[j], s[j - 1]) {
-            var tmp = s[j]
-            s[j] = s[j - 1]
-            s[j - 1] = tmp
-            j = j - 1
-        }
-        i = i + 1
+    var n = len(s)
+    for n > 1 {
+        n = n - 1
+        let top = s[0]
+        s[0] = s[n]
+        s[n] = top
+        siftString(s, 0, n)
     }
+}
+
+fun siftString(s []string, start int, n int) {
+    let value = s[start]
+    var i = start
+    for i < n / 2 {
+        var child = i * 2 + 1
+        if child + 1 < n and stringLess(s[child], s[child + 1]) { child = child + 1 }
+        if not (stringLess(value, s[child])) { break }
+        s[i] = s[child]
+        i = child
+    }
+    s[i] = value
 }
 
 // isSorted reports whether the slice is sorted according to the
@@ -370,7 +195,7 @@ pub fun isSortedFloats(s []f64) bool {
     }
     var i = 1
     for i < len(s) {
-        if s[i] < s[i - 1] {
+        if floatLess(s[i], s[i - 1]) {
             return false
         }
         i = i + 1
@@ -395,18 +220,10 @@ pub fun isSortedStrings(s []string) bool {
 
 // reverse reverses the elements of the slice in place.
 pub fun reverse(s []any) {
-    if len(s) <= 1 {
-        return
-    }
-    var lo = 0
-    var hi = len(s) - 1
-    for lo < hi {
-        var tmp = s[lo]
-        s[lo] = s[hi]
-        s[hi] = tmp
-        lo = lo + 1
-        hi = hi - 1
-    }
+    if len(s) < 2 { return }
+    var values = alloc([]any, len(s))
+    for i in 0..len(s) { values = append(values, s[len(s) - 1 - i]) }
+    copy(s, values)
 }
 
 // search uses binary search to find and return the smallest index i
@@ -450,7 +267,7 @@ pub fun searchFloats(s []f64, x f64) int {
     var hi = len(s)
     for lo < hi {
         var mid = lo + (hi - lo) / 2
-        if s[mid] >= x {
+        if not floatLess(s[mid], x) {
             hi = mid
         } else {
             lo = mid + 1

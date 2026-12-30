@@ -55,6 +55,7 @@ type Channel struct {
     receivers CQueue
     closed bool
     alarm &Alarm
+    cancellation &Cancellation
     // Only channels crossing a public function boundary need conversion.
     // The queue always retains its original element size and drop function.
     abi CAtomicSize
@@ -102,7 +103,18 @@ inline fun ringSlot(ch &Channel, index int) int {
 }
 
 pub fun runChanRelease(ch &Channel) {
-    if unsafe.address(ch) == 0 or not lastReference(&ch.references) { return }
+    // A done channel may be the last owner of its parent. Drop long
+    // cancellation chains without consuming a stack frame per ancestor.
+    next := ch
+    for unsafe.address(next) != 0 and lastReference(&next.references) {
+        current := next
+        next = unsafe.pointer(Channel, 0)
+        if unsafe.address(current.cancellation) != 0 { next = releaseCancellation(current.cancellation) }
+        destroyChannel(current)
+    }
+}
+
+fun destroyChannel(ch &Channel) {
     if unsafe.address(ch.alarm) != 0 { releaseAlarm(ch.alarm) }
     if int(ch.drop) != 0 {
         slot := ch.recvIndex
@@ -224,6 +236,25 @@ pub fun runChanClose(ch &Channel) {
     // between removal and publication of the closed state.
     if unsafe.address(ch.alarm) != 0 { lockPoller() }
     lockChannel(ch)
+    if unsafe.address(ch.cancellation) != 0 {
+        // A custom Context can hand us an ordinary done channel at any
+        // time. Reacquire in poller -> channel order once it has children.
+        unlockChannel(ch)
+        if unsafe.address(ch.alarm) == 0 { lockPoller() }
+        if ch.cancellation.cause != 0 { failRuntime(CString("close of closed channel")) }
+        cancelTree(ch.cancellation, externalCancel)
+        unlockPoller()
+        return
+    }
+    closeLockedChannel(ch)
+    if unsafe.address(ch.alarm) != 0 {
+        if removeAlarm(ch.alarm) { publishWaiters() }
+        unlockPoller()
+    }
+}
+
+// Takes the channel lock from the caller, drops it before waking any task.
+fun closeLockedChannel(ch &Channel) int {
     if ch.closed {
         unlockChannel(ch)
         failRuntime(CString("close of closed channel"))
@@ -235,11 +266,7 @@ pub fun runChanClose(ch &Channel) {
     runGQueueInit(&ch.receivers)
     runGQueueInit(&ch.senders)
     unlockChannel(ch)
-    if unsafe.address(ch.alarm) != 0 {
-        if removeAlarm(ch.alarm) { publishWaiters() }
-        unlockPoller()
-    }
-
+    count := int(receivers.len) + int(senders.len)
     for receivers.len != 0 {
         receiver := runGQueuePop(&receivers)
         zeroBytes(receiver.chanDataPtr, size)
@@ -251,4 +278,5 @@ pub fun runChanClose(ch &Channel) {
         sender.chanPanic = true
         runGReady(sender)
     }
+    return count
 }

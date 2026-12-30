@@ -2,7 +2,9 @@
 #ifndef RUN_RUNTIME_API_H
 #define RUN_RUNTIME_API_H
 
+#include "run_any.h"
 #include "run_chan.h"
+#include "run_slice.h"
 #include "run_string.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,8 +46,30 @@ typedef struct {
     int64_t generation_failures;
 } run_mem_stats_t;
 
+/// Attach a fresh done channel to its parent. A negative delay means no
+/// local deadline. A zero delay expires before this function returns.
+void run_runtime_context_init(run_chan_t * p_ch, run_chan_t * p_parent, run_chan_t * p_never, int64_t p_delay, int64_t p_inherited);
+void run_runtime_context_cancel(run_chan_t * p_ch);
+int64_t run_runtime_context_cause(run_chan_t * p_ch);
+void run_native_runtime_context_init(int64_t p_ch, int64_t p_parent, int64_t p_never, int64_t p_delay, int64_t p_inherited);
+void run_native_runtime_context_cancel(int64_t p_ch);
+int64_t run_native_runtime_context_cause(int64_t p_ch);
+void run_runtime_breakpoint(void);
+int64_t run_runtime_memory_offset(int64_t p_address, int64_t p_delta);
+run_slice_t run_runtime_memory_view(int64_t p_address, int64_t p_length, int64_t p_capacity);
+int64_t run_native_runtime_memory_view(int64_t p_address, int64_t p_length, int64_t p_capacity);
+void run_runtime_memory_copy(int64_t p_dst, int64_t p_src, int64_t p_n);
+void run_runtime_memory_write(int64_t p_dst, run_slice_t p_src);
+void run_native_runtime_memory_write(int64_t p_dst, int64_t p_src);
+void run_runtime_memory_zero(int64_t p_dst, int64_t p_n);
+int64_t run_native_runtime_memory_address(int64_t p_value);
+int64_t run_runtime_memory_address(run_any_t p_value);
+run_gen_ref_t run_runtime_memory_ref(int64_t p_address, int64_t p_width, int64_t p_alignment, int64_t p_readOnly);
+int64_t run_native_runtime_memory_ref(int64_t p_address, int64_t p_width, int64_t p_alignment, int64_t p_readOnly);
+run_any_t run_runtime_memory_byte(int64_t p_address);
 int64_t run_runtime_num_cpu(void);
 int64_t run_runtime_num_goroutine(void);
+int64_t run_runtime_cache_line_size(void);
 int64_t run_runtime_gomaxprocs(int64_t p_count);
 run_mem_stats_t run_runtime_mem_stats(void);
 run_string_t run_runtime_version(void);
@@ -53,10 +77,25 @@ int64_t run_native_runtime_version(void);
 void run_runtime_gc_disable(void);
 void run_runtime_gc_enable(void);
 void run_runtime_yield(void);
+void run_runtime_protect_begin(void);
+int64_t run_runtime_protect_end(void);
+int64_t run_runtime_protected(void);
+int64_t run_runtime_panic_take(void);
+void run_runtime_panic_resume(void);
 int64_t run_native_div(int64_t p_a, int64_t p_b);
 int64_t run_native_rem(int64_t p_a, int64_t p_b);
 int64_t run_native_udiv(int64_t p_a, int64_t p_b);
 int64_t run_native_urem(int64_t p_a, int64_t p_b);
+void run_runtime_signal_notify(run_chan_t * p_ch, int64_t p_mask);
+void run_native_runtime_signal_notify(int64_t p_channel, int64_t p_mask);
+void run_runtime_signal_stop(run_chan_t * p_ch);
+void run_native_runtime_signal_stop(int64_t p_channel);
+void run_runtime_signal_reset(int64_t p_mask);
+void run_runtime_signal_ignore(int64_t p_mask);
+void run_runtime_signal_watch(run_chan_t * p_ch, int64_t p_mask);
+void run_native_runtime_signal_watch(int64_t p_channel, int64_t p_mask);
+void run_runtime_signal_cancel(run_chan_t * p_ch);
+void run_native_runtime_signal_cancel(int64_t p_channel);
 
 /// Park the calling task for at least the requested monotonic interval.
 /// Nonpositive durations return immediately.
@@ -68,6 +107,10 @@ run_chan_t * run_runtime_new_timer(int64_t p_delay);
 run_chan_t * run_runtime_new_ticker(int64_t p_interval);
 int64_t run_native_runtime_new_timer(int64_t p_delay);
 int64_t run_native_runtime_new_ticker(int64_t p_interval);
+run_chan_t * run_runtime_new_zoned_timer(int64_t p_delay);
+run_chan_t * run_runtime_new_zoned_ticker(int64_t p_interval);
+int64_t run_native_runtime_new_zoned_timer(int64_t p_delay);
+int64_t run_native_runtime_new_zoned_ticker(int64_t p_interval);
 bool run_runtime_timer_stop(run_chan_t * p_ch);
 int64_t run_native_runtime_timer_stop(int64_t p_ch);
 void run_runtime_timer_reset(run_chan_t * p_ch, int64_t p_nanos);
@@ -75,6 +118,7 @@ void run_native_runtime_timer_reset(int64_t p_ch, int64_t p_nanos);
 
 /// Implemented by policy.run and exported under the original C ABI.
 int64_t run_runtime_policy_normalize_cpu_count(int64_t p_count);
+int64_t run_runtime_local_offset(void);
 int64_t run_runtime_wall_nanos(void);
 int64_t run_runtime_monotonic_nanos(void);
 
@@ -83,6 +127,8 @@ run_caller_info_t run_runtime_caller(int64_t p_skip);
 run_string_t run_runtime_caller_file(int64_t p_skip, run_gen_ref_t p_line);
 int64_t run_native_runtime_caller_file(int64_t p_skip, int64_t p_line);
 int64_t run_native_runtime_stack(void);
+run_string_t run_runtime_trace(int64_t p_skip);
+int64_t run_native_runtime_trace(int64_t p_skip);
 run_string_t run_runtime_stack(void);
 
 #endif

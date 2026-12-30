@@ -2,7 +2,10 @@ package iter
 
 // unwrap extracts the value from an optional, assuming it is non-null.
 fun unwrap(val any?) any {
-    return val
+    switch val {
+        .some(value) :: { return value },
+        .null :: { return null },
+    }
 }
 
 // Iterator is the interface for lazy iteration over sequences.
@@ -13,8 +16,8 @@ pub type Iterator interface {
 
 // Pair holds an index-value or key-value pair for enumerate and zip.
 pub Pair struct {
-    first  any
-    second any
+    pub first any
+    pub second any
 }
 
 // --- Private iterator structs ---
@@ -121,7 +124,7 @@ SkipIterator struct {
 }
 
 fun (it &SkipIterator) next() any? {
-    if !it.skipped {
+    if not it.skipped {
         var i = 0
         for i < it.remaining {
             var val = it.source.next()
@@ -143,15 +146,19 @@ ZipIterator struct {
 
     a Iterator
     b Iterator
+    done bool
 }
 
 fun (it &ZipIterator) next() any? {
-    var va = it.a.next()
-    var vb = it.b.next()
+    if it.done { return null }
+    let va = it.a.next()
     if va == null {
+        it.done = true
         return null
     }
+    let vb = it.b.next()
     if vb == null {
+        it.done = true
         return null
     }
     return .some(Pair{ first: unwrap(va), second: unwrap(vb) })
@@ -205,18 +212,22 @@ FlatMapIterator struct {
     source  Iterator
     f       fun(any) Iterator
     current Iterator?
-    started bool
 }
 
 fun (it &FlatMapIterator) next() any? {
     for {
-        if it.started {
-            if it.current != null {
-                var val = it.current.next()
+        switch it.current {
+            .some(inner) :: {
+                let val = inner.next()
                 if val != null {
+                    // The switch binds a copy of the optional payload.
+                    // Preserve the advanced iterator for the next call.
+                    it.current = .some(inner)
                     return val
                 }
-            }
+                it.current = null
+            },
+            null :: {},
         }
         // Get next inner iterator from source.
         var outer = it.source.next()
@@ -224,7 +235,6 @@ fun (it &FlatMapIterator) next() any? {
             return null
         }
         it.current = it.f(unwrap(outer))
-        it.started = true
     }
 }
 
@@ -247,7 +257,7 @@ fun (it &TakeWhileIterator) next() any? {
         it.done = true
         return null
     }
-    if !it.f(unwrap(val)) {
+    if not it.f(unwrap(val)) {
         it.done = true
         return null
     }
@@ -271,7 +281,7 @@ fun (it &SkipWhileIterator) next() any? {
             if val == null {
                 return null
             }
-            if !it.f(unwrap(val)) {
+            if not it.f(unwrap(val)) {
                 it.skipping = false
                 return val
             }
@@ -328,7 +338,7 @@ pub fun skip(it Iterator, n int) Iterator {
 
 // zip combines two iterators element-wise into an iterator of Pairs.
 pub fun zip(a Iterator, b Iterator) Iterator {
-    return ZipIterator{ a: a, b: b }
+    return ZipIterator{ a: a, b: b, done: false }
 }
 
 // chain chains two iterators sequentially.
@@ -375,7 +385,7 @@ pub fun allMatch(it Iterator, f fun(any) bool) bool {
         if val == null {
             break
         }
-        if !f(unwrap(val)) {
+        if not f(unwrap(val)) {
             return false
         }
     }
@@ -408,7 +418,7 @@ pub fun forEach(it Iterator, f fun(any)) {
 
 // flatMap applies f to each element and flattens the resulting iterators.
 pub fun flatMap(it Iterator, f fun(any) Iterator) Iterator {
-    return FlatMapIterator{ source: it, f: f, current: null, started: false }
+    return FlatMapIterator{ source: it, f: f, current: null }
 }
 
 // takeWhile returns an iterator that yields elements while f returns true.

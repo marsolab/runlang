@@ -1,0 +1,145 @@
+package grpc
+
+use "context"
+use "net/internal/h2"
+use "strconv"
+use "strings"
+
+let codes = []Code{Code.ok, Code.cancelled, Code.unknown, Code.invalidArgument,
+    Code.deadlineExceeded, Code.notFound, Code.alreadyExists, Code.permissionDenied,
+    Code.resourceExhausted, Code.failedPrecondition, Code.aborted, Code.outOfRange,
+    Code.unimplemented, Code.internal, Code.unavailable, Code.dataLoss, Code.unauthenticated}
+
+let labels = []string{"OK", "Canceled", "Unknown", "InvalidArgument",
+    "DeadlineExceeded", "NotFound", "AlreadyExists", "PermissionDenied",
+    "ResourceExhausted", "FailedPrecondition", "Aborted", "OutOfRange",
+    "Unimplemented", "Internal", "Unavailable", "DataLoss", "Unauthenticated"}
+
+pub fun codeFromNumber(number int) Code {
+    if number >= 0 and number < len(codes) { return codes[number] }
+    return Code.unknown
+}
+
+pub fun (code @Code) number() int {
+    for i in 0..len(codes) { if code.* == codes[i] { return i } }
+    return 2
+}
+
+// Run's error union transports the message of an errors.Error. Keep the
+// code in that message and leave the entire description intact.
+pub fun (status @Status) message() string {
+    return "rpc error: code = " + labels[status.code.number()] + " desc = " + status.text
+}
+
+pub fun fromError(text string) Status {
+    if text == "" { return ok() }
+    for i in 0..len(labels) {
+        let prefix = "rpc error: code = " + labels[i] + " desc = "
+        if strings.hasPrefix(text, prefix) { return newStatus(codes[i], text[len(prefix)..]) }
+    }
+    if text == "ContextError.cancelled" { return newStatus(Code.cancelled, "context cancelled") }
+    if text == "ContextError.deadlineExceeded" { return newStatus(Code.deadlineExceeded, "context deadline exceeded") }
+    return newStatus(Code.unknown, text)
+}
+
+fun httpStatus(status int) Status {
+    var code = Code.unknown
+    switch status {
+        400 :: { code = Code.internal },
+        401 :: { code = Code.unauthenticated },
+        403 :: { code = Code.permissionDenied },
+        404 :: { code = Code.unimplemented },
+        429, 502, 503, 504 :: { code = Code.unavailable },
+        _ :: {},
+    }
+    return errorf(code, "HTTP status %d", status)
+}
+
+fun cause(ctx context.Context) Status {
+    switch ctx.err() {
+        .some(e) :: {
+            if e == context.ContextError.deadlineExceeded { return newStatus(Code.deadlineExceeded, "context deadline exceeded") }
+            return newStatus(Code.cancelled, "context cancelled")
+        },
+        .null :: { return ok() },
+    }
+}
+
+fun failed(ctx context.Context, e string) Status {
+    let reason = cause(ctx)
+    if reason.code != Code.ok { return reason }
+    if strings.hasPrefix(e, "rpc error: code = ") { return fromError(e) }
+    switch e {
+        "Http2Error.cancel" :: { return newStatus(Code.cancelled, e) },
+        "Http2Error.enhanceYourCalm", "GrpcError.headerListTooLarge" :: { return newStatus(Code.resourceExhausted, e) },
+        "Http2Error.inadequateSecurity" :: { return newStatus(Code.permissionDenied, e) },
+        "Http2Error.refusedStream", "Http2Error.streamClosed", "Http2Error.connectError", "HttpError.writeFailed",
+        "HttpError.unexpectedEof", "HttpError.bodyReadError", "NetError.connectionClosed" :: { return newStatus(Code.unavailable, e) },
+        _ :: { return newStatus(Code.internal, e) },
+    }
+}
+
+let hex = "0123456789ABCDEF"
+
+// Percent-encoding applies to nonprintable octets, all non-ASCII UTF-8
+// bytes, and '%' itself. Tolerate malformed escapes on receive.
+fun encodeMessage(text string) string {
+    var out strings.Builder
+    for i in 0..len(text) {
+        let b = int(text[i])
+        if b < 32 or b > 126 or b == 37 or (b == 32 and (i == 0 or i + 1 == len(text))) {
+            out.writeByte(byte(37))
+            out.writeByte(hex[b / 16])
+            out.writeByte(hex[b % 16])
+        } else { out.writeByte(byte(b)) }
+    }
+    return out.string()
+}
+
+fun nibble(b byte) int {
+    if b >= '0' and b <= '9' { return int(b) - 48 }
+    if b >= 'a' and b <= 'f' { return int(b) - 87 }
+    if b >= 'A' and b <= 'F' { return int(b) - 55 }
+    return -1
+}
+
+fun decodeMessage(text string) string {
+    var out strings.Builder
+    var i = 0
+    for i < len(text) {
+        if text[i] == '%' and i + 2 < len(text) {
+            let high = nibble(text[i + 1])
+            let low = nibble(text[i + 2])
+            if high >= 0 and low >= 0 {
+                out.writeByte(byte(high * 16 + low))
+                i = i + 3
+                continue
+            }
+        }
+        out.writeByte(text[i])
+        i = i + 1
+    }
+    return out.string()
+}
+
+fun statusFields(s Status) []h2.Field {
+    var fields = []h2.Field{h2.field("grpc-status", strconv.itoa(s.code.number()))}
+    if s.text != "" { fields = append(fields, h2.field("grpc-message", encodeMessage(s.text))) }
+    return fields
+}
+
+fun readStatus(head h2.Head) Status {
+    var seen = false
+    var number = 0
+    for item in head.fields {
+        if item.name != "grpc-status" { continue }
+        if seen or item.value == "" { return newStatus(Code.internal, "invalid grpc-status") }
+        seen = true
+        for c in item.value {
+            if c < '0' or c > '9' { return newStatus(Code.internal, "invalid grpc-status") }
+            if number <= 16 { number = number * 10 + int(c) - 48 }
+        }
+    }
+    if not seen { return newStatus(Code.internal, "missing grpc-status") }
+    return newStatus(codeFromNumber(number), decodeMessage(head.get("grpc-message")))
+}

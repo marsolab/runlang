@@ -1,16 +1,98 @@
-package fnv
+package main
+
+use "encoding/hex"
 use "fmt"
 use "hash"
+use "hash/fnv"
+use "os"
+
+fun check32(h hash.Hash32, data []byte) !void {
+    if h.size() != 4 or h.blockSize() != 1 { panic("FNV32 size") }
+    let n = try h.write(data)
+    let want = h.sum32()
+    h.reset()
+    let mid = len(data) / 2
+    let a = try h.write(data[..mid])
+    let b = try h.write(data[mid..])
+    if n != len(data) or n != a + b or h.sum32() != want { panic("FNV32 split") }
+    fmt.printf("%x\n", want)
+}
+
+fun check64(h hash.Hash64, data []byte) !void {
+    if h.size() != 8 or h.blockSize() != 1 { panic("FNV64 size") }
+    let n = try h.write(data)
+    let want = h.sum64()
+    h.reset()
+    let mid = len(data) / 2
+    let a = try h.write(data[..mid])
+    let b = try h.write(data[mid..])
+    if n != len(data) or n != a + b or h.sum64() != want { panic("FNV64 split") }
+    fmt.printf("%x\n", want)
+}
+
+fun check128(h &hash.Fnv128, data []byte) !void {
+    if h.size() != 16 or h.blockSize() != 1 { panic("FNV128 size") }
+    let n = try h.write(data)
+    let want = hex.encode(h.sum(""))
+    if n != len(data) or len(want) != 32 { panic("FNV128 length") }
+    h.reset()
+    let mid = len(data) / 2
+    let a = try h.write(data[..mid])
+    let prefix = h.sum("ab")
+    if hex.encode(prefix) != "6162" + hex.encode(h.sum("")) { panic("FNV128 prefix") }
+    let b = try h.write(data[mid..])
+    if n != a + b or hex.encode(h.sum("")) != want { panic("FNV128 split") }
+    fmt.println(want)
+}
+
+fun exercise(args []string) !void {
+    if hash.and32(-1, 0x123456789) != 0x23456789 { panic("low word") }
+    for i in 1..len(args) {
+        let data = try hex.decode(args[i])
+        var x = fnv.new32()
+        var y = fnv.new32a()
+        var u = fnv.new64()
+        var v = fnv.new64a()
+        var large hash.Fnv128 = fnv.new128()
+        var largeA hash.Fnv128 = fnv.new128a()
+        try check32(&x, data)
+        try check32(&y, data)
+        try check64(&u, data)
+        try check64(&v, data)
+        try check128(&large, data)
+        try check128(&largeA, data)
+        var x2 = hash.fnv32()
+        var y2 = hash.fnv32a()
+        var u2 = hash.fnv64()
+        var v2 = hash.fnv64a()
+        var p = hash.fnv128()
+        var q = hash.fnv128a()
+        try check32(&x2, data)
+        try check32(&y2, data)
+        try check64(&u2, data)
+        try check64(&v2, data)
+        try check128(&p, data)
+        try check128(&q, data)
+    }
+}
 
 pub fun main() {
-    var h = new32a()
+    let args = os.args()
+    if len(args) > 1 {
+        switch exercise(args) {
+            .ok :: {},
+            .err(e) :: { panic(e) },
+        }
+        return
+    }
+    var h = fnv.new32a()
     var data []byte = "hello"
     h.write(data)
     var view hash.Hash32 = &h
     fmt.println(view.sum32(), view.size())
     view.reset()
     fmt.println(view.sum32())
-    var large = new64a()
+    var large = fnv.new64a()
     large.write(data)
     var wide hash.Hash64 = &large
     fmt.println(wide.sum64(), wide.size())

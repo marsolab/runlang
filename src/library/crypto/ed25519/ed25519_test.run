@@ -9,7 +9,7 @@ test "key sizes are correct" (t &testing.T) {
     t.assert(seedSize == 32)
 }
 
-test "clampScalar sets correct bits" (t &testing.T) {
+test "key expansion clamps the scalar" (t &testing.T) {
     var scalar = alloc([]byte, 0)
     var i = 0
     for i < 32 {
@@ -17,7 +17,7 @@ test "clampScalar sets correct bits" (t &testing.T) {
         i = i + 1
     }
 
-    var clamped = clampScalar(scalar)
+    var clamped = expand(scalar)[0..32]
     t.assert(len(clamped) == 32)
 
     // Lowest 3 bits of first byte must be zero.
@@ -39,7 +39,7 @@ test "newKeyFromSeed produces valid key" (t &testing.T) {
     var priv = try newKeyFromSeed(seed)
     t.assert(len(priv.data) == privateKeySize)
 
-    var pubKey = priv.public()
+    var pubKey = priv.concretePublic()
     t.assert(len(pubKey.data) == publicKeySize)
 }
 
@@ -115,7 +115,7 @@ test "verify accepts valid signature" (t &testing.T) {
     }
 
     var priv = try newKeyFromSeed(seed)
-    var pubKey = priv.public()
+    var pubKey = priv.concretePublic()
 
     var message = alloc([]byte, 0)
     message = append(message, 0x74)
@@ -137,7 +137,7 @@ test "verify rejects wrong message" (t &testing.T) {
     }
 
     var priv = try newKeyFromSeed(seed)
-    var pubKey = priv.public()
+    var pubKey = priv.concretePublic()
 
     var message = alloc([]byte, 0)
     message = append(message, 0x41)
@@ -148,7 +148,7 @@ test "verify rejects wrong message" (t &testing.T) {
     wrongMsg = append(wrongMsg, 0x42)
 
     var valid = verify(@pubKey, wrongMsg, sig)
-    t.assert(!valid)
+    t.assert(not valid)
 }
 
 test "verify rejects short signature" (t &testing.T) {
@@ -160,13 +160,13 @@ test "verify rejects short signature" (t &testing.T) {
     }
 
     var priv = try newKeyFromSeed(seed)
-    var pubKey = priv.public()
+    var pubKey = priv.concretePublic()
 
     var shortSig = alloc([]byte, 0)
     shortSig = append(shortSig, 0x01)
 
     var valid = verify(@pubKey, alloc([]byte, 0), shortSig)
-    t.assert(!valid)
+    t.assert(not valid)
 }
 
 test "public key bytes round-trip" (t &testing.T) {
@@ -178,7 +178,7 @@ test "public key bytes round-trip" (t &testing.T) {
     }
 
     var priv = try newKeyFromSeed(seed)
-    var pubKey = priv.public()
+    var pubKey = priv.concretePublic()
 
     var pubBytes = pubKey.bytes()
     t.assert(len(pubBytes) == publicKeySize)

@@ -1,0 +1,262 @@
+package main
+
+use "fmt"
+
+type TestCase struct {
+    name string
+    file string
+    mode int
+    shape string
+    call string
+    seeds string
+}
+
+type TestPackage struct {
+    name string
+    paths []string
+    sources []string
+    cases []TestCase
+    hooks map[string]string
+    serial int
+    diagnostic string
+}
+
+fun testQuote(text string) string {
+    var out = alloc([]byte,len(text)+2)
+    out = append(out,'"')
+    for ch in text {
+        if ch == '\n' or ch == '\r' or ch == '\t' or ch == 0 {
+            out = append(out,'\\')
+            if ch == '\n' { out = append(out,'n') }
+            if ch == '\r' { out = append(out,'r') }
+            if ch == '\t' { out = append(out,'t') }
+            if ch == 0 { out = append(out,'0') }
+        } else {
+            if ch == '"' or ch == '\\' { out = append(out,'\\') }
+            out = append(out,ch)
+        }
+    }
+    out = append(out,'"')
+    return out
+}
+
+fun testDescription(p &Parser, tok int, pkg &TestPackage) string {
+    raw := tokenText(p,tok)
+    var name = alloc([]byte,len(raw))
+    var i = 1
+    for i < len(raw)-1 {
+        var ch = raw[i]
+        if ch == '\\' {
+            i = i+1
+            ch = raw[i]
+            if ch == 'n' { ch = '\n' }
+            else if ch == 'r' { ch = '\r' }
+            else if ch == 't' { ch = '\t' }
+            else if ch == '0' { ch = 0 }
+            else if ch != '"' and ch != '\\' { pkg.diagnostic = "unsupported escape in test name" }
+        }
+        name = append(name,ch)
+        i = i+1
+    }
+    return name
+}
+
+fun testSpelling(p &Parser, field AstNode) string {
+    return p.source[p.tokens[field.lhs].start..p.tokens[field.rhs-1].end]
+}
+
+// Each row is a separate case. Evaluate even nontrivial field expressions
+// once, in order. Substitute only tokenized row accesses, never raw text.
+fun testTableBody(p &Parser, decl AstNode, row AstNode) string {
+    var result = "{\n"
+    for i in 0..row.rhs {
+        field := p.nodes[p.extra[row.lhs+i]]
+        name := tokenText(p,field.mainToken)
+        result = result + "let runRow" + name + " = " + testSpelling(p,field) + "\n"
+    }
+    var at = p.extra[decl.lhs+5]
+    for at >= 0 and p.tokens[at].tag == "identifier" {
+        name := tokenText(p,at)
+        result = result + "let " + name + " = runRow" + name + "\n"
+        at = at+1
+        if p.tokens[at].tag == "comma" { at = at+1 }
+    }
+    first := p.nodes[decl.rhs].mainToken
+    end := p.extra[decl.lhs]
+    var pos = p.tokens[first].end
+    for i in first+1..end-2 {
+        if tokenText(p,i) == "row" and p.tokens[i+1].tag == "dot" and p.tokens[i-1].tag != "dot" {
+            result = result + p.source[pos..p.tokens[i].start] + "runRow" + tokenText(p,i+2)
+            pos = p.tokens[i+2].end
+        }
+    }
+    return result + p.source[pos..p.tokens[end-1].end]
+}
+
+fun testShape(ty string) string {
+    switch ty {
+        "[]byte" :: { return "d" }
+        "string" :: { return "s" }
+        "int" :: { return "i" }
+        "bool" :: { return "b" }
+        "f64" :: { return "f" }
+    }
+    return ""
+}
+
+fun testFuzzSource(pkg &TestPackage, p &Parser, decl AstNode, c &TestCase, symbol string, context string) string {
+    params := p.nodes[p.extra[decl.lhs+4]]
+    var source = "fun " + symbol + "(" + context + " &testing.T, f &testing.F, runInputs []any) !void {\n"
+    for i in 0..params.rhs {
+        field := p.nodes[p.extra[params.lhs+i]]
+        ty := testSpelling(p,field)
+        shape := testShape(ty)
+        if shape == "" { pkg.diagnostic = "unsupported fuzz parameter type " + ty
+            return "" }
+        c.shape = c.shape + shape
+        source = source + fmt.sprintf("let %s %s = runInputs[%d]\n",tokenText(p,field.mainToken),ty,i)
+    }
+    first := p.nodes[decl.rhs].mainToken
+    last := p.extra[decl.lhs]-1
+    source = source + p.source[p.tokens[first].end..p.tokens[last].end] + "\nfun " + symbol + "Seeds(f &testing.F) !void {\n"
+    if p.extra[decl.lhs+3] != 0 {
+        rows := p.nodes[p.extra[decl.lhs+3]]
+        for i in 0..rows.rhs {
+            row := p.nodes[p.extra[rows.lhs+i]]
+            if row.rhs != params.rhs { pkg.diagnostic = "wrong fuzz seed argument count"
+                return "" }
+            var args = ""
+            for j in 0..row.rhs {
+                ty := testSpelling(p,p.nodes[p.extra[params.lhs+j]])
+                name := fmt.sprintf("runSeed%dValue%d",i,j)
+                source = source + "let " + name + " " + ty + " = " + testSpelling(p,p.nodes[p.extra[row.lhs+j]]) + "\n"
+                if j != 0 { args = args + "," }
+                args = args + name
+            }
+            source = source + "f.add(" + args + ")\n"
+        }
+    }
+    c.call = "try " + symbol + "(t,f,input)"
+    c.seeds = "try " + symbol + "Seeds(f)"
+    c.mode = 2
+    return source + "}"
+}
+
+fun testHookNumber(name string) int {
+    if name == "beforeAll" { return 1 }
+    if name == "afterAll" { return 2 }
+    if name == "beforeEach" { return 3 }
+    return 4
+}
+
+fun testBlockSource(state &CliTestState, pkg &TestPackage, path string, p &Parser, decl AstNode) string {
+    first := p.nodes[decl.rhs].mainToken
+    end := p.extra[decl.lhs]
+    body := p.source[p.tokens[first].start..p.tokens[end-1].end]
+    nameToken := p.extra[decl.lhs+1]
+    contextToken := p.extra[decl.lhs+2]
+    if contextToken < 0 {
+        name := tokenText(p,nameToken)
+        key := path + fmt.sprint(testHookNumber(name))
+        if pkg.hooks[key] != "" { pkg.diagnostic = "duplicate test hook " + name }
+        pkg.serial = pkg.serial+1
+        symbol := fmt.sprintf("runTestHook%d",pkg.serial)
+        pkg.hooks[key] = "try " + symbol + "()"
+        return "fun " + symbol + "() !void " + body
+    }
+    name := testDescription(p,nameToken,pkg)
+    context := tokenText(p,contextToken)
+    bench := tokenText(p,nameToken-1) == "bench"
+    table := p.tokens[decl.mainToken].tag == "kw_for"
+    if bench and state.bench == "" { return "" }
+    var count = 1
+    var rows AstNode
+    if table {
+        rows = p.nodes[p.extra[decl.lhs+3]]
+        count = rows.rhs
+    }
+    var result = ""
+    for i in 0..count {
+        var c TestCase
+        c.name = name
+        c.file = path
+        var row AstNode
+        if table {
+            row = p.nodes[p.extra[rows.lhs+i]]
+            c.name = name + "/" + testDescription(p,row.mainToken,pkg)
+        }
+        if not cliContains(c.name,state.filter) { continue }
+        pkg.serial = pkg.serial+1
+        symbol := fmt.sprintf("runTestBody%d",pkg.serial)
+        if p.extra[decl.lhs+4] != 0 {
+            result = result + testFuzzSource(pkg,p,decl,&c,symbol,context) + "\n"
+        } else {
+            if bench { c.mode = 1 }
+            c.call = "try " + symbol + (if bench :: "(b)" else "(t)")
+            ty := if bench :: "&testing.B" else "&testing.T"
+            block := if table :: testTableBody(p,decl,row) else body
+            result = result + "fun " + symbol + "(" + context + " " + ty + ") !void " + block + "\n"
+        }
+        pkg.cases = append(pkg.cases,c)
+    }
+    return result
+}
+
+fun testLegacy(pkg &TestPackage, p &Parser, n AstNode, name string, path string) {
+    var count = 0
+    for p.extra[n.lhs+count] != count { count = count+1 }
+    if count > 1 { pkg.diagnostic = name + " expects zero arguments or a single test context"
+        return }
+    var c TestCase
+    c.name = path + "::" + name
+    c.file = path
+    c.call = name + (if count == 0 :: "()" else "(t)")
+    result := p.extra[n.lhs+count+2]
+    if result != 0 and p.tokens[p.nodes[result].mainToken].tag == "bang" { c.call = "try " + c.call }
+    pkg.cases = append(pkg.cases,c)
+}
+
+fun testSource(state &CliTestState, pkg &TestPackage, path string, source string, discover bool) {
+    p := Parser{source:source,tokens:tokenize(source),pos:0,packageNameTok:-1,
+        nodes:alloc(map[int]AstNode),extra:alloc(map[int]int),errors:alloc(map[int]ParseError),
+        nodeCount:0,extraCount:0,errorCount:0,allowStructLiterals:true}
+    parseFile(&p)
+    if p.errorCount != 0 {
+        issue := p.errors[0]
+        pkg.diagnostic = "could not discover tests (ParseFailed): " + parseFileDiagnostic(path,source,issue.offset,issue)
+        return
+    }
+    var pieces = alloc([]string,4)
+    var pos = 0
+    var imported = false
+    var needsTesting = false
+    for i in 1..p.nodeCount {
+        n := p.nodes[i]
+        if n.tag == "import_decl" and tokenText(&p,n.mainToken) == "\"testing\"" { imported = true }
+        if n.tag == "test_decl" {
+            pieces = append(pieces,source[pos..p.tokens[n.mainToken].start])
+            if discover {
+                pieces = append(pieces,testBlockSource(state,pkg,path,&p,n))
+                needsTesting = true
+                if pkg.diagnostic != "" {
+                    pkg.diagnostic = checkLocation(path,source,0,p.tokens[n.mainToken].start) + ": " + pkg.diagnostic
+                    return
+                }
+            }
+            pos = p.tokens[p.extra[n.lhs]-1].end
+        }
+        if n.tag != "fn_decl" or p.tokens[n.mainToken+1].tag != "identifier" { continue }
+        name := tokenText(&p,n.mainToken+1)
+        if name == "main" {
+            pieces = append(pieces,source[pos..p.tokens[n.mainToken+1].start] + "runTestOriginalMain")
+            pos = p.tokens[n.mainToken+1].end
+        }
+        if discover and len(name) >= 5 and name[..5] == "test_" and cliContains(name,state.filter) {
+            testLegacy(pkg,&p,n,name,path)
+        }
+    }
+    pieces = append(pieces,source[pos..])
+    if needsTesting and not imported { pieces = append(pieces,"\nuse \"testing\"\n") }
+    pkg.paths = append(pkg.paths,path)
+    pkg.sources = append(pkg.sources,toolsJoin(pieces,0,len(pieces)))
+}

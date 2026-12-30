@@ -1,254 +1,569 @@
 package flag
 
+use "errors"
 use "fmt"
 use "os"
 use "strconv"
+use "strings"
 use "time"
 
-// FlagSet represents a set of defined flags.
+// The backing slice of each definition has exactly one element. Keeping it
+// separate from the sorted list makes returned pointers stable across adds,
+// set copies and command dispatch. Related sets share the same cell.
+type Value struct {
+    text string
+    number int
+    flag bool
+    real f64
+    delay time.Duration
+    provided bool
+}
+
+type Record struct {
+    info FlagInfo
+    cell []Value
+}
+
+type Branch struct {
+    name string
+    description string
+    set []FlagSet
+}
+
 pub FlagSet struct {
-    name        string
+    name string
     description string
-    parsed      bool
-    args        []string
+    parsed bool
+    args []string
+    records []Record
+    order []int
+    commands []Branch
+    commandOrder []int
+    matched (&FlagSet)?
+    matchedName string
 }
 
-// FlagError represents errors during flag parsing.
-pub type FlagError = .undefinedFlag
-    | .invalidValue
-    | .helpRequested
-    | .missingRequired
-    | .unknownCommand
+// Parsing returns a descriptive error string in the !void error arm.
+// FlagError names the corresponding error categories.
+pub type FlagError = .undefinedFlag | .invalidValue | .helpRequested | .missingRequired | .unknownCommand
 
-// Command represents a subcommand with its own flag set.
+// Command is retained for source compatibility. Register commands on a
+// FlagSet and use the returned child set to define their flags.
 pub Command struct {
-    name        string
+    name string
     description string
-    flags       FlagSet
+    flags FlagSet
 }
 
-// FlagInfo contains metadata about a defined flag.
+// FlagInfo is a snapshot. kind is one of string, int, float, bool, duration.
 pub FlagInfo struct {
-    name          string
-    usage         string
-    defaultValue string
-    required      bool
-    isSet        bool
+    pub name string
+    pub usage string
+    pub defaultValue string
+    pub required bool
+    pub isSet bool
+    pub kind string
 }
 
-// new returns a new empty FlagSet with the given name.
-pub fun new(name string) FlagSet {
-    return FlagSet{ name: name, description: "", parsed: false, args: alloc([]string, 0) }
-}
+pub fun new(name string) FlagSet { return newWithDescription(name, "") }
 
-// newWithDescription returns a new FlagSet with the given name and description.
 pub fun newWithDescription(name string, description string) FlagSet {
-    return FlagSet{ name: name, description: description, parsed: false, args: alloc([]string, 0) }
+    var result FlagSet
+    result.name = name
+    result.description = description
+    result.args = []string{}
+    return result
 }
 
-// stringFlag defines a string flag with the given name, default value, and usage.
-pub fun (f &FlagSet) stringFlag(name string, default string, usage string) (&string)? {
-    return null
+fun validName(name string) bool {
+    if len(name) == 0 or name[0] == '-' { return false }
+    for ch in name {
+        if ch == '=' or ch <= 32 or ch == 127 { return false }
+    }
+    return true
 }
 
-// intFlag defines an int flag with the given name, default value, and usage.
-pub fun (f &FlagSet) intFlag(name string, default int, usage string) (&int)? {
-    return null
+fun less(a string, b string) bool {
+    var i = 0
+    for i < len(a) and i < len(b) {
+        if a[i] != b[i] { return a[i] < b[i] }
+        i = i + 1
+    }
+    return len(a) < len(b)
 }
 
-// boolFlag defines a bool flag with the given name, default value, and usage.
-pub fun (f &FlagSet) boolFlag(name string, default bool, usage string) (&bool)? {
-    return null
+fun (f @FlagSet) position(name string) int {
+    var lo = 0
+    var hi = len(f.records)
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if less(f.records[f.order[mid]].info.name, name) { lo = mid + 1 }
+        else { hi = mid }
+    }
+    return lo
 }
 
-// floatFlag defines a float flag with the given name, default value, and usage.
-pub fun (f &FlagSet) floatFlag(name string, default f64, usage string) (&f64)? {
-    return null
+fun (f @FlagSet) lookup(name string) int {
+    let pos = f.position(name)
+    if pos == len(f.records) { return -1 }
+    let index = f.order[pos]
+    return if f.records[index].info.name == name :: index else -1
 }
 
-// durationFlag defines a duration flag with the given name, default value, and usage.
-pub fun (f &FlagSet) durationFlag(name string, default time.Duration, usage string) (&time.Duration)? {
-    return null
+// Shift indexes only. Moving an owning record while a caller holds a
+// pointer would invalidate the borrow at the old value's generation.
+fun insertIndex(order []int, pos int) []int {
+    var i = len(order)
+    var result = append(order, i)
+    for i > pos {
+        result[i] = result[i - 1]
+        i = i - 1
+    }
+    result[pos] = len(order)
+    return result
 }
 
-// stringFlagRequired defines a required string flag with the given name and usage.
-// parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) stringFlagRequired(name string, usage string) (&string)? {
-    return null
+fun (f &FlagSet) define(name string, kind string, usage string, text string, required bool, value Value) int {
+    if not validName(name) or f.lookup(name) >= 0 { return -1 }
+    let pos = f.position(name)
+    let index = len(f.records)
+    let info = FlagInfo{name:name, kind:kind, usage:usage, defaultValue:text, required:required, isSet:false}
+    f.order = insertIndex(f.order, pos)
+    f.records = append(f.records, Record{info:info, cell:[]Value{value}})
+    return index
 }
 
-// intFlagRequired defines a required int flag with the given name and usage.
-// parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) intFlagRequired(name string, usage string) (&int)? {
-    return null
+// inherit shares the parent's values and set-state for flags that have no
+// local definition. Earlier imports take precedence over later imports.
+// Used to assemble a temporary set for command-line dispatch.
+pub fun (f &FlagSet) inherit(parent &FlagSet) {
+    for record in parent.records {
+        if f.lookup(record.info.name) < 0 {
+            let pos = f.position(record.info.name)
+            f.order = insertIndex(f.order, pos)
+            f.records = append(f.records, record)
+        }
+    }
 }
 
-// boolFlagRequired defines a required bool flag with the given name and usage.
-// parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) boolFlagRequired(name string, usage string) (&bool)? {
-    return null
-}
-
-// floatFlagRequired defines a required float flag with the given name and usage.
-// parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) floatFlagRequired(name string, usage string) (&f64)? {
-    return null
-}
-
-// durationFlagRequired defines a required duration flag with the given name and usage.
-// parse returns FlagError.missingRequired if this flag is not provided.
-pub fun (f &FlagSet) durationFlagRequired(name string, usage string) (&time.Duration)? {
-    return null
-}
-
-// addCommand registers a subcommand with the given name and description.
-// Returns a pointer to the subcommand's FlagSet so flags can be defined on it.
 pub fun (f &FlagSet) addCommand(name string, description string) (&FlagSet)? {
-    return null
+    if not validName(name) { return null }
+    var pos = 0
+    var i = len(f.commands)
+    for pos < i and less(f.commands[f.commandOrder[pos]].name, name) { pos = pos + 1 }
+    if pos < i and f.commands[f.commandOrder[pos]].name == name { return null }
+    var child = []FlagSet{newWithDescription(name, description)}
+    let branch = Branch{name:name, description:description, set:child}
+    f.commandOrder = insertIndex(f.commandOrder, pos)
+    f.commands = append(f.commands, branch)
+    return &child[0]
 }
 
-// parse parses the command-line flags from the given arguments.
+// Duration components are unsigned so that the negative limit is valid.
+// Reading the fractional digits right to left gives exact truncation to
+// nanoseconds, even for arbitrarily long fractional input.
+fun parseDuration(text string) !time.Duration {
+    if text == "" { return FlagError.invalidValue }
+    let neg = text[0] == '-'
+    var i = if neg or text[0] == '+' :: 1 else 0
+    if i == len(text) { return FlagError.invalidValue }
+    if text[i..] == "0" { return time.Duration(0) }
+    var limit u64 = 9223372036854775807
+    if neg { limit = limit + 1 }
+    var total u64 = 0
+    for i < len(text) {
+        let start = i
+        for i < len(text) and text[i] >= '0' and text[i] <= '9' { i = i + 1 }
+        var whole u64 = 0
+        if i > start { whole = try strconv.parseUint(text[start..i], 10) }
+        let digits = i - start
+        var frac = i
+        if i < len(text) and text[i] == '.' {
+            i = i + 1
+            frac = i
+            for i < len(text) and text[i] >= '0' and text[i] <= '9' { i = i + 1 }
+        }
+        if digits == 0 and frac == i { return FlagError.invalidValue }
+        let unitStart = i
+        for i < len(text) and text[i] != '.' and (text[i] < '0' or text[i] > '9') { i = i + 1 }
+        var scale = 0
+        switch text[unitStart..i] {
+            "ns" :: { scale = 1 },
+            "us", "µs", "μs" :: { scale = 1000 },
+            "ms" :: { scale = 1000000 },
+            "s" :: { scale = 1000000000 },
+            "m" :: { scale = 60000000000 },
+            "h" :: { scale = 3600000000000 },
+            _ :: { return FlagError.invalidValue },
+        }
+        if whole > (limit - total) / u64(scale) { return FlagError.invalidValue }
+        total = total + whole * u64(scale)
+        var part = 0
+        var j = unitStart
+        for j > frac {
+            j = j - 1
+            part = (part + (int(text[j]) - 48) * scale) / 10
+        }
+        if u64(part) > limit - total { return FlagError.invalidValue }
+        total = total + u64(part)
+    }
+    let n = int(total)
+    let result = if neg and n > 0 :: -n else n
+    return time.Duration(result)
+}
+
+fun fraction(value int, scale int) string {
+    if value == 0 { return "" }
+    let digits = strconv.itoa(scale + value)
+    var end = len(digits)
+    for digits[end - 1] == '0' { end = end - 1 }
+    return "." + digits[1..end]
+}
+
+fun durationText(value time.Duration) string {
+    let x = int(value)
+    if x == 0 { return "0s" }
+    var prefix = ""
+    var n = u64(x)
+    if x < 0 {
+        prefix = "-"
+        n = u64(0) - n
+    }
+    if n < 1000 { return prefix + strconv.itoa(int(n)) + "ns" }
+    if n < 1000000 { return prefix + strconv.itoa(int(n / 1000)) + fraction(int(n % 1000), 1000) + "µs" }
+    if n < 1000000000 { return prefix + strconv.itoa(int(n / 1000000)) + fraction(int(n % 1000000), 1000000) + "ms" }
+    let seconds = int(n / 1000000000)
+    if seconds >= 3600 { prefix = prefix + strconv.itoa(seconds / 3600) + "h" }
+    if seconds >= 60 { prefix = prefix + strconv.itoa(seconds / 60 % 60) + "m" }
+    return prefix + strconv.itoa(seconds % 60) + fraction(int(n % 1000000000), 1000000000) + "s"
+}
+
+
+pub fun (f &FlagSet) stringFlag(name string, default string, usage string) (&string)? {
+    var value Value
+    value.text = default
+    let index = f.define(name, "string", usage, default, false, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].text
+}
+
+pub fun (f &FlagSet) stringFlagRequired(name string, usage string) (&string)? {
+    var value Value
+    let index = f.define(name, "string", usage, "", true, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].text
+}
+
+pub fun (f &FlagSet) intFlag(name string, default int, usage string) (&int)? {
+    var value Value
+    value.number = default
+    let index = f.define(name, "int", usage, strconv.itoa(default), false, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].number
+}
+
+pub fun (f &FlagSet) intFlagRequired(name string, usage string) (&int)? {
+    var value Value
+    let index = f.define(name, "int", usage, "", true, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].number
+}
+
+pub fun (f &FlagSet) boolFlag(name string, default bool, usage string) (&bool)? {
+    var value Value
+    value.flag = default
+    let index = f.define(name, "bool", usage, strconv.formatBool(default), false, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].flag
+}
+
+pub fun (f &FlagSet) boolFlagRequired(name string, usage string) (&bool)? {
+    var value Value
+    let index = f.define(name, "bool", usage, "", true, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].flag
+}
+
+pub fun (f &FlagSet) floatFlag(name string, default f64, usage string) (&f64)? {
+    var value Value
+    value.real = default
+    let index = f.define(name, "float", usage, strconv.formatFloat(default, 'g', -1), false, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].real
+}
+
+pub fun (f &FlagSet) floatFlagRequired(name string, usage string) (&f64)? {
+    var value Value
+    let index = f.define(name, "float", usage, "", true, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].real
+}
+
+pub fun (f &FlagSet) durationFlag(name string, default time.Duration, usage string) (&time.Duration)? {
+    var value Value
+    value.delay = default
+    let index = f.define(name, "duration", usage, durationText(default), false, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].delay
+}
+
+pub fun (f &FlagSet) durationFlagRequired(name string, usage string) (&time.Duration)? {
+    var value Value
+    let index = f.define(name, "duration", usage, "", true, value)
+    if index < 0 { return null }
+    return &f.records[index].cell[0].delay
+}
+
+fun assign(record Record, raw string) !void {
+    var cell = record.cell
+    switch record.info.kind {
+        "string" :: { cell[0].text = raw },
+        "int" :: { cell[0].number = try strconv.parseInt(raw, 0) },
+        "bool" :: { cell[0].flag = try strconv.parseBool(raw) },
+        "float" :: { cell[0].real = try strconv.parseFloat(raw) },
+        "duration" :: { cell[0].delay = try parseDuration(raw) },
+        _ :: { return FlagError.invalidValue },
+    }
+    cell[0].provided = true
+}
+
+fun (f &FlagSet) clear() {
+    f.args = []string{}
+    f.parsed = false
+    f.matched = null
+    f.matchedName = ""
+    for record in f.records {
+        var cell = record.cell
+        cell[0].provided = false
+    }
+    for branch in f.commands {
+        var set = branch.set
+        set[0].clear()
+    }
+}
+
+fun (f @FlagSet) checkRequired() !void {
+    var missing = alloc([]string, 0)
+    for index in f.order {
+        let r = f.records[index]
+        if r.info.required and not r.cell[0].provided {
+            missing = append(missing, "-" + r.info.name)
+        }
+    }
+    if len(missing) != 0 { return errors.new("required flag(s) not set: " + strings.join(missing, ", ")) }
+}
+
+// Each parse resets the positional arguments, command and set bits. Values
+// keep their latest successful assignment until they are explicitly replaced.
 pub fun (f &FlagSet) parse(arguments []string) !void {
+    f.clear()
+    try f.parseArgs(arguments)
 }
 
-// setDescription sets the description used in auto-generated help text.
-pub fun (f &FlagSet) setDescription(desc string) {
+fun (f &FlagSet) parseArgs(arguments []string) !void {
+    f.parsed = true
+    var i = 0
+    for i < len(arguments) {
+        let arg = arguments[i]
+        if arg == "--" {
+            i = i + 1
+            break
+        }
+        if len(arg) < 2 or arg[0] != '-' {
+            if len(f.commands) == 0 { break }
+            for branch in f.commands {
+                if branch.name == arg {
+                    var set = branch.set
+                    f.matched = &set[0]
+                    f.matchedName = arg
+                    try set[0].parseArgs(arguments[i + 1..])
+                    try f.checkRequired()
+                    return
+                }
+            }
+            return errors.new("unknown command " + strconv.quote(arg))
+        }
+        i = i + 1
+        let start = if arg[1] == '-' :: 2 else 1
+        var end = start
+        for end < len(arg) and arg[end] != '=' { end = end + 1 }
+        let name = arg[start..end]
+        let index = f.lookup(name)
+        if index < 0 {
+            if name == "h" or name == "help" {
+                f.usage()
+                return FlagError.helpRequested
+            }
+            return errors.new("flag provided but not defined: -" + name)
+        }
+        let record = f.records[index]
+        var raw = ""
+        if end < len(arg) { raw = arg[end + 1..] }
+        else if record.info.kind == "bool" { raw = "true" }
+        else {
+            if i >= len(arguments) { return errors.new("flag needs an argument: -" + name) }
+            raw = arguments[i]
+            i = i + 1
+        }
+        switch assign(record, raw) {
+            .ok :: {},
+            .err(reason) :: {
+                return errors.new("invalid value " + strconv.quote(raw) + " for flag -" + name + ": " + reason)
+            },
+        }
+    }
+    for i < len(arguments) {
+        f.args = append(f.args, arguments[i])
+        i = i + 1
+    }
+    try f.checkRequired()
 }
 
-// args returns the non-flag arguments after parsing.
-pub fun (f @FlagSet) args() []string {
-    return f.args
-}
+pub fun (f &FlagSet) setDescription(desc string) { f.description = desc }
 
-// nArg returns the number of non-flag arguments.
-pub fun (f @FlagSet) nArg() int {
-    return 0
-}
+pub fun (f @FlagSet) args() []string { return f.args }
 
-// arg returns the i-th non-flag argument.
+pub fun (f @FlagSet) nArg() int { return len(f.args) }
+
 pub fun (f @FlagSet) arg(i int) string {
-    return ""
+    if i < 0 or i >= len(f.args) { return "" }
+    return f.args[i]
 }
 
-// nFlag returns the number of flags that have been set.
 pub fun (f @FlagSet) nFlag() int {
-    return 0
+    var count = 0
+    for r in f.records {
+        if r.cell[0].provided { count = count + 1 }
+    }
+    return count
 }
 
-// usage prints usage information to stderr.
+fun programName() string {
+    let argv = os.args()
+    if len(argv) == 0 { return "" }
+    let name = argv[0]
+    var pos = len(name)
+    for pos > 0 and name[pos - 1] != '/' and name[pos - 1] != '\\' { pos = pos - 1 }
+    return name[pos..]
+}
+
+fun flagLabel(info FlagInfo) string {
+    if info.kind == "bool" { return "--" + info.name }
+    return "--" + info.name + " " + info.kind
+}
+
+fun writeLine(out &strings.Builder, name string, width int, text string) {
+    out.writeString("  " + name)
+    out.writeString(strings.repeat(" ", width - len(name) + 2))
+    out.writeString(text + "\n")
+}
+
 pub fun (f @FlagSet) usage() {
+    let text = f.helpText()
+    fmt.eprintln(text[..len(text) - 1])
 }
 
-// helpText returns the auto-generated help text as a string.
 pub fun (f @FlagSet) helpText() string {
-    return ""
+    var out strings.Builder
+    let name = if f.name == "" :: programName() else f.name
+    out.writeString("Usage: " + name + " [flags]")
+    if len(f.commands) > 0 { out.writeString(" <command>") }
+    out.writeString("\n")
+    if f.description != "" { out.writeString("\n" + f.description + "\n") }
+    if len(f.commands) > 0 {
+        var width = 0
+        for c in f.commands {
+            if len(c.name) > width { width = len(c.name) }
+        }
+        out.writeString("\nCommands:\n")
+        for index in f.commandOrder {
+            let c = f.commands[index]
+            writeLine(&out, c.name, width, c.description)
+        }
+    }
+    if len(f.records) > 0 {
+        let help = f.lookup("help") < 0
+        var width = if help :: 6 else 0
+        for record in f.records {
+            let n = len(flagLabel(record.info))
+            if n > width { width = n }
+        }
+        out.writeString("\nFlags:\n")
+        for index in f.order {
+            let info = f.records[index].info
+            let suffix = if info.required :: "(required)" else "(default: " + info.defaultValue + ")"
+            let usage = if info.usage == "" :: suffix else info.usage + " " + suffix
+            writeLine(&out, flagLabel(info), width, usage)
+        }
+        if help { writeLine(&out, "--help", width, "Show this help") }
+    }
+    return out.string()
 }
 
-// isSet reports whether the named flag has been set.
 pub fun (f @FlagSet) isSet(name string) bool {
-    return false
+    let i = f.lookup(name)
+    return i >= 0 and f.records[i].cell[0].provided
 }
 
-// command returns the FlagSet of the matched subcommand after parsing,
-// or null if no subcommand was matched.
-pub fun (f @FlagSet) command() (&FlagSet)? {
-    return null
+// A value receiver preserves the stored child handle. A read-only source
+// still carries its access restriction into the returned handle.
+pub fun (f FlagSet) command() (&FlagSet)? { return f.matched }
+
+pub fun (f @FlagSet) commandName() string { return f.matchedName }
+
+fun snapshot(r Record) FlagInfo {
+    var info = r.info
+    info.isSet = r.cell[0].provided
+    return info
 }
 
-// commandName returns the name of the matched subcommand after parsing,
-// or an empty string if no subcommand was matched.
-pub fun (f @FlagSet) commandName() string {
-    return ""
-}
-
-// flagInfo returns metadata about the named flag, or null if not found.
 pub fun (f @FlagSet) flagInfo(name string) FlagInfo? {
-    return null
+    let i = f.lookup(name)
+    if i < 0 { return null }
+    return snapshot(f.records[i])
 }
 
-// visitFlags calls the visitor function for each defined flag.
 pub fun (f @FlagSet) visitFlags(visitor fun(info FlagInfo)) {
+    for index in f.order { visitor(snapshot(f.records[index])) }
 }
 
-// Package-level convenience functions using a default FlagSet.
 
-// defaultFlags is the default FlagSet used by package-level functions.
+// The convenience functions operate on this process-wide set.
 pub var defaultFlags = new("")
 
-// stringFlag defines a string flag on the default FlagSet.
-pub fun stringFlag(name string, default string, usage string) (&string)? {
-    return null
-}
+pub fun stringFlag(name string, default string, usage string) (&string)? { return defaultFlags.stringFlag(name, default, usage) }
 
-// intFlag defines an int flag on the default FlagSet.
-pub fun intFlag(name string, default int, usage string) (&int)? {
-    return null
-}
+pub fun intFlag(name string, default int, usage string) (&int)? { return defaultFlags.intFlag(name, default, usage) }
 
-// boolFlag defines a bool flag on the default FlagSet.
-pub fun boolFlag(name string, default bool, usage string) (&bool)? {
-    return null
-}
+pub fun boolFlag(name string, default bool, usage string) (&bool)? { return defaultFlags.boolFlag(name, default, usage) }
 
-// floatFlag defines a float flag on the default FlagSet.
-pub fun floatFlag(name string, default f64, usage string) (&f64)? {
-    return null
-}
+pub fun floatFlag(name string, default f64, usage string) (&f64)? { return defaultFlags.floatFlag(name, default, usage) }
 
-// durationFlag defines a duration flag on the default FlagSet.
-pub fun durationFlag(name string, default time.Duration, usage string) (&time.Duration)? {
-    return null
-}
+pub fun durationFlag(name string, default time.Duration, usage string) (&time.Duration)? { return defaultFlags.durationFlag(name, default, usage) }
 
-// stringFlagRequired defines a required string flag on the default FlagSet.
-pub fun stringFlagRequired(name string, usage string) (&string)? {
-    return null
-}
+pub fun stringFlagRequired(name string, usage string) (&string)? { return defaultFlags.stringFlagRequired(name, usage) }
 
-// intFlagRequired defines a required int flag on the default FlagSet.
-pub fun intFlagRequired(name string, usage string) (&int)? {
-    return null
-}
+pub fun intFlagRequired(name string, usage string) (&int)? { return defaultFlags.intFlagRequired(name, usage) }
 
-// boolFlagRequired defines a required bool flag on the default FlagSet.
-pub fun boolFlagRequired(name string, usage string) (&bool)? {
-    return null
-}
+pub fun boolFlagRequired(name string, usage string) (&bool)? { return defaultFlags.boolFlagRequired(name, usage) }
 
-// floatFlagRequired defines a required float flag on the default FlagSet.
-pub fun floatFlagRequired(name string, usage string) (&f64)? {
-    return null
-}
+pub fun floatFlagRequired(name string, usage string) (&f64)? { return defaultFlags.floatFlagRequired(name, usage) }
 
-// durationFlagRequired defines a required duration flag on the default FlagSet.
-pub fun durationFlagRequired(name string, usage string) (&time.Duration)? {
-    return null
-}
+pub fun durationFlagRequired(name string, usage string) (&time.Duration)? { return defaultFlags.durationFlagRequired(name, usage) }
 
-// addCommand registers a subcommand on the default FlagSet.
-pub fun addCommand(name string, description string) (&FlagSet)? {
-    return null
-}
+pub fun addCommand(name string, description string) (&FlagSet)? { return defaultFlags.addCommand(name, description) }
 
-// parse parses the command-line flags from os.args().
 pub fun parse() !void {
+    let argv = os.args()
+    if len(argv) == 0 { try defaultFlags.parse([]string{})
+        return }
+    try defaultFlags.parse(argv[1..])
 }
 
-// args returns the non-flag command-line arguments.
-pub fun args() []string {
-    return alloc([]string, 0)
-}
+pub fun args() []string { return defaultFlags.args() }
 
-// usage prints usage information to stderr.
-pub fun usage() {
-}
+pub fun usage() { defaultFlags.usage() }
 
-// command returns the matched subcommand's FlagSet from the default FlagSet.
-pub fun command() (&FlagSet)? {
-    return null
-}
+pub fun command() (&FlagSet)? { return defaultFlags.command() }
 
-// commandName returns the matched subcommand name from the default FlagSet.
-pub fun commandName() string {
-    return ""
-}
+pub fun commandName() string { return defaultFlags.commandName() }

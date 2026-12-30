@@ -1,5 +1,5 @@
 // expect: 0 0 /src/main.run
-// expect: ../../a/c file.txt some .txt true
+// expect: ../../a/c file.txt some/file.txt .txt true
 // expect: some/ file.txt 0
 // expect: true false ../c/d
 // expect: false true a/c ..

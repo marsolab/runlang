@@ -14,13 +14,37 @@ let basePointByte0 = 9
 
 // PublicKey is an X25519 public key (32 bytes).
 pub PublicKey struct {
+    implements { crypto.PublicKey }
     data []byte
 }
 
 // PrivateKey is an X25519 private key (32 bytes).
 pub PrivateKey struct {
+    implements { crypto.PrivateKey }
     data []byte
 }
+
+fun owned(data []byte) []byte {
+    var result = alloc([]byte, len(data))
+    for b in data { result = append(result, b) }
+    return result
+}
+
+// Import raw 32-byte values. The shared-secret operation rejects low-order
+// inputs that give an all-zero result. Import never performs an exchange.
+pub fun newPublicKey(data []byte) !PublicKey {
+    if len(data) != pointSize { return crypto.CryptoError.invalidKeyLength }
+    return PublicKey{data: owned(data)}
+}
+
+pub fun newPrivateKey(data []byte) !PrivateKey {
+    if len(data) != scalarSize { return crypto.CryptoError.invalidKeyLength }
+    return PrivateKey{data: owned(data)}
+}
+
+pub fun (k @PublicKey) bytes() []byte { return owned(k.data) }
+pub fun (k @PrivateKey) bytes() []byte { return owned(k.data) }
+pub fun (k @PrivateKey) public() crypto.PublicKey { return k.publicKey() }
 
 // --- Internal helpers ---
 

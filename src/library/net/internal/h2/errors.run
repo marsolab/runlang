@@ -1,0 +1,33 @@
+package h2
+
+pub type Http2Error = .protocolError
+    | .internalError
+    | .flowControlError
+    | .settingsTimeout
+    | .streamClosed
+    | .frameSizeError
+    | .refusedStream
+    | .cancel
+    | .compressionError
+    | .connectError
+    | .enhanceYourCalm
+    | .inadequateSecurity
+
+let messages = []string{
+    "", "Http2Error.protocolError", "Http2Error.internalError",
+    "Http2Error.flowControlError", "Http2Error.settingsTimeout",
+    "Http2Error.streamClosed", "Http2Error.frameSizeError",
+    "Http2Error.refusedStream", "Http2Error.cancel",
+    "Http2Error.compressionError", "Http2Error.connectError",
+    "Http2Error.enhanceYourCalm", "Http2Error.inadequateSecurity",
+}
+
+pub fun message(code int) string {
+    if code <= 0 or code >= len(messages) { return messages[2] }
+    return messages[code]
+}
+
+pub fun wireCode(err string) int {
+    for i in 0..len(messages) { if messages[i] == err { return i } }
+    return 2
+}

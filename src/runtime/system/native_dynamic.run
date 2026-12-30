@@ -77,6 +77,7 @@ pub fun runNativeDynamicEqual(a int, b int) int {
     if tag == 10 or tag == 11 {
         return flag(floatValue(x.word, tag == 11) == floatValue(y.word, tag == 11))
     }
+    if x.kind == channelKind { return flag(x.word == y.word) }
     if tag >= 256 and x.kind != refKind { return flag(identity(objectAt(a)) == identity(objectAt(b))) }
     if x.kind == stringKind { return runNativeStrEqual(x.word, y.word) }
     if x.kind == refKind and x.word != 0 and y.word != 0 {
@@ -123,4 +124,48 @@ pub fun runNativeDispatchReceiver(frame int, slot int, packet int, depth int) in
     copy := runNativeValueCopy(loc.kind, readWord(loc), flag(ref.readOnly))
     if loc.kind == wordKind { return copy }
     return runNativeValueAdopt(frame, slot, loc.kind, copy, depth)
+}
+
+// Read-only metadata for the assertion operators. A cursor is always
+// advanced against the original map and never exposes a bucket address.
+// length=0, capacity=1, nil=2, next map entry=3, variant tag=4.
+pub fun runNativeDynamicInfo(value int, op int, index int) int {
+    obj := objectAt(value)
+    cell := field(obj, 1)
+    if op == 2 {
+        if field(obj, 0).word == 0 { return 1 }
+        if cell.kind == wordKind or cell.kind == stringKind { return 0 }
+        if cell.word == 0 { return 1 }
+        if cell.kind == sliceKind { return flag(box(cell.word).zero) }
+        return 0
+    }
+    if cell.kind == stringKind and op == 0 { return runNativeStrLen(cell.word) }
+    if cell.kind == sliceKind and cell.word != 0 {
+        item := box(cell.word)
+        checkSlice(@item.slice)
+        if op == 0 { return item.slice.len }
+        if op == 1 { return item.slice.cap }
+    }
+    if cell.kind == channelKind and (op == 0 or op == 1) {
+        if cell.word == 0 { return 0 }
+        ch := channelPtr(cell.word)
+        lockChannel(ch)
+        n := if op == 0 :: ch.length else ch.capacity
+        unlockChannel(ch)
+        return n
+    }
+    if cell.kind == objectKind {
+        if cell.word == 0 { return 0 }
+        object := objectAt(cell.word)
+        if int(object.resource.ptr) != 0 {
+            resource := unsafe.pointer(Resource, int(runGenRefDeref(object.resource)))
+            if int(resource.visit) != unsafe.address(visitMap) { return -1 }
+            if op == 0 { return runNativeMapLen(cell.word) }
+            if op == 3 { return runNativeMapNext(cell.word, index) }
+        } else {
+            if op == 0 { return object.count }
+            if op == 4 and object.count == 2 { return field(object, 0).word }
+        }
+    }
+    return -1
 }

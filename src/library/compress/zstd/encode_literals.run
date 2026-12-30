@@ -1,0 +1,109 @@
+package zstd
+
+use "compress/internal/huffman"
+use "unsafe"
+
+fun plainLiterals(src []byte, same bool) []byte {
+    let n = len(src)
+    let kind = if same :: 1 else 0
+    var out = alloc([]byte, n + 3)
+    if n < 32 { out = appendNumber(out, n * 8 + kind, 1) }
+    else if n < 4096 { out = appendNumber(out, n * 16 + 4 + kind, 2) }
+    else { out = appendNumber(out, n * 16 + 12 + kind, 3) }
+    if same { return append(out, src[0]) }
+    return appendBytes(out, src)
+}
+
+fun huffmanStream(src []byte, widths []int, codes []int) []byte {
+    var bits BitsOut
+    bits.data = alloc([]byte, len(src) + 1)
+    var i = len(src)
+    for i > 0 {
+        i = i - 1
+        let symbol = src[i]
+        bits.put(codes[symbol], widths[symbol])
+    }
+    bits.finish(true)
+    return bits.data
+}
+
+fun encodeLiterals(src []byte) []byte {
+    let n = len(src)
+    if n < 2 { return plainLiterals(src, false) }
+    var freq = integers(256)
+    if n < 512 {
+        for c in src { freq[c] = freq[c] + 1 }
+    } else {
+        let counts = buffer(1024)
+        let base = unsafe.sliceData(counts)
+        let data = unsafe.sliceData(src)
+        for i in 0..n {
+            let addr = base + 4 * unsafe.loadByte(data + i)
+            unsafe.store32(addr, unsafe.load32(addr) + 1)
+        }
+        for i in 0..256 { freq[i] = unsafe.load32(base + 4 * i) }
+    }
+    if freq[src[0]] == n { return plainLiterals(src, true) }
+    if n < 32 { return plainLiterals(src, false) }
+    let widths = huffman.codeWidths(freq, 11)
+    var total = 0
+    var highest = 0
+    var maxWidth = 0
+    for i in 0..256 {
+        let w = widths[i]
+        if w > 0 {
+            total = total + freq[i] * w
+            highest = i
+            if w > maxWidth { maxWidth = w }
+        }
+    }
+    if total + 16 >= n * 8 { return plainLiterals(src, false) }
+
+    // Zstandard assigns leftmost codes to the longest bit strings.
+    var weights = integers(highest + 1)
+    var codes = integers(highest + 1)
+    var code = 0
+    for rank in 1..maxWidth+1 {
+        let width = maxWidth + 1 - rank
+        for i in 0..highest+1 {
+            if widths[i] == width {
+                weights[i] = rank
+                codes[i] = unsafe.shiftRight(code, rank - 1)
+                code = code + power(rank - 1)
+            }
+        }
+    }
+    let tree = packWeights(weights[..highest])
+    if len(tree) == 0 or len(tree) + total / 8 >= n { return plainLiterals(src, false) }
+    var body = tree
+    var format = 0
+    var width = 10
+    if n <= 1023 {
+        body = appendBytes(body, huffmanStream(src, widths, codes))
+    } else {
+        if n < 16384 {
+            format = 2
+            width = 14
+        } else {
+            format = 3
+            width = 18
+        }
+        let step = (n + 3) / 4
+        let jump = len(body)
+        body = appendNumber(body, 0, 6)
+        for i in 0..4 {
+            let end = if i == 3 :: n else (i + 1) * step
+            let stream = huffmanStream(src[i * step..end], widths, codes)
+            if i < 3 {
+                body[jump + 2 * i] = byte(len(stream))
+                body[jump + 2 * i + 1] = byte(len(stream) / 256)
+            }
+            body = appendBytes(body, stream)
+        }
+    }
+    if len(body) + 2 >= n { return plainLiterals(src, false) }
+    let header = 2 + format * 4 + n * 16 + unsafe.shiftLeft(len(body), width + 4)
+    var out = alloc([]byte, len(body) + 5)
+    out = appendNumber(out, header, (4 + 2 * width) / 8)
+    return appendBytes(out, body)
+}

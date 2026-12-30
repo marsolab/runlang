@@ -1,12 +1,13 @@
-package metrics
+package main
+use "metrics"
 use "os"
 use "fmt"
 
 pub fun main() {
-    var metrics = newSet()
-    c := metrics.newCounter("queries")
+    var registry = metrics.newSet()
+    c := registry.newCounter("queries")
     c.add(42)
-    switch metrics.writePrometheus(os.stdout) {
+    switch registry.writePrometheus(os.stdout) {
         .ok :: {},
         .err(e) :: { fmt.println(e) },
     }

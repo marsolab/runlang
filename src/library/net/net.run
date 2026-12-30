@@ -1,7 +1,13 @@
 package net
 
 use "errors"
+use "crypto/rand"
 use "io"
+use "encoding/hex"
+use "strconv"
+use "strings"
+use "os"
+use "unsafe"
 use "time"
 
 // NetError represents network-related errors.
@@ -41,7 +47,7 @@ pub Ip struct {
         Addr
     }
 
-    data []byte
+    pub data []byte
 }
 
 // network returns "ip".
@@ -49,175 +55,358 @@ pub fun (ip @Ip) network() string {
     return "ip"
 }
 
-// string returns the string form of the IP address.
+// IPv4-mapped IPv6 addresses retain their wire representation in data.
+pub fun (ip @Ip) isV4() bool {
+    if len(ip.data) == 4 { return true }
+    if len(ip.data) != 16 or ip.data[10] != 255 or ip.data[11] != 255 { return false }
+    for i in 0..10 { if ip.data[i] != 0 { return false } }
+    return true
+}
+
+pub fun (ip @Ip) isV6() bool {
+    return len(ip.data) == 16 and not ip.isV4()
+}
+
+fun (ip @Ip) normalized() []byte {
+    if len(ip.data) == 16 and ip.isV4() { return ip.data[12..] }
+    return ip.data
+}
+
+// string formats IPv6 with the leftmost longest run of zero groups elided.
 pub fun (ip @Ip) string() string {
-    var text = ""
-    if len(ip.data) == 4 {
-        for i in 0..4 {
-            if i > 0 { text = text + "." }
-            text = text + digits(int(ip.data[i]), 10)
+    let data = ip.normalized()
+    if len(data) == 0 { return "<nil>" }
+    if len(data) == 4 {
+        return strconv.itoa(int(data[0])) + "." + strconv.itoa(int(data[1])) + "." + strconv.itoa(int(data[2])) + "." + strconv.itoa(int(data[3]))
+    }
+    if len(data) != 16 { return "?" + hex.encode(data) }
+
+    var best = -1
+    var width = 1
+    var i = 0
+    for i < 8 {
+        let start = i
+        for i < 8 and data[i * 2] == 0 and data[i * 2 + 1] == 0 { i = i + 1 }
+        if i - start > width {
+            best = start
+            width = i - start
         }
-    } else if len(ip.data) == 16 {
-        for i in 0..8 {
-            if i > 0 { text = text + ":" }
-            text = text + digits(256 * int(ip.data[i * 2]) + int(ip.data[i * 2 + 1]), 16)
+        i = i + 1
+    }
+    i = 0
+    var text = ""
+    for i < 8 {
+        if i == best {
+            text = text + "::"
+            i = i + width
+        } else {
+            if i > 0 and i != best + width { text = text + ":" }
+            text = text + strconv.formatInt(256 * int(data[i * 2]) + int(data[i * 2 + 1]), 16)
+            i = i + 1
         }
     }
     return text
 }
 
-fun digits(value int, base int) string {
-    let alphabet = "0123456789abcdef"
-    let digit = value % base
-    if value < base { return alphabet[digit..digit + 1] }
-    return digits(value / base, base) + alphabet[digit..digit + 1]
-}
-
-// isV4 reports whether ip is an IPv4 address.
-pub fun (ip @Ip) isV4() bool {
-    return len(ip.data) == ipv4Len
-}
-
-// isV6 reports whether ip is an IPv6 address.
-pub fun (ip @Ip) isV6() bool {
-    return len(ip.data) == ipv6Len
-}
-
-// isLoopback reports whether ip is a loopback address.
 pub fun (ip @Ip) isLoopback() bool {
-    return false
+    let d = ip.normalized()
+    if len(d) == 4 { return d[0] == 127 }
+    if len(d) != 16 or d[15] != 1 { return false }
+    for i in 0..15 { if d[i] != 0 { return false } }
+    return true
 }
 
-// isPrivate reports whether ip is a private address.
 pub fun (ip @Ip) isPrivate() bool {
-    return false
+    let d = ip.normalized()
+    if len(d) == 4 {
+        return d[0] == 10 or (d[0] == 172 and d[1] >= 16 and d[1] < 32) or (d[0] == 192 and d[1] == 168)
+    }
+    return len(d) == 16 and d[0] / 2 == 126
 }
 
-// isUnspecified reports whether ip is the unspecified address (0.0.0.0 or ::).
 pub fun (ip @Ip) isUnspecified() bool {
-    return false
+    let data = ip.normalized()
+    if len(data) != 4 and len(data) != 16 { return false }
+    for b in data { if b != 0 { return false } }
+    return true
 }
 
-// isMulticast reports whether ip is a multicast address.
 pub fun (ip @Ip) isMulticast() bool {
-    return false
+    let d = ip.normalized()
+    if len(d) == 4 { return d[0] >= 224 and d[0] < 240 }
+    return len(d) == 16 and d[0] == 255
 }
 
-// isLinkLocalUnicast reports whether ip is a link-local unicast address.
 pub fun (ip @Ip) isLinkLocalUnicast() bool {
-    return false
+    let d = ip.normalized()
+    if len(d) == 4 { return d[0] == 169 and d[1] == 254 }
+    return len(d) == 16 and d[0] == 254 and d[1] / 64 == 2
 }
 
-// isLinkLocalMulticast reports whether ip is a link-local multicast address.
 pub fun (ip @Ip) isLinkLocalMulticast() bool {
-    return false
+    let d = ip.normalized()
+    if len(d) == 4 { return d[0] == 224 and d[1] == 0 and d[2] == 0 }
+    return len(d) == 16 and d[0] == 255 and d[1] % 16 == 2
 }
 
-// isGlobalUnicast reports whether ip is a global unicast address.
 pub fun (ip @Ip) isGlobalUnicast() bool {
-    return false
+    return (len(ip.data) == 4 or len(ip.data) == 16) and not ip.equal(@ipv4Broadcast) and not ip.isUnspecified() and not ip.isLoopback() and not ip.isMulticast() and not ip.isLinkLocalUnicast()
 }
 
-// equal reports whether ip and other are the same IP address.
 pub fun (ip @Ip) equal(other @Ip) bool {
-    return false
+    let a = ip.normalized()
+    let b = other.normalized()
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) { if a[i] != b[i] { return false } }
+    return true
 }
 
-// toV4 returns the IPv4 representation of ip, or an error if ip is not
-// an IPv4 address or an IPv4-mapped IPv6 address.
 pub fun (ip @Ip) toV4() !Ip {
-    return Ip{ data: alloc([]byte, ipv4Len) }
+    let d = ip.normalized()
+    if len(d) != 4 { return NetError.invalidAddress }
+    return ipv4(d[0], d[1], d[2], d[3])
 }
 
-// toV16 returns the IPv6 representation of ip. If ip is an IPv4 address,
-// it returns the IPv4-mapped IPv6 form.
+// toV16 returns a copy, mapping IPv4 to ::ffff:a.b.c.d.
 pub fun (ip @Ip) toV16() Ip {
-    return Ip{ data: alloc([]byte, ipv6Len) }
+    if len(ip.data) != 4 and len(ip.data) != 16 { return Ip{ data: []byte{} } }
+    var data = alloc([]byte, 16)
+    if len(ip.data) == 4 {
+        for i in 0..10 { data = append(data, 0) }
+        data = append(data, 255)
+        data = append(data, 255)
+    }
+    for b in ip.data { data = append(data, b) }
+    return Ip{ data: data }
 }
 
-// mask applies the subnet mask m and returns the masked IP address.
 pub fun (ip @Ip) mask(m @IpMask) Ip {
-    return Ip{ data: alloc([]byte, 0) }
+    var data = ip.data
+    var bits = m.data
+    if len(bits) == 16 and len(data) == 4 {
+        for i in 0..12 { if bits[i] != 255 { return Ip{ data: []byte{} } } }
+        bits = bits[12..]
+    }
+    if len(bits) == 4 { data = ip.normalized() }
+    if len(data) != len(bits) { return Ip{ data: []byte{} } }
+    var out = alloc([]byte, len(data))
+    for i in 0..len(data) { out = append(out, unsafe.bitAnd(int(data[i]), int(bits[i]))) }
+    return Ip{ data: out }
 }
 
-// ipv4 creates an IPv4 address from four bytes.
 pub fun ipv4(a byte, b byte, c byte, d byte) Ip {
-    return Ip{ data: alloc([]byte, ipv4Len) }
+    return Ip{ data: []byte{a, b, c, d} }
 }
 
-// ipv6 creates an IPv6 address from eight 16-bit groups.
+// ipv6 encodes the low 16 bits of each group in network byte order.
 pub fun ipv6(a int, b int, c int, d int, e int, f int, g int, h int) Ip {
-    return Ip{ data: alloc([]byte, ipv6Len) }
+    var data = alloc([]byte, 16)
+    for group in []int{a, b, c, d, e, f, g, h} {
+        let word = unsafe.bitAnd(group, 65535)
+        data = append(data, word / 256)
+        data = append(data, word % 256)
+    }
+    return Ip{ data: data }
 }
 
-// parseIp parses an IP address string (IPv4 dotted-decimal or IPv6).
+fun decimal(s string, limit int) !int {
+    if len(s) == 0 or (len(s) > 1 and s[0] == '0') { return NetError.invalidAddress }
+    var value = 0
+    for i in 0..len(s) {
+        if s[i] < '0' or s[i] > '9' { return NetError.invalidAddress }
+        value = value * 10 + int(s[i]) - 48
+        if value > limit { return NetError.invalidAddress }
+    }
+    return value
+}
+
+fun parseV4(s string) !Ip {
+    var data = alloc([]byte, 4)
+    var start = 0
+    for i in 0..len(s) + 1 {
+        if i == len(s) or s[i] == '.' {
+            if len(data) == 4 { return NetError.invalidAddress }
+            let b = try decimal(s[start..i], 255)
+            data = append(data, b)
+            start = i + 1
+        }
+    }
+    if len(data) != 4 { return NetError.invalidAddress }
+    return Ip{ data: data }
+}
+
+fun hexDigit(b byte) int {
+    if b >= '0' and b <= '9' { return int(b) - 48 }
+    if b >= 'A' and b <= 'F' { return int(b) - 55 }
+    if b >= 'a' and b <= 'f' { return int(b) - 87 }
+    return -1
+}
+
+// parseIp accepts bare addresses without brackets, zone IDs or prefix lengths.
 pub fun parseIp(s string) !Ip {
-    return Ip{ data: alloc([]byte, 0) }
+    if len(s) < 2 or len(s) > 45 { return NetError.invalidAddress }
+    var i = 0
+    for i < len(s) and s[i] != ':' { i = i + 1 }
+    if i == len(s) { return try parseV4(s) }
+
+    var data = alloc([]byte, 16)
+    var gap = -1
+    i = 0
+    if s[0] == ':' {
+        if s[1] != ':' { return NetError.invalidAddress }
+        gap = 0
+        i = 2
+    }
+    for i < len(s) {
+        if len(data) >= 16 { return NetError.invalidAddress }
+        let start = i
+        var word = 0
+        for i < len(s) and s[i] != ':' and s[i] != '.' {
+            let digit = hexDigit(s[i])
+            if digit < 0 or i - start == 4 { return NetError.invalidAddress }
+            word = word * 16 + digit
+            i = i + 1
+        }
+        if i == start { return NetError.invalidAddress }
+        if i < len(s) and s[i] == '.' {
+            if len(data) > 12 { return NetError.invalidAddress }
+            let tail = try parseV4(s[start..])
+            for b in tail.data { data = append(data, b) }
+            break
+        }
+        data = append(data, word / 256)
+        data = append(data, word % 256)
+        if i == len(s) { break }
+        i = i + 1
+        if i == len(s) { return NetError.invalidAddress }
+        if s[i] == ':' {
+            if gap >= 0 { return NetError.invalidAddress }
+            gap = len(data)
+            i = i + 1
+        }
+    }
+    if gap < 0 {
+        if len(data) != 16 { return NetError.invalidAddress }
+    } else {
+        if len(data) == 16 { return NetError.invalidAddress }
+        let missing = 16 - len(data)
+        for j in 0..missing { data = append(data, 0) }
+        var end = 16
+        for end > gap + missing {
+            end = end - 1
+            data[end] = data[end - missing]
+        }
+        for j in gap..gap + missing { data[j] = 0 }
+    }
+    return Ip{ data: data }
 }
 
-// Well-known IP addresses.
-pub let ipv4Zero = Ip{ data: alloc([]byte, ipv4Len) }
+pub let ipv4Zero = ipv4(0, 0, 0, 0)
 pub let ipv4Loopback = ipv4(127, 0, 0, 1)
 pub let ipv4Broadcast = ipv4(255, 255, 255, 255)
-pub let ipv6Zero = Ip{ data: alloc([]byte, ipv6Len) }
-pub let ipv6Loopback = Ip{ data: alloc([]byte, ipv6Len) }
+pub let ipv6Zero = ipv6(0, 0, 0, 0, 0, 0, 0, 0)
+pub let ipv6Loopback = ipv6(0, 0, 0, 0, 0, 0, 0, 1)
 
-// ---- IP mask and network ----
-
-// IpMask represents a subnet mask.
 pub IpMask struct {
-    data []byte
+    pub data []byte
 }
 
-// size returns the number of leading ones and total bits in the mask.
-pub fun (m @IpMask) size() struct { ones int, bits int } {
-    return .{ ones: 0, bits: 0 }
+// size returns (0,0) for noncontiguous masks.
+pub fun (m @IpMask) size() struct { pub ones int, pub bits int } {
+    var ones = 0
+    var zero = false
+    for b in m.data {
+        var bit = 128
+        for bit > 0 {
+            if unsafe.bitAnd(int(b), bit) == 0 { zero = true }
+            else if zero { return .{ ones: 0, bits: 0 } }
+            else { ones = ones + 1 }
+            bit = bit / 2
+        }
+    }
+    return .{ ones: ones, bits: len(m.data) * 8 }
 }
 
-// string returns the hexadecimal form of the mask.
 pub fun (m @IpMask) string() string {
-    return ""
+    if len(m.data) == 0 { return "<nil>" }
+    return hex.encode(m.data)
 }
 
-// cidrMask returns an IpMask consisting of ones leading 1 bits
-// followed by zeros 0 bits, up to a total of bits bits.
 pub fun cidrMask(ones int, bits int) IpMask {
-    return IpMask{ data: alloc([]byte, bits / 8) }
+    if ones < 0 or ones > bits or bits % 8 != 0 { return IpMask{ data: []byte{} } }
+    var data = alloc([]byte, bits / 8)
+    for i in 0..bits / 8 {
+        let n = ones - i * 8
+        if n >= 8 { data = append(data, 255) }
+        else if n <= 0 { data = append(data, 0) }
+        else { data = append(data, 256 - unsafe.shiftLeft(1, 8 - n)) }
+    }
+    return IpMask{ data: data }
 }
 
-// ipv4Mask returns an IPv4 subnet mask from four bytes.
 pub fun ipv4Mask(a byte, b byte, c byte, d byte) IpMask {
-    return IpMask{ data: alloc([]byte, ipv4Len) }
+    return IpMask{ data: []byte{a, b, c, d} }
 }
 
-// IpNet represents an IP network (CIDR block).
 pub IpNet struct {
-    ip   Ip
-    mask IpMask
+    pub ip   Ip
+    pub mask IpMask
 }
 
-// contains reports whether the network includes the given IP address.
+fun (n @IpNet) normalizedMask() IpMask {
+    if n.ip.isV4() {
+        if len(n.mask.data) == 16 {
+            for i in 0..12 { if n.mask.data[i] != 255 { return IpMask{ data: []byte{} } } }
+            return IpMask{ data: n.mask.data[12..] }
+        }
+        if len(n.mask.data) == 4 { return n.mask }
+    } else if n.ip.isV6() and len(n.mask.data) == 16 { return n.mask }
+    return IpMask{ data: []byte{} }
+}
+
 pub fun (n @IpNet) contains(ip @Ip) bool {
-    return false
+    let a = n.ip.normalized()
+    let b = ip.normalized()
+    let m = n.normalizedMask()
+    if len(a) != len(b) or len(m.data) == 0 { return false }
+    for i in 0..len(a) {
+        let mask = int(m.data[i])
+        if unsafe.bitAnd(int(a[i]), mask) != unsafe.bitAnd(int(b[i]), mask) { return false }
+    }
+    return true
 }
 
-// network returns the network address (first address in the block).
 pub fun (n @IpNet) networkAddr() Ip {
     return n.ip.mask(@n.mask)
 }
 
-// string returns the CIDR notation of the network (e.g., "192.168.1.0/24").
 pub fun (n @IpNet) string() string {
-    return ""
+    let mask = n.normalizedMask()
+    if len(mask.data) == 0 { return "<nil>" }
+    let size = mask.size()
+    if size.bits == 0 { return n.ip.string() + "/" + mask.string() }
+    return n.ip.string() + "/" + strconv.itoa(size.ones)
 }
 
-// parseCidr parses a CIDR notation IP address and prefix length,
-// like "192.0.2.0/24" or "2001:db8::/32".
+// parseCidr discards host bits. Mapped IPv6 text takes a 128-bit prefix.
 pub fun parseCidr(s string) !IpNet {
-    return IpNet{
-        ip: Ip{ data: alloc([]byte, 0) },
-        mask: IpMask{ data: alloc([]byte, 0) },
+    var slash = 0
+    for slash < len(s) and s[slash] != '/' { slash = slash + 1 }
+    if slash == len(s) { return NetError.invalidAddress }
+    let ip = try parseIp(s[..slash])
+    let bits = len(ip.data) * 8
+    let ones = try decimal(s[slash + 1..], bits)
+    let mask = cidrMask(ones, bits)
+    return IpNet{ ip: ip.mask(@mask), mask: mask }
+}
+
+fun endpointString(ip @Ip, port int, zone string) string {
+    var host = ""
+    if len(ip.data) == 4 or len(ip.data) == 16 {
+        host = ip.string()
+        if zone != "" { host = host + "%" + zone }
     }
+    return joinHostPort(host, strconv.itoa(port))
 }
 
 // ---- Address types ----
@@ -228,9 +417,9 @@ pub TcpAddr struct {
         Addr
     }
 
-    ip   Ip
-    port int
-    zone string
+    pub ip   Ip
+    pub port int
+    pub zone string
 }
 
 // network returns "tcp".
@@ -240,7 +429,7 @@ pub fun (a @TcpAddr) network() string {
 
 // string returns the address in "host:port" format.
 pub fun (a @TcpAddr) string() string {
-    return joinHostPort(a.ip.string(), digits(a.port, 10))
+    return endpointString(@a.ip, a.port, a.zone)
 }
 
 // UdpAddr represents a UDP endpoint address.
@@ -249,9 +438,9 @@ pub UdpAddr struct {
         Addr
     }
 
-    ip   Ip
-    port int
-    zone string
+    pub ip   Ip
+    pub port int
+    pub zone string
 }
 
 // network returns "udp".
@@ -261,7 +450,7 @@ pub fun (a @UdpAddr) network() string {
 
 // string returns the address in "host:port" format.
 pub fun (a @UdpAddr) string() string {
-    return ""
+    return endpointString(@a.ip, a.port, a.zone)
 }
 
 // UnixAddr represents a Unix domain socket endpoint address.
@@ -270,8 +459,8 @@ pub UnixAddr struct {
         Addr
     }
 
-    name string
-    net  string
+    pub name string
+    pub net  string
 }
 
 // network returns the address's network name ("unix", "unixgram", or "unixpacket").
@@ -288,21 +477,21 @@ pub fun (a @UnixAddr) string() string {
 
 // MxRecord represents a DNS MX record.
 pub MxRecord struct {
-    host string
-    pref int
+    pub host string
+    pub pref int
 }
 
 // NsRecord represents a DNS NS record.
 pub NsRecord struct {
-    host string
+    pub host string
 }
 
 // SrvRecord represents a DNS SRV record.
 pub SrvRecord struct {
-    target   string
-    port     int
-    priority int
-    weight   int
+    pub target   string
+    pub port     int
+    pub priority int
+    pub weight   int
 }
 
 // ---- Connection interfaces ----
@@ -326,335 +515,266 @@ pub type Listener interface {
     addr() Addr
 }
 
-// ---- TcpConn ----
+// Socket handles identify shared runtime state. A copied connection has
+// the same deadlines and close state as the original. OS descriptors never
+// cross the SDK boundary.
+let endpointSize = 112
+let readLimit = 1
+let writeLimit = 2
+let bothLimits = 3
+let shutdownRead = 4
+let shutdownWrite = 5
+let unlinkOnClose = 6
+let keepAlive = 7
+let noDelay = 8
+let linger = 9
+let readBuffer = 10
+let writeBuffer = 11
+let keepAlivePeriod = 12
 
-// TcpConn represents a TCP network connection.
+fun zeros(n int) []byte {
+    var data = alloc([]byte, n)
+    for i in 0..n { data = append(data, 0) }
+    return data
+}
+
+fun boolean(b bool) int { return if b :: 1 else 0 }
+
+fun deadline(t time.Time) int {
+    if t.isZero() { return 0 }
+    let left = int(t.sub(time.now()))
+    return if left <= 0 :: -1 else left
+}
+
+fun control(id int, op int, value int) !void {
+    try __builtin_native_socket_control(id, op, value)
+}
+
+fun familyOf(network string, proto string) !int {
+    if network == proto { return 0 }
+    if network == proto + "4" { return 4 }
+    if network == proto + "6" { return 6 }
+    return errors.new("net: unsupported network " + network)
+}
+
+fun zoneIndex(zone string) !int {
+    if zone == "" { return 0 }
+    var n = 0
+    for i in 0..len(zone) {
+        if zone[i] < '0' or zone[i] > '9' { return try __builtin_native_socket_zone(zone) }
+        n = n * 10 + int(zone[i]) - 48
+        if n > 4294967295 { return NetError.invalidAddress }
+    }
+    return n
+}
+
+// See runtime/native/tcp.run for the layout shared by these intrinsics.
+fun putAddress(data []byte, pos int, ip @Ip, port int, zone string, family int) !int {
+    if port < 0 or port > 65535 { return NetError.invalidAddress }
+    let raw = ip.normalized()
+    let n = len(raw)
+    if n != 0 and n != 4 and n != 16 { return NetError.invalidAddress }
+    if (family == 4 and n == 16) or (family == 6 and n == 4) { return NetError.invalidAddress }
+    data[pos] = byte(n)
+    data[pos + 1] = byte(port / 256)
+    data[pos + 2] = byte(port % 256)
+    copy(data[pos + 3..pos + 3 + n], raw)
+    if zone != "" {
+        if n != 16 { return NetError.invalidAddress }
+        var scope = try zoneIndex(zone)
+        for i in 0..4 {
+            data[pos + 19 + i] = byte(scope % 256)
+            scope = scope / 256
+        }
+    }
+    if n == 0 { return family }
+    return if n == 16 :: 6 else 4
+}
+
+fun putPath(data []byte, pos int, name string) !void {
+    if len(name) == 0 or len(name) > 108 { return NetError.invalidAddress }
+    data[pos] = byte(len(name))
+    for i in 0..len(name) { data[pos + i + 1] = name[i] }
+}
+
+fun getIp(data []byte, start int) Ip {
+    let n = int(data[start])
+    let addr = Ip{data: data[start + 3..start + 3 + n]}
+    // Endpoint storage is reused across lookups. Each returned address
+    // owns its bytes independently of the input/output buffer.
+    let raw = addr.normalized()
+    var ip = alloc([]byte, len(raw))
+    for b in raw { ip = append(ip, b) }
+    return Ip{data: ip}
+}
+
+fun getPort(data []byte, start int) int {
+    return int(data[start + 1]) * 256 + int(data[start + 2])
+}
+
+fun getZone(data []byte, start int) string {
+    if data[start] != 16 { return "" }
+    var n = 0
+    for i in 0..4 { n = n * 256 + int(data[start + 22 - i]) }
+    return if n == 0 :: "" else strconv.itoa(n)
+}
+
+// Keep the handle and endpoint snapshots safe to copy into a task.
+// A caller may modify the Ip bytes obtained from localAddr/remoteAddr.
+Endpoint struct {
+    raw string
+    port int
+    zone string
+}
+
+fun endpoint(data []byte, start int) Endpoint {
+    let n = int(data[start])
+    return Endpoint{raw: string(data[start + 3..start + 3 + n]), port: getPort(data, start), zone: getZone(data, start)}
+}
+
+fun (a @Endpoint) tcp() TcpAddr {
+    let ip = Ip{data: a.raw}
+    return TcpAddr{ip: ip, port: a.port, zone: a.zone}
+}
+
+fun (a @Endpoint) udp() UdpAddr {
+    let ip = Ip{data: a.raw}
+    return UdpAddr{ip: ip, port: a.port, zone: a.zone}
+}
+
+fun unixEndpoint(data []byte, start int, network string) UnixAddr {
+    return UnixAddr{name: string(data[start + 1..start + 1 + int(data[start])]), net: network}
+}
+
 pub TcpConn struct {
-    implements {
-        Conn
-        io.Reader
-        io.Writer
-        io.Closer
-    }
-
-    fd     int
-    local  TcpAddr
-    remote TcpAddr
+    implements { Conn, io.Reader, io.Writer, io.Closer }
+    fd int
+    local Endpoint
+    remote Endpoint
 }
 
-// read reads data from the connection.
-pub fun (c &TcpConn) read(buf []byte) !int {
-    if c.fd < 0 { return NetError.connectionClosed }
-    return try __builtin_native_tcp_read(c.fd, buf)
-}
+pub fun (c &TcpConn) read(buf []byte) !int { return try __builtin_native_tcp_read(c.fd, buf) }
+pub fun (c &TcpConn) write(buf []byte) !int { return try __builtin_native_tcp_write(c.fd, buf) }
+pub fun (c &TcpConn) close() !void { try __builtin_native_tcp_close(c.fd) }
+pub fun (c @TcpConn) localAddr() Addr { return c.local.tcp() }
+pub fun (c @TcpConn) remoteAddr() Addr { return c.remote.tcp() }
+pub fun (c &TcpConn) setDeadline(t time.Time) !void { try control(c.fd, bothLimits, deadline(t)) }
+pub fun (c &TcpConn) setReadDeadline(t time.Time) !void { try control(c.fd, readLimit, deadline(t)) }
+pub fun (c &TcpConn) setWriteDeadline(t time.Time) !void { try control(c.fd, writeLimit, deadline(t)) }
+pub fun (c &TcpConn) setKeepalive(enabled bool) !void { try control(c.fd, keepAlive, boolean(enabled)) }
 
-// write writes data to the connection.
-pub fun (c &TcpConn) write(buf []byte) !int {
-    if c.fd < 0 { return NetError.connectionClosed }
-    return try __builtin_native_tcp_write(c.fd, buf)
-}
-
-// close closes the connection.
-pub fun (c &TcpConn) close() !void {
-    if c.fd < 0 { return NetError.connectionClosed }
-    let fd = c.fd
-    c.fd = -1
-    try __builtin_native_tcp_close(fd)
-}
-
-// localAddr returns the local network address.
-pub fun (c @TcpConn) localAddr() Addr {
-    return c.local
-}
-
-// remoteAddr returns the remote network address.
-pub fun (c @TcpConn) remoteAddr() Addr {
-    return c.remote
-}
-
-// setDeadline sets the read and write deadlines associated with the connection.
-pub fun (c &TcpConn) setDeadline(t time.Time) !void {
-    return errors.new("net: socket deadlines are not supported")
-}
-
-// setReadDeadline sets the deadline for future read calls.
-pub fun (c &TcpConn) setReadDeadline(t time.Time) !void {
-    return errors.new("net: socket deadlines are not supported")
-}
-
-// setWriteDeadline sets the deadline for future write calls.
-pub fun (c &TcpConn) setWriteDeadline(t time.Time) !void {
-    return errors.new("net: socket deadlines are not supported")
-}
-
-// setKeepalive sets whether the operating system should send keep-alive
-// messages on the connection.
-pub fun (c &TcpConn) setKeepalive(keepalive bool) !void {
-}
-
-// setKeepalivePeriod sets the period between keep-alive messages.
 pub fun (c &TcpConn) setKeepalivePeriod(d time.Duration) !void {
+    if int(d) <= 0 { return NetError.invalidAddress }
+    try control(c.fd, keepAlivePeriod, 1 + (int(d) - 1) / time.second)
 }
 
-// setNoDelay controls whether the operating system should delay packet
-// transmission in hopes of sending fewer packets (Nagle's algorithm).
-pub fun (c &TcpConn) setNoDelay(noDelay bool) !void {
-}
+pub fun (c &TcpConn) setNoDelay(enabled bool) !void { try control(c.fd, noDelay, boolean(enabled)) }
 
-// setLinger sets the behavior of close on a connection which still has
-// data waiting to be sent or acknowledged. If sec < 0, the OS finishes
-// sending data in the background. If sec == 0, the OS discards unsent data.
-// If sec > 0, the data is sent in the background as with sec < 0, but
-// the OS will wait up to sec seconds for the data to be acknowledged.
-pub fun (c &TcpConn) setLinger(sec int) !void {
-}
+// Negative disables linger, zero discards pending data, positive waits in seconds.
+pub fun (c &TcpConn) setLinger(sec int) !void { try control(c.fd, linger, sec) }
+pub fun (c &TcpConn) setReadBuffer(bytes int) !void { try control(c.fd, readBuffer, bytes) }
+pub fun (c &TcpConn) setWriteBuffer(bytes int) !void { try control(c.fd, writeBuffer, bytes) }
+pub fun (c &TcpConn) closeRead() !void { try control(c.fd, shutdownRead, 0) }
+pub fun (c &TcpConn) closeWrite() !void { try control(c.fd, shutdownWrite, 0) }
 
-// setReadBuffer sets the size of the operating system's receive buffer
-// associated with the connection.
-pub fun (c &TcpConn) setReadBuffer(bytes int) !void {
-}
-
-// setWriteBuffer sets the size of the operating system's transmit buffer
-// associated with the connection.
-pub fun (c &TcpConn) setWriteBuffer(bytes int) !void {
-}
-
-// closeRead shuts down the reading side of the TCP connection.
-pub fun (c &TcpConn) closeRead() !void {
-}
-
-// closeWrite shuts down the writing side of the TCP connection.
-pub fun (c &TcpConn) closeWrite() !void {
-}
-
-// ---- TcpListener ----
-
-// TcpListener is a TCP network listener.
 pub TcpListener struct {
-    implements {
-        Listener
-        io.Closer
-    }
-
-    fd   int
-    addr TcpAddr
+    implements { Listener, io.Closer }
+    fd int
+    bound Endpoint
 }
 
-// accept waits for and returns the next connection to the listener.
-pub fun (l &TcpListener) accept() !Conn {
-    return try l.acceptTcp()
-}
+pub fun (l &TcpListener) accept() !Conn { return try l.acceptTcp() }
 
-// acceptTcp accepts the next incoming call and returns the new TCP connection.
 pub fun (l &TcpListener) acceptTcp() !TcpConn {
-    return TcpConn{
-        fd: 0,
-        local: l.addr,
-        remote: TcpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" },
-    }
+    var endpoints = zeros(2 * endpointSize)
+    let fd = try __builtin_native_socket_accept(l.fd, endpoints)
+    return TcpConn{fd: fd, local: endpoint(endpoints, 0), remote: endpoint(endpoints, endpointSize)}
 }
 
-// close stops listening on the TCP address.
-pub fun (l &TcpListener) close() !void {
-}
+pub fun (l &TcpListener) close() !void { try __builtin_native_tcp_close(l.fd) }
+pub fun (l @TcpListener) addr() Addr { return l.bound.tcp() }
+pub fun (l &TcpListener) setDeadline(t time.Time) !void { try control(l.fd, readLimit, deadline(t)) }
 
-// addr returns the listener's network address.
-pub fun (l @TcpListener) addr() Addr {
-    return l.addr
-}
-
-// setDeadline sets the deadline associated with the listener.
-pub fun (l &TcpListener) setDeadline(t time.Time) !void {
-}
-
-// ---- UdpConn ----
-
-// UdpConn represents a UDP network connection.
 pub UdpConn struct {
-    fd     int
-    local  UdpAddr
-    remote UdpAddr
+    implements { Conn, io.Reader, io.Writer, io.Closer }
+    fd int
+    local Endpoint
+    remote Endpoint
 }
 
-// read reads a UDP packet from the connection. For connected UDP sockets.
-pub fun (c &UdpConn) read(buf []byte) !int {
-    return 0
+// read and write require a connected socket. Each operation transfers one datagram.
+pub fun (c &UdpConn) read(buf []byte) !int { return try __builtin_native_tcp_read(c.fd, buf) }
+pub fun (c &UdpConn) write(buf []byte) !int { return try __builtin_native_tcp_write(c.fd, buf) }
+
+pub fun (c &UdpConn) readFrom(buf []byte) !struct { pub n int, pub addr UdpAddr } {
+    var data = zeros(endpointSize)
+    let n = try __builtin_native_socket_recv(c.fd, buf, data)
+    return .{n: n, addr: endpoint(data, 0).udp()}
 }
 
-// write writes a UDP packet to the connection. For connected UDP sockets.
-pub fun (c &UdpConn) write(buf []byte) !int {
-    return 0
-}
-
-// readFrom reads a UDP packet, returning the number of bytes read
-// and the source address.
-pub fun (c &UdpConn) readFrom(buf []byte) !struct { n int, addr UdpAddr } {
-    return .{ n: 0, addr: UdpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" } }
-}
-
-// writeTo writes a UDP packet to the given address.
 pub fun (c &UdpConn) writeTo(buf []byte, addr @UdpAddr) !int {
-    return 0
+    var data = zeros(endpointSize)
+    try putAddress(data, 0, @addr.ip, addr.port, addr.zone, 0)
+    return try __builtin_native_socket_send(c.fd, buf, data)
 }
 
-// close closes the UDP connection.
-pub fun (c &UdpConn) close() !void {
-}
+pub fun (c &UdpConn) close() !void { try __builtin_native_tcp_close(c.fd) }
+pub fun (c @UdpConn) localAddr() Addr { return c.local.udp() }
+pub fun (c @UdpConn) remoteAddr() Addr { return c.remote.udp() }
+pub fun (c &UdpConn) setDeadline(t time.Time) !void { try control(c.fd, bothLimits, deadline(t)) }
+pub fun (c &UdpConn) setReadDeadline(t time.Time) !void { try control(c.fd, readLimit, deadline(t)) }
+pub fun (c &UdpConn) setWriteDeadline(t time.Time) !void { try control(c.fd, writeLimit, deadline(t)) }
+pub fun (c &UdpConn) setReadBuffer(bytes int) !void { try control(c.fd, readBuffer, bytes) }
+pub fun (c &UdpConn) setWriteBuffer(bytes int) !void { try control(c.fd, writeBuffer, bytes) }
 
-// localAddr returns the local network address.
-pub fun (c @UdpConn) localAddr() Addr {
-    return c.local
-}
-
-// remoteAddr returns the remote network address. Only valid for connected sockets.
-pub fun (c @UdpConn) remoteAddr() Addr {
-    return c.remote
-}
-
-// setDeadline sets the read and write deadlines.
-pub fun (c &UdpConn) setDeadline(t time.Time) !void {
-}
-
-// setReadDeadline sets the deadline for future read calls.
-pub fun (c &UdpConn) setReadDeadline(t time.Time) !void {
-}
-
-// setWriteDeadline sets the deadline for future write calls.
-pub fun (c &UdpConn) setWriteDeadline(t time.Time) !void {
-}
-
-// setReadBuffer sets the size of the operating system's receive buffer.
-pub fun (c &UdpConn) setReadBuffer(bytes int) !void {
-}
-
-// setWriteBuffer sets the size of the operating system's transmit buffer.
-pub fun (c &UdpConn) setWriteBuffer(bytes int) !void {
-}
-
-// ---- UnixConn ----
-
-// UnixConn represents a Unix domain socket connection.
 pub UnixConn struct {
-    implements {
-        Conn
-        io.Reader
-        io.Writer
-        io.Closer
-    }
-
-    fd     int
-    local  UnixAddr
+    implements { Conn, io.Reader, io.Writer, io.Closer }
+    fd int
+    local UnixAddr
     remote UnixAddr
 }
 
-// read reads data from the connection.
-pub fun (c &UnixConn) read(buf []byte) !int {
-    return 0
-}
+pub fun (c &UnixConn) read(buf []byte) !int { return try __builtin_native_tcp_read(c.fd, buf) }
+pub fun (c &UnixConn) write(buf []byte) !int { return try __builtin_native_tcp_write(c.fd, buf) }
+pub fun (c &UnixConn) close() !void { try __builtin_native_tcp_close(c.fd) }
+pub fun (c @UnixConn) localAddr() Addr { return c.local }
+pub fun (c @UnixConn) remoteAddr() Addr { return c.remote }
+pub fun (c &UnixConn) setDeadline(t time.Time) !void { try control(c.fd, bothLimits, deadline(t)) }
+pub fun (c &UnixConn) setReadDeadline(t time.Time) !void { try control(c.fd, readLimit, deadline(t)) }
+pub fun (c &UnixConn) setWriteDeadline(t time.Time) !void { try control(c.fd, writeLimit, deadline(t)) }
+pub fun (c &UnixConn) closeRead() !void { try control(c.fd, shutdownRead, 0) }
+pub fun (c &UnixConn) closeWrite() !void { try control(c.fd, shutdownWrite, 0) }
 
-// write writes data to the connection.
-pub fun (c &UnixConn) write(buf []byte) !int {
-    return 0
-}
-
-// close closes the connection.
-pub fun (c &UnixConn) close() !void {
-}
-
-// localAddr returns the local network address.
-pub fun (c @UnixConn) localAddr() Addr {
-    return c.local
-}
-
-// remoteAddr returns the remote network address.
-pub fun (c @UnixConn) remoteAddr() Addr {
-    return c.remote
-}
-
-// setDeadline sets the read and write deadlines.
-pub fun (c &UnixConn) setDeadline(t time.Time) !void {
-}
-
-// setReadDeadline sets the deadline for future read calls.
-pub fun (c &UnixConn) setReadDeadline(t time.Time) !void {
-}
-
-// setWriteDeadline sets the deadline for future write calls.
-pub fun (c &UnixConn) setWriteDeadline(t time.Time) !void {
-}
-
-// closeRead shuts down the reading side of the Unix connection.
-pub fun (c &UnixConn) closeRead() !void {
-}
-
-// closeWrite shuts down the writing side of the Unix connection.
-pub fun (c &UnixConn) closeWrite() !void {
-}
-
-// ---- UnixListener ----
-
-// UnixListener is a Unix domain socket listener.
 pub UnixListener struct {
-    implements {
-        Listener
-        io.Closer
-    }
-
-    fd   int
-    addr UnixAddr
+    implements { Listener, io.Closer }
+    fd int
+    bound UnixAddr
 }
 
-// accept waits for and returns the next connection to the listener.
-pub fun (l &UnixListener) accept() !Conn {
-    return try l.acceptUnix()
-}
+pub fun (l &UnixListener) accept() !Conn { return try l.acceptUnix() }
 
-// acceptUnix accepts the next incoming call and returns the new Unix connection.
 pub fun (l &UnixListener) acceptUnix() !UnixConn {
-    return UnixConn{
-        fd: 0,
-        local: l.addr,
-        remote: UnixAddr{ name: "", net: l.addr.net },
-    }
+    var endpoints = zeros(2 * endpointSize)
+    let fd = try __builtin_native_socket_accept(l.fd, endpoints)
+    return UnixConn{fd: fd, local: unixEndpoint(endpoints, 0, l.bound.net), remote: unixEndpoint(endpoints, endpointSize, l.bound.net)}
 }
 
-// close stops listening on the Unix address. It removes the socket file.
-pub fun (l &UnixListener) close() !void {
-}
+pub fun (l &UnixListener) close() !void { try __builtin_native_tcp_close(l.fd) }
+pub fun (l @UnixListener) addr() Addr { return l.bound }
+pub fun (l &UnixListener) setDeadline(t time.Time) !void { try control(l.fd, readLimit, deadline(t)) }
 
-// addr returns the listener's network address.
-pub fun (l @UnixListener) addr() Addr {
-    return l.addr
-}
-
-// setDeadline sets the deadline associated with the listener.
-pub fun (l &UnixListener) setDeadline(t time.Time) !void {
-}
-
-// setUnlinkOnClose sets whether the Unix socket file should be removed
-// when the listener is closed. The default is true.
+// Unix listeners unlink the bound path by default.
 pub fun (l &UnixListener) setUnlinkOnClose(unlink bool) {
+    control(l.fd, unlinkOnClose, boolean(unlink))
 }
 
-// ---- Dialer ----
-
-// Dialer contains options for connecting to an address.
 pub Dialer struct {
-    timeout    time.Duration
-    deadline   time.Time
-    localAddr Addr?
-    keepAlive time.Duration
+    pub timeout time.Duration
+    pub deadline time.Time
+    pub localAddr Addr?
+    pub keepAlive time.Duration
 }
 
-// dial connects to the address on the named network.
-pub fun (d @Dialer) dial(network string, address string) !Conn {
-    if d.localAddr != null or not d.deadline.isZero() or int(d.keepAlive) != 0 {
-        return errors.new("net: custom dialer options are not supported")
-    }
-    return try dialTimeout(network, address, d.timeout)
-}
-
-// defaultDialer is the default Dialer used by the top-level dial functions.
 pub var defaultDialer = Dialer{
     timeout: time.Duration(0),
     deadline: time.unix(0, 0),
@@ -667,215 +787,974 @@ pub var defaultDialer = Dialer{
 // Resolver looks up names and numbers. A zero-value Resolver uses the
 // system default resolver.
 pub Resolver struct {
-    preferGo bool
+    pub preferGo bool
+    // Explicit file paths select the Run resolver without modifying the
+    // process environment or system files. Empty paths use system defaults.
+    pub configPath string = ""
+    pub hostsPath string = ""
 }
 
-// lookupHost looks up the given host using the resolver.
+// lookupHost preserves the package's []Ip return type. Use Ip.string()
+// for the canonical textual form of each unique address.
 pub fun (r @Resolver) lookupHost(host string) ![]Ip {
-    return alloc([]Ip, 0)
+    return try r.lookupIp(host)
 }
 
-// lookupAddr performs a reverse lookup for the given address.
-pub fun (r @Resolver) lookupAddr(addr string) ![]string {
-    return alloc([]string, 0)
+fun hasIp(dst []Ip, ip @Ip) bool {
+    for prev in dst { if prev.equal(ip) { return true } }
+    return false
 }
 
-// lookupIp looks up the IP addresses for the given host.
+fun validHost(host string) bool {
+    var n = len(host)
+    if n > 0 and host[n - 1] == '.' { n = n - 1 }
+    if n == 0 or n > 253 { return false }
+    var label = 0
+    var numeric = true
+    for i in 0..n {
+        let ch = host[i]
+        if ch == '.' {
+            if label == 0 or host[i - 1] == '-' { return false }
+            label = 0
+            continue
+        }
+        if ch < '0' or ch > '9' {
+            numeric = false
+            if (ch < 'a' or ch > 'z') and (ch < 'A' or ch > 'Z') and ch != '_' and ch != '-' { return false }
+        }
+        if ch == '-' and label == 0 { return false }
+        label = label + 1
+        if label > 63 { return false }
+    }
+    return label > 0 and host[n - 1] != '-' and not numeric
+}
+
+fun systemAddresses(host string) ![]Ip {
+    var capacity = 16
+    for true {
+        var buf = zeros(capacity * 23)
+        let n = try __builtin_native_socket_lookup(host, buf)
+        if n > capacity {
+            capacity = n
+            continue
+        }
+        var ips = alloc([]Ip, n)
+        for i in 0..n {
+            let next = getIp(buf, i * 23)
+            if not hasIp(ips, @next) { ips = append(ips, next) }
+        }
+        return ips
+    }
+    return NetError.dnsNotFound
+}
+
 pub fun (r @Resolver) lookupIp(host string) ![]Ip {
-    return alloc([]Ip, 0)
+    switch parseIp(host) {
+        .ok(ip) :: { return []Ip{Ip{data: ip.normalized()}} },
+        .err(_) :: {},
+    }
+    if not validHost(host) { return NetError.invalidAddress }
+    if len(r.configPath) != 0 or len(r.hostsPath) != 0 { return try dnsAddresses(r, host) }
+    if r.preferGo and (try __builtin_native_socket_resolver()) == 0 { return try dnsAddresses(r, host) }
+    return try systemAddresses(host)
 }
 
-// lookupPort looks up the port for a network and service name.
+fun servicePort(network string, service string) int {
+    if service == "domain" { return 53 }
+    if service == "https" { return 443 }
+    if network == "udp" {
+        switch service {
+            "ntp" :: { return 123 },
+            "bootps" :: { return 67 },
+            "bootpc" :: { return 68 },
+            "tftp" :: { return 69 },
+            "snmp" :: { return 161 },
+        }
+    } else {
+        switch service {
+            "ftp" :: { return 21 },
+            "ssh" :: { return 22 },
+            "telnet" :: { return 23 },
+            "smtp" :: { return 25 },
+            "http" :: { return 80 },
+            "pop3" :: { return 110 },
+            "imap" :: { return 143 },
+            "ldap" :: { return 389 },
+            "imaps" :: { return 993 },
+            "pop3s" :: { return 995 },
+        }
+    }
+    return -1
+}
+
+fun fileText(path string) string {
+    switch os.readFile(path) {
+        .ok(buf) :: { return string(buf) },
+        .err(_) :: { return "" },
+    }
+}
+
+fun fields(line string) []string {
+    switch strings.indexOf(line, "#") {
+        .some(i) :: { return strings.fields(line[..i]) },
+        .null :: { return strings.fields(line) },
+    }
+}
+
+// Unknown services and out-of-range numeric ports are invalid addresses.
 pub fun (r @Resolver) lookupPort(network string, service string) !int {
-    return 0
+    let tcp = network == "tcp" or network == "tcp4" or network == "tcp6"
+    let udp = network == "udp" or network == "udp4" or network == "udp6"
+    if (not tcp and not udp) or len(service) == 0 or len(service) > 255 { return NetError.invalidAddress }
+    if service[0] >= '0' and service[0] <= '9' { return try numericPort(service) }
+    if service[0] == '+' or service[0] == '-' { return NetError.invalidAddress }
+    let name = strings.toLower(service)
+    let proto = if tcp :: "tcp" else "udp"
+    let known = servicePort(proto, name)
+    if known >= 0 { return known }
+    for line in strings.split(fileText("/etc/services"), "\n") {
+        if not strings.contains(line, name) { continue }
+        let items = fields(line)
+        if len(items) < 2 { continue }
+        let pair = strings.split(items[1], "/")
+        if len(pair) != 2 or pair[1] != proto { continue }
+        for i in 0..len(items) {
+            if i != 1 and items[i] == name { return try numericPort(pair[0]) }
+        }
+    }
+    return NetError.invalidAddress
 }
 
-// lookupCname looks up the canonical name for the given host.
+// ---- DNS ----
+
+fun resolverFile(path string, fallback string) !string {
+    if len(path) == 0 { return fileText(fallback) }
+    let data = try os.readFile(path)
+    return string(data)
+}
+
+let dnsA = 1
+let dnsNs = 2
+let dnsCname = 5
+let dnsPtr = 12
+let dnsMx = 15
+let dnsTxt = 16
+let dnsAaaa = 28
+let dnsSrv = 33
+
+DnsConfig struct {
+    servers []string
+    search []string
+    ndots int
+    attempts int
+    timeout int
+}
+
+fun resolverConfig(r @Resolver) !DnsConfig {
+    if try __builtin_native_socket_resolver() != 0 {
+        return errors.new("net: DNS record lookups are not supported on this target")
+    }
+    var conf = DnsConfig{servers: []string{}, search: []string{}, ndots: 1, attempts: 2, timeout: 5 * time.second}
+    for line in strings.split(try resolverFile(r.configPath, "/etc/resolv.conf"), "\n") {
+        let parts = fields(line)
+        if len(parts) < 2 { continue }
+        switch parts[0] {
+            "nameserver" :: {
+                if len(conf.servers) >= 3 { continue }
+                // Accept an explicit port as well as a bare address.
+                var server = parts[1]
+                switch parseIp(server) {
+                    .ok(ip) :: { server = joinHostPort(ip.string(), "53") },
+                    .err(_) :: {
+                        switch splitHostPort(server) {
+                            .ok(pair) :: {
+                                switch parseIp(pair.host) {
+                                    .ok(_) :: {},
+                                    .err(_) :: { continue },
+                                }
+                            },
+                            .err(_) :: { continue },
+                        }
+                    },
+                }
+                conf.servers = append(conf.servers, server)
+            },
+            "search", "domain" :: {
+                conf.search = alloc([]string, 6)
+                for i in 1..len(parts) {
+                    if validHost(parts[i]) {
+                        conf.search = append(conf.search, strings.trimSuffix(parts[i], "."))
+                        if parts[0] == "domain" or len(conf.search) == 6 { break }
+                    }
+                }
+            },
+            "options" :: {
+                for option in parts[1..] {
+                    let pair = strings.split(option, ":")
+                    if len(pair) != 2 { continue }
+                    switch decimal(pair[1], 10000) {
+                        .ok(n) :: {
+                            if pair[0] == "ndots" { conf.ndots = if n < 15 :: n else 15 }
+                            if pair[0] == "timeout" and n > 0 { conf.timeout = time.second * (if n < 30 :: n else 30) }
+                            if pair[0] == "attempts" and n > 0 { conf.attempts = if n < 5 :: n else 5 }
+                        },
+                        .err(_) :: {},
+                    }
+                }
+            },
+        }
+    }
+    if len(conf.servers) == 0 {
+        if len(r.configPath) != 0 { return NetError.invalidAddress }
+        conf.servers = append(conf.servers, "127.0.0.1:53")
+    }
+    return conf
+}
+
+fun searchNames(conf @DnsConfig, host string) []string {
+    if strings.hasSuffix(host, ".") { return []string{host} }
+    var names = alloc([]string, len(conf.search) + 1)
+    let first = strings.count(host, ".") >= conf.ndots
+    if first { names = append(names, host + ".") }
+    for domain in conf.search {
+        let name = host + "." + domain
+        if len(name) <= 253 { names = append(names, name + ".") }
+    }
+    if not first { names = append(names, host + ".") }
+    return names
+}
+
+fun dnsWord(buf []byte, i int) int {
+    return int(buf[i]) * 256 + int(buf[i + 1])
+}
+
+fun dnsRequest(name string, kind int) ![]byte {
+    let id = try rand.intn(65536)
+    var buf = []byte{byte(id / 256), byte(id % 256), 1, 0, 0, 1, 0, 0, 0, 0, 0, 1}
+    for label in strings.split(strings.trimSuffix(name, "."), ".") {
+        if len(label) == 0 or len(label) > 63 { return NetError.invalidAddress }
+        buf = append(buf, len(label))
+        for j in 0..len(label) { buf = append(buf, label[j]) }
+    }
+    // Terminate QNAME, then QTYPE, QCLASS and one OPT advertising 1232 bytes.
+    for b in []byte{0, 0, byte(kind), 0, 1, 0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0} { buf = append(buf, b) }
+    return buf
+}
+
+// Pointers may only refer to earlier labels. Once compressed, the caller's
+// cursor follows the first pointer, independently of the expansion cursor.
+fun dnsName(buf []byte, offset int) !struct { name string, next int } {
+    var pos = offset
+    var next = -1
+    var jumps = 0
+    var text strings.Builder
+    for pos < len(buf) {
+        let n = int(buf[pos])
+        if n == 0 {
+            if next == -1 { next = pos + 1 }
+            if text.len() == 0 { return .{name: ".", next: next} }
+            return .{name: text.string(), next: next}
+        }
+        if n >= 192 {
+            if pos + 1 >= len(buf) or jumps >= 128 { return NetError.invalidAddress }
+            let pointer = (n - 192) * 256 + int(buf[pos + 1])
+            if pointer < 12 or pointer >= pos { return NetError.invalidAddress }
+            if next == -1 { next = pos + 2 }
+            jumps = jumps + 1
+            pos = pointer
+            continue
+        }
+        pos = pos + 1
+        if n > 63 or pos + n > len(buf) or text.len() + n + 1 > 254 { return NetError.invalidAddress }
+        for i in pos..pos + n {
+            let ch = buf[i]
+            if ch == 0 or ch == '.' { return NetError.invalidAddress }
+            text.writeByte(ch)
+        }
+        text.writeByte('.')
+        pos = pos + n
+    }
+    return NetError.invalidAddress
+}
+
+DnsRecord struct {
+    name string
+    kind int
+    text string
+    priority int
+    weight int
+    port int
+}
+
+DnsAnswer struct {
+    records []DnsRecord
+    canonical string
+    truncated bool
+}
+
+fun dnsData(buf []byte, start int, end int, name string, kind int) !DnsRecord {
+    var rr DnsRecord
+    rr.name = name
+    rr.kind = kind
+    var pos = start
+    if kind == dnsA or kind == dnsAaaa {
+        let size = if kind == dnsA :: 4 else 16
+        if end - start != size { return NetError.invalidAddress }
+        rr.text = string(buf[start..end])
+    } else if kind == dnsTxt {
+        var text strings.Builder
+        if pos == end { return NetError.invalidAddress }
+        for pos < end {
+            let size = int(buf[pos])
+            pos = pos + 1
+            if pos + size > end { return NetError.invalidAddress }
+            text.writeString(string(buf[pos..pos + size]))
+            pos = pos + size
+        }
+        rr.text = text.string()
+    } else {
+        if kind == dnsMx or kind == dnsSrv {
+            if pos + 2 > end { return NetError.invalidAddress }
+            rr.priority = dnsWord(buf, pos)
+            pos = pos + 2
+            if kind == dnsSrv {
+                if pos + 4 > end { return NetError.invalidAddress }
+                rr.weight = dnsWord(buf, pos)
+                rr.port = dnsWord(buf, pos + 2)
+                pos = pos + 4
+            }
+        }
+        let result = try dnsName(buf, pos)
+        if result.next != end { return NetError.invalidAddress }
+        rr.text = result.name
+    }
+    return rr
+}
+
+fun dnsResponse(buf []byte, id int, name string, kind int) !DnsAnswer {
+    if len(buf) < 12 or dnsWord(buf, 0) != id or dnsWord(buf, 4) != 1 { return NetError.invalidAddress }
+    if buf[2] < 128 or buf[2] >= 136 { return NetError.invalidAddress }
+    let question = try dnsName(buf, 12)
+    if not equalASCII(question.name, name) { return NetError.invalidAddress }
+    var pos = question.next
+    if pos + 4 > len(buf) or dnsWord(buf, pos) != kind or dnsWord(buf, pos + 2) != 1 { return NetError.invalidAddress }
+    pos = pos + 4
+    var result DnsAnswer
+    result.canonical = name
+    if int(buf[2]) % 4 >= 2 {
+        result.truncated = true
+        return result
+    }
+    let rcode = int(buf[3]) % 16
+    if rcode == 3 { return NetError.dnsNotFound }
+    if rcode != 0 { return NetError.hostUnreachable }
+    let answers = dnsWord(buf, 6)
+    let count = answers + dnsWord(buf, 8) + dnsWord(buf, 10)
+    if count > (len(buf) - pos) / 11 { return NetError.invalidAddress }
+    result.records = alloc([]DnsRecord, answers)
+    for i in 0..count {
+        let owner = try dnsName(buf, pos)
+        pos = owner.next
+        if pos + 10 > len(buf) { return NetError.invalidAddress }
+        let t = dnsWord(buf, pos)
+        let class = dnsWord(buf, pos + 2)
+        let end = pos + 10 + dnsWord(buf, pos + 8)
+        if end > len(buf) { return NetError.invalidAddress }
+        if i < answers and class == 1 and (t == kind or t == dnsCname) {
+            let record = try dnsData(buf, pos + 10, end, owner.name, t)
+            result.records = append(result.records, record)
+        }
+        pos = end
+    }
+    return result
+}
+
+fun dnsTcp(remote @UdpAddr, query []byte, until time.Time) ![]byte {
+    let target = TcpAddr{ip: remote.ip, port: remote.port, zone: remote.zone}
+    var local TcpAddr
+    var c = try openTcp("tcp", @local, @target, deadline(until), -1)
+    defer c.close()
+    try c.setDeadline(until)
+    var prefix = []byte{byte(len(query) / 256), byte(len(query) % 256)}
+    try c.write(prefix)
+    try c.write(query)
+    try io.readFull(c, prefix)
+    var response = zeros(dnsWord(prefix, 0))
+    try io.readFull(c, response)
+    return response
+}
+
+fun dnsExchange(server string, name string, kind int, timeout int) !DnsAnswer {
+    let until = time.now().add(timeout)
+    let parts = try splitHostPort(server)
+    let remote = UdpAddr{ip: try parseIp(parts.host), port: try numericPort(parts.port), zone: ""}
+    var local UdpAddr
+    var c = try openUdp("udp", @local, @remote, deadline(until))
+    defer c.close()
+    try c.setDeadline(until)
+    let query = try dnsRequest(name, kind)
+    let id = dnsWord(query, 0)
+    try c.write(query)
+    var buf = zeros(1233)
+    for true {
+        let size = try c.read(buf)
+        if size < 2 or dnsWord(buf, 0) != id { continue }
+        if size <= 1232 {
+            let answer = try dnsResponse(buf[..size], id, name, kind)
+            if not answer.truncated { return answer }
+        }
+        let stream = try dnsTcp(@remote, query, until)
+        let result = try dnsResponse(stream, id, name, kind)
+        if result.truncated { return NetError.invalidAddress }
+        return result
+    }
+    return NetError.timeout
+}
+
+fun dnsAsk(conf @DnsConfig, name string, kind int) !DnsAnswer {
+    var finalError = "NetError.hostUnreachable"
+    for attempt in 0..conf.attempts {
+        for server in conf.servers {
+            switch dnsExchange(server, name, kind, conf.timeout) {
+                .ok(reply) :: { return reply },
+                .err(e) :: {
+                    if e == "NetError.dnsNotFound" or e == "NetError.invalidAddress" { return .err(e) }
+                    finalError = e
+                },
+            }
+        }
+    }
+    return .err(finalError)
+}
+
+// Follow aliases by owner name. Unrelated answers and glue from the
+// additional section must never become results for the original question.
+fun dnsChain(conf @DnsConfig, name string, kind int) !DnsAnswer {
+    var current = name
+    var seen = []string{strings.toLower(name)}
+    for depth in 0..9 {
+        let reply = try dnsAsk(conf, current, kind)
+        for true {
+            var alias = ""
+            var found DnsAnswer
+            found.canonical = current
+            for rr in reply.records {
+                if not equalASCII(rr.name, current) { continue }
+                if rr.kind == dnsCname { alias = rr.text }
+                else if rr.kind == kind { found.records = append(found.records, rr) }
+            }
+            if len(found.records) > 0 { return found }
+            if alias == "" {
+                if equalASCII(reply.canonical, current) {
+                    if kind == dnsCname { return found }
+                    return NetError.dnsNotFound
+                }
+                break
+            }
+            if len(seen) >= 9 or not validHost(alias) { return NetError.invalidAddress }
+            let lower = strings.toLower(alias)
+            for prior in seen { if lower == prior { return NetError.invalidAddress } }
+            seen = append(seen, lower)
+            current = alias
+        }
+    }
+    return NetError.invalidAddress
+}
+
+fun dnsLookup(r @Resolver, host string, kind int) !DnsAnswer {
+    if not validHost(host) { return NetError.invalidAddress }
+    let conf = try resolverConfig(r)
+    for name in searchNames(@conf, host) {
+        switch dnsChain(@conf, name, kind) {
+            .ok(result) :: { return result },
+            .err(e) :: { if e != "NetError.dnsNotFound" { return .err(e) } },
+        }
+    }
+    return NetError.dnsNotFound
+}
+
+// Records returned to the parent task contain immutable byte strings.
+// No socket, receive buffer or slice crosses a task boundary.
+DnsFamily struct {
+    raw string
+    error string
+}
+
+DnsSearch struct {
+    servers string
+    timeout int
+    attempts int
+}
+
+fun queryFamily(name string, kind int, settings DnsSearch, done chan DnsFamily) {
+    let conf = DnsConfig{servers: strings.split(settings.servers, " "), search: []string{}, timeout: settings.timeout, attempts: settings.attempts, ndots: 0}
+    switch dnsChain(@conf, name, kind) {
+        .ok(reply) :: {
+            var data strings.Builder
+            for rr in reply.records { data.writeString(rr.text) }
+            done <- DnsFamily{raw: data.string(), error: ""}
+        },
+        .err(e) :: { done <- DnsFamily{raw: "", error: e} },
+    }
+}
+
+fun hostsAddresses(r @Resolver, host string) ![]Ip {
+    var ips = alloc([]Ip, 2)
+    let name = strings.trimSuffix(host, ".")
+    for line in strings.split(try resolverFile(r.hostsPath, "/etc/hosts"), "\n") {
+        let items = fields(line)
+        if len(items) < 2 { continue }
+        for i in 1..len(items) {
+            if not equalASCII(items[i], name) { continue }
+            switch parseIp(items[0]) {
+                .ok(ip) :: {
+                    if not hasIp(ips, @ip) { ips = append(ips, Ip{data: ip.normalized()}) }
+                },
+                .err(_) :: {},
+            }
+            break
+        }
+    }
+    return ips
+}
+
+fun dnsAddresses(r @Resolver, host string) ![]Ip {
+    let local = try hostsAddresses(r, host)
+    if len(local) > 0 { return local }
+    let conf = try resolverConfig(r)
+    let settings = DnsSearch{servers: strings.join(conf.servers, " "), timeout: conf.timeout, attempts: conf.attempts}
+    // Select one search suffix for both families.
+    for name in searchNames(@conf, host) {
+        switch dnsPair(name, settings) {
+            .ok(addresses) :: { return addresses },
+            .err(e) :: { if e != "NetError.dnsNotFound" { return .err(e) } },
+        }
+    }
+    return NetError.dnsNotFound
+}
+
+fun dnsPair(name string, settings DnsSearch) ![]Ip {
+    let a = alloc(chan DnsFamily, 1)
+    let aaaa = alloc(chan DnsFamily, 1)
+    run queryFamily(name, dnsA, settings, a)
+    run queryFamily(name, dnsAaaa, settings, aaaa)
+    let v4 = <-a
+    let v6 = <-aaaa
+    var addresses = alloc([]Ip, 4)
+    for size in []int{4, 16} {
+        let data = if size == 4 :: v4.raw else v6.raw
+        var start = 0
+        for start < len(data) {
+            let ip = Ip{data: data[start..start + size]}
+            if not hasIp(addresses, @ip) { addresses = append(addresses, Ip{data: ip.normalized()}) }
+            start = start + size
+        }
+    }
+    if len(addresses) != 0 { return addresses }
+    if v4.error != "" and v4.error != "NetError.dnsNotFound" { return .err(v4.error) }
+    if v6.error != "" { return .err(v6.error) }
+    return NetError.dnsNotFound
+}
+
+fun reverseName(ip @Ip) string {
+    let data = ip.normalized()
+    var text strings.Builder
+    for i in 0..len(data) {
+        let b = int(data[len(data) - 1 - i])
+        if len(data) == 16 {
+            text.writeString(strconv.formatInt(b % 16, 16))
+            text.writeByte('.')
+            text.writeString(strconv.formatInt(b / 16, 16))
+        } else { text.writeString(strconv.itoa(b)) }
+        text.writeByte('.')
+    }
+    if len(data) == 16 { return text.string() + "ip6.arpa." }
+    return text.string() + "in-addr.arpa."
+}
+
+// Reverse lookups return names without a final root dot.
+pub fun (r @Resolver) lookupAddr(addr string) ![]string {
+    let ip = try parseIp(addr)
+    if try __builtin_native_socket_resolver() != 0 { return errors.new("net: DNS record lookups are not supported on this target") }
+    var names = alloc([]string, 2)
+    for line in strings.split(try resolverFile(r.hostsPath, "/etc/hosts"), "\n") {
+        let items = fields(line)
+        if len(items) < 2 { continue }
+        switch parseIp(items[0]) {
+            .ok(key) :: {
+                if key.equal(@ip) {
+                    for i in 1..len(items) { names = append(names, strings.trimSuffix(items[i], ".")) }
+                }
+            },
+            .err(_) :: {},
+        }
+    }
+    if len(names) > 0 { return names }
+    let reply = try dnsLookup(r, reverseName(@ip), dnsPtr)
+    for record in reply.records { names = append(names, strings.trimSuffix(record.text, ".")) }
+    return names
+}
+
 pub fun (r @Resolver) lookupCname(host string) !string {
-    return ""
+    let reply = try dnsLookup(r, host, dnsCname)
+    return reply.canonical
 }
 
-// lookupMx looks up the MX records for the given domain name.
+// Sort indices by priority. Shuffle equal MX preferences uniformly and
+// choose SRV entries without replacement using their advertised weights.
+fun dnsOrder(records []DnsRecord, weighted bool) ![]int {
+    var order = alloc([]int, len(records))
+    for i in 0..len(records) {
+        order = append(order, i)
+        var j = i
+        for j > 0 {
+            let prev = records[order[j - 1]]
+            if prev.priority < records[i].priority { break }
+            if prev.priority == records[i].priority and (prev.weight == 0 or records[i].weight > 0) { break }
+            order[j] = order[j - 1]
+            j = j - 1
+        }
+        order[j] = i
+    }
+    var start = 0
+    for start < len(order) {
+        var end = start
+        var total = 0
+        for end < len(order) and records[order[end]].priority == records[order[start]].priority {
+            total = total + records[order[end]].weight
+            end = end + 1
+        }
+        for i in start..end - 1 {
+            var j = i
+            if not weighted or total == 0 {
+                j = i + (try rand.intn(end - i))
+            } else {
+                var ticket = try rand.intn(total + 1)
+                for j + 1 < end and ticket > records[order[j]].weight {
+                    ticket = ticket - records[order[j]].weight
+                    j = j + 1
+                }
+            }
+            let chosen = order[j]
+            total = total - records[chosen].weight
+            for j > i {
+                order[j] = order[j - 1]
+                j = j - 1
+            }
+            order[i] = chosen
+        }
+        start = end
+    }
+    return order
+}
+
 pub fun (r @Resolver) lookupMx(name string) ![]MxRecord {
-    return alloc([]MxRecord, 0)
+    let reply = try dnsLookup(r, name, dnsMx)
+    let order = try dnsOrder(reply.records, false)
+    var out = alloc([]MxRecord, len(order))
+    for i in order {
+        let rr = reply.records[i]
+        out = append(out, MxRecord{host: rr.text, pref: rr.priority})
+    }
+    return out
 }
 
-// lookupTxt looks up the TXT records for the given domain name.
 pub fun (r @Resolver) lookupTxt(name string) ![]string {
-    return alloc([]string, 0)
+    let reply = try dnsLookup(r, name, dnsTxt)
+    var out = alloc([]string, len(reply.records))
+    for rr in reply.records { out = append(out, rr.text) }
+    return out
 }
 
-// lookupNs looks up the NS records for the given domain name.
 pub fun (r @Resolver) lookupNs(name string) ![]NsRecord {
-    return alloc([]NsRecord, 0)
+    let reply = try dnsLookup(r, name, dnsNs)
+    var out = alloc([]NsRecord, len(reply.records))
+    for rr in reply.records { out = append(out, NsRecord{host: rr.text}) }
+    return out
 }
 
-// lookupSrv looks up the SRV records for the given service, protocol, and name.
-pub fun (r @Resolver) lookupSrv(service string, proto string, name string) !struct { cname string, addrs []SrvRecord } {
-    return .{ cname: "", addrs: alloc([]SrvRecord, 0) }
+pub fun (r @Resolver) lookupSrv(service string, proto string, name string) !struct { pub cname string, pub addrs []SrvRecord } {
+    var query = name
+    if service != "" or proto != "" {
+        if service == "" or proto == "" or strings.contains(service, ".") or strings.contains(proto, ".") { return NetError.invalidAddress }
+        query = "_" + service + "._" + proto + "." + name
+    }
+    let reply = try dnsLookup(r, query, dnsSrv)
+    let order = try dnsOrder(reply.records, true)
+    var out = alloc([]SrvRecord, len(order))
+    for i in order {
+        let rr = reply.records[i]
+        out = append(out, SrvRecord{target: rr.text, port: rr.port, priority: rr.priority, weight: rr.weight})
+    }
+    return .{cname: reply.canonical, addrs: out}
 }
 
 // defaultResolver is the resolver used by the top-level lookup functions.
 pub var defaultResolver = Resolver{ preferGo: false }
 
-// ---- Free functions: listen / dial ----
+// ---- Listeners and connections ----
 
-// listen announces on the local network address.
-// The network must be "tcp", "tcp4", "tcp6", "unix", or "unixpacket".
 pub fun listen(network string, address string) !Listener {
-    return errors.new("net: listen is not implemented")
-}
-
-// listenTcp announces on the local TCP address.
-pub fun listenTcp(network string, addr @TcpAddr) !TcpListener {
-    return TcpListener{
-        fd: 0,
-        addr: TcpAddr{ ip: addr.ip, port: addr.port, zone: addr.zone },
+    if network == "unix" or network == "unixpacket" {
+        let addr = try resolveUnixAddr(network, address)
+        return try listenUnix(network, @addr)
     }
-}
-
-// listenUdp listens for incoming UDP packets on the given address.
-pub fun listenUdp(network string, addr @UdpAddr) !UdpConn {
-    return UdpConn{
-        fd: 0,
-        local: UdpAddr{ ip: addr.ip, port: addr.port, zone: addr.zone },
-        remote: UdpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" },
-    }
-}
-
-// listenUnix announces on the local Unix domain socket address.
-pub fun listenUnix(network string, addr @UnixAddr) !UnixListener {
-    return UnixListener{
-        fd: 0,
-        addr: UnixAddr{ name: addr.name, net: addr.net },
-    }
-}
-
-// dial connects to the address on the named network.
-pub fun dial(network string, address string) !Conn {
-    return try dialTimeout(network, address, time.Duration(0))
-}
-
-// dialTimeout acts like dial but takes a timeout.
-pub fun dialTimeout(network string, address string, timeout time.Duration) !Conn {
-    var family = 0
-    if network == "tcp4" { family = 4 }
-    else if network == "tcp6" { family = 6 }
-    else if network != "tcp" { return errors.new("net: expected tcp, tcp4 or tcp6") }
     let parts = try splitHostPort(address)
-    if len(parts.host) == 0 { return NetError.invalidAddress }
-    // Each endpoint is a length, a big-endian port and up to 16 IP bytes.
-    var endpoints = alloc([]byte, 38)
-    for i in 0..38 { endpoints = append(endpoints, 0) }
-    let fd = try __builtin_native_tcp_open(parts.host, parts.port, family, int(timeout), endpoints)
-    let conn = TcpConn{
-        fd: fd,
-        local: tcpEndpoint(endpoints, 0),
-        remote: tcpEndpoint(endpoints, 19),
+    let addr = try resolveTcpAddr(network, address)
+    return try listenTcp(network, @addr)
+}
+
+pub fun listenTcp(network string, addr @TcpAddr) !TcpListener {
+    var data = zeros(2 * endpointSize)
+    let family = try putAddress(data, 0, @addr.ip, addr.port, addr.zone, try familyOf(network, "tcp"))
+    let fd = try __builtin_native_socket_open(1, family, 0, data)
+    return TcpListener{fd: fd, bound: endpoint(data, 0)}
+}
+
+pub fun listenUdp(network string, addr @UdpAddr) !UdpConn {
+    var data = zeros(2 * endpointSize)
+    let family = try putAddress(data, 0, @addr.ip, addr.port, addr.zone, try familyOf(network, "udp"))
+    let fd = try __builtin_native_socket_open(3, family, 0, data)
+    var empty Endpoint
+    return UdpConn{fd: fd, local: endpoint(data, 0), remote: empty}
+}
+
+fun unixMode(network string) !int {
+    if network == "unix" { return 5 }
+    if network == "unixpacket" { return 7 }
+    return errors.new("net: unsupported network " + network)
+}
+
+pub fun listenUnix(network string, addr @UnixAddr) !UnixListener {
+    var data = zeros(2 * endpointSize)
+    let mode = try unixMode(network)
+    try putPath(data, 0, addr.name)
+    let fd = try __builtin_native_socket_open(mode, 0, 0, data)
+    return UnixListener{fd: fd, bound: unixEndpoint(data, 0, network)}
+}
+
+pub fun dial(network string, address string) !Conn {
+    return try defaultDialer.dial(network, address)
+}
+
+pub fun dialTimeout(network string, address string, timeout time.Duration) !Conn {
+    var d = defaultDialer
+    d.timeout = timeout
+    return try d.dial(network, address)
+}
+
+fun configureTcp(c &TcpConn, interval int) !void {
+    try c.setKeepalive(interval >= 0)
+    if interval > 0 { try c.setKeepalivePeriod(time.Duration(interval)) }
+    if interval == 0 { try c.setKeepalivePeriod(time.Duration(15 * time.second)) }
+}
+
+fun openTcp(network string, local @TcpAddr, remote @TcpAddr, timeout int, interval int) !TcpConn {
+    var data = zeros(2 * endpointSize)
+    let chosen = try putAddress(data, 0, @local.ip, local.port, local.zone, try familyOf(network, "tcp"))
+    let family = try putAddress(data, endpointSize, @remote.ip, remote.port, remote.zone, chosen)
+    let fd = try __builtin_native_socket_open(2, family, timeout, data)
+    var conn = TcpConn{fd: fd, local: endpoint(data, 0), remote: endpoint(data, endpointSize)}
+    switch configureTcp(&conn, interval) {
+        .ok :: { return conn },
+        .err(e) :: {
+            conn.close()
+            return .err(e)
+        },
     }
-    return conn
 }
 
-fun tcpEndpoint(data []byte, start int) TcpAddr {
-    let width = int(data[start])
-    let port = int(data[start + 1]) * 256 + int(data[start + 2])
-    return TcpAddr{ ip: Ip{ data: data[start + 3..start + 3 + width] }, port: port, zone: "" }
-}
-
-// dialTcp connects to the remote TCP address.
-pub fun dialTcp(network string, local @TcpAddr?, remote @TcpAddr) !TcpConn {
-    return TcpConn{
-        fd: 0,
-        local: TcpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" },
-        remote: TcpAddr{ ip: remote.ip, port: remote.port, zone: remote.zone },
+pub fun dialTcp(network string, local (@TcpAddr)?, remote @TcpAddr) !TcpConn {
+    var empty TcpAddr
+    switch local {
+        .some(addr) :: { return try openTcp(network, addr, remote, 0, 0) },
+        .null :: { return try openTcp(network, @empty, remote, 0, 0) },
     }
 }
 
-// dialUdp connects to the remote UDP address.
-pub fun dialUdp(network string, local @UdpAddr?, remote @UdpAddr) !UdpConn {
-    return UdpConn{
-        fd: 0,
-        local: UdpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" },
-        remote: UdpAddr{ ip: remote.ip, port: remote.port, zone: remote.zone },
+fun openUdp(network string, local @UdpAddr, remote @UdpAddr, timeout int) !UdpConn {
+    var data = zeros(2 * endpointSize)
+    let chosen = try putAddress(data, 0, @local.ip, local.port, local.zone, try familyOf(network, "udp"))
+    let family = try putAddress(data, endpointSize, @remote.ip, remote.port, remote.zone, chosen)
+    let fd = try __builtin_native_socket_open(4, family, timeout, data)
+    return UdpConn{fd: fd, local: endpoint(data, 0), remote: endpoint(data, endpointSize)}
+}
+
+pub fun dialUdp(network string, local (@UdpAddr)?, remote @UdpAddr) !UdpConn {
+    var empty UdpAddr
+    switch local {
+        .some(addr) :: { return try openUdp(network, addr, remote, 0) },
+        .null :: { return try openUdp(network, @empty, remote, 0) },
     }
 }
 
-// dialUnix connects to the remote Unix domain socket address.
-pub fun dialUnix(network string, local @UnixAddr?, remote @UnixAddr) !UnixConn {
-    return UnixConn{
-        fd: 0,
-        local: UnixAddr{ name: "", net: network },
-        remote: UnixAddr{ name: remote.name, net: remote.net },
+fun openUnix(network string, local string, remote string, timeout int) !UnixConn {
+    var data = zeros(2 * endpointSize)
+    let mode = try unixMode(network)
+    if local != "" { try putPath(data, 0, local) }
+    try putPath(data, endpointSize, remote)
+    let fd = try __builtin_native_socket_open(mode + 1, 0, timeout, data)
+    return UnixConn{fd: fd, local: unixEndpoint(data, 0, network), remote: unixEndpoint(data, endpointSize, network)}
+}
+
+pub fun dialUnix(network string, local (@UnixAddr)?, remote @UnixAddr) !UnixConn {
+    switch local {
+        .some(addr) :: { return try openUnix(network, addr.name, remote.name, 0) },
+        .null :: { return try openUnix(network, "", remote.name, 0) },
     }
 }
 
-// ---- Free functions: address resolution ----
+fun (d @Dialer) dialLimit() time.Time {
+    if int(d.timeout) == 0 { return d.deadline }
+    let until = time.now().add(int(d.timeout))
+    if d.deadline.isZero() or until.before(d.deadline) { return until }
+    return d.deadline
+}
 
-// resolveTcpAddr resolves a TCP address string to a TcpAddr.
+// dial tries each matching address with the same overall deadline.
+pub fun (d @Dialer) dial(network string, address string) !Conn {
+    let until = d.dialLimit()
+    if deadline(until) < 0 { return NetError.timeout }
+    let unix = network == "unix" or network == "unixpacket"
+    let udp = network == "udp" or network == "udp4" or network == "udp6"
+    let proto = if udp :: "udp" else "tcp"
+    var local = ""
+    switch d.localAddr {
+        .some(a) :: {
+            if a.network() != (if unix :: network else proto) { return NetError.invalidAddress }
+            local = a.string()
+        },
+        .null :: {},
+    }
+    if unix { return try openUnix(network, local, address, deadline(until)) }
+    let family = try familyOf(network, proto)
+    let dest = try resolveInternet(network, family, address)
+    var boundTcp TcpAddr
+    var boundUdp UdpAddr
+    if local != "" {
+        if udp { boundUdp = try resolveUdpAddr(network, local) }
+        else { boundTcp = try resolveTcpAddr(network, local) }
+    }
+    var message = "NetError.addressNotAvailable"
+    for ip in dest.addresses {
+        let left = deadline(until)
+        if left < 0 { return NetError.timeout }
+        if udp {
+            let remote = UdpAddr{ip: ip, port: dest.port, zone: dest.zone}
+            switch openUdp(network, @boundUdp, @remote, left) {
+                .ok(conn) :: { return conn },
+                .err(e) :: { message = e },
+            }
+        } else {
+            let remote = TcpAddr{ip: ip, port: dest.port, zone: dest.zone}
+            switch openTcp(network, @boundTcp, @remote, left, int(d.keepAlive)) {
+                .ok(conn) :: { return conn },
+                .err(e) :: { message = e },
+            }
+        }
+    }
+    return .err(message)
+}
+
+InternetAddresses struct {
+    addresses []Ip
+    port int
+    zone string
+}
+
+fun resolveInternet(network string, family int, address string) !InternetAddresses {
+    let parts = try splitService(address)
+    let port = try lookupPort(network, parts.port)
+    var host = parts.host
+    var zone = ""
+    switch strings.lastIndexOf(host, "%") {
+        .some(i) :: {
+            zone = host[i + 1..]
+            host = host[..i]
+            if zone == "" or not strings.contains(host, ":") { return NetError.invalidAddress }
+        },
+        .null :: {},
+    }
+    var ips = alloc([]Ip, 2)
+    if host == "" {
+        var empty Ip
+        ips = append(ips, empty)
+    } else {
+        let resolved = try lookupIp(host)
+        if family != 6 {
+            for ip in resolved { if ip.isV4() { ips = append(ips, ip) } }
+        }
+        if family != 4 {
+            for ip in resolved { if ip.isV6() { ips = append(ips, ip) } }
+        }
+    }
+    if len(ips) == 0 or (zone != "" and not ips[0].isV6()) { return NetError.invalidAddress }
+    return InternetAddresses{addresses: ips, port: port, zone: zone}
+}
+
 pub fun resolveTcpAddr(network string, address string) !TcpAddr {
-    return TcpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" }
+    let dest = try resolveInternet(network, try familyOf(network, "tcp"), address)
+    return TcpAddr{ip: dest.addresses[0], port: dest.port, zone: dest.zone}
 }
 
-// resolveUdpAddr resolves a UDP address string to a UdpAddr.
 pub fun resolveUdpAddr(network string, address string) !UdpAddr {
-    return UdpAddr{ ip: Ip{ data: alloc([]byte, 0) }, port: 0, zone: "" }
+    let dest = try resolveInternet(network, try familyOf(network, "udp"), address)
+    return UdpAddr{ip: dest.addresses[0], port: dest.port, zone: dest.zone}
 }
 
-// resolveUnixAddr resolves a Unix domain socket address string to a UnixAddr.
 pub fun resolveUnixAddr(network string, address string) !UnixAddr {
-    return UnixAddr{ name: address, net: network }
+    if network != "unix" and network != "unixgram" and network != "unixpacket" { return errors.new("net: unsupported network " + network) }
+    return UnixAddr{name: address, net: network}
 }
-
-// ---- Free functions: DNS ----
 
 // lookupHost looks up the given host using the local resolver.
 // It returns a slice of that host's IP addresses.
 pub fun lookupHost(host string) ![]Ip {
-    return alloc([]Ip, 0)
+    return try defaultResolver.lookupHost(host)
 }
 
 // lookupAddr performs a reverse lookup for the given address, returning
 // a list of names mapping to that address.
 pub fun lookupAddr(addr string) ![]string {
-    return alloc([]string, 0)
+    return try defaultResolver.lookupAddr(addr)
 }
 
 // lookupIp looks up the IP addresses for the given host.
 pub fun lookupIp(host string) ![]Ip {
-    return alloc([]Ip, 0)
+    return try defaultResolver.lookupIp(host)
 }
 
 // lookupPort looks up the port for a network (e.g., "tcp") and
 // service name (e.g., "http").
 pub fun lookupPort(network string, service string) !int {
-    return 0
+    return try defaultResolver.lookupPort(network, service)
 }
 
 // lookupCname looks up the canonical name for the given host.
 pub fun lookupCname(host string) !string {
-    return ""
+    return try defaultResolver.lookupCname(host)
 }
 
 // lookupMx looks up the DNS MX records for the given domain name,
 // sorted by preference.
 pub fun lookupMx(name string) ![]MxRecord {
-    return alloc([]MxRecord, 0)
+    return try defaultResolver.lookupMx(name)
 }
 
 // lookupTxt looks up the DNS TXT records for the given domain name.
 pub fun lookupTxt(name string) ![]string {
-    return alloc([]string, 0)
+    return try defaultResolver.lookupTxt(name)
 }
 
 // lookupNs looks up the DNS NS records for the given domain name.
 pub fun lookupNs(name string) ![]NsRecord {
-    return alloc([]NsRecord, 0)
+    return try defaultResolver.lookupNs(name)
 }
 
 // lookupSrv looks up the DNS SRV records for the given service,
 // protocol, and domain name.
-pub fun lookupSrv(service string, proto string, name string) !struct { cname string, addrs []SrvRecord } {
-    return .{ cname: "", addrs: alloc([]SrvRecord, 0) }
+pub fun lookupSrv(service string, proto string, name string) !struct { pub cname string, pub addrs []SrvRecord } {
+    return try defaultResolver.lookupSrv(service, proto, name)
 }
 
 // ---- Free functions: address utilities ----
@@ -889,26 +1768,45 @@ pub fun joinHostPort(host string, port string) string {
     return host + ":" + port
 }
 
-// splitHostPort splits a network address "host:port" into host and port.
-pub fun splitHostPort(hostport string) !struct { host string, port string } {
+// splitHostPort accepts nonempty numeric ports in 0..65535. Resolve
+// service names with resolveTcpAddr or resolveUdpAddr instead.
+pub fun splitHostPort(hostport string) !struct { pub host string, pub port string } {
+    let parts = try splitService(hostport)
+    let number = try numericPort(parts.port)
+    return .{ host: parts.host, port: parts.port }
+}
+
+fun splitService(hostport string) !struct { pub host string, pub port string } {
     var colon = len(hostport) - 1
-    for colon >= 0 and hostport[colon] != 58 { colon = colon - 1 }
+    for colon >= 0 and hostport[colon] != ':' { colon = colon - 1 }
     if colon < 0 or colon + 1 == len(hostport) { return NetError.invalidAddress }
-    var host = hostport[0..colon]
-    if colon > 0 and host[0] == 91 {
-        if colon < 3 or host[colon - 1] != 93 { return NetError.invalidAddress }
+    var host = hostport[..colon]
+    let bracketed = colon > 0 and host[0] == '['
+    if bracketed {
+        if colon < 3 or host[colon - 1] != ']' { return NetError.invalidAddress }
         host = host[1..colon - 1]
-    } else {
-        for i in 0..colon {
-            if host[i] == 58 or host[i] == 91 or host[i] == 93 { return NetError.invalidAddress }
+    }
+    for i in 0..len(host) {
+        if host[i] == '[' or host[i] == ']' or (not bracketed and host[i] == ':') {
+            return NetError.invalidAddress
         }
     }
-    let port = hostport[colon + 1..]
+    return .{ host: host, port: hostport[colon + 1..] }
+}
+
+fun numericPort(port string) !int {
+    if len(port) == 0 { return NetError.invalidAddress }
     var number = 0
     for i in 0..len(port) {
-        if port[i] < 48 or port[i] > 57 { return NetError.invalidAddress }
+        if port[i] < '0' or port[i] > '9' { return NetError.invalidAddress }
         number = number * 10 + int(port[i]) - 48
         if number > 65535 { return NetError.invalidAddress }
     }
-    return .{ host: host, port: port }
+    return number
+}
+
+// Protocol tokens use ASCII case only. Unicode fold equivalences
+// must not create additional spellings of a wire value.
+fun equalASCII(a string, b string) bool {
+    return len(a) == len(b) and strings.toLower(a) == strings.toLower(b)
 }

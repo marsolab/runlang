@@ -1,0 +1,58 @@
+package main
+
+use "fmt"
+use "math/rand"
+use "os"
+
+fun trial(seed int) {
+    var r = rand.new(seed)
+    var a = rand.new(seed)
+    var b = rand.new(seed)
+    for i in 0..20 {
+        let raw = b.u64()
+        let fraction = if raw < 0 :: 0.5 + (raw + 9223372036854775807 + 1) / 2048 / 9007199254740992.0 else (raw / 2048) / 9007199254740992.0
+        if a.float64() != fraction { panic("incorrect unsigned fraction") }
+    }
+    for i in 0..1000 { fmt.println(r.u64()) }
+    r.seed(seed)
+    fmt.println(r.int(), r.bool(), r.int_n(-1), r.intN(0))
+    for n in []int{1, 7, 1024, 4611686018427387905, 6148914691236517206, 9223372036854775807} {
+        for i in 0..20 { fmt.println(r.intN(n)) }
+    }
+    var xs = []any{10, 20, 30, 40, 50}
+    r.shuffle(xs)
+    for el in xs { fmt.println(el) }
+    fmt.println(r.choice(xs))
+    if r.choice([]any{}) != null { panic("empty choice") }
+}
+
+fun measure() {
+    var r = rand.new(123)
+    var counts [10]int
+    var total = 0.0
+    var squares = 0.0
+    for i in 0..1000000 {
+        let x = r.int_n(10)
+        counts[x] = counts[x] + 1
+        let f = r.f64()
+        if f < 0.0 or f >= 1.0 { panic("out of range") }
+        total = total + f
+        squares = squares + f * f
+    }
+    for i in 0..10 { fmt.println(counts[i]) }
+    fmt.println(total, squares)
+}
+
+pub fun main() {
+    fmt.println(rand.int(), rand.int())
+    let f = rand.float64()
+    if f < 0.0 or f >= 1.0 or rand.int_n(1) != 0 { panic("invalid global") }
+    rand.shuffle([]any{})
+    if len(os.args()) > 1 { return }
+    trial(0)
+    trial(1)
+    trial(-1)
+    trial(42)
+    trial(-9223372036854775807 - 1)
+    measure()
+}

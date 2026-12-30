@@ -1,0 +1,260 @@
+package tls
+
+use "bytes"
+use "crypto/ecdh"
+use "crypto/rand"
+use "net"
+use "time"
+
+Offer struct {
+    random []byte
+    session []byte
+    suites []int
+    key ecdh.PrivateKey
+    group int
+    cookie []byte
+}
+
+Answer struct {
+    random []byte
+    suite int
+    retry bool
+    modern bool
+    ext Extensions
+}
+
+fun (h &Flight) hello(o @Offer) !void {
+    var hello Packet
+    hello.u16(versionTLS12)
+    hello.put(o.random)
+    hello.vector(1, o.session)
+    hello.codes(o.suites)
+    hello.put([]byte{1, 0})
+    var ext Packet
+    ext.serverName(try hostname(h.info.serverName))
+    ext.supported([]int{29, 23})
+    ext.signatures(h.cfg.legacy())
+    ext.alpn(h.cfg.nextProtos)
+    if h.cfg.legacy() { ext.legacyExtensions(true, true) }
+    if h.cfg.modern() {
+        if h.cfg.legacy() { ext.extension(43, []byte{4, 3, 4, 3, 3}) }
+        else { ext.extension(43, []byte{2, 3, 4}) }
+        if len(o.cookie) != 0 { ext.extension(44, o.cookie) }
+        var share Packet
+        let point = o.key.publicKey().bytes()
+        share.u16(4 + len(point))
+        share.u16(o.group)
+        share.vector(2, point)
+        ext.extension(51, share.data())
+    }
+    try hello.recordExtensions(@ext)
+    try h.send(1, hello.data())
+}
+
+fun (h &Flight) answer(o @Offer, retry bool) !Answer {
+    let msg = try h.receive()
+    if msg[0] != 2 { return TlsError.alertUnexpectedMessage }
+    var r = cursor(msg[4..])
+    if (try r.number(2)) != versionTLS12 { return TlsError.protocolVersionMismatch }
+    var ans Answer
+    ans.random = try r.take(32)
+    ans.retry = bytes.equal(ans.random, retryRandom)
+    let session = try r.vector(1)
+    if len(session) > 32 { return TlsError.illegalParameter }
+    ans.suite = try r.number(2)
+    if not listed(o.suites, ans.suite) or (try r.number(1)) != 0 { return TlsError.illegalParameter }
+    ans.ext = try r.extensions()
+    try r.end()
+    ans.modern = ans.ext.has(43)
+    if ans.modern {
+        try h.boundary()
+        if not h.cfg.modern() or not bytes.equal(ans.ext.values[43], []byte{3, 4}) {
+            return TlsError.protocolVersionMismatch
+        }
+        if not listed([]int{0x1301, 0x1302, 0x1303}, ans.suite) or not bytes.equal(o.session, session) {
+            return TlsError.illegalParameter
+        }
+        if retry and (ans.retry or h.info.cipherSuite != ans.suite) { return TlsError.illegalParameter }
+        h.info.version = versionTLS13
+        h.compatibility = true
+        if ans.retry {
+            try ans.ext.restrict([]int{43, 44, 51})
+            h.retryTranscript(ans.suite)
+        } else { try ans.ext.restrict([]int{43, 51}) }
+    } else {
+        if retry or ans.retry or not h.cfg.legacy() or not listed(defaultCipherSuites(), ans.suite) {
+            return TlsError.protocolVersionMismatch
+        }
+        if h.cfg.modern() and downgrade(ans.random) { return TlsError.illegalParameter }
+        h.info.version = versionTLS12
+        try ans.ext.restrict([]int{0, 11, 16, 23, 65281})
+        try ans.ext.checkLegacy()
+        try h.peerProtocol(@ans.ext)
+    }
+    h.info.cipherSuite = ans.suite
+    try h.transcript.write(msg)
+    return ans
+}
+
+fun (h &Flight) clientHandshake() !void {
+    var offer Offer
+    offer.random = try rand.bytes(32)
+    offer.suites = h.cfg.suites()
+    if len(offer.suites) == 0 { return TlsError.handshakeFailed }
+    if h.cfg.modern() {
+        offer.session = try rand.bytes(32)
+        offer.group = 29
+        offer.key = try ecdh.generateKey(.x25519)
+    }
+    try h.hello(@offer)
+    var answer = try h.answer(@offer, false)
+    if answer.retry {
+        if answer.ext.has(44) {
+            var cookie = try answer.ext.require(44)
+            if len(try cookie.vector(2)) == 0 { return TlsError.illegalParameter }
+            try cookie.end()
+            offer.cookie = answer.ext.values[44]
+        }
+        if answer.ext.has(51) {
+            if not bytes.equal(answer.ext.values[51], []byte{0, 23}) { return TlsError.illegalParameter }
+            offer.group = 23
+            offer.key = try ecdh.generateKey(.p256)
+        } else if len(offer.cookie) == 0 { return TlsError.illegalParameter }
+        try h.hello(@offer)
+        answer = try h.answer(@offer, true)
+    }
+    if answer.modern { try h.client13(@offer, @answer) }
+    else { try h.client12(offer.random, answer.random) }
+}
+
+fun (h &Flight) client13(o @Offer, a @Answer) !void {
+    var share = try a.ext.require(51)
+    if (try share.number(2)) != o.group { return TlsError.illegalParameter }
+    let point = try share.vector(2)
+    try share.end()
+    let shared = try sharedKey(@o.key, o.group, point)
+    defer erase(shared)
+    let master = try h.protect13(a.suite, shared, false)
+    defer erase(master)
+    var enc = cursor(try h.expect(8))
+    let ext = try enc.extensions()
+    try enc.end()
+    try ext.restrict([]int{0, 10, 16})
+    if ext.has(10) { try ext.list(10) }
+    try h.peerProtocol(@ext)
+    let chain = try h.expect(11)
+    try h.certificates(chain, true)
+    let context = h.verifyContext()
+    let proof = try h.expect(15)
+    try h.checkProof(context, proof)
+    let expected = try h.finishedValue(h.rx.secret)
+    try h.verifyFinished(expected)
+    let inbound = try h.applicationKey(master, "s ap traffic")
+    let outbound = try h.applicationKey(master, "c ap traffic")
+    let finished = try h.finishedValue(h.tx.secret)
+    try h.send(20, finished)
+    erase(h.rx.secret)
+    erase(h.tx.secret)
+    h.rx = inbound
+    h.tx = outbound
+}
+
+fun (h &Flight) client12(client []byte, server []byte) !void {
+    let chain = try h.expect(11)
+    try h.certificates(chain, false)
+    let exchange = try h.expect(12)
+    var r = cursor(exchange)
+    if (try r.number(1)) != 3 { return TlsError.illegalParameter }
+    let group = try r.number(2)
+    let point = try r.vector(1)
+    let signedData = concat([][]byte{client, server, exchange[..r.pos]})
+    try h.checkProof(signedData, exchange[r.pos..])
+    if len(try h.expect(14)) != 0 { return TlsError.decodeError }
+    try h.boundary()
+    let key = try ecdh.generateKey(try groupCurve(group))
+    let shared = try sharedKey(@key, group, point)
+    defer erase(shared)
+    var data Packet
+    data.vector(1, key.publicKey().bytes())
+    try h.send(16, data.data())
+    let keys = try session12(h.info.cipherSuite, shared, h.transcript.bytes(), server, client)
+    defer erase(keys.master)
+    try h.sendChange12(keys.client)
+    let finished = h.verifyData(keys.master, "client finished")
+    try h.send(20, finished)
+    try h.change12(keys.server)
+    let expected = h.verifyData(keys.master, "server finished")
+    try h.verifyFinished(expected)
+}
+
+pub fun dial(network string, addr string, config @Config) !Conn {
+    return try dialWithDialer(network, addr, config, 0)
+}
+
+// The timeout spans name resolution, TCP setup and the complete handshake.
+// Clear it before handing a successfully negotiated connection to the caller.
+pub fun dialWithDialer(network string, addr string, config @Config, timeoutMs int) !Conn {
+    if network != "tcp" and network != "tcp4" and network != "tcp6" { return net.NetError.invalidAddress }
+    if timeoutMs < 0 or timeoutMs > 9223372036854 { return net.NetError.timeout }
+    let endpoint = try net.splitHostPort(addr)
+    var h Flight
+    h.cfg = config.*
+    try h.cfg.validate()
+    h.info.serverName = config.serverName
+    if h.info.serverName == "" { h.info.serverName = endpoint.host }
+    if h.info.serverName == "" { return TlsError.certificateRejected }
+    try hostname(h.info.serverName)
+    let delay = timeoutMs * time.millisecond
+    let until = time.now().add(delay)
+    h.conn = try net.dialTimeout(network, addr, time.Duration(delay))
+    if delay > 0 {
+        switch h.conn.setDeadline(until) {
+            .ok :: {},
+            .err(e) :: {
+                h.conn.close()
+                return .err(e)
+            },
+        }
+    }
+    let result = try h.completeClient()
+    if delay > 0 {
+        var zero time.Time
+        if time.now().afterTime(until) {
+            h.conn.close()
+            return net.NetError.timeout
+        }
+        switch h.conn.setDeadline(zero) {
+            .ok :: {},
+            .err(e) :: {
+                h.conn.close()
+                return .err(e)
+            },
+        }
+    }
+    return result
+}
+
+// client completes a handshake over an established stream. The caller
+// sets any handshake deadline and supplies the intended server name.
+pub fun client(conn net.Conn, config @Config) !Conn {
+    var h Flight
+    h.cfg = config.*
+    h.conn = conn
+    h.info.serverName = config.serverName
+    try h.cfg.validate()
+    if h.info.serverName == "" { return TlsError.certificateRejected }
+    try hostname(h.info.serverName)
+    return try h.completeClient()
+}
+
+fun (h &Flight) completeClient() !Conn {
+    switch h.clientHandshake() {
+        .err(e) :: {
+            h.tx.fatal(h.conn, e)
+            h.conn.close()
+            return .err(e)
+        },
+        .ok :: {},
+    }
+    return connected(h.conn, h.info, h.rx, h.tx)
+}

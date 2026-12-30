@@ -1,0 +1,130 @@
+package main
+
+use "context"
+use "fmt"
+use "runtime"
+use "time"
+
+fun cause(c context.Context) string {
+    switch c.err() {
+        .some(e) :: {
+            switch e {
+                .cancelled :: { return "cancelled" },
+                .deadlineExceeded :: { return "deadline" },
+            }
+        },
+        .null :: {},
+    }
+    return "live"
+}
+
+fun wait(done chan struct {}) { <-done }
+
+External struct {
+    implements (
+        context.Context,
+    )
+    signal chan struct {}
+    expired bool
+}
+
+fun (c @External) done() chan struct {} { return c.signal }
+fun (c @External) deadline() time.Time? { return null }
+fun (c @External) value(k string) any? { return null }
+fun (c @External) err() context.ContextError? {
+    if c.expired { return .some(context.ContextError.deadlineExceeded) }
+    return null
+}
+
+// Keep the shared result immutable. A worker may copy the cancellation
+// handle and change the state of its signal, even while others subscribe.
+let shared = context.withCancel(context.empty())
+
+fun worker(start chan int, results chan int, index int) {
+    <-start
+    var copy = shared
+    if index % 2 == 0 {
+        copy.cancel()
+    } else {
+        var child = context.withTimeout(copy.ctx, time.Duration(time.minute))
+        wait(child.ctx.done())
+        child.cancel()
+        if cause(child.ctx) != "cancelled" {
+            results <- 0
+            return
+        }
+    }
+    copy.cancel()
+    results <- 1
+}
+
+fun orphan() chan struct {} {
+    let parent = context.withTimeout(context.empty(), time.Duration(time.millisecond))
+    return context.withCancel(parent.ctx).ctx.done()
+}
+
+pub fun main() {
+    let root = context.empty()
+    let todo = context.TODO()
+    fmt.println(cause(root), cause(todo), root.deadline() == null, todo.value("missing") == null)
+    var p = context.withCancel(context.withValue(root, "k", 10))
+    let v = context.withValue(context.withValue(p.ctx, "n", "keep"), "k", 42)
+    let c = context.withCancel(v)
+    let grand = context.withTimeout(c.ctx, time.Duration(time.minute))
+    fmt.println(__builtin_unwrap(p.ctx.value("k")), __builtin_unwrap(grand.ctx.value("k")),
+                __builtin_unwrap(grand.ctx.value("n")), grand.ctx.value("x") == null)
+    var sibling = context.withCancel(p.ctx)
+    var separate = sibling
+    separate.cancel()
+    wait(sibling.ctx.done())
+    fmt.println(cause(sibling.ctx), cause(p.ctx), cause(grand.ctx))
+    p.cancel()
+    p.cancel()
+    wait(c.ctx.done())
+    wait(grand.ctx.done())
+    let late = context.withCancel(v)
+    fmt.println(cause(p.ctx), cause(c.ctx), cause(grand.ctx), cause(late.ctx))
+
+    let span = 30 * time.millisecond
+    let started = time.monotonicNanos()
+    let deadline = time.now().add(span)
+    var timer = context.withDeadline(root, deadline)
+    let lower = context.withTimeout(timer.ctx, time.Duration(time.minute))
+    fmt.println(cause(timer.ctx), __builtin_unwrap(lower.ctx.deadline()).equal(deadline))
+    wait(lower.ctx.done())
+    let elapsed = time.monotonicNanos() - started
+    timer.cancel()
+    let expired = context.withCancel(timer.ctx)
+    fmt.println(cause(timer.ctx), cause(lower.ctx), cause(expired.ctx),
+                elapsed >= span and elapsed < time.second)
+    wait(orphan())
+    let zero = context.withTimeout(root, time.Duration(0))
+    let past = context.withTimeout(root, time.Duration(-1))
+    let before = context.withDeadline(root, time.unix(-10000000000, 0))
+    var future = context.withTimeout(root, time.Duration(9223372036854775807))
+    fmt.println(cause(zero.ctx), cause(past.ctx), cause(before.ctx), cause(future.ctx))
+    future.cancel()
+    let base = time.unix(1, 999999999)
+    fmt.println(int(base.add(9223372036854775807).sub(base)), int(base.add(-9223372036854775808).sub(base)))
+
+    var ext = External{signal: alloc(chan struct{}), expired: false}
+    let sub = context.withCancel(&ext)
+    ext.expired = true
+    close(ext.signal)
+    wait(sub.ctx.done())
+    fmt.println(cause(sub.ctx), cause(context.withCancel(&ext).ctx))
+
+    let count = runtime.numGoroutine()
+    for i in 0..10000 {
+        var pending = context.withTimeout(shared.ctx, time.Duration(time.hour))
+        pending.cancel()
+    }
+    fmt.println(runtime.numGoroutine() == count)
+    let start = alloc(chan int, 200)
+    let results = alloc(chan int, 200)
+    for i in 0..200 { run worker(start, results, i) }
+    for i in 0..200 { start <- i }
+    var total = 0
+    for i in 0..200 { total = total + <-results }
+    fmt.println(total, cause(shared.ctx))
+}

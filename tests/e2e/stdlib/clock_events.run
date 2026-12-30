@@ -1,0 +1,57 @@
+package main
+
+use "fmt"
+use "os"
+use "time"
+
+fun mainClock() {
+    var empty time.Time
+    let epoch = time.unix(0, 0)
+    let prior = time.unix(0, -1)
+    fmt.println(empty.isZero(), epoch.isZero(), prior.isZero(), prior.unixMilli(), prior.unixNano())
+    fmt.println(prior.before(epoch), epoch.afterTime(prior), epoch.before(epoch), epoch.afterTime(epoch))
+    for sec in []int{-2208988801, -1, 0, 951868799, 951868800, 1709251199, 2147483648, 4107542400} {
+        let stamp = time.unix(sec, 123456789)
+        fmt.println(stamp.month(), stamp.day(), stamp.hour(), stamp.minute(), stamp.second(), stamp.unixMilli(), stamp.unixNano())
+    }
+    let now = time.now()
+    fmt.println(now.unixNano())
+    fmt.println(int(time.since(now.add(-time.hour))) >= time.hour, int(time.until(now.add(time.hour))) > 0)
+    fmt.println(int(time.since(now.add(time.hour))) < 0, int(time.until(now.add(-time.hour))) <= -time.hour)
+    let begin = time.monotonicNanos()
+    time.sleep(0)
+    time.sleep(-1)
+    time.sleep(2 * time.millisecond)
+    fmt.println(time.monotonicNanos() - begin >= 2 * time.millisecond)
+}
+
+pub fun main() {
+    if len(os.args()) > 1 {
+        var invalid = time.newTicker(0)
+        invalid.stop()
+        return
+    }
+    mainClock()
+    var timer = time.newTimer(time.hour)
+    fmt.println(timer.stop(), timer.stop())
+    timer.reset(-1)
+    let first = <-timer.c
+    fmt.println(first.unixNano() > 0, timer.stop())
+    timer.reset(0)
+    time.sleep(3 * time.millisecond)
+    let start = time.now()
+    let before = time.monotonicNanos()
+    timer.reset(2 * time.millisecond)
+    let next = <-timer.c
+    fmt.println(next.afterTime(start), time.monotonicNanos() - before >= 2 * time.millisecond, timer.stop())
+    var ticker = time.newTicker(time.millisecond)
+    var last = <-ticker.c
+    for i in 0..4 {
+        let tick = <-ticker.c
+        if not tick.afterTime(last) { panic("repeated tick") }
+        last = tick
+    }
+    ticker.stop()
+    ticker.stop()
+    fmt.println(last.afterTime(next), not last.afterTime(time.now()))
+}

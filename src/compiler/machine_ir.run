@@ -159,11 +159,11 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
                 }
             }
         }
-        "call", "indirect", "atomic", "assembly" :: {
+        "call", "indirect", "atomic", "assembly", "count_bytes" :: {
             if op == "indirect" {
                 ins.lhs = machineSlot(r, slots)
             }
-            else {
+            else if op != "count_bytes" {
                 ins.name = machineToken(r)
             }
             if machineNumber(r) != 0 {
@@ -173,6 +173,9 @@ fun machineReadInstruction(image &MachineImage, r &MachineReader, f &MachineFunc
             for not machineEnd(r) {
                 f.args = append(f.args, machineSlot(r, slots))
                 ins.count = ins.count + 1
+            }
+            if op == "count_bytes" and (ins.count != 3 or ins.dst < 0) {
+                machineFatal("invalid byte count operands")
             }
             if ins.count > f.outgoing {
                 f.outgoing = ins.count

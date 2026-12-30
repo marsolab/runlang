@@ -1,0 +1,168 @@
+package xml
+
+use "unicode/utf8"
+
+let maxDepth = 10000
+let maxAttrs = 10000
+let xmlURI = "http://www.w3.org/XML/1998/namespace"
+let xmlnsURI = "http://www.w3.org/2000/xmlns/"
+
+fun ws(c byte) bool { return c == 32 or c == 9 or c == 10 or c == 13 }
+
+fun blank(text string) bool {
+    for i in 0..len(text) { if not ws(text[i]) { return false } }
+    return true
+}
+
+fun character(r int) bool {
+    if r == 9 or r == 10 or r == 13 { return true }
+    if (r >= 32 and r <= 0xd7ff) or (r >= 0xe000 and r <= 0xfffd) { return true }
+    return r >= 0x10000 and r <= 0x10ffff
+}
+
+fun validText(data []byte) bool {
+    var i = 0
+    for i < len(data) {
+        if data[i] < 128 {
+            if data[i] < 32 and not ws(data[i]) { return false }
+            i = i + 1
+        } else {
+            let next = utf8.decode(data[i..])
+            if next.size == 1 or not character(next.rune) { return false }
+            i = i + next.size
+        }
+    }
+    return true
+}
+
+// XML 1.0 NameStartChar and NameChar without the namespace separator.
+fun nameStart(r int) bool {
+    if (r >= 65 and r <= 90) or r == 95 or (r >= 97 and r <= 122) { return true }
+    if (r >= 0xc0 and r <= 0xd6) or (r >= 0xd8 and r <= 0xf6) { return true }
+    if (r >= 0xf8 and r <= 0x2ff) or (r >= 0x370 and r <= 0x37d) { return true }
+    if (r >= 0x37f and r <= 0x1fff) or (r >= 0x200c and r <= 0x200d) { return true }
+    if (r >= 0x2070 and r <= 0x218f) or (r >= 0x2c00 and r <= 0x2fef) { return true }
+    if (r >= 0x3001 and r <= 0xd7ff) or (r >= 0xf900 and r <= 0xfdcf) { return true }
+    return (r >= 0xfdf0 and r <= 0xfffd) or (r >= 0x10000 and r <= 0xeffff)
+}
+
+fun nameChar(r int) bool {
+    if nameStart(r) or r == 45 or r == 46 or (r >= 48 and r <= 57) { return true }
+    return r == 0xb7 or (r >= 0x300 and r <= 0x36f) or (r >= 0x203f and r <= 0x2040)
+}
+
+fun partEnd(data []byte, start int) int {
+    var i = start
+    for i < len(data) {
+        let next = utf8.decode(data[i..])
+        if next.size == 1 and data[i] >= 128 { break }
+        if i == start {
+            if not nameStart(next.rune) { break }
+        } else if not nameChar(next.rune) { break }
+        i = i + next.size
+    }
+    return i
+}
+
+fun validPart(s string) bool { return len(s) > 0 and partEnd(s, 0) == len(s) }
+
+fun same(a Name, b Name) bool { return a.local == b.local and a.space == b.space }
+
+fun spelling(raw Name) string {
+    if raw.space == "" { return raw.local }
+    return raw.space + ":" + raw.local
+}
+
+fun declaration(name Name) bool {
+    return name.space == "xmlns" or (name.space == "" and name.local == "xmlns")
+}
+
+Binding struct {
+    prefix string
+    uri string
+    previous int
+}
+
+// Each element remembers its original spelling and the namespace stack
+// position before its attributes. Popping restores shadowed prefixes.
+Element struct {
+    raw Name
+    name Name
+    mark int
+    children bool
+}
+
+Scope struct {
+    elements []Element
+    depth int
+    bindings []Binding
+    count int
+    active map[string]int
+}
+
+fun newScope() Scope {
+    return Scope{elements: []Element{}, depth: 0, bindings: []Binding{}, count: 0, active: alloc(map[string]int)}
+}
+
+fun (s @Scope) uri(prefix string) string {
+    if prefix == "xml" { return xmlURI }
+    let current = s.active[prefix]
+    if current == 0 { return "" }
+    return s.bindings[current - 1].uri
+}
+
+fun (s &Scope) declare(prefix string, uri string, mark int) !void {
+    if prefix == "xmlns" or uri == xmlnsURI or (prefix == "xml") != (uri == xmlURI) { return XmlError.syntaxError }
+    if prefix != "" and (uri == "" or not validPart(prefix)) { return XmlError.syntaxError }
+    if not validText(uri) { return XmlError.invalidCharacter }
+    let previous = s.active[prefix]
+    if previous > mark { return XmlError.syntaxError }
+    let b = Binding{prefix: prefix, uri: uri, previous: previous}
+    if s.count == len(s.bindings) { s.bindings = append(s.bindings, b) }
+    else { s.bindings[s.count] = b }
+    s.count = s.count + 1
+    s.active[prefix] = s.count
+}
+
+fun (s &Scope) declarations(attrs []Attr, mark int) !void {
+    for a in attrs {
+        if a.name.space == "xmlns" { try s.declare(a.name.local, a.value, mark) }
+        else if declaration(a.name) { try s.declare("", a.value, mark) }
+    }
+}
+
+fun (s &Scope) restore(mark int) {
+    for s.count > mark {
+        s.count = s.count - 1
+        let old = s.bindings[s.count]
+        s.active[old.prefix] = old.previous
+    }
+}
+
+fun (s @Scope) resolve(raw Name, attribute bool) !Name {
+    if attribute and (raw.space == "" or raw.space == "xmlns") { return .ok(raw) }
+    let uri = s.uri(raw.space)
+    if raw.space != "" and uri == "" { return XmlError.syntaxError }
+    return .ok(Name{space: uri, local: raw.local})
+}
+
+fun (s &Scope) push(raw Name, name Name, mark int) !void {
+    if s.depth >= maxDepth { return XmlError.syntaxError }
+    let element = Element{raw: raw, name: name, mark: mark, children: false}
+    if s.depth == len(s.elements) { s.elements = append(s.elements, element) }
+    else { s.elements[s.depth] = element }
+    s.depth = s.depth + 1
+}
+
+fun (s &Scope) pop() {
+    s.depth = s.depth - 1
+    s.restore(s.elements[s.depth].mark)
+}
+
+// Attribute uniqueness is defined by expanded name. XML forbids NUL,
+// which makes it an unambiguous separator even when a URI contains ':'.
+fun unique(seen map[string]bool, name Name) !void {
+    let key = name.space + string([]byte{0}) + name.local
+    if seen[key] { return XmlError.syntaxError }
+    seen[key] = true
+}

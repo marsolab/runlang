@@ -29,7 +29,15 @@ fun dispatchReceiver(b &Backend, ty string) string {
         b.dispatch.receivers = append(b.dispatch.receivers, ty)
         b.dispatch.known[ty] = true
     }
+    // Structural collection types have no declaration ID. The owner
+    // registry interns their full checked type, including element types.
+    if ty == "byte" { return "receiver_byte" }
+    if isSlice(ty) or isMap(ty) { return "receiver_" + ownerName(b, ty) }
     return fmt.sprintf("receiver_%d", typeDeclaration(b, ty))
+}
+
+fun dynamicPayload(b &Backend, ty string) bool {
+    return ty == "&byte" or isSlice(ty) or isMap(ty) or dynamicConcrete(b, ty)
 }
 
 // A reference preserves the original generation and address. A value
@@ -56,7 +64,7 @@ fun boxDynamic(b &Backend, id int, v CValue) CValue {
     if b.interfaces[v.ty] != 0 {
         return copiedValue(b, "any", "(run_any_t){.tag=RUN_ANY_INTERFACE,.val.object=" + v.code + "}")
     }
-    if dynamicConcrete(b, pointee(v.ty)) { return boxReceiver(b, v, "any") }
+    if isSlice(v.ty) or isMap(v.ty) or dynamicConcrete(b, pointee(v.ty)) { return boxReceiver(b, v, "any") }
     return badValue(b, id, "cannot box " + v.ty)
 }
 
@@ -88,7 +96,11 @@ fun dynamicExtraction(b &Backend, id int, v CValue, ty string, optional bool) CV
     var payload = handle
     if b.interfaces[ty] != 0 {
         backendLine(b, handle + " = " + dispatchView(b, ty) + "_project(" + handle + ", true);")
-    } else if dynamicConcrete(b, ty) {
+    } else if ty == "&byte" {
+        key := dispatchReceiver(b,"byte")
+        backendLine(b, "if (" + handle + ".methods && (" + handle + ".methods->type_id != &" + key + " || " + handle + ".read_only)) " + handle + ".methods = NULL;")
+        payload = handle + ".data"
+    } else if dynamicPayload(b, ty) {
         key := dispatchReceiver(b, ty)
         backendLine(b, "if (" + handle + ".methods && " + handle + ".methods->type_id != &" + key + ") " + handle + ".methods = NULL;")
         payload = "*(" + backendCType(ty) + " *)run_gen_ref_deref(" + handle + ".data)"

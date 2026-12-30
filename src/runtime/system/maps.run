@@ -248,7 +248,7 @@ pub fun runMapSet(table &Table, key CConstPtr, value CConstPtr) {
 
 /// Look up a key. Returns true if found, copies value to val_out.
 pub fun runMapValueSlot(table &Table, key CConstPtr) CPtr {
-    if table.count == 0 { return CPtr(0) }
+    if unsafe.address(table) == 0 or table.count == 0 { return CPtr(0) }
     found := probe(table, key, keyHash(table, key))
     if found < 0 { return CPtr(0) }
     return CPtr(table.entries + bucket(table, found).entry - 1 + table.valueOffset)
@@ -271,7 +271,7 @@ pub fun runMapDelete(table &Table, key CConstPtr) bool {
 }
 
 pub fun runMapDeleteOwned(table &Table, key CConstPtr, keyVisit CVisit, valueVisit CVisit) bool {
-    if table.count == 0 { return false }
+    if unsafe.address(table) == 0 or table.count == 0 { return false }
     index := probe(table, key, keyHash(table, key))
     if index < 0 { return false }
     slot := bucket(table, index)
@@ -294,7 +294,10 @@ pub fun runMapDeleteOwned(table &Table, key CConstPtr, keyVisit CVisit, valueVis
 }
 
 /// Return the number of entries in the map.
-pub fun runMapLen(table &Table) CSize { return CSize(table.count) }
+pub fun runMapLen(table &Table) CSize {
+    if unsafe.address(table) == 0 { return CSize(0) }
+    return CSize(table.count)
+}
 
 pub fun runMapContainsSlot(table &Table, ptr CConstPtr) bool {
     return u64(int(ptr) - table.entries) < u64(table.stride * entryLimit(table.cap))
@@ -311,6 +314,7 @@ pub fun runMapIterInit(iter &CIterator, table &Table) {
 /// (valid until the next mutation).
 pub fun runMapIterNext(iter &CIterator, key &CConstPtr, value &CConstPtr) bool {
     table := iter.map
+    if unsafe.address(table) == 0 { return false }
     for u64(iter.index) < u64(table.cap) {
         slot := bucket(table, iter.index)
         iter.index = iter.index + 1

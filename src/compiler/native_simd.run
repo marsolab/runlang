@@ -68,6 +68,12 @@ fun nativeSimdAssign(b &Backend,m &NativeLower,id int,base string) {
 
 fun nativeSimdBuiltin(name string) string {
     switch name {
+        "__builtin_simd_width" :: { return "width" }
+        "__builtin_simd_abs" :: { return "abs" }
+        "__builtin_simd_min" :: { return "min" }
+        "__builtin_simd_max" :: { return "max" }
+        "__builtin_simd_clamp" :: { return "clamp" }
+        "__builtin_simd_fma" :: { return "fma" }
         "__builtin_simd_load_aligned" :: { return "load" }
         "__builtin_simd_load_unaligned" :: { return "loadUnaligned" }
         "__builtin_simd_store_aligned" :: { return "store" }

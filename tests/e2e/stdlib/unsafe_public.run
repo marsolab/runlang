@@ -1,0 +1,84 @@
+package main
+
+use "fmt"
+use "os"
+use "unsafe"
+
+type Pair struct { flag bool, count u32 }
+type Entry struct { tag byte, amount int, small i16, pair Pair, text string }
+type Storage struct { view []byte, ref &int }
+type Timestamp struct { tvSec int, tvNsec int }
+
+fun bad(mode string, p unsafe.Pointer) {
+    if mode == "alignment" { unsafe.align(p, 3) }
+    if mode == "negative" { unsafe.zero(p, -1) }
+    if mode == "length" { unsafe.slice(p, 5, 4) }
+    if mode == "capacity" { unsafe.slice(p, 0, -1) }
+    if mode == "unaligned" { unsafe.cast(&int, unsafe.add(p, 1)) }
+    if mode == "null" { unsafe.read(unsafe.nullPtr(), 1) }
+    if mode == "overflow" { unsafe.add(p, 9223372036854775807) }
+    if mode == "underflow" { unsafe.sub(unsafe.nullPtr(), 1) }
+    if mode == "narrow" { unsafe.add(unsafe.nullPtr(), 4294967296) }
+    if mode == "value" { let invalid any = 42
+        unsafe.ptr(invalid) }
+    if mode == "append" {
+        var a = unsafe.slice(p, 1, 1)
+        a = append(a, byte(1))
+        fmt.println(len(a))
+    }
+}
+
+pub fun main() {
+    var data = []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+    let p = unsafe.ptr(data)
+    if len(os.args()) > 1 {
+        bad(os.args()[1], p)
+        return
+    }
+    fmt.println(unsafe.sizeof(byte), unsafe.sizeof(int), unsafe.alignof(int), unsafe.sizeof(v4f32), unsafe.alignof(v8bool))
+    fmt.println(unsafe.sizeof(Entry), unsafe.alignof(Entry), unsafe.offsetof(Entry, "tag"), unsafe.offsetof(Entry, "amount"), unsafe.offsetof(Entry, "small"), unsafe.offsetof(Entry, "pair"), unsafe.offsetof(Entry, "text"))
+    fmt.println(unsafe.sizeof(string), unsafe.sizeof(Storage), unsafe.offsetof(Storage, "ref"), unsafe.sizeof(&int))
+    fmt.println(unsafe.sizeof(Timestamp), unsafe.alignof(Timestamp), unsafe.offsetof(Timestamp, "tvSec"), unsafe.offsetof(Timestamp, "tvNsec"))
+    let n = unsafe.nullPtr()
+    var empty []byte
+    fmt.println(unsafe.isNull(n), unsafe.isNull(unsafe.ptr(empty)), unsafe.isNull(p), unsafe.cast(n) == null, len(unsafe.slice(n, 0)))
+    unsafe.copy(n, n, 0)
+    unsafe.zero(n, 0)
+    unsafe.write(n, empty)
+    let q = unsafe.add(p, 3)
+    let boxed any = data
+    fmt.println(unsafe.eq(unsafe.sub(q, 3), p), unsafe.diff(q, p), unsafe.diff(p, q), unsafe.eq(q, unsafe.ptr(data[3..])), unsafe.eq(p, unsafe.ptr(boxed)), unsafe.eq(p, unsafe.ptr(&data)))
+    fmt.println(unsafe.diff(unsafe.align(q, 4), p), unsafe.diff(unsafe.align(p, 8), p))
+    unsafe.write(q, []byte{91, 92, 93})
+    let a = unsafe.read(q, 3)
+    var b = unsafe.slice(q, 2, 10)
+    b[1] = 42
+    fmt.println(int(a[0]), int(a[1]), int(a[2]), len(b), int(data[4]))
+    unsafe.copy(unsafe.add(p, 2), p, 7)
+    unsafe.copy(p, unsafe.add(p, 1), 5)
+    unsafe.zero(unsafe.add(p, 7), 2)
+    unsafe.write(unsafe.add(p, 10), data[9..14])
+    for c in data { fmt.print(int(c), " ") }
+    fmt.println()
+    var x = 123
+    let ptr = unsafe.ptr(&x)
+    let r = unsafe.cast(&int, ptr)
+    let ro = unsafe.cast(@int, ptr)
+    fmt.println(r.*, ro.*)
+    r.* = -9876
+    fmt.println(x, ro.*)
+    let m = unsafe.cast(i16, p)
+    m.* = i16(-2)
+    let u = unsafe.cast(u16, p)
+    fmt.println(int(m.*), int(u.*))
+    let dyn &byte = unsafe.cast(p)
+    dyn.* = byte(98)
+    fmt.println(int(data[0]), int(dyn.*))
+    var signed i16 = 1
+    var entry Entry
+    entry.small = i16(-1)
+    let alias = unsafe.cast(i16, unsafe.ptr(&signed))
+    alias.* = i16(-2)
+    unsafe.zero(unsafe.ptr(&entry.small), 2)
+    fmt.println(int(signed), signed < 0, int(entry.small))
+}

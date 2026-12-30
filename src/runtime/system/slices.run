@@ -3,6 +3,9 @@ package rtsystem
 use "unsafe"
 
 fun checkSlice(slice @CSlice) {
+    // Only an external raw view lacks an allocation generation. Normal
+    // subranges remain checked against their original backing allocation.
+    if slice.borrowed and slice.generation == 0 and not slice.ownsStorage { return }
     if int(slice.ptr) != 0 { runGenCheck(runSliceOwner(slice), slice.generation) }
 }
 

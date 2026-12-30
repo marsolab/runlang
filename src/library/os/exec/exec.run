@@ -1,8 +1,5 @@
 package exec
 
-use "io"
-use "os"
-
 // ProcessError represents errors from process execution.
 pub type ProcessError = .notFound
     | .permissionDenied
@@ -10,11 +7,13 @@ pub type ProcessError = .notFound
     | .signaled
     | .timeout
 
+type CommandHandle struct {}
+
 // Cmd is an opaque handle to an external command being prepared or run.
 // Create with command(), configure with setDirCmd/setEnvCmd/addArgsCmd,
 // then execute with runCmd/startCmd+waitCmd.
 pub Cmd struct {
-    handle int
+    handle &CommandHandle
 }
 
 // ProcessState contains information about an exited process.
@@ -26,78 +25,86 @@ pub ProcessState struct {
 
 // command returns a Cmd handle to execute the named program.
 pub fun command(name string) Cmd {
-    return Cmd{ handle: 0 }
+    return __builtin_exec_command(name)
 }
 
 // addArgsCmd appends literal arguments in order. Spaces and empty strings
 // are preserved. An embedded NUL causes the next launch to fail.
 pub fun addArgsCmd(c Cmd, args ...string) {
+    for arg in args { __builtin_exec_addArgsCmd(c, arg) }
 }
 
 // setDirCmd sets the working directory of the command.
 pub fun setDirCmd(c Cmd, dir string) {
+    __builtin_exec_setDirCmd(c, dir)
 }
 
 // setEnvCmd sets a custom environment on POSIX. On Windows a launch with
 // a custom environment returns an error.
 pub fun setEnvCmd(c Cmd, env []string) {
+    __builtin_exec_setEnvCmd(c, env)
 }
 
 // runCmd starts the program directly and waits. A launch failure, signal,
 // or nonzero exit yields an error. Use processStateCmd to inspect the status.
-// Native process launch is available on POSIX and Windows. WASI returns an error.
+// Native process launch is available on POSIX and Windows. WASI and iOS
+// reject the call at compile time.
 pub fun runCmd(c Cmd) !void {
+    try __builtin_exec_runCmd(c)
 }
 
 // outputCmd runs the command and returns its standard output on POSIX.
 pub fun outputCmd(c Cmd) ![]byte {
-    return alloc([]byte, 0)
+    return try __builtin_exec_outputCmd(c)
 }
 
 // combinedOutputCmd runs the command and returns its combined
 // standard output and standard error on POSIX.
 pub fun combinedOutputCmd(c Cmd) ![]byte {
-    return alloc([]byte, 0)
+    return try __builtin_exec_combinedOutputCmd(c)
 }
 
 // startCmd starts the command but does not wait for it to complete.
 pub fun startCmd(c Cmd) !void {
+    try __builtin_exec_startCmd(c)
 }
 
 // waitCmd waits for a started command to exit. Call it before freeing the command.
 pub fun waitCmd(c Cmd) !void {
+    try __builtin_exec_waitCmd(c)
 }
 
 // stdinPipeCmd returns a caller-owned pipe file descriptor that will be connected
 // to the command's standard input when the command starts on POSIX.
 pub fun stdinPipeCmd(c Cmd) !int {
-    return 0
+    return try __builtin_exec_stdinPipeCmd(c)
 }
 
 // stdoutPipeCmd returns a caller-owned pipe file descriptor that will be connected
 // to the command's standard output when the command starts on POSIX.
 pub fun stdoutPipeCmd(c Cmd) !int {
-    return 0
+    return try __builtin_exec_stdoutPipeCmd(c)
 }
 
 // stderrPipeCmd returns a caller-owned pipe file descriptor that will be connected
 // to the command's standard error when the command starts on POSIX.
 pub fun stderrPipeCmd(c Cmd) !int {
-    return 0
+    return try __builtin_exec_stderrPipeCmd(c)
 }
 
 // processStateCmd returns the state after runCmd or waitCmd completes.
 // pid is zero before completion. exitCode is -1 for POSIX signal termination.
 pub fun processStateCmd(c Cmd) ProcessState {
-    return ProcessState{ pid: 0, exitCode: 0, success: false }
+    return __builtin_exec_processStateCmd(c)
 }
 
 // freeCmd releases all resources associated with a command handle.
 pub fun freeCmd(c Cmd) {
+    __builtin_exec_freeCmd(c)
 }
 
 // lookPath searches for an executable named file in the directories
 // listed in the PATH environment variable. This query requires POSIX.
 pub fun lookPath(file string) !string {
-    return ""
+    return try __builtin_exec_lookPath(file)
 }

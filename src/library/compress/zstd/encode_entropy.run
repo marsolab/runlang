@@ -1,0 +1,232 @@
+package zstd
+
+use "unsafe"
+
+// Sequence and Huffman bit streams are emitted in reverse decoding order.
+// The final one bit tells the decoder where to begin.
+BitsOut struct {
+    data []byte
+    word int
+    bits int
+}
+
+fun (w &BitsOut) put(value int, width int) {
+    if width == 0 { return }
+    var word = w.word + unsafe.shiftLeft(unsafe.bitAnd(value, power(width) - 1), w.bits)
+    var n = w.bits + width
+    for n >= 8 {
+        w.data = append(w.data, byte(word))
+        word = unsafe.shiftRight(word, 8)
+        n = n - 8
+    }
+    w.word = word
+    w.bits = n
+}
+
+fun (w &BitsOut) finish(marker bool) {
+    if marker { w.put(1, 1) }
+    if w.bits > 0 { w.data = append(w.data, byte(w.word)) }
+    w.word = 0
+    w.bits = 0
+}
+
+fun appendNumber(out []byte, n int, width int) []byte {
+    var result = out
+    for i in 0..width { result = append(result, byte(unsafe.shiftRight(n, 8 * i))) }
+    return result
+}
+
+fun appendBytes(out []byte, src []byte) []byte {
+    if len(src) == 0 { return out }
+    if len(src) < 128 {
+        var small = out
+        for value in src { small = append(small, value) }
+        return small
+    }
+    var result = buffer(len(out) + len(src))
+    copy(result, out)
+    copy(result[len(out)..], src)
+    return result
+}
+
+// Give every observed symbol at least one state. Distribute rounding
+// error to the symbols whose proportional allocation is furthest away.
+fun normalize(freq []int, total int, log int) []int {
+    let size = power(log)
+    var counts = integers(len(freq))
+    var sum = 0
+    for i in 0..len(freq) {
+        if freq[i] > 0 {
+            let ideal = (size * freq[i] + total / 2) / total
+            counts[i] = if ideal > 0 :: ideal else 1
+            sum = sum + counts[i]
+        }
+    }
+    for sum != size {
+        let step = if sum > size :: -1 else 1
+        var best = -1
+        var diff = 0
+        for i in 0..len(freq) {
+            if counts[i] == 0 or counts[i] + step == 0 { continue }
+            let delta = step * (size * freq[i] - counts[i] * total)
+            if best < 0 or delta > diff {
+                best = i
+                diff = delta
+            }
+        }
+        counts[best] = counts[best] + step
+        sum = sum + step
+    }
+    return counts
+}
+
+fun describe(counts []int, log int) []byte {
+    var w BitsOut
+    w.put(log - 5, 4)
+    var left = power(log)
+    var i = 0
+    for left > 0 {
+        let n = counts[i]
+        let width = log2(left + 1)
+        let extra = power(width)
+        let cut = extra * 2 - left - 2
+        let code = n + 1
+        if code < cut { w.put(code, width) }
+        else if code < extra { w.put(code, width + 1) }
+        else { w.put(code + cut, width + 1) }
+        left = left - n
+        i = i + 1
+        if n == 0 {
+            var zeros = 0
+            for i < len(counts) and counts[i] == 0 {
+                zeros = zeros + 1
+                i = i + 1
+            }
+            for zeros >= 3 {
+                w.put(3, 2)
+                zeros = zeros - 3
+            }
+            w.put(zeros, 2)
+        }
+    }
+    w.finish(false)
+    return w.data
+}
+
+// Invert each decoder transition using the successor state's high bits.
+// Contiguous runs in order are the states belonging to a single symbol.
+Inverse struct {
+    log int
+    start []int
+    counts []int
+    order []int
+    mode int
+    header []byte
+}
+
+fun inverse(counts []int, log int, mode int) Inverse {
+    let f = table(counts, log)
+    var n = integers(len(counts))
+    var start = integers(len(counts))
+    var cursor = integers(len(counts))
+    var k = 0
+    for i in 0..len(counts) {
+        start[i] = k
+        cursor[i] = k
+        n[i] = if counts[i] < 0 :: 1 else counts[i]
+        k = k + n[i]
+    }
+    var order = integers(k)
+    for i in 0..k {
+        let symbol = f.states[i].symbol
+        order[cursor[symbol]] = i
+        cursor[symbol] = cursor[symbol] + 1
+    }
+    return Inverse{log: log, start: start, counts: n, order: order, mode: mode, header: []byte{}}
+}
+
+fun (c @Inverse) send(w &BitsOut, symbol int, successor int) int {
+    if c.mode == 1 { return 0 }
+    let first = c.start[symbol]
+    if successor < 0 { return c.order[first] }
+    let count = c.counts[symbol]
+    let value = successor + power(c.log)
+    var width = c.log - log2(count)
+    if value < unsafe.shiftLeft(count, width) { width = width - 1 }
+    w.put(successor, width)
+    return c.order[first + unsafe.shiftRight(value, width) - count]
+}
+
+fun estimate(freq []int, counts []int, log int) int {
+    var cost = 0
+    for i in 0..len(freq) {
+        if freq[i] == 0 { continue }
+        if i >= len(counts) or counts[i] == 0 { return 1073741824 }
+        let n = if counts[i] == -1 :: 1 else counts[i]
+        let k = log2(n)
+        cost = cost + freq[i] * (256 * (log - k) - 256 * (n - power(k)) / power(k))
+    }
+    return cost
+}
+
+fun chooseTable(freq []int, total int, base []int, log int, level int) Inverse {
+    if total > 2 {
+        for i in 0..len(freq) {
+            if freq[i] == total {
+                var single Inverse
+                single.mode = 1
+                single.header = []byte{byte(i)}
+                return single
+            }
+        }
+    }
+    let normal = estimate(freq, base, log)
+    if (level >= 3 and total >= 24) or normal >= 1073741824 {
+        let width = if total > 512 :: log + 3 else log + 1
+        let counts = normalize(freq, total, width)
+        let header = describe(counts, width)
+        if estimate(freq, counts, width) + len(header) * 2048 < normal {
+            var custom = inverse(counts, width, 2)
+            custom.header = header
+            return custom
+        }
+    }
+    return inverse(base, log, 0)
+}
+
+fun packWeights(weights []int) []byte {
+    if len(weights) <= 128 {
+        var raw = []byte{byte(127 + len(weights))}
+        var i = 0
+        for i < len(weights) {
+            var n = weights[i] * 16
+            if i + 1 < len(weights) { n = n + weights[i + 1] }
+            raw = append(raw, byte(n))
+            i = i + 2
+        }
+        return raw
+    }
+    var freq = integers(12)
+    for w in weights { freq[w] = freq[w] + 1 }
+    for n in freq { if n == len(weights) { return []byte{} } }
+    let counts = normalize(freq, len(weights), 6)
+    let c = inverse(counts, 6, 2)
+    var bits BitsOut
+    var a = -1
+    var b = -1
+    var i = len(weights)
+    for i > 0 {
+        i = i - 1
+        if i % 2 == 0 { a = c.send(&bits, weights[i], a) }
+        else { b = c.send(&bits, weights[i], b) }
+    }
+    bits.put(b, c.log)
+    bits.put(a, c.log)
+    bits.finish(true)
+    let header = describe(counts, 6)
+    let size = len(header) + len(bits.data)
+    if size >= 128 { return []byte{} }
+    var data = []byte{byte(size)}
+    data = appendBytes(data, header)
+    return appendBytes(data, bits.data)
+}

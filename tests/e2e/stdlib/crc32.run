@@ -1,0 +1,41 @@
+package main
+
+use "fmt"
+use "hash/crc32"
+use "os"
+
+fun verify(table @crc32.Table, data []byte) !void {
+    var digest = crc32.new(table)
+    mid := len(data) / 2
+    first := data[..mid]
+    second := data[mid..]
+    n := try digest.write(first)
+    m := try digest.write(second)
+    sum := crc32.checksum(data, table)
+    if n + m != len(data) or digest.sum32() != sum { panic("CRC digest mismatch") }
+    if crc32.update(crc32.checksum(first, table), table, second) != sum { panic("CRC chaining") }
+    if crc32.update(sum, table, "") != sum { panic("empty update") }
+    digest.reset()
+    if digest.sum32() != 0 or digest.size() != 4 or digest.blockSize() != 1 { panic("CRC reset") }
+    fmt.println(sum)
+}
+
+fun exercise(path string) !void {
+    let data = try os.readFile(path)
+    let table = crc32.makeTable(crc32.ieee)
+    for size in []int{0, 1, 7, 8, 9, 16, 255, 4096, len(data)} {
+        let block = data[..size]
+        fmt.println(crc32.checksumIeee(block))
+        try verify(@table, block)
+        try verify(@crc32.castagnoliTable, block)
+        try verify(@crc32.koopmanTable, block)
+    }
+}
+
+pub fun main() {
+    let args = os.args()
+    switch exercise(args[1]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

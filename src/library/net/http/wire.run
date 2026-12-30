@@ -1,0 +1,433 @@
+package http
+
+use "net/internal/httpwire"
+use "context"
+use "time"
+use "io"
+use "net"
+use "strconv"
+use "strings"
+use "url"
+
+let defaultMaxHeaderBytes = 1048576
+let drainLimit = 262144
+let block = strings.repeat("                ", 512)
+
+fun sendString(conn net.Conn, text string) !void {
+    let data []byte = text
+    try httpwire.send(conn, data)
+}
+
+fun readFields(c &httpwire.Cursor, conn net.Conn, strict bool) !Header {
+    var h = newHeader()
+    var count = 0
+    for {
+        let field = try c.line(conn, strict)
+        if field == "" { return h }
+        count = count + 1
+        if count > 100 { return HttpError.headerTooLarge }
+        try addField(&h, field)
+    }
+}
+
+fun unsigned(text string, base int) !int { return try httpwire.unsigned(text, base) }
+
+fun lengthField(h @Header) !int {
+    let values = h.values("Content-Length")
+    if len(values) == 0 { return -1 }
+    // Do not let different recipients choose different lengths.
+    if len(values) != 1 { return HttpError.protocolError }
+    var length = -1
+    for text in strings.split(values[0], ",") {
+        let n = try unsigned(ows(text), 10)
+        if length >= 0 and length != n { return HttpError.protocolError }
+        length = n
+    }
+    return length
+}
+
+fun keepAlive(h @Header, proto string) bool {
+    if h.contains("Connection", "close") { return false }
+    return proto == "HTTP/1.1" or h.contains("Connection", "keep-alive")
+}
+
+fun permitsBody(status Status) bool {
+    return not status.isInformational() and status != Status.noContent and status != Status.notModified
+}
+
+Framing struct {
+    length int
+    chunked bool
+    reuse bool
+    empty bool
+}
+
+fun framing(h &Header, proto string, request bool, skip bool) !Framing {
+    var f Framing
+    f.reuse = keepAlive(h, proto)
+    f.empty = skip
+    if h.has("Transfer-Encoding") {
+        if proto == "HTTP/1.0" { return HttpError.protocolError }
+        if h.has("Content-Length") {
+            if request { return HttpError.protocolError }
+            h.del("Content-Length")
+            f.reuse = false
+        }
+        let encodings = h.values("Transfer-Encoding")
+        if len(encodings) != 1 { return HttpError.protocolError }
+        if equalASCII(ows(encodings[0]), "chunked") {
+            f.chunked = true
+        } else {
+            if request or h.contains("Transfer-Encoding", "chunked") or ows(encodings[0]) == "" {
+                return HttpError.protocolError
+            }
+            f.reuse = false
+        }
+        f.length = -1
+    } else {
+        f.length = try lengthField(h)
+        if f.length < 0 {
+            if request { f.length = 0 }
+            else if not skip { f.reuse = false }
+        }
+        if f.length == 0 { f.empty = true }
+    }
+    return f
+}
+
+fun validHost(text string) bool { return httpwire.validHost(text) }
+
+fun requestTarget(method Method, target string) !url.Url {
+    if target == "" or index(target, '#') >= 0 or index(target, '\t') >= 0 { return HttpError.protocolError }
+    if len(target) > 8192 { return HttpError.uriTooLong }
+    if method == Method.connect {
+        if not validHost(target) { return HttpError.protocolError }
+        let u = try parseUrl("//" + target)
+        if u.port == "" { return HttpError.protocolError }
+        return u
+    }
+    if target == "*" {
+        if method != Method.options { return HttpError.protocolError }
+        return try parseUrl(target)
+    }
+    if strings.hasPrefix(target, "//") {
+        // A request with a double slash is still origin-form.
+        var u = try parseUrl("." + target)
+        u.path = u.path[1..]
+        if u.rawPath != "" { u.rawPath = u.rawPath[1..] }
+        return u
+    }
+    let u = try parseUrl(target)
+    if target[0] != '/' {
+        if (u.scheme != "http" and u.scheme != "https") or u.host == "" or u.user != "" or u.password != "" {
+            return HttpError.protocolError
+        }
+    }
+    return u
+}
+
+fun readRequest(c &httpwire.Cursor, conn net.Conn, limit int) !Request {
+    return try requestOrPreface(c, conn, limit, false)
+}
+
+fun requestOrPreface(c &httpwire.Cursor, conn net.Conn, limit int, mixed bool) !Request {
+    c.budget = if limit > 0 :: limit else defaultMaxHeaderBytes
+    c.seen = c.pos < len(c.data)
+    let line = try c.line(conn, false)
+    // On a mixed port, wait for evidence that this is actually HTTP/1
+    // before sending an HTTP/1 error to an unrecognized protocol.
+    if mixed and not strings.contains(line, " HTTP/") { return .err("http: invalid protocol preface") }
+    let a = index(line, ' ')
+    if a < 1 or not token(line[..a]) { return HttpError.protocolError }
+    var r Request
+    switch parseMethod(line[..a]) {
+        .ok(method) :: { r.method = method },
+        .err(_) :: { return HttpError.unknownMethod },
+    }
+    let rest = line[a + 1..]
+    let b = index(rest, ' ')
+    if b < 1 { return HttpError.protocolError }
+    r.proto = rest[b + 1..]
+    if r.proto != "HTTP/1.0" and r.proto != "HTTP/1.1" {
+        if strings.hasPrefix(r.proto, "HTTP/") and index(r.proto, ' ') < 0 { return HttpError.unsupportedVersion }
+        return HttpError.protocolError
+    }
+    r.requestUri = rest[..b]
+    r.url = try requestTarget(r.method, r.requestUri)
+    r.header = try readFields(c, conn, false)
+    let hosts = r.header.values("Host")
+    if len(hosts) > 1 or (r.proto == "HTTP/1.1" and len(hosts) != 1) { return HttpError.protocolError }
+    if len(hosts) > 0 {
+        if not validHost(hosts[0]) { return HttpError.protocolError }
+        r.host = hosts[0]
+    }
+    if r.url.host != "" { r.host = authority(@r.url) }
+    r.header.del("Host")
+    let f = try framing(&r.header, r.proto, true, false)
+    r.close = not f.reuse
+    r.contentLength = f.length
+    if f.chunked { r.transferEncoding = []string{"chunked"} }
+    r.formInput = formInput()
+    let expectations = r.header.values("Expect")
+    if len(expectations) > 0 {
+        if len(expectations) != 1 or not equalASCII(expectations[0], "100-continue") or r.proto != "HTTP/1.1" {
+            return HttpError.expectationFailed
+        }
+        if not f.empty { try sendString(conn, "HTTP/1.1 100 Continue\r\n\r\n") }
+    }
+    if not f.empty {
+        let body io.ReadCloser = newBody(c.*, conn, f, newHeader(), null)
+        r.body = body
+    }
+    return r
+}
+
+Flow struct {
+    cursor httpwire.Cursor
+    remaining int
+    needCRLF bool
+    done bool
+    closed bool
+    released bool
+    failure string
+}
+
+WireBody struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    state chan Flow
+    conn net.Conn
+    trailer Header
+    chunked bool
+    ctx context.Context?
+    persistent bool
+    release (fun(reuse bool))?
+}
+
+fun newBody(cursor httpwire.Cursor, conn net.Conn, f Framing, trailer Header, release (fun(reuse bool))?) WireBody {
+    let state = alloc(chan Flow, 1)
+    var first Flow
+    first.cursor = cursor
+    first.remaining = if f.chunked :: 0 else f.length
+    first.done = f.empty
+    state <- first
+    return WireBody{state: state, conn: conn, trailer: trailer, ctx: null, chunked: f.chunked, persistent: f.reuse, release: release}
+}
+
+fun asWireBody(value any) WireBody? { return value }
+
+fun forbiddenTrailer(key string) bool {
+    return key == "Transfer-Encoding" or key == "Content-Length" or key == "Host" or key == "Connection" or key == "Trailer" or key == "Upgrade" or key == "Authorization" or key == "Proxy-Authorization" or key == "Content-Encoding" or key == "Content-Type" or key == "Content-Range"
+}
+
+fun readChunk(f &Flow, conn net.Conn, trailer Header) !void {
+    if f.needCRLF {
+        f.cursor.budget = 2
+        if try f.cursor.line(conn, true) != "" { return HttpError.protocolError }
+    }
+    f.remaining = try f.cursor.chunkSize(conn)
+    f.needCRLF = true
+    if f.remaining > 0 { return }
+    f.cursor.budget = 65536
+    let fields = try readFields(&f.cursor, conn, true)
+    for key, values in fields.data {
+        if not forbiddenTrailer(key) {
+            for value in values { trailer.add(key, value) }
+        }
+    }
+    f.done = true
+}
+
+fun (b WireBody) next(f &Flow, buf []byte) !int {
+    if f.failure != "" { return .err(f.failure) }
+    if f.closed { return io.IoError.closed }
+    if f.done or len(buf) == 0 { return 0 }
+    try checkContext(b.ctx)
+    if b.chunked and f.remaining == 0 {
+        try readChunk(f, b.conn, b.trailer)
+        if f.done { return 0 }
+    }
+    var n = len(buf)
+    if f.remaining >= 0 and n > f.remaining { n = f.remaining }
+    let data = f.cursor.data
+    let pos = f.cursor.pos
+    if pos < len(data) {
+        if n > len(data) - pos { n = len(data) - pos }
+        for i in 0..n { buf[i] = data[pos + i] }
+        f.cursor.pos = pos + n
+    } else {
+        n = try httpwire.receive(b.conn, buf[..n])
+        if n == 0 {
+            if f.remaining > 0 { return HttpError.unexpectedEof }
+            f.done = true
+            return 0
+        }
+    }
+    if f.remaining > 0 {
+        f.remaining = f.remaining - n
+        if f.remaining == 0 and not b.chunked { f.done = true }
+    }
+    return n
+}
+
+fun (b WireBody) finish(f &Flow) {
+    if f.released { return }
+    f.released = true
+    switch b.release {
+        .some(release) :: {
+            // A client never pipelines. Unexpected extra bytes cannot be
+            // interpreted as the response to a future request.
+            release(b.persistent and f.done and f.failure == "" and f.cursor.pos == len(f.cursor.data))
+        },
+        .null :: {},
+    }
+}
+
+fun (b WireBody) read(buf []byte) !int {
+    var f = <-b.state
+    switch b.next(&f, buf) {
+        .ok(n) :: {
+            if f.done { b.finish(&f) }
+            b.state <- f
+            return n
+        },
+        .err(e) :: {
+            f.failure = e
+            b.finish(&f)
+            b.state <- f
+            try checkContext(b.ctx)
+            return .err(e)
+        },
+    }
+}
+
+// Draining is bounded. If a body cannot be completed within the budget,
+// do not read the next message on the same connection.
+fun (b WireBody) close() !void {
+    var f = <-b.state
+    if f.closed {
+        b.state <- f
+        return
+    }
+    var failure = ""
+    if not f.done and f.failure == "" and b.persistent and f.remaining <= drainLimit {
+        let buf []byte = block
+        var left = drainLimit
+        for left > 0 and not f.done {
+            let n = if len(buf) > left :: left else len(buf)
+            switch b.next(&f, buf[..n]) {
+                .ok(count) :: { left = left - count },
+                .err(e) :: {
+                    failure = e
+                    f.failure = e
+                    break
+                },
+            }
+        }
+    }
+    f.closed = true
+    b.finish(&f)
+    b.state <- f
+    if failure != "" { return .err(failure) }
+}
+
+fun (b WireBody) resume(c &httpwire.Cursor) bool {
+    let f = <-b.state
+    b.state <- f
+    c.* = f.cursor
+    return f.failure == "" and f.done and b.persistent
+}
+
+fun readStatus(c &httpwire.Cursor, conn net.Conn) !Response {
+    let status = try c.status(conn, false)
+    var response Response
+    response.proto = status.proto
+    response.status = try parseStatus(status.code)
+    response.header = try readFields(c, conn, false)
+    return response
+}
+
+fun readResponse(c &httpwire.Cursor, conn net.Conn, method Method, release fun(reuse bool)) !Response {
+    return try responseHead(c, conn, method, release, null, false)
+}
+
+fun responseHead(c &httpwire.Cursor, conn net.Conn, method Method, release fun(reuse bool), ctx context.Context?, resetDeadline bool) !Response {
+    c.budget = defaultMaxHeaderBytes
+    var response = try readStatus(c, conn)
+    var interim = 0
+    for response.status.isInformational() and response.status != Status.switchingProtocols {
+        interim = interim + 1
+        if interim > 10 { return HttpError.protocolError }
+        response = try readStatus(c, conn)
+    }
+    let noBody = method == Method.head or not permitsBody(response.status)
+    var f = try framing(&response.header, response.proto, false, noBody)
+    if response.status == Status.switchingProtocols or (method == Method.connect and response.status.isSuccess()) {
+        f.reuse = false
+        f.empty = true
+    }
+    response.contentLength = f.length
+    if noBody and method != Method.head { response.contentLength = 0 }
+    response.trailer = newHeader()
+    if resetDeadline { try conn.setReadDeadline(cutoff(ctx, time.Duration(0))) }
+    var body = newBody(c.*, conn, f, response.trailer, release)
+    body.ctx = ctx
+    let reader io.ReadCloser = body
+    response.body = reader
+    if f.empty {
+        var state = <-body.state
+        body.finish(&state)
+        body.state <- state
+    }
+    return response
+}
+
+fun writeChunk(conn net.Conn, data []byte) !void {
+    if len(data) == 0 { return }
+    try sendString(conn, strconv.formatInt(len(data), 16) + "\r\n")
+    try httpwire.send(conn, data)
+    try sendString(conn, "\r\n")
+}
+
+fun writeBody(conn net.Conn, body io.ReadCloser, size int) !void {
+    let buf []byte = block
+    var left = size
+    for left != 0 {
+        let limit = if left >= 0 and left < len(buf) :: left else len(buf)
+        let n = try body.read(buf[..limit])
+        if n < 0 or n > limit { return HttpError.bodyReadError }
+        if n == 0 {
+            if left > 0 { return HttpError.unexpectedEof }
+            break
+        }
+        if size < 0 { try writeChunk(conn, buf[..n]) }
+        else {
+            try httpwire.send(conn, buf[..n])
+            left = left - n
+        }
+    }
+    if size < 0 { try sendString(conn, "0\r\n\r\n") }
+}
+
+fun writeRequest(conn net.Conn, r Request, closing bool) !void {
+    let host = if r.host != "" :: r.host else authority(@r.url)
+    if not validHost(host) or r.contentLength < -1 { return HttpError.invalidUrl }
+    let uri = if r.method == Method.connect :: host else r.url.requestUri()
+    for c in uri { if c <= 32 or c == 127 { return HttpError.invalidUrl } }
+    var h = r.header.clone()
+    h.del("Host")
+    h.del("Content-Length")
+    h.del("Transfer-Encoding")
+    if not h.has("User-Agent") { h.set("User-Agent", "run-http/1.1") }
+    if closing or r.close { h.set("Connection", "close") }
+    if r.body == null and r.contentLength != 0 { return HttpError.protocolError }
+    if r.contentLength < 0 { h.set("Transfer-Encoding", "chunked") }
+    else if r.body != null or r.method == Method.post or r.method == Method.patch or r.method == Method.put {
+        h.set("Content-Length", strconv.itoa(r.contentLength))
+    }
+    let head = r.method.string() + " " + uri + " HTTP/1.1\r\nHost: " + host + "\r\n" + (try h.lines(true)) + "\r\n"
+    try sendString(conn, head)
+    switch r.body {
+        .some(body) :: { try writeBody(conn, body, r.contentLength) },
+        .null :: {},
+    }
+}

@@ -1,41 +1,114 @@
 package hex
 
-// HexError represents errors during hex decoding.
 pub type HexError = .invalidByte
     | .oddLength
 
-// encode returns the hexadecimal encoding of src.
+let alphabet = "0123456789abcdef"
+
+fun digit(c byte) int {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 65 and c <= 70 { return c - 55 }
+    if c >= 97 and c <= 102 { return c - 87 }
+    return -1
+}
+
+// encode returns two lowercase hex digits per byte.
 pub fun encode(src []byte) string {
-    return ""
+    var out = alloc([]byte, encodedLen(len(src)))
+    for b in src {
+        out = append(out, alphabet[b / 16])
+        out = append(out, alphabet[b % 16])
+    }
+    return string(out)
 }
 
-// decode decodes the hexadecimal string src.
+// decode accepts either case and reports the first malformed digit or pair.
 pub fun decode(src string) ![]byte {
-    return alloc([]byte, 0)
+    var out = alloc([]byte, decodedLen(len(src)))
+    var i = 0
+    for i < len(src) {
+        hi := digit(src[i])
+        if hi < 0 { return HexError.invalidByte }
+        if i + 1 == len(src) { return HexError.oddLength }
+        lo := digit(src[i + 1])
+        if lo < 0 { return HexError.invalidByte }
+        out = append(out, hi * 16 + lo)
+        i = i + 2
+    }
+    return out
 }
 
-// encodeToBytes encodes src into dst and returns the number of bytes written.
+// encodeToBytes writes exactly encodedLen(len(src)) bytes. A short dst panics.
 pub fun encodeToBytes(dst []byte, src []byte) int {
-    return 0
+    if len(dst) / 2 < len(src) { panic("hex: dst too short") }
+    for i in 0..len(src) {
+        dst[2 * i] = alphabet[src[i] / 16]
+        dst[2 * i + 1] = alphabet[src[i] % 16]
+    }
+    return len(src) * 2
 }
 
-// decodeBytes decodes src into dst and returns the number of bytes written.
+// decodeBytes keeps completed pairs in dst on error. A short dst panics.
 pub fun decodeBytes(dst []byte, src []byte) !int {
-    return 0
+    if len(dst) < decodedLen(len(src)) { panic("hex: dst too short") }
+    var i = 0
+    for i < len(src) {
+        hi := digit(src[i])
+        if hi < 0 { return HexError.invalidByte }
+        if i + 1 == len(src) { return HexError.oddLength }
+        lo := digit(src[i + 1])
+        if lo < 0 { return HexError.invalidByte }
+        dst[i / 2] = hi * 16 + lo
+        i = i + 2
+    }
+    return i / 2
 }
 
-// encodedLen returns the length of an encoding of n source bytes.
 pub fun encodedLen(n int) int {
-    return 0
+    if n <= 0 { return 0 }
+    if n > 0x3fffffffffffffff { panic("hex: input too large") }
+    return n * 2
 }
 
-// decodedLen returns the length of a decoding of n source bytes.
 pub fun decodedLen(n int) int {
-    return 0
+    if n <= 0 { return 0 }
+    return n / 2
 }
 
-// dump returns a string containing a hex dump of the given data,
-// similar to the output of `hexdump -C`.
+// dump formats 16-byte rows like hexdump -C, without the final length line.
 pub fun dump(data []byte) string {
-    return ""
+    var out = alloc([]byte, 0)
+    var offset = 0
+    for offset < len(data) {
+        var scale = 0x10000000
+        for scale > 0 {
+            out = append(out, alphabet[offset / scale % 16])
+            scale = scale / 16
+        }
+        out = append(out, 32)
+        out = append(out, 32)
+        for i in 0..16 {
+            if i == 8 { out = append(out, 32) }
+            if offset + i < len(data) {
+                b := data[offset + i]
+                out = append(out, alphabet[b / 16])
+                out = append(out, alphabet[b % 16])
+            } else {
+                out = append(out, 32)
+                out = append(out, 32)
+            }
+            out = append(out, 32)
+        }
+        out = append(out, 32)
+        out = append(out, 124)
+        for i in 0..16 {
+            if offset + i >= len(data) { break }
+            b := data[offset + i]
+            out = append(out, if b >= 32 and b <= 126 :: b else 46)
+        }
+        out = append(out, 124)
+        out = append(out, 10)
+        offset = offset + 16
+    }
+    return string(out)
 }

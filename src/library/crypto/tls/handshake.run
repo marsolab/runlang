@@ -1,0 +1,208 @@
+package tls
+
+use "bytes"
+use "crypto/ecdh"
+use "crypto/subtle"
+use "crypto/x509"
+use "net"
+
+Flight struct {
+    conn net.Conn
+    cfg Config
+    info ConnectionState
+    rx Traffic
+    tx Traffic
+    transcript bytes.Buffer
+    pending []byte
+    first bool
+    compatibility bool
+    ignored int
+}
+
+fun (h &Flight) send(kind int, body []byte) !void {
+    if len(body) > maxHandshake { return TlsError.recordOverflow }
+    let message = frame(kind, body)
+    var start = 0
+    for start < len(message) {
+        var end = start + maxPlain
+        if end > len(message) { end = len(message) }
+        try h.tx.send(h.conn, handshakeRecord, message[start..end])
+        start = end
+    }
+    try h.transcript.write(message)
+}
+
+// Plaintext handshake messages may be split anywhere and adjacent
+// messages may share a record. Key changes must occur at a record boundary.
+fun (h &Flight) receive() ![]byte {
+    var input bytes.Buffer
+    try input.write(h.pending)
+    for {
+        let size = try messageSize(input.bytes())
+        if size != 0 and input.len() >= size {
+            let all = input.bytes()
+            // The next receive replaces pending. It must not own the
+            // backing memory of an earlier message still being verified.
+            h.pending = concat([][]byte{all[size..]})
+            return .ok(all[..size])
+        }
+        let record = try h.rx.receive(h.conn, h.first, h.compatibility)
+        h.first = false
+        if record.kind == changeCipherSpec and h.compatibility {
+            h.ignored = h.ignored + 1
+            if h.ignored > 4 { return TlsError.alertUnexpectedMessage }
+            continue
+        }
+        if record.kind != handshakeRecord { return TlsError.alertUnexpectedMessage }
+        try input.write(record.data)
+    }
+}
+
+fun (h &Flight) expect(kind int) ![]byte {
+    let msg = try h.receive()
+    if int(msg[0]) != kind { return TlsError.alertUnexpectedMessage }
+    try h.transcript.write(msg)
+    return .ok(msg[4..])
+}
+
+fun (h @Flight) boundary() !void {
+    if len(h.pending) != 0 { return TlsError.alertUnexpectedMessage }
+}
+
+fun (h &Flight) change12(keys Traffic) !void {
+    try h.boundary()
+    let r = try h.rx.receive(h.conn, false, false)
+    if r.kind != changeCipherSpec or len(r.data) != 1 or r.data[0] != 1 {
+        return TlsError.alertUnexpectedMessage
+    }
+    h.rx = try keys.owned()
+}
+
+fun (h &Flight) sendChange12(keys Traffic) !void {
+    try h.tx.send(h.conn, changeCipherSpec, []byte{1})
+    h.tx = try keys.owned()
+}
+
+fun (h &Flight) verifyFinished(value []byte) !void {
+    let data = try h.expect(20)
+    try h.boundary()
+    if not subtle.constantTimeCompare(data, value) { return TlsError.alertDecryptionFailed }
+}
+
+fun (h &Flight) retryTranscript(suite int) {
+    let previous = digest(suite, h.transcript.bytes())
+    h.transcript.reset()
+    h.transcript.write(frame(254, previous))
+}
+
+fun (h &Flight) protect13(suite int, shared []byte, server bool) ![]byte {
+    let base = try handshakeSecret(suite, shared)
+    let clientKey = try derive(suite, base, "c hs traffic", h.transcript.bytes())
+    let serverKey = try derive(suite, base, "s hs traffic", h.transcript.bytes())
+    let sender = try traffic13(suite, serverKey)
+    let receiver = try traffic13(suite, clientKey)
+    if server {
+        h.rx = receiver
+        h.tx = sender
+    } else {
+        h.rx = sender
+        h.tx = receiver
+    }
+    defer erase(base)
+    return try nextSecret(suite, base, bytes.repeat([]byte{0}, hashSize(suite)))
+}
+
+fun (h @Flight) applicationKey(master []byte, label string) !Traffic {
+    let suite = h.info.cipherSuite
+    return try traffic13(suite, try derive(suite, master, label, h.transcript.bytes()))
+}
+
+fun (h @Flight) finishedValue(secret []byte) ![]byte {
+    return try finished13(h.info.cipherSuite, secret, h.transcript.bytes())
+}
+
+fun (h @Flight) verifyContext() []byte {
+    var msg Packet
+    msg.put(bytes.repeat([]byte{32}, 64))
+    msg.put("TLS 1.3, server CertificateVerify")
+    msg.u8(0)
+    msg.put(digest(h.info.cipherSuite, h.transcript.bytes()))
+    return msg.data()
+}
+
+fun (h @Flight) verifyData(master []byte, label string) []byte {
+    let suite = h.info.cipherSuite
+    return prf(suite, master, label, digest(suite, h.transcript.bytes()), 12)
+}
+
+fun sendChain(pair @Certificate, modern bool) ![]byte {
+    var list Packet
+    for cert in pair.cert {
+        if len(cert.raw) == 0 or len(cert.raw) > 1048576 or list.out.len() + len(cert.raw) + 9 > maxHandshake {
+            return TlsError.certificateRejected
+        }
+        list.vector(3, cert.raw)
+        if modern { list.u16(0) }
+    }
+    var body Packet
+    if modern { body.u8(0) }
+    body.vector(3, list.data())
+    return .ok(body.data())
+}
+
+fun (h &Flight) certificates(data []byte, modern bool) !void {
+    var r = cursor(data)
+    if modern and (try r.number(1)) != 0 { return TlsError.illegalParameter }
+    var list = try r.nested(3)
+    try r.end()
+    var others = x509.newCertPool()
+    var certs = alloc([]x509.Certificate, 0)
+    for list.left() != 0 {
+        if len(certs) >= 10 { return TlsError.certificateRejected }
+        let raw = try list.vector(3)
+        if modern {
+            let ext = try list.extensions()
+            if len(ext.ids) != 0 { return TlsError.unsupportedExtension }
+        }
+        switch x509.parseCertificate(raw) {
+            .ok(cert) :: {
+                if len(certs) > 0 { others.addCert(cert) }
+                certs = append(certs, cert)
+            },
+            .err(_) :: { return TlsError.certificateRejected },
+        }
+    }
+    if len(certs) == 0 { return TlsError.certificateRequired }
+    let leaf = certs[0]
+    if len(leaf.keyUsage) != 0 {
+        var allowed = false
+        for useType in leaf.keyUsage { if useType == x509.KeyUsage.digitalSignature { allowed = true } }
+        if not allowed { return TlsError.certificateRejected }
+    }
+    if not h.cfg.insecureSkipVerify {
+        if h.info.serverName == "" { return TlsError.certificateRejected }
+        var opts = x509.verifyOptions(h.cfg.rootCAs, h.info.serverName)
+        opts.intermediates = @others
+        switch leaf.verify(opts) {
+            .ok(verified) :: { if not verified { return TlsError.certificateRejected } },
+            .err(_) :: { return TlsError.certificateRejected },
+        }
+    }
+    h.info.peerCertificates = certs
+}
+
+fun groupCurve(group int) !ecdh.Curve {
+    if group == 29 { return .x25519 }
+    if group == 23 { return .p256 }
+    return TlsError.illegalParameter
+}
+
+fun sharedKey(key @ecdh.PrivateKey, group int, point []byte) ![]byte {
+    let peer = try ecdh.newPublicKey(try groupCurve(group), point)
+    return try key.ecdh(@peer)
+}
+
+fun fixed(data []byte, width int) ![]byte {
+    if len(data) != width { return TlsError.decodeError }
+    return .ok(data)
+}

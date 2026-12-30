@@ -1,0 +1,144 @@
+package rtsystem
+
+use "unsafe"
+
+// A context holds a normal channel. Its cancellation links and optional
+// deadline share the poller lock so only one event can close it. Children
+// retain their parent signal, including when a caller keeps only done().
+// Reverse links are weak and are removed under the lock on final release.
+type Cancellation struct {
+    signal &Channel
+    parent &Channel
+    first &Cancellation
+    prev &Cancellation
+    next &Cancellation
+    cause int
+    alarm Alarm
+}
+
+let explicitCancel = 1
+let deadlineExceeded = 2
+// A user-defined Context closes its own channel. Ask it for the cause.
+let externalCancel = 3
+
+fun newCancellation(ch &Channel) &Cancellation {
+    state := unsafe.pointer(Cancellation, zeroAlloc(unsafe.sizeOf(Cancellation)))
+    state.signal = ch
+    ch.cancellation = state
+    return state
+}
+
+// Caller holds the poller lock. A cancelled signal keeps no siblings.
+fun unlinkCancellation(state &Cancellation) {
+    if unsafe.address(state.parent) == 0 or state.cause != 0 { return }
+    if unsafe.address(state.prev) == 0 { state.parent.cancellation.first = state.next }
+    else { state.prev.next = state.next }
+    if unsafe.address(state.next) != 0 { state.next.prev = state.prev }
+    state.prev = unsafe.pointer(Cancellation, 0)
+    state.next = unsafe.pointer(Cancellation, 0)
+}
+
+fun releaseCancellation(state &Cancellation) &Channel {
+    lockPoller()
+    unlinkCancellation(state)
+    if removeAlarm(&state.alarm) { publishWaiters() }
+    parent := state.parent
+    unlockPoller()
+    free(CPtr(unsafe.address(state)))
+    return parent
+}
+
+// Synchronously close a whole subtree, reusing the detached sibling
+// links as a work list. No allocation, recursion or task per context.
+fun cancelTree(root &Cancellation, cause int) int {
+    if root.cause != 0 { return 0 }
+    unlinkCancellation(root)
+    pending := root
+    changed := false
+    count := 0
+    for unsafe.address(pending) != 0 {
+        state := pending
+        pending = state.next
+        state.next = unsafe.pointer(Cancellation, 0)
+        state.prev = unsafe.pointer(Cancellation, 0)
+        state.cause = cause
+        if removeAlarm(&state.alarm) { changed = true }
+        child := state.first
+        state.first = unsafe.pointer(Cancellation, 0)
+        for unsafe.address(child) != 0 {
+            sibling := child.next
+            child.next = pending
+            pending = child
+            child = sibling
+        }
+        lockChannel(state.signal)
+        count = count + closeLockedChannel(state.signal)
+    }
+    if changed { publishWaiters() }
+    return count
+}
+
+/// Attach a fresh done channel to its parent. A negative delay means no
+/// local deadline. A zero delay expires before this function returns.
+pub fun runRuntimeContextInit(ch &Channel, parent &Channel, never &Channel, delay int, inherited int) {
+    if unsafe.address(ch) == 0 or unsafe.address(ch) == unsafe.address(parent) {
+        failRuntime(CString("invalid context channel"))
+    }
+    lockPoller()
+    lockChannel(ch)
+    if ch.closed or unsafe.address(ch.cancellation) != 0 or unsafe.address(ch.alarm) != 0 {
+        failRuntime(CString("context requires a new channel"))
+    }
+    state := newCancellation(ch)
+    unlockChannel(ch)
+    cause := inherited
+    if cause == 0 and unsafe.address(parent) != 0 and unsafe.address(parent) != unsafe.address(never) {
+        lockChannel(parent)
+        if parent.closed {
+            cause = externalCancel
+            if unsafe.address(parent.cancellation) != 0 { cause = parent.cancellation.cause }
+        } else if delay != 0 {
+            if unsafe.address(parent.cancellation) == 0 { newCancellation(parent) }
+            head := parent.cancellation.first
+            state.parent = runChanRetain(parent)
+            state.next = head
+            if unsafe.address(head) != 0 { head.prev = state }
+            parent.cancellation.first = state
+        }
+        unlockChannel(parent)
+    }
+    if cause != 0 { cancelTree(state, cause) }
+    else if delay == 0 { cancelTree(state, deadlineExceeded) }
+    else if delay > 0 {
+        state.alarm.channel = ch
+        state.alarm.cancel = true
+        state.alarm.deadline = deadlineAfter(runRuntimeMonotonicNanos(), delay)
+        addAlarm(&state.alarm)
+        publishWaiters()
+    }
+    unlockPoller()
+}
+
+pub fun runRuntimeContextCancel(ch &Channel) {
+    if unsafe.address(ch) == 0 { return }
+    lockPoller()
+    if unsafe.address(ch.cancellation) != 0 { cancelTree(ch.cancellation, explicitCancel) }
+    unlockPoller()
+}
+
+pub fun runRuntimeContextCause(ch &Channel) int {
+    if unsafe.address(ch) == 0 { return 0 }
+    lockPoller()
+    cause := 0
+    if unsafe.address(ch.cancellation) != 0 { cause = ch.cancellation.cause }
+    unlockPoller()
+    return cause
+}
+
+pub fun runNativeRuntimeContextInit(ch int, parent int, never int, delay int, inherited int) {
+    runRuntimeContextInit(channelPtr(ch), unsafe.pointer(Channel, parent), unsafe.pointer(Channel, never), delay, inherited)
+}
+
+pub fun runNativeRuntimeContextCancel(ch int) { runRuntimeContextCancel(unsafe.pointer(Channel, ch)) }
+
+pub fun runNativeRuntimeContextCause(ch int) int { return runRuntimeContextCause(unsafe.pointer(Channel, ch)) }

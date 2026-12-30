@@ -13,6 +13,7 @@ type ContractDeclaration struct {
 type RuntimeContracts struct {
     packages map[int]bool
     program bool
+    rootName string
     catalog map[string]int
     paths map[int]string
     loaded map[string]int
@@ -20,7 +21,7 @@ type RuntimeContracts struct {
 }
 
 fun newRuntimeContracts(graph &PackageGraph) RuntimeContracts {
-    return RuntimeContracts{packages: graph.contracts, program: graph.names[0] == "main",
+    return RuntimeContracts{rootName: graph.names[0], packages: graph.contracts, program: graph.names[0] == "main",
         catalog: graph.catalog, paths: alloc(map[int]string),
         loaded: alloc(map[string]int), declarations: alloc(map[string]ContractDeclaration)}
 }

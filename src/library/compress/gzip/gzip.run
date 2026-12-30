@@ -1,370 +1,336 @@
 package gzip
 
+use "compress/flate"
+use "hash/crc32"
 use "io"
 use "time"
+use "unicode/utf8"
 
-// GzipError represents errors during gzip compression/decompression.
 pub type GzipError = .invalidHeader
     | .invalidChecksum
     | .corruptData
     | .unexpectedEof
 
-// Gzip header magic bytes.
-let gzipMagic1 = 0x1F
-let gzipMagic2 = 0x8B
-
-// Gzip compression method: deflate.
-let gzipDeflate = 8
-
-// Compression levels matching flate package.
 pub let noCompression = 0
 pub let bestSpeed = 1
 pub let bestCompression = 9
 pub let defaultCompression = -1
 
-// Header contains the metadata from a gzip file header.
+// Strings are UTF-8 in Run and Latin-1 on the wire. Bound each
+// zero-terminated field so malformed streams cannot grow without limit.
+let maxText = 1048576
+
 pub Header struct {
-    name    string
-    comment string
-    modTime time.Time
-    extra   []byte
+    pub name string
+    pub comment string
+    pub modTime time.Time
+    pub extra []byte
 }
 
-// Reader reads and decompresses gzip data.
 pub Reader struct {
     implements {
         io.Reader
         io.Closer
     }
-
-    reader io.Reader
+    source []io.BufferedReader
+    stream flate.Reader
     header Header
+    one []byte
+    raw []byte
+    crc int
+    size int
+    multi bool
+    done bool
     closed bool
-    done   bool
+    failed bool
+    failure string
 }
 
-// newReader returns a new Reader reading from r.
-// It reads and parses the gzip header.
-pub fun newReader(r io.Reader) !Reader {
-    // Read the 10-byte gzip header.
-    var hdr = alloc([]byte, 10)
-    var n = try r.read(hdr)
-
-    if n < 10 {
-        return GzipError.unexpectedEof
-    }
-
-    // Verify magic bytes.
-    if hdr[0] != gzipMagic1 {
-        return GzipError.invalidHeader
-    }
-    if hdr[1] != gzipMagic2 {
-        return GzipError.invalidHeader
-    }
-
-    // Verify compression method is deflate.
-    if hdr[2] != gzipDeflate {
-        return GzipError.invalidHeader
-    }
-
-    var flags = hdr[3]
-
-    // Parse optional header fields based on flags.
-    var name = ""
-    var comment = ""
-    var extra = alloc([]byte, 0)
-
-    // FEXTRA (bit 2): extra field present.
-    var hasExtra = (flags / 0x04) % 2
-    if hasExtra != 0 {
-        var xlenBuf = alloc([]byte, 2)
-        var xn = try r.read(xlenBuf)
-        if xn < 2 {
-            return GzipError.unexpectedEof
-        }
-        var xlen = xlenBuf[0] + xlenBuf[1] * 256
-        extra = alloc([]byte, xlen)
-        var en = try r.read(extra)
-        if en < xlen {
-            return GzipError.unexpectedEof
-        }
-    }
-
-    // FNAME (bit 3): original file name (null-terminated).
-    var hasName = (flags / 0x08) % 2
-    if hasName != 0 {
-        // Native code would read null-terminated string.
-        var nameBuf = alloc([]byte, 256)
-        var nn = try r.read(nameBuf)
-        if nn > 0 {
-            name = ""
-        }
-    }
-
-    // FCOMMENT (bit 4): file comment (null-terminated).
-    var hasComment = (flags / 0x10) % 2
-    if hasComment != 0 {
-        var commentBuf = alloc([]byte, 256)
-        var cn = try r.read(commentBuf)
-        if cn > 0 {
-            comment = ""
-        }
-    }
-
-    // FHCRC (bit 1): header CRC16 present.
-    var hasHcrc = (flags / 0x02) % 2
-    if hasHcrc != 0 {
-        var crcBuf = alloc([]byte, 2)
-        var cn = try r.read(crcBuf)
-        if cn < 2 {
-            return GzipError.unexpectedEof
-        }
-    }
-
-    return Reader{
-        reader: r,
-        header: Header{
-            name: name,
-            comment: comment,
-            modTime: time.Time{},
-            extra: extra,
-        },
-        closed: false,
-        done: false,
-    }
+fun (r &Reader) nextByte() !int {
+    let n = try r.source[0].read(r.one)
+    if n == 0 { return GzipError.unexpectedEof }
+    return int(r.one[0])
 }
 
-// read reads decompressed data into buf.
-// The underlying data is DEFLATE-compressed; native code handles decompression.
-pub fun (r &Reader) read(buf []byte) !int {
-    if r.closed {
-        return GzipError.corruptData
+fun (r &Reader) fieldByte() !int {
+    let value = try r.nextByte()
+    r.raw = append(r.raw, byte(value))
+    return value
+}
+
+fun (r &Reader) text() !string {
+    var out = alloc([]byte, 32)
+    var size = 0
+    for {
+        let c = try r.fieldByte()
+        if c == 0 { break }
+        if size == maxText { return GzipError.invalidHeader }
+        if c < 128 { out = append(out, byte(c)) }
+        else {
+            out = append(out, byte(192 + c / 64))
+            out = append(out, byte(128 + c % 64))
+        }
+        size = size + 1
     }
+    return string(out)
+}
 
-    if r.done {
-        return 0
+fun (r &Reader) number(size int) !int {
+    var factor = 1
+    var value = 0
+    for i in 0..size {
+        value = value + factor * try r.nextByte()
+        factor = factor * 256
     }
+    return value
+}
 
-    // Delegate to internal DEFLATE decompressor.
-    // Native code would inflate compressed data here.
-    var compressed = alloc([]byte, len(buf))
-    var n = try r.reader.read(compressed)
-
+// A clean EOF is allowed only between complete members.
+fun (r &Reader) begin(allowEof bool) !void {
+    let n = try r.source[0].read(r.one)
     if n == 0 {
-        // At end of stream, verify the 8-byte trailer (CRC32 + ISIZE).
-        // Native code would compute and compare the CRC32 checksum.
+        if not allowEof { return GzipError.unexpectedEof }
         r.done = true
-        return 0
+        return
     }
-
-    var copied = 0
-    for copied < n {
-        if copied >= len(buf) {
-            return copied
-        }
-        buf[copied] = compressed[copied]
-        copied = copied + 1
+    if r.one[0] != 31 { return GzipError.invalidHeader }
+    r.raw = []byte{31}
+    if try r.fieldByte() != 139 { return GzipError.invalidHeader }
+    if try r.fieldByte() != 8 { return GzipError.invalidHeader }
+    let flags = try r.fieldByte()
+    if flags >= 32 { return GzipError.invalidHeader }
+    var h Header
+    var stamp = 0
+    var factor = 1
+    for i in 0..4 {
+        stamp = stamp + factor * try r.fieldByte()
+        factor = factor * 256
     }
-
-    return copied
+    if stamp != 0 { h.modTime = time.unix(stamp, 0) }
+    try r.fieldByte()
+    try r.fieldByte()
+    if flags / 4 % 2 != 0 {
+        let low = try r.fieldByte()
+        let count = low + 256 * try r.fieldByte()
+        h.extra = alloc([]byte, count)
+        for i in 0..count { h.extra = append(h.extra, byte(try r.fieldByte())) }
+    }
+    if flags / 8 % 2 != 0 { h.name = try r.text() }
+    if flags / 16 % 2 != 0 { h.comment = try r.text() }
+    if flags / 2 % 2 != 0 {
+        let expected = try r.number(2)
+        if crc32.checksumIeee(r.raw) % 65536 != expected { return GzipError.invalidHeader }
+    }
+    r.raw = []byte{}
+    r.header = h
+    r.crc = 0
+    r.size = 0
+    r.stream = flate.newReader(&r.source[0])
 }
 
-// close releases resources used by the Reader.
-pub fun (r &Reader) close() !void {
-    if r.closed {
-        return GzipError.corruptData
-    }
-    r.closed = true
+// newReader consumes one member. Header metadata is available immediately.
+pub fun newReader(r io.Reader) !Reader {
+    var reader Reader
+    reader.source = []io.BufferedReader{io.newBufferedReader(r)}
+    reader.one = []byte{0}
+    try reader.begin(false)
+    return reader
 }
 
-// header returns the gzip header from the stream.
-pub fun (r @Reader) header() Header {
-    return r.header
-}
-
-// multiReader returns a Reader that reads concatenated gzip streams.
-// Gzip files may contain multiple members; this reads them sequentially.
+// multiReader reads concatenated members. Each member has its own
+// header, history, CRC and uncompressed length.
 pub fun multiReader(r io.Reader) !Reader {
-    return newReader(r)
+    var reader = try newReader(r)
+    reader.multi = true
+    return reader
 }
 
-// Writer compresses data using gzip and writes to an underlying writer.
+pub fun (r @Reader) header() Header { return r.header }
+
+fun (r &Reader) inflate(buf []byte) !int {
+    for not r.done {
+        switch r.stream.read(buf) {
+            .ok(n) :: {
+                if n > 0 {
+                    r.crc = crc32.update(r.crc, @crc32.ieeeTable, buf[..n])
+                    r.size = (r.size + n) % 4294967296
+                    return n
+                }
+            },
+            .err(e) :: {
+                if e == "FlateError.unexpectedEof" { return GzipError.unexpectedEof }
+                if e == "FlateError.corruptInput" { return GzipError.corruptData }
+                return .err(e)
+            },
+        }
+        let checksum = try r.number(4)
+        let size = try r.number(4)
+        if checksum != r.crc or size != r.size { return GzipError.invalidChecksum }
+        if not r.multi { r.done = true }
+        else { try r.begin(true) }
+    }
+    return 0
+}
+
+pub fun (r &Reader) read(buf []byte) !int {
+    if r.closed { return GzipError.corruptData }
+    if r.failed { return .err(r.failure) }
+    if r.done or len(buf) == 0 { return 0 }
+    switch r.inflate(buf) {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            r.failed = true
+            r.failure = e
+            return .err(e)
+        },
+    }
+    return 0
+}
+
+pub fun (r &Reader) close() !void {
+    if r.closed { return GzipError.corruptData }
+    r.closed = true
+    try r.stream.close()
+}
+
 pub Writer struct {
     implements {
         io.Writer
         io.Closer
     }
-
-    writer      io.Writer
-    level       int
-    header      Header
+    sink []io.BufferedWriter
+    stream flate.Writer
+    level int
+    header Header
     wroteHeader bool
-    closed      bool
-    written     int
+    crc int
+    size int
+    closed bool
+    failed bool
+    failure string
 }
 
-// newWriter returns a new Writer that compresses at the default level.
 pub fun newWriter(w io.Writer) Writer {
-    return Writer{
-        writer: w,
-        level: defaultCompression,
-        header: Header{ name: "", comment: "", modTime: time.Time{}, extra: alloc([]byte, 0) },
-        wroteHeader: false,
-        closed: false,
-        written: 0,
-    }
+    var result Writer
+    result.level = defaultCompression
+    result.sink = []io.BufferedWriter{io.newBufferedWriter(w)}
+    result.stream = flate.newWriter(&result.sink[0])
+    return result
 }
 
-// newWriterLevel returns a new Writer that compresses at the given level.
-// Level must be between -1 (default) and 9 (best compression), or 0 (none).
 pub fun newWriterLevel(w io.Writer, level int) !Writer {
-    if level < -1 {
-        return GzipError.corruptData
-    }
-    if level > 9 {
-        return GzipError.corruptData
-    }
-
-    return Writer{
-        writer: w,
-        level: level,
-        header: Header{ name: "", comment: "", modTime: time.Time{}, extra: alloc([]byte, 0) },
-        wroteHeader: false,
-        closed: false,
-        written: 0,
-    }
+    if level < -1 or level > 9 { return GzipError.corruptData }
+    var result Writer
+    result.level = level
+    result.sink = []io.BufferedWriter{io.newBufferedWriter(w)}
+    result.stream = try flate.newWriterLevel(&result.sink[0], level)
+    return result
 }
 
-// writeGzipHeader writes the 10-byte gzip header and optional fields.
-fun (w &Writer) writeGzipHeader() !void {
-    if w.wroteHeader {
-        return
+fun littleEndian(n int) []byte {
+    return []byte{byte(n), byte(n / 256), byte(n / 65536), byte(n / 16777216)}
+}
+
+fun latin1(value string) ![]byte {
+    if len(value) > maxText * 2 { return GzipError.corruptData }
+    let data []byte = value
+    var out = alloc([]byte, len(data) + 1)
+    var i = 0
+    for i < len(data) {
+        let c = utf8.decode(data[i..])
+        if c.rune == 0 or c.rune > 255 or len(out) == maxText { return GzipError.corruptData }
+        out = append(out, byte(c.rune))
+        i = i + c.size
     }
+    return append(out, 0)
+}
 
-    var hdr = alloc([]byte, 10)
-
-    // Magic number.
-    hdr[0] = gzipMagic1
-    hdr[1] = gzipMagic2
-
-    // Compression method: deflate.
-    hdr[2] = gzipDeflate
-
-    // Flags: determine which optional fields to include.
-    // Build flags byte using addition of bit values.
+fun (w &Writer) writeHeader() !void {
+    if w.wroteHeader { return }
+    let n = len(w.header.extra)
+    if n > 65535 { return GzipError.corruptData }
+    let name = try latin1(w.header.name)
+    let comment = try latin1(w.header.comment)
     var flags = 0
-    if len(w.header.name) > 0 {
-        flags = flags + 0x08
+    if n > 0 { flags = 4 }
+    if len(name) > 1 { flags = flags + 8 }
+    if len(comment) > 1 { flags = flags + 16 }
+    var stamp = w.header.modTime.unixSeconds()
+    if stamp < 0 or stamp > 4294967295 { stamp = 0 }
+    var xfl = 0
+    if w.level == 9 { xfl = 2 }
+    if w.level == 1 { xfl = 4 }
+    try w.sink[0].write([]byte{31, 139, 8, byte(flags)})
+    try w.sink[0].write(littleEndian(stamp))
+    try w.sink[0].write([]byte{byte(xfl), 255})
+    if n > 0 {
+        try w.sink[0].write([]byte{byte(n), byte(n / 256)})
+        try w.sink[0].write(w.header.extra)
     }
-    if len(w.header.comment) > 0 {
-        flags = flags + 0x10
-    }
-    if len(w.header.extra) > 0 {
-        flags = flags + 0x04
-    }
-    hdr[3] = flags
-
-    // MTIME (4 bytes, little-endian) — modification time.
-    // Native code would encode time.Time as Unix timestamp.
-    hdr[4] = 0
-    hdr[5] = 0
-    hdr[6] = 0
-    hdr[7] = 0
-
-    // XFL: extra flags (compression level hint).
-    if w.level == bestCompression {
-        hdr[8] = 2
-    } else {
-        if w.level == bestSpeed {
-            hdr[8] = 4
-        } else {
-            hdr[8] = 0
-        }
-    }
-
-    // OS: 0xFF means unknown.
-    hdr[9] = 0xFF
-
-    var n = try w.writer.write(hdr)
-    if n < 10 {
-        return GzipError.corruptData
-    }
-
-    // Write optional FEXTRA field.
-    if len(w.header.extra) > 0 {
-        var xlen = alloc([]byte, 2)
-        xlen[0] = len(w.header.extra) % 256
-        xlen[1] = len(w.header.extra) / 256
-        try w.writer.write(xlen)
-        try w.writer.write(w.header.extra)
-    }
-
+    if len(name) > 1 { try w.sink[0].write(name) }
+    if len(comment) > 1 { try w.sink[0].write(comment) }
     w.wroteHeader = true
 }
 
-// write compresses data from buf and writes it to the underlying writer.
-// Returns the number of uncompressed bytes consumed.
-pub fun (w &Writer) write(buf []byte) !int {
-    if w.closed {
-        return GzipError.corruptData
-    }
-
-    if len(buf) == 0 {
-        return 0
-    }
-
-    try w.writeGzipHeader()
-
-    // Native DEFLATE compression would happen here.
-    // Write compressed output to the underlying writer.
-    var n = try w.writer.write(buf)
-    w.written = w.written + n
-
-    return len(buf)
-}
-
-// flush flushes any pending compressed data to the underlying writer.
-pub fun (w &Writer) flush() !void {
-    if w.closed {
-        return GzipError.corruptData
-    }
-
-    try w.writeGzipHeader()
-
-    // Native flush of DEFLATE compression state would happen here.
-}
-
-// close writes the gzip footer (CRC32 + ISIZE) and closes the writer.
-pub fun (w &Writer) close() !void {
-    if w.closed {
-        return GzipError.corruptData
-    }
-
-    try w.writeGzipHeader()
-    try w.flush()
-
-    // Write the 8-byte gzip trailer: CRC32 (4 bytes) + ISIZE (4 bytes).
-    // Native code would compute the running CRC32 during write calls.
-    var trailer = alloc([]byte, 8)
-    var n = try w.writer.write(trailer)
-    if n < 8 {
-        return GzipError.corruptData
-    }
-
-    w.closed = true
-}
-
-// setHeader sets the gzip header fields for subsequent writes.
-// Must be called before the first call to write, flush, or close.
+// Changing the header after the first write, flush or close has no effect.
 pub fun (w &Writer) setHeader(h Header) {
+    if w.wroteHeader or w.failed { return }
     w.header = h
+    var extra = alloc([]byte, len(h.extra))
+    for b in h.extra { extra = append(extra, b) }
+    w.header.extra = extra
 }
 
-// reset clears the Writer's state for reuse with a new underlying writer.
+type Operation = .write | .flush | .close
+
+fun (w &Writer) send(op Operation, buf []byte) !int {
+    try w.writeHeader()
+    if op == Operation.write {
+        let n = try w.stream.write(buf)
+        w.crc = crc32.update(w.crc, @crc32.ieeeTable, buf[..n])
+        w.size = (w.size + n) % 4294967296
+        return n
+    }
+    if op == Operation.flush { try w.stream.flush() }
+    else {
+        try w.stream.close()
+        try w.sink[0].write(littleEndian(w.crc))
+        try w.sink[0].write(littleEndian(w.size))
+    }
+    try w.sink[0].flush()
+    if op == Operation.close { w.closed = true }
+    return 0
+}
+
+fun (w &Writer) perform(op Operation, buf []byte) !int {
+    if w.closed { return GzipError.corruptData }
+    if w.failed { return .err(w.failure) }
+    switch w.send(op, buf) {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            w.failed = true
+            w.failure = e
+            return .err(e)
+        },
+    }
+    return 0
+}
+
+pub fun (w &Writer) write(buf []byte) !int { return w.perform(Operation.write, buf) }
+
+pub fun (w &Writer) flush() !void { try w.perform(Operation.flush, []byte{}) }
+
+pub fun (w &Writer) close() !void { try w.perform(Operation.close, []byte{}) }
+
 pub fun (w &Writer) reset(dst io.Writer) {
-    w.writer = dst
-    w.header = Header{ name: "", comment: "", modTime: time.Time{}, extra: alloc([]byte, 0) }
+    w.sink[0] = io.newBufferedWriter(dst)
+    w.stream.reset(&w.sink[0])
+    var empty Header
+    w.header = empty
     w.wroteHeader = false
+    w.crc = 0
+    w.size = 0
     w.closed = false
-    w.written = 0
+    w.failed = false
+    w.failure = ""
 }

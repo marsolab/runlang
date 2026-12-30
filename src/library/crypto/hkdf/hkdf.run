@@ -15,7 +15,6 @@ pub HkdfReader struct {
     prk     []byte
     info    []byte
     hashLen int
-    prev    []byte
     buf     []byte
     offset  int
     ctr     int
@@ -25,6 +24,10 @@ pub HkdfReader struct {
 // Returns the number of bytes read or an error if the maximum
 // output length (255 * hashLen) is exceeded.
 pub fun (r &HkdfReader) read(buf []byte) !int {
+    // Reject oversized reads before copying a partial result or advancing the cursor.
+    if r.hashLen <= 0 or len(buf) > (255 - r.ctr) * r.hashLen + len(r.buf) - r.offset {
+        return crypto.CryptoError.invalidParameter
+    }
     var n = 0
     for n < len(buf) {
         // If we have buffered bytes, copy them first.
@@ -44,21 +47,18 @@ pub fun (r &HkdfReader) read(buf []byte) !int {
             n = n + copyLen
         } else {
             // Generate the next block: T(i) = HMAC(PRK, T(i-1) || info || i)
-            if r.ctr == 255 {
-                return n
-            }
             r.ctr = r.ctr + 1
             var h = hmac.new(r.hashFn, r.prk)
             // Write previous block T(i-1).
-            if len(r.prev) > 0 {
-                h.write(r.prev)
+            if len(r.buf) > 0 {
+                try h.write(r.buf)
             }
             // Write info.
-            h.write(r.info)
+            try h.write(r.info)
             // Write counter byte.
-            h.write([]byte{byte(r.ctr)})
+            try h.write([]byte{byte(r.ctr)})
             r.buf = h.sum(alloc([]byte, 0))
-            r.prev = r.buf
+            if len(r.buf) != r.hashLen { return crypto.CryptoError.invalidParameter }
             r.offset = 0
         }
     }
@@ -69,15 +69,17 @@ pub fun (r &HkdfReader) read(buf []byte) !int {
 // secret, optional salt, and optional context info, as described in RFC 5869.
 // The Reader produces output from HKDF-Extract then HKDF-Expand.
 pub fun new(hashFn fun() crypto.Hash, secret []byte, salt []byte, info []byte) io.Reader {
-    var prk = extract(hashFn, secret, salt)
-    var h = hashFn()
-    var hashLen = h.size()
+    let prk = extract(hashFn, secret, salt)
+    return reader(hashFn, prk, info)
+}
+
+fun reader(hashFn fun() crypto.Hash, prk []byte, info []byte) HkdfReader {
+    let hashLen = hashFn().size()
     return HkdfReader{
         hashFn:  hashFn,
         prk:     prk,
         info:    info,
         hashLen: hashLen,
-        prev:    alloc([]byte, 0),
         buf:     alloc([]byte, 0),
         offset:  0,
         ctr:     0,
@@ -88,12 +90,8 @@ pub fun new(hashFn fun() crypto.Hash, secret []byte, salt []byte, info []byte) i
 // HKDF-Extract(salt, IKM) = HMAC-Hash(salt, IKM)
 // If salt is empty, a string of hashLen zeros is used.
 pub fun extract(hashFn fun() crypto.Hash, secret []byte, salt []byte) []byte {
-    var actualSalt = salt
-    if len(actualSalt) == 0 {
-        var h = hashFn()
-        actualSalt = alloc([]byte, h.size())
-    }
-    var h = hmac.new(hashFn, actualSalt)
+    // HMAC pads an empty key with zeros to a full block.
+    var h = hmac.new(hashFn, salt)
     h.write(secret)
     return h.sum(alloc([]byte, 0))
 }
@@ -102,44 +100,10 @@ pub fun extract(hashFn fun() crypto.Hash, secret []byte, salt []byte) []byte {
 // HKDF-Expand(PRK, info, L) produces output keying material of length keyLen.
 // keyLen must not exceed 255 * hashLen.
 pub fun expand(hashFn fun() crypto.Hash, pseudoRandomKey []byte, info []byte, keyLen int) ![]byte {
-    var h = hashFn()
-    var hashLen = h.size()
-
-    // RFC 5869: L <= 255 * HashLen
-    if keyLen > 255 * hashLen {
-        return alloc([]byte, 0)
-    }
-
-    // Number of blocks needed: N = ceil(L / HashLen)
-    var n = keyLen / hashLen
-    if keyLen % hashLen != 0 {
-        n = n + 1
-    }
-
-    var output = alloc([]byte, 0)
-    var prev = alloc([]byte, 0)
-
-    var i = 1
-    for i <= n {
-        // T(i) = HMAC-Hash(PRK, T(i-1) || info || i)
-        var mac = hmac.new(hashFn, pseudoRandomKey)
-        if len(prev) > 0 {
-            mac.write(prev)
-        }
-        mac.write(info)
-        mac.write([]byte{byte(i)})
-        prev = mac.sum(alloc([]byte, 0))
-
-        // Append to output, but only up to keyLen total.
-        var j = 0
-        for j < len(prev) {
-            if len(output) < keyLen {
-                output = append(output, prev[j])
-            }
-            j = j + 1
-        }
-        i = i + 1
-    }
-
+    var r = reader(hashFn, pseudoRandomKey, info)
+    if keyLen < 0 or keyLen > 255 * r.hashLen { return crypto.CryptoError.invalidParameter }
+    var output = alloc([]byte, keyLen)
+    for i in 0..keyLen { output = append(output, 0) }
+    try r.read(output)
     return output
 }
