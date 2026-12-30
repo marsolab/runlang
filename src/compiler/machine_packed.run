@@ -69,6 +69,12 @@ fun armPacked(out &MachineBytes, ins MachineInstruction, base int) {
             armPackedMemory(out, ins, base, lanes, size)
             return
         }
+        "vsplat" :: {
+            armLoad(out, 0, base + ins.lhs)
+            // DUP from a general register encodes the lane size in bytes.
+            machineWord(out, 0x4e000c00 + (16 / lanes) * 65536 + reg)
+            return
+        }
         "vselect" :: {
             machineWord(out, 0x6e601c00 + (reg+2) * 65536 + (reg+1) * 32 + reg) // bsl
             return

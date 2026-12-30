@@ -1,0 +1,98 @@
+package main
+
+// Register 0 holds the running i32 accumulator, register 1 the next
+// group. Folds return a signed word through the normal ins.dst path.
+fun armPackedReduce(out &MachineBytes, ins MachineInstruction, base int) {
+    switch ins.op {
+        "vmin_i32" :: {
+            machineWord(out, 0x4ea16c00) // smin v0.4s, v0.4s, v1.4s
+            return
+        }
+        "vmax_i32" :: {
+            machineWord(out, 0x4ea16400) // smax v0.4s, v0.4s, v1.4s
+            return
+        }
+        "vfold_sum" :: { machineWord(out, 0x4eb1b800) } // addv s0, v0.4s
+        "vfold_min" :: { machineWord(out, 0x4eb1a800) } // sminv s0, v0.4s
+        "vfold_max" :: { machineWord(out, 0x4eb0a800) } // smaxv s0, v0.4s
+    }
+    machineWord(out, 0x4e042c00) // smov x0, v0.s[0]
+}
+
+fun x64ReducePair(out &MachineBytes, op string) {
+    switch op {
+        "wfold_sum" :: { machineHex(out, "c5f9fec1") } // vpaddd xmm0, xmm0, xmm1
+        "wfold_min" :: { machineHex(out, "c4e27939c1") } // vpminsd
+        "wfold_max" :: { machineHex(out, "c4e2793dc1") } // vpmaxsd
+        "vfold_sum" :: { x64PackedOp(out, 0xfe, 0, 1) } // paddd
+        _ :: {
+            // SSE2 has no signed dword min/max. Form a mask for the
+            // lanes that should retain xmm0 and blend with xmm1.
+            left := if op == "vmin_i32" or op == "vfold_min" :: 1 else 0
+            x64PackedOp(out, 0x6f, 4, left) // movdqa
+            x64PackedOp(out, 0x66, 4, 1-left) // pcmpgtd
+            x64PackedOp(out, 0xdb, 0, 4) // pand
+            x64PackedOp(out, 0xdf, 4, 1) // pandn
+            x64PackedOp(out, 0xeb, 0, 4) // por
+        }
+    }
+}
+
+fun x64PackedReduce(out &MachineBytes, ins MachineInstruction, base int) {
+    switch ins.op {
+        "vmin_i32", "vmax_i32" :: {
+            x64ReducePair(out, ins.op)
+            return
+        }
+        "wmin_i32" :: {
+            machineHex(out, "c4e27d39c1") // vpminsd ymm0, ymm0, ymm1
+            return
+        }
+        "wmax_i32" :: {
+            machineHex(out, "c4e27d3dc1") // vpmaxsd ymm0, ymm0, ymm1
+            return
+        }
+    }
+    wide := ins.op[0] == 'w'
+    if wide {
+        machineHex(out, "c4e37d39c101") // vextracti128 xmm1, ymm0, 1
+        x64ReducePair(out, ins.op)
+    }
+    // Exchange the 64-bit halves, then adjacent 32-bit lanes.
+    for order in []int{0x4e, 0xb1} {
+        if wide {
+            machineHex(out, "c5f970c8") // vpshufd xmm1, xmm0, order
+            machineByte(out, order)
+        } else { x64PackedImm(out, 0x70, 1, 0, order) }
+        x64ReducePair(out, ins.op)
+    }
+    machineHex(out, if wide :: "c5f97ec0" else "660f7ec0") // movd eax, xmm0
+    machineHex(out, "4863c0") // movsxd rax, eax
+}
+
+fun wasmPackedReduce(out &MachineBytes, ins MachineInstruction, first int) {
+    var op = 0xae // i32x4.add
+    switch ins.op {
+        "vmin_i32", "vfold_min" :: { op = 0xb6 } // i32x4.min_s
+        "vmax_i32", "vfold_max" :: { op = 0xb8 } // i32x4.max_s
+    }
+    if ins.op == "vmin_i32" or ins.op == "vmax_i32" {
+        wasmGet(out, first)
+        wasmGet(out, first + 1)
+        wasmIndex(out, 0xfd, op)
+        wasmSet(out, first)
+        return
+    }
+    // Combine with a copy rotated by two lanes and then one lane.
+    for shift in []int{8, 4} {
+        wasmGet(out, first)
+        wasmGet(out, first)
+        wasmGet(out, first)
+        wasmIndex(out, 0xfd, 0x0d) // i8x16.shuffle
+        for i in 0..16 { machineByte(out, shift + i) }
+        wasmIndex(out, 0xfd, op)
+        wasmSet(out, first)
+    }
+    wasmGet(out, first)
+    machineHex(out, "fd1b00ac") // i32x4.extract_lane 0, i64.extend_i32_s
+}

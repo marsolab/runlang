@@ -100,6 +100,16 @@ fun wasmPacked(out &MachineBytes, ins MachineInstruction, first int) {
     reg := first + ins.value
     elem := simdElement(ins.name)
     switch ins.op {
+        "vsplat" :: {
+            // Integer splats copy the exact bits of both integer and float lanes.
+            lanes := simdPartLanes(ins.name)
+            wasmGet(out, ins.lhs)
+            if lanes != 2 { machineByte(out, 0xa7) } // i32.wrap_i64
+            op := if lanes == 16 :: 0x0f else if lanes == 8 :: 0x10 else if lanes == 4 :: 0x11 else 0x12
+            wasmIndex(out, 0xfd, op)
+            wasmSet(out, reg)
+            return
+        }
         "vload_words", "vload", "vload_mask" :: {
             wasmPackedLoad(out, ins, reg, simdPartLanes(ins.name))
             return

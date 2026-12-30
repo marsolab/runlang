@@ -85,6 +85,9 @@ fun nativeRange(b &Backend,m &NativeLower,id int) {
     nativeCopy(b,counter,nativeExpectedValue(b,m,bounds.lhs,"int"))
     limit := nativeSlot(m)
     nativeCopy(b,limit,nativeExpectedValue(b,m,bounds.rhs,"int"))
+    // A packed prefix advances the same counter. The original loop still
+    // handles tails, dependent stores and the first out-of-bounds access.
+    nativeAutoRange(b,m,id,counter,limit)
     one := nativeConst(b,m,1)
     first := nativeJump(b,-1)
     step := nativeHere(b,m)
