@@ -4,11 +4,30 @@
 #include "run_native_slice.h"
 #include "run_native_string.h"
 #include "run_native_value.h"
+#include "run_owner.h"
 #include "test_framework.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
 #endif
+
+static void test_owned_environment_value(void) {
+    // The test runner sets this before starting the runtime. Each lookup must
+    // survive freeing the other result without invalidating the environment.
+    const char *name = "RUN_MAXPROCS";
+    const char *original = getenv(name);
+    RUN_ASSERT(original);
+    run_string_t key = run_string_from_cstr(name);
+    run_err_run_string_t a = run_os_lookup_env(key);
+    run_err_run_string_t b = run_os_lookup_env(key);
+    RUN_ASSERT(!a.is_error && !b.is_error);
+    RUN_ASSERT(a.value.ptr != original && b.value.ptr != original && a.value.ptr != b.value.ptr);
+    RUN_ASSERT_STR_EQ(a.value.ptr, original);
+    run_owner_string_drop(&a.value);
+    RUN_ASSERT_STR_EQ(b.value.ptr, original);
+    run_owner_string_drop(&b.value);
+    RUN_ASSERT_STR_EQ(getenv(name), original);
+}
 
 static size_t record_width;
 
@@ -109,6 +128,7 @@ static void test_directory_types(void) {
 
 void run_test_files(void) {
     printf("\n=== files ===\n");
+    RUN_TEST(test_owned_environment_value);
     RUN_TEST(test_entry_order);
 #ifndef _WIN32
     RUN_TEST(test_directory_types);
