@@ -1,12 +1,6 @@
 package context
 
-use "sync"
 use "time"
-
-// unwrap extracts the value from an optional, assuming it is non-null.
-fun unwrap(val time.Time?) time.Time {
-    return __builtin_unwrap(val)
-}
 
 // Context carries a deadline, cancellation signal, and request-scoped values
 // across API boundaries and between green threads.
@@ -34,16 +28,19 @@ pub type ContextError = .cancelled
 // Calling a CancelFunc multiple times after the first call is a no-op.
 pub type CancelFunc = fun()
 
-// CancelResult owns the storage shared by the context and its cancel method.
-// The context must never borrow a local variable of withCancel or withDeadline.
+// Copies share the same cancellation signal. Cancelling a child detaches
+// it from its parent and disarms its deadline. The first cause wins.
 pub type CancelResult struct {
     pub ctx Context
-    state   []CancelCtx
+    signal chan struct {}
 }
 
 pub fun (result &CancelResult) cancel() {
-    result.state[0].cancel(.cancelled)
+    __builtin_runtime_context_cancel(result.signal)
 }
+
+// Both roots share a single, never-closed channel.
+let background = BackgroundCtx{signal: alloc(chan struct{})}
 
 // --- Root contexts ---
 
@@ -51,63 +48,58 @@ pub fun (result &CancelResult) cancel() {
 // has no values, and has no deadline. It is typically used by the main
 // function, initialization, and tests.
 pub fun empty() Context {
-    return BackgroundCtx{}
+    return background
 }
 
 // TODO returns a non-nil, empty Context. Code should use context.TODO
 // when it's unclear which Context to use or the function has not yet
 // been extended to accept a Context parameter.
 pub fun TODO() Context {
-    return BackgroundCtx{}
+    return empty()
 }
 
 // --- Derivation functions ---
 
-// withCancel creates a derived context with its own cancellation channel.
-// Parent notification still needs a runtime task that waits on parent.done().
+// Register with the parent before publishing the child. The runtime holds
+// the cancellation links on the channels, even for custom Context values.
+// There is no suspended task per child or timer.
+fun derive(parent Context, deadline time.Time?, delay int) CancelResult {
+    let signal = alloc(chan struct{})
+    var inherited = 0
+    switch parent.err() {
+        .some(cause) :: {
+            switch cause {
+                .cancelled :: { inherited = 1 },
+                .deadlineExceeded :: { inherited = 2 },
+            }
+        },
+        .null :: {},
+    }
+    __builtin_runtime_context_init(signal, parent.done(), background.signal, delay, inherited)
+    let ctx = CancelCtx{parent: parent, signal: signal, dl: deadline}
+    return CancelResult{ctx: ctx, signal: signal}
+}
+
+// withCancel creates a child that is cancelled by either its parent or
+// the returned cancel method.
 pub fun withCancel(parent Context) CancelResult {
-    state := []CancelCtx{CancelCtx{
-        parent: parent,
-        doneChan: alloc(chan struct{}),
-        error: null,
-        children: alloc([]&CancelCtx, 0),
-        timer: alloc([]time.Timer, 0),
-        mu: sync.Mutex{},
-    }}
-    return CancelResult{ ctx: &state[0], state: state }
+    return derive(parent, parent.deadline(), -1)
 }
 
-// withTimeout returns withDeadline(parent, time.now().add(int(timeout))).
 pub fun withTimeout(parent Context, timeout time.Duration) CancelResult {
-    var dl = time.now().add(int(timeout))
-    return withDeadline(parent, dl)
+    return withDeadline(parent, time.now().add(int(timeout)))
 }
 
-// withDeadline returns a copy of the parent context with the deadline
-// adjusted to be no later than d. If the parent's deadline is already
-// earlier than d, withDeadline(parent, d) is semantically equivalent
-// to parent.
+// withDeadline never extends a parent's deadline. A deadline in the past
+// expires synchronously. Otherwise the runtime uses its monotonic clock.
 pub fun withDeadline(parent Context, deadline time.Time) CancelResult {
-    // Check if parent already has an earlier deadline.
-    var parentDl = parent.deadline()
-    if parentDl != null {
-        var pd = unwrap(parentDl)
-        if pd.before(deadline) {
-            // Parent's deadline is earlier; just use withCancel.
-            return withCancel(parent)
-        }
+    let outer = parent.deadline()
+    if outer != null and not deadline.before(__builtin_unwrap(outer)) {
+        return derive(parent, outer, -1)
     }
-
-    result := withCancel(parent)
-    result.ctx = TimerCtx{ ctx: &result.state[0], dl: deadline }
-    dur := int(time.until(deadline))
-    if dur <= 0 {
-        result.state[0].cancel(.deadlineExceeded)
-    } else {
-        // Scheduled notification depends on timer support in the runtime.
-        result.state[0].timer = []time.Timer{time.newTimer(dur)}
-    }
-    return result
+    var delay = int(time.until(deadline))
+    if delay < 0 { delay = 0 }
+    return derive(parent, .some(deadline), delay)
 }
 
 // withValue returns a copy of parent in which the value associated
@@ -128,6 +120,7 @@ BackgroundCtx struct {
     implements (
         Context,
     )
+    signal chan struct {}
 }
 
 // deadline returns null — background contexts have no deadline.
@@ -135,11 +128,8 @@ fun (c @BackgroundCtx) deadline() time.Time? {
     return null
 }
 
-// done returns a channel that is never closed.
-// TODO: Requires a sentinel channel that blocks forever. The runtime
-// should provide a way to create such a channel.
 fun (c @BackgroundCtx) done() chan struct {} {
-    return alloc(chan struct{})
+    return c.signal
 }
 
 // err returns null — background contexts are never cancelled.
@@ -152,112 +142,33 @@ fun (c @BackgroundCtx) value(key string) any? {
     return null
 }
 
-// CancelCtx is a context that can be cancelled. When cancelled, it
-// closes its done channel and propagates cancellation to all children.
 CancelCtx struct {
     implements (
         Context,
     )
-
-    parent   Context
-    doneChan chan struct {}
-    error    ContextError?
-    children []&CancelCtx
-    timer    []time.Timer
-    mu       sync.Mutex
+    parent Context
+    signal chan struct {}
+    dl time.Time?
 }
 
-// deadline delegates to the parent context's deadline.
-fun (c @CancelCtx) deadline() time.Time? {
-    return c.parent.deadline()
-}
+fun (c @CancelCtx) deadline() time.Time? { return c.dl }
 
-// done returns the channel that is closed when this context is cancelled.
-fun (c @CancelCtx) done() chan struct {} {
-    return c.doneChan
-}
+fun (c @CancelCtx) done() chan struct {} { return c.signal }
 
-// err returns the error that caused this context to be cancelled, or null.
 fun (c @CancelCtx) err() ContextError? {
-    return c.error
-}
-
-// value delegates to the parent context's value lookup.
-fun (c @CancelCtx) value(key string) any? {
-    return c.parent.value(key)
-}
-
-// cancel marks the context as cancelled with the given error,
-// closes the done channel, and cancels all child contexts.
-fun (c &CancelCtx) cancel(err ContextError) {
-    c.mu.lock()
-    if c.error != null {
-        // Already cancelled.
-        c.mu.unlock()
-        return
+    switch __builtin_runtime_context_cause(c.signal) {
+        0 :: { return null },
+        2 :: { return .some(ContextError.deadlineExceeded) },
+        3 :: {
+            // Only an externally closed signal needs a custom parent's cause.
+            let cause = c.parent.err()
+            if cause != null { return cause }
+        },
     }
-    c.error = .some(err)
-    if len(c.timer) != 0 { c.timer[0].stop() }
-    close(c.doneChan)
-
-    // Propagate cancellation to all children.
-    for child in c.children {
-        child.cancel(err)
-    }
-    c.children = alloc([]&CancelCtx, 0)
-    c.mu.unlock()
+    return .some(ContextError.cancelled)
 }
 
-// addChild registers a child CancelCtx for propagation.
-fun (c &CancelCtx) addChild(child &CancelCtx) {
-    c.mu.lock()
-    c.children = append(c.children, child)
-    c.mu.unlock()
-}
-
-// removeChild unregisters a child CancelCtx.
-fun (c &CancelCtx) removeChild(child &CancelCtx) {
-    c.mu.lock()
-    var newChildren = alloc([]&CancelCtx, 0)
-    for ch in c.children {
-        // TODO: Pointer identity comparison requires runtime support.
-        // For now, keep all children (minor leak on cancel).
-        newChildren = append(newChildren, ch)
-    }
-    c.children = newChildren
-    c.mu.unlock()
-}
-
-// TimerCtx extends CancelCtx with a deadline. When the deadline expires,
-// the context is automatically cancelled with .deadlineExceeded.
-TimerCtx struct {
-    implements (
-        Context,
-    )
-
-    ctx &CancelCtx
-    dl  time.Time
-}
-
-// deadline returns this context's deadline.
-fun (t @TimerCtx) deadline() time.Time? {
-    return .some(t.dl)
-}
-
-// done returns the done channel from the underlying CancelCtx.
-fun (t @TimerCtx) done() chan struct {} {
-    return t.ctx.done()
-}
-
-// err returns the cancellation error from the underlying CancelCtx.
-fun (t @TimerCtx) err() ContextError? {
-    return t.ctx.err()
-}
-
-// value delegates to the underlying CancelCtx's value lookup.
-fun (t @TimerCtx) value(key string) any? {
-    return t.ctx.value(key)
-}
+fun (c @CancelCtx) value(key string) any? { return c.parent.value(key) }
 
 // ValueCtx carries a single key-value pair. Value lookups check the
 // local key first, then delegate to the parent context. This creates

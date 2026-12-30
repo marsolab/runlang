@@ -270,7 +270,8 @@ class LocalPackages(unittest.TestCase):
         self.assertEqual(self.cli("run", "app").stdout, "2 8\n")
 
     def test_csv_nullable_records(self):
-        # Use a concrete byte stream until the backend can dispatch io.Reader.
+        # Exercise a local reader returning one byte per call. Blank lines are
+        # skipped, while an explicitly quoted empty field is a real record.
         app = self.root / "app"
         (app / "csv").mkdir(parents=True)
         (app / "stream/io").mkdir(parents=True)
@@ -293,7 +294,7 @@ use "stream/io"
 use "fmt"
 
 fun read() !void {
-    var reader = csv.newReader(io.Reader{data: "\nfirst,second\r\nlast"})
+    var reader = csv.newReader(io.Reader{data: "\n\"\"\nfirst,second\r\nlast"})
     for row in try reader.readAll() {
         fmt.println(len(row))
         for field in row { fmt.println(field) }

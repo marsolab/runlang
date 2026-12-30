@@ -1,0 +1,50 @@
+package main
+
+use "fmt"
+use "os"
+use "time"
+
+fun show(line string) { fmt.println(line) }
+fun clean(line string) { show(line) }
+fun nested() []byte {
+    defer clean("inner")
+    time.sleep(time.millisecond)
+    panic("hidden")
+    return []byte{1,2}
+}
+fun broken() int {
+    defer clean("outer")
+    let bytes = nested()
+    return int(bytes[0])
+}
+fun recoverable() {
+    defer clean("last")
+    show("start")
+    let value = broken()
+    fmt.println(value)
+}
+fun second() {
+    defer clean("final")
+    defer panic("inside defer")
+    defer clean("first")
+    panic("boom")
+}
+fun hello() { show("success") }
+fun worker(done chan bool) {
+    let success = __builtin_runtime_protect(recoverable)
+    done <- success
+}
+pub fun main() {
+    var number = 0
+    let ok = __builtin_runtime_protect(fun() {
+        if not __builtin_runtime_protect(recoverable) { number = number + 1 }
+    })
+    fmt.println(ok, number)
+    fmt.println(__builtin_runtime_protect(second))
+    fmt.println(__builtin_runtime_protect(hello))
+    let done = alloc(chan bool)
+    run worker(done)
+    let failed = <-done
+    fmt.println(failed)
+    if len(os.args()) > 1 { panic("outside") }
+}

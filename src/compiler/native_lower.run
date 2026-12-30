@@ -5,6 +5,12 @@ use "fmt"
 // Branches are instruction indices within one function. Locals and expression
 // results use separate slots, so later assignments cannot change an argument.
 type NativeLower struct {
+    protect bool
+    needsProtect bool
+    exits map[int]int
+    testing bool
+    testLocal int
+    stopField int
     adapters map[int]bool
     callbacks map[int]bool
     foreign []int
@@ -18,6 +24,9 @@ type NativeLower struct {
     addressTaken map[string]bool
     contracts map[int]bool
     dynamicTypes map[string]int
+    inspectTypes []string
+    inspectSeen map[int]bool
+    inspect bool
     queue []int
     seen map[int]bool
     borrowQueue []int
@@ -103,6 +112,9 @@ fun nativeSymbol(b &Backend,m &NativeLower,id int) string {
     // The core, scalar policy and application modules share one image.
     // Their independently assigned AST indices can overlap.
     if m.freestanding { return fmt.sprintf("run_local_%s%d", m.exportPrefix, id) }
+    if b.debug.enabled and not m.publicAbi and b.nodes[id].tag == "fn_decl" {
+        return fmt.sprintf("run_local_%d_%s",id,backendText(b,b.nodes[id].mainToken+1))
+    }
     return fmt.sprintf("run_local_%d",id)
 }
 
@@ -240,9 +252,11 @@ fun nativeFinishFrames(b &Backend,m &NativeLower,header int) {
 }
 
 fun nativeFunctionReset(b &Backend,m &NativeLower,ty string) {
+    if m.protect { m.exits = alloc(map[int]int) }
     b.localCount = 0
     b.scopeStart = 0
     b.returnType = ty
+    m.testLocal = -1
     m.slots = 0
     m.stringFrame = -1
     m.stringRoots = 0
@@ -335,6 +349,18 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
             m.refCells[index] = ref+1
         }
     }
+    // A test stop returns through helpers and subtest callbacks too. Use
+    // normal returns so deferred calls and the ownership epilogue still run.
+    if m.testing and (ty == "void" or ty == "!void") and backendPackage(b,id) != b.targets["testing"] {
+        context := packageSymbol(b.targets["testing"],"T")
+        for i in 0..b.localCount {
+            if b.locals[i].value.ty == "&" + context {
+                m.testLocal = i
+                m.stopField = nativeFieldIndex(b,id,context,"stopped")
+                break
+            }
+        }
+    }
     nativeStmt(b,m,n.rhs)
     if ty == "void" { backendLine(b,"ret 0") }
     else if ty == "!void" { nativeReturn(b,m,nativeVariantZero(b,m,ty)) }
@@ -354,10 +380,15 @@ fun nativeFunction(b &Backend,m &NativeLower,id int) {
 }
 
 fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
+    return nativeProgram(b,graph,false)
+}
+
+fun nativeProgram(b &Backend,graph &PackageGraph,protect bool) BackendResult {
     b.lineCount = 0
     // Freestanding packages can be linked alongside an application's own exports.
     prefix := if graph.freestanding :: "run_" + graph.names[0] + "__" else "run_main__"
-    m := NativeLower{dynamicTypes:alloc(map[string]int),adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),refCells: alloc(map[int]int),thunks: alloc([]int,0),thunkSeen: alloc(map[int]bool),thunkDone: 0,addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
+    m := NativeLower{protect:protect,needsProtect:false,exits:alloc(map[int]int),testing:graph.testing,testLocal:-1,stopField:-1,inspectTypes:alloc([]string,0),inspectSeen:alloc(map[int]bool),inspect:false,
+        dynamicTypes:alloc(map[string]int),adapters:alloc(map[int]bool),callbacks:alloc(map[int]bool),foreign:alloc([]int,0),publicAbi:graph.sourceAbi,exportPrefix: prefix,returnKind: -1,cells: alloc(map[int]int),refCells: alloc(map[int]int),thunks: alloc([]int,0),thunkSeen: alloc(map[int]bool),thunkDone: 0,addressTaken: alloc(map[string]bool),globals: alloc(map[int]int),contracts: graph.contracts, queue: alloc([]int,0),seen: alloc(map[int]bool),locals: alloc(map[int]int),
         borrowQueue: alloc([]int,0), borrowSeen: alloc(map[int]bool),
         frameIndex: alloc(map[int]int), stringRoots: 0, valueRoots: 0,
         literalSlots: alloc(map[int]int), returnsLiteral: false, lengthOf: -1, knownLength: -1, bounds: alloc([]NativeStringCheck,0), boundsCount: 0,
@@ -370,6 +401,7 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
         n := b.nodes[id]
         if n.tag == "fn_decl" {
             name := backendText(b,n.mainToken+1)
+            if n.rhs == 0 and backendPackage(b,id) == 0 and graph.names[0] == "unsafe" and layoutQuery(name) { continue }
             if graph.sourceAbi and receiverId(b,id) == 0 and backendPackage(b,id) == 0 and b.exports[name] == 1 and not nativeAssemblyDecl(b,id) {
                 m.adapters[id] = nativeAdapterRequired(b,id)
             }
@@ -388,6 +420,9 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
     var i = 0
     var nextBorrow = 0
     for (i < len(m.queue) or nextBorrow < len(m.borrowQueue)) and b.diagnostic == "" {
+        // Only a reachable protected call needs propagation. Restart once
+        // with checks, including calls already lowered before the callback.
+        if m.needsProtect and not protect { return nativeProgram(b,graph,true) }
         if i == len(m.queue) {
             b.borrowAtomic = true
             nativeFunction(b,&m,m.borrowQueue[nextBorrow])
@@ -405,6 +440,11 @@ fun nativeLower(b &Backend,graph &PackageGraph) BackendResult {
         }
     }
     if b.diagnostic != "" { return BackendResult{code:"",diagnostic:b.diagnostic} }
+    if m.needsProtect and not protect { return nativeProgram(b,graph,true) }
+    if m.inspect {
+        nativeInspectors(b,&m)
+        if b.diagnostic != "" { return BackendResult{code:"",diagnostic:b.diagnostic} }
+    }
     if graph.sourceAbi {
         graph.adapters = nativeAdapters(b,&m)
         if b.diagnostic != "" { return BackendResult{code:"",diagnostic:b.diagnostic} }

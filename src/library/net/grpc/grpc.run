@@ -2,9 +2,7 @@ package grpc
 
 use "errors"
 use "context"
-use "time"
-use "net"
-use "crypto/tls"
+use "fmt"
 
 // Code represents a gRPC status code.
 pub type Code = .ok
@@ -27,8 +25,9 @@ pub type Code = .ok
 
 // Status represents a gRPC status with a code and message.
 pub Status struct {
-    code    Code
-    message string
+    implements { errors.Error }
+    pub code Code
+    pub text string
 }
 
 // GrpcError represents gRPC-related errors.
@@ -36,25 +35,27 @@ pub type GrpcError = .connectionFailed
     | .streamReset
     | .headerListTooLarge
     | .invalidMetadata
+    | .endOfStream
 
 // newStatus creates a new Status with the given code and message.
 pub fun newStatus(code Code, message string) Status {
-    return Status{ code: code, message: message }
+    return Status{ code: code, text: message }
 }
 
 // ok creates an OK status.
 pub fun ok() Status {
-    return Status{ code: .ok, message: "" }
+    return Status{ code: .ok, text: "" }
 }
 
 // errorf creates an error Status.
 pub fun errorf(code Code, format string, args ...any) Status {
-    return Status{ code: code, message: "" }
+    return Status{ code: code, text: fmt.sprintf(format, args) }
 }
 
 // Metadata is a map of gRPC metadata key-value pairs.
 pub Metadata struct {
     data map[string][]string
+    initialized bool
 }
 
 // UnaryHandler is the handler for a unary RPC method.
@@ -82,88 +83,21 @@ pub type ClientStream interface {
 
 // ServiceDesc describes a gRPC service.
 pub ServiceDesc struct {
-    serviceName string
-    methods      []MethodDesc
-    streams      []StreamDesc
+    pub serviceName string
+    pub methods      []MethodDesc
+    pub streams      []StreamDesc
 }
 
 // MethodDesc describes a unary RPC method.
 pub MethodDesc struct {
-    methodName string
-    handler     UnaryHandler
+    pub methodName string
+    pub handler     UnaryHandler?
 }
 
 // StreamDesc describes a streaming RPC method.
 pub StreamDesc struct {
-    streamName    string
-    handler        StreamHandler
-    serverStreams bool
-    clientStreams bool
-}
-
-// Server is a gRPC server.
-pub Server struct {
-    services []ServiceDesc
-}
-
-// newServer creates a new gRPC Server.
-pub fun newServer() Server {
-    return Server{ services: alloc([]ServiceDesc, 0) }
-}
-
-// registerService registers a service and its implementation.
-pub fun (s &Server) registerService(desc @ServiceDesc) {
-}
-
-// serve starts serving on the given listener.
-pub fun (s &Server) serve(lis net.Listener) !void {
-}
-
-// stop stops the gRPC server gracefully.
-pub fun (s &Server) stop() {
-}
-
-// gracefulStop stops the gRPC server gracefully, waiting for pending RPCs.
-pub fun (s &Server) gracefulStop() {
-}
-
-// ClientConn represents a client connection to a gRPC server.
-pub ClientConn struct {
-    target string
-}
-
-// DialOption configures how to establish the connection.
-pub DialOption struct {
-    insecure bool
-    tlsConfig tls.Config?
-    timeout    time.Duration
-}
-
-// dial creates a client connection to the given target.
-pub fun dial(target string, opts ...DialOption) !ClientConn {
-    return ClientConn{ target: target }
-}
-
-// close closes the client connection.
-pub fun (cc &ClientConn) close() !void {
-}
-
-// invoke performs a unary RPC call.
-pub fun (cc &ClientConn) invoke(ctx context.Context, method string, req []byte) ![]byte {
-    return alloc([]byte, 0)
-}
-
-// newStream creates a new client stream for the given method.
-pub fun (cc &ClientConn) newStream(ctx context.Context, method string) !ClientStream {
-    return errors.new("net/grpc: newStream is not implemented")
-}
-
-// withInsecure returns a DialOption that disables transport security.
-pub fun withInsecure() DialOption {
-    return DialOption{ insecure: true, tlsConfig: null, timeout: time.Duration(0) }
-}
-
-// withTimeout returns a DialOption with a connection timeout.
-pub fun withTimeout(d time.Duration) DialOption {
-    return DialOption{ insecure: false, tlsConfig: null, timeout: d }
+    pub streamName    string
+    pub handler        StreamHandler?
+    pub serverStreams bool
+    pub clientStreams bool
 }

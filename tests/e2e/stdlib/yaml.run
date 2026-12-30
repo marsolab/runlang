@@ -1,0 +1,190 @@
+package main
+
+use "encoding/yaml"
+use "encoding/json"
+use "encoding/hex"
+use "bytes"
+use "strings"
+use "fmt"
+use "os"
+use "io"
+
+Stream struct {
+    implements { io.Reader, io.Writer }
+    buffer bytes.Buffer
+    step int
+}
+
+fun (s &Stream) read(data []byte) !int {
+    if s.step < 0 { return errors.new("input failed") }
+    if s.step == 2 { return len(data) + 1 }
+    return s.buffer.read(data[..1])
+}
+
+fun (s &Stream) write(data []byte) !int {
+    if s.step < 0 { return errors.new("output failed") }
+    if s.step == 0 { return 0 }
+    if s.step == 2 { return len(data) + 1 }
+    return s.buffer.write(data[..1])
+}
+
+fun check(v bool) { if not v { panic("unexpected YAML value") } }
+
+fun access() !void {
+    let tree = try yaml.parseString("k: [null, false, 0, 1.5, '', {}, []]")
+    check(tree.isMapping() and not tree.isSequence())
+    check(tree.get("missing") == null and tree.index(0) == null)
+    check(len(__builtin_unwrap(tree.asMapping())) == 1)
+    let items = __builtin_unwrap(tree.get("k"))
+    check(items.isSequence() and items.get("k") == null)
+    check(items.index(-1) == null and items.index(7) == null)
+    let values = __builtin_unwrap(items.asSequence())
+    check(len(values) == 7)
+    check(__builtin_unwrap(items.index(0)).isNull())
+    check(values[1].isBool() and not __builtin_unwrap(values[1].asBool()))
+    check(values[2].isInt() and __builtin_unwrap(values[2].asInt()) == 0)
+    check(values[3].isFloat() and __builtin_unwrap(values[3].asFloat()) == 1.5)
+    check(values[4].isString() and __builtin_unwrap(values[4].asString()) == "")
+    check(values[5].isMapping() and values[6].isSequence())
+    check(values[1].asString() == null and values[2].asFloat() == null and values[3].asInt() == null)
+    check(values[0].asBool() == null and items.asMapping() == null and tree.asSequence() == null)
+    var target any = tree
+    switch yaml.unmarshal("{a: 1, a: 2}", &target) {
+        .ok :: { panic("accepted duplicate") },
+        .err(e) :: { fmt.println(e) },
+    }
+    check(try yaml.marshalString(target) == try yaml.marshalString(tree))
+    try yaml.unmarshal("key: 5", &target)
+    let next yaml.Value = target
+    check(__builtin_unwrap(__builtin_unwrap(next.get("key")).asInt()) == 5)
+    var dynamic any
+    try yaml.unmarshal("[true, null, {s: 'hello'}]", &dynamic)
+    fmt.println(try json.marshalString(dynamic))
+    let data = try yaml.marshal(dynamic)
+    check(string(data) == "- true\n- null\n-\n  s: hello\n")
+    var m = alloc(map[string]any)
+    m["names"] = []string{"123", "run"}
+    m["counts"] = []int{0, 1}
+    fmt.print(try yaml.marshalString(m))
+    var record Stream
+    switch yaml.marshal(record) {
+        .ok(_) :: { panic("accepted unsupported type") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun streams() !void {
+    var s Stream
+    s.step = 1
+    var enc = yaml.newEncoder(&s)
+    try enc.encode(123)
+    try enc.encode("true")
+    try enc.encode(try yaml.parse("k: [1, 2]"))
+    try enc.close()
+    try enc.close()
+    switch enc.encode(1) {
+        .ok :: { panic("closed encoder") },
+        .err(e) :: { fmt.println(e) },
+    }
+    check(s.buffer.string() == "123\n---\n'true'\n---\nk:\n  - 1\n  - 2\n...\n")
+    try s.buffer.write("---\r\n--- false\r\n...\r\n# done")
+    var dec = yaml.newDecoder(&s)
+    var target any = yaml.Value.null
+    for i in 0..5 {
+        if not dec.more() or not dec.more() { panic("missing document") }
+        try dec.decode(&target)
+        fmt.print(try yaml.marshalString(target))
+    }
+    check(not dec.more())
+    switch dec.decode(&target) {
+        .ok :: { panic("extra document") },
+        .err(e) :: { fmt.println(e) },
+    }
+    for step in []int{-1, 0, 2} {
+        s.step = step
+        var w = yaml.newEncoder(&s)
+        switch w.encode(7) {
+            .ok :: { panic("write failed silently") },
+            .err(e) :: { fmt.println(e) },
+        }
+        if step == 0 { continue }
+        var r = yaml.newDecoder(&s)
+        check(not r.more())
+        switch r.decode(&target) {
+            .ok :: { panic("read failed silently") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+fun documents(input []byte) !string {
+    var buffer bytes.Buffer
+    try buffer.write(input)
+    var dec = yaml.newDecoder(&buffer)
+    var result strings.Builder
+    result.writeByte('[')
+    var first = true
+    var target any = yaml.Value.null
+    for dec.more() {
+        check(dec.more())
+        try dec.decode(&target)
+        let encoded = try yaml.marshalString(target)
+        var dynamic any
+        try yaml.unmarshal(encoded, &dynamic)
+        check(try yaml.marshalString(try yaml.parseString(encoded)) == encoded)
+        if not first { result.writeByte(',') }
+        first = false
+        result.writeString(try json.marshalString(dynamic))
+    }
+    switch dec.decode(&target) {
+        .ok :: { panic("missing YAML document") },
+        .err(e) :: { if e != "YamlError.unexpected_eof" { return .err(e) } },
+    }
+    result.writeByte(']')
+    return .ok(result.string())
+}
+
+fun roundTrip(input []byte, mode string) !string {
+    if mode == "documents" { return documents(input) }
+    let node = try yaml.parse(input)
+    let text = try yaml.marshalString(node)
+    let second = try yaml.parseString(text)
+    if try yaml.marshalString(second) != text { panic("unstable YAML") }
+    if mode == "json" {
+        var dyn any
+        try yaml.unmarshal(text, &dyn)
+        return json.marshalString(dyn)
+    }
+    return .ok(text)
+}
+
+fun exercise(args []string) !void {
+    if args[1] == "access" { try access()
+        return }
+    if args[1] == "streams" { try streams()
+        return }
+    if args[1] == "batch" or args[1] == "json" or args[1] == "documents" {
+        let data = try os.readFile(args[2])
+        for line in strings.split(string(data), "\n") {
+            let input = try hex.decode(line)
+            switch roundTrip(input, args[1]) {
+                .ok(text) :: { fmt.println(hex.encode(text)) },
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+        return
+    }
+    for i in 1..len(args) {
+        switch roundTrip(args[i], "text") {
+            .ok(text) :: { fmt.print(text) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

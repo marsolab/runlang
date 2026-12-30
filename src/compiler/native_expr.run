@@ -150,6 +150,17 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
         name := backendText(b,callee.mainToken)
         if lookupLocal(b,name) < 0 { key = backendSymbol(b,id,name)
             if b.functions[key] == 0 and b.globals.byName[key] == 0 {
+                if inspectionSignature(b,id,name) != "" {
+                    return nativeInspectCall(b,m,id,name)
+                }
+                process := execIntrinsic(b,id,name)
+                if process != "" { return nativeOsCall(b,m,id,"os/exec",process) }
+                if name == "__builtin_runtime_memory_byte" {
+                    address := nativeExpr(b,m,b.extra[n.rhs])
+                    one := nativeConst(b,m,1)
+                    value := nativeAdopt(b,m,4,nativeInvoke(b,m,"run_native_runtime_memory_ref",true,[]int{address,one,one,nativeConst(b,m,0)}))
+                    return nativeBoxValue(b,m,id,"&byte",value,"any")
+                }
                 system := nativeSystemIntrinsic(name)
                 if system or runtimeSignature(b, id, name) != "" {
                     if m.freestanding {
@@ -160,12 +171,16 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
                     var args = alloc([]int, count)
                     for i in 0..count { args = append(args, nativeExpr(b, m, b.extra[n.rhs+i])) }
                     ty := b.irTypes[id]
-                    prefix := if system or ty == "string" or runtimeTimer(name) :: "run_native_" else "run_"
+                    prefix := if system or ty == "string" or runtimeTimer(name) or runtimeContext(name) or runtimeSignal(name) :: "run_native_" else "run_"
                     result := nativeInvoke(b, m, prefix + name[10..], ty != "void", args)
                     return nativeResult(b, m, ty, result)
                 }
+                if name == "__builtin_runtime_protect" and not m.freestanding {
+                    return nativeProtect(b,m,b.extra[n.rhs])
+                }
                 if name == "panic" and not m.freestanding {
                     message := nativeExpectedValue(b,m,b.extra[n.rhs],"string")
+                    if m.protect { nativeCheckPanic(b,m,true) }
                     stream := nativeConst(b,m,1)
                     nativeInvoke(b,m,"run_native_str_write",false,[]int{stream,message})
                     nativeWriteByte(b,m,stream,10)
@@ -218,6 +233,16 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
                 return nativeSyscall(b,m,id,name)
             }
             if pkg == "simd" { return nativeSimdCall(b,m,id,name) }
+            if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and name == "sameType" {
+                left := nativeExpectedValue(b,m,b.extra[n.rhs],"any")
+                right := nativeExpectedValue(b,m,b.extra[n.rhs+1],"any")
+                return nativeBinary(b,m,"eq",nativeObjectGet(b,m,left,0),nativeObjectGet(b,m,right,0))
+            }
+            if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and (name == "float64Bits" or name == "float64FromBits") {
+                // Both representations occupy an unchanged 64-bit ABI slot.
+                source := if name == "float64Bits" :: "f64" else "int"
+                return nativeExpectedValue(b,m,b.extra[n.rhs],source)
+            }
             if (imported < 0 or m.contracts[imported]) and pkg == "unsafe" and atomicSignature(name) != "" {
                 if b.borrowAtomic { return borrowedAtomicNative(b,m,id,name) }
                 count := listCount(b, n.rhs)
@@ -245,13 +270,14 @@ fun nativeCall(b &Backend,m &NativeLower,id int) int {
                 if memoryBinaryResult(name) { return result }
                 return -1
             }
-            if pkg == "unsafe" and name == "alignof" {
-                ty := backendText(b,b.nodes[b.extra[n.rhs]].mainToken)
-                if simdElement(ty) != "" { return nativeConst(b,m,simdAlignment(ty)) }
+            if pkg == "unsafe" and (layoutQuery(name) or ((name == "cast" or name == "slice") and listCount(b,n.rhs) == 2)) {
+                return nativeMemoryQuery(b,m,id,name)
             }
         }
         if lookupLocal(b,pkg) < 0 and imported != 0 {
-            if b.interfaces[b.irTypes[id]] != 0 and name[0] >= 'A' and name[0] <= 'Z' {
+            // An imported function returning an interface can also have
+            // an uppercase name. Only a type declaration is a cast.
+            if b.interfaces[b.irTypes[id]] != 0 and backendMember(b,n.lhs) == b.irTypes[id] {
                 return nativeExpectedValue(b,m,b.extra[n.rhs],b.irTypes[id])
             }
             if b.importPaths[importKey(b,id,pkg)] == "fmt" and (name == "println" or name == "print" or name == "eprintln" or name == "printf" or name == "sprintf" or name == "sprint" or name == "sprintln") {

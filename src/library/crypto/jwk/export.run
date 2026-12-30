@@ -1,0 +1,95 @@
+package jwk
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/internal/keys"
+use "crypto/rsa"
+use "crypto/x25519"
+use "encoding/base64"
+use "encoding/json"
+use "unicode/utf8"
+
+fun exponent(value int) []byte {
+    var data = []byte{0, 0, 0, 0}
+    var start = 4
+    var n = value
+    for n > 0 {
+        start = start - 1
+        data[start] = byte(n % 256)
+        n = n / 256
+    }
+    var result = alloc([]byte, 4 - start)
+    for i in start..4 { result = append(result, data[i]) }
+    return result
+}
+
+fun member(name string, data []byte) string {
+    return ",\"" + name + "\":\"" + base64.rawUrlEncoding.encode(data) + "\""
+}
+
+fun publicFields(value any) !string {
+    let r rsa.PublicKey? = value
+    if r != null {
+        let key = __builtin_unwrap(r)
+        try keys.rsaPublic(key.n, key.e)
+        return "{\"kty\":\"RSA\"" + member("n", key.n) + member("e", exponent(key.e))
+    }
+    let ec ecdsa.PublicKey? = value
+    if ec != null {
+        let key = __builtin_unwrap(ec)
+        let checked = try keys.ecPublic(key.x, key.y)
+        if key.curve != checked.curve { return crypto.CryptoError.invalidKey }
+        var curve = "P-256"
+        if key.curve == ecdsa.Curve.p384 { curve = "P-384" }
+        if key.curve == ecdsa.Curve.p521 { curve = "P-521" }
+        return "{\"kty\":\"EC\",\"crv\":\"" + curve + "\"" + member("x", key.x) + member("y", key.y)
+    }
+    let ed ed25519.PublicKey? = value
+    if ed != null {
+        let x = __builtin_unwrap(ed).bytes()
+        if len(x) != 32 { return crypto.CryptoError.invalidKey }
+        return "{\"kty\":\"OKP\",\"crv\":\"Ed25519\"" + member("x", x)
+    }
+    let x x25519.PublicKey? = value
+    if x != null {
+        let data = __builtin_unwrap(x).bytes()
+        if len(data) != 32 { return crypto.CryptoError.invalidKey }
+        return "{\"kty\":\"OKP\",\"crv\":\"X25519\"" + member("x", data)
+    }
+    return JwkError.unsupportedKeyType
+}
+
+fun privateFields(value any) !string {
+    let r rsa.PrivateKey? = value
+    if r != null {
+        let a = try __builtin_unwrap(r).parameters()
+        let first = member("d", a.d) + member("p", a.p) + member("q", a.q)
+        return first + member("dp", a.dp) + member("dq", a.dq) + member("qi", a.qi)
+    }
+    let ec ecdsa.PrivateKey? = value
+    if ec != null { return member("d", __builtin_unwrap(ec).bytes()) }
+    let ed ed25519.PrivateKey? = value
+    if ed != null { return member("d", __builtin_unwrap(ed).seed()) }
+    let x x25519.PrivateKey? = value
+    if x != null { return member("d", __builtin_unwrap(x).bytes()) }
+    return JwkError.unsupportedKeyType
+}
+
+fun exported(fields string, kid string) !Key {
+    if not utf8.validString(kid) { return JwkError.malformedKey }
+    if kid == "" { return try parseKey(fields + "}") }
+    return try parseKey(fields + ",\"kid\":" + (try json.marshalString(kid)) + "}")
+}
+
+// Produce a public-only key in stable member order.
+pub fun fromPublicKey(key crypto.PublicKey, kid string) !Key {
+    return try exported(try publicFields(key), kid)
+}
+
+// The returned JWK includes private material, including in toJSON().
+// Use fromPublicKey(key.public(), kid) before sharing the public part.
+pub fun fromPrivateKey(key crypto.PrivateKey, kid string) !Key {
+    let secret = try privateFields(key)
+    return try exported((try publicFields(key.public())) + secret, kid)
+}

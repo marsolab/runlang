@@ -1,0 +1,273 @@
+package xml
+
+use "bytes"
+use "sort"
+use "strconv"
+use "strings"
+
+// Qualified keys use the expanded name {namespace URI}local. Keep the
+// spelling of xmlns declarations under @xmlns and @xmlns:prefix.
+fun keyFor(name Name) string {
+    if name.space == "" { return name.local }
+    if name.space == "xmlns" { return "xmlns:" + name.local }
+    return "{" + name.space + "}" + name.local
+}
+
+fun nameFor(key string, attr bool) !Name {
+    if attr and strings.hasPrefix(key, "xmlns:") {
+        if not validPart(key[6..]) { return XmlError.invalidCharacter }
+        return .ok(Name{space: "xmlns", local: key[6..]})
+    }
+    if len(key) > 0 and key[0] == '{' {
+        switch strings.lastIndexOf(key, "}") {
+            .some(i) :: {
+                if i < 2 or not validPart(key[i + 1..]) { return XmlError.invalidCharacter }
+                return .ok(Name{space: key[1..i], local: key[i + 1..]})
+            },
+            .null :: { return XmlError.invalidCharacter },
+        }
+    }
+    if not validPart(key) { return XmlError.invalidCharacter }
+    return .ok(Name{space: "", local: key})
+}
+
+Node struct {
+    key string
+    parent int
+    occurrence int
+    attrs []Attr
+    text []string
+    counts map[string]int
+    fields map[string]any
+}
+
+fun contents(node Node) string {
+    if len(node.text) == 0 { return "" }
+    if len(node.counts) == 0 { return strings.join(node.text, "") }
+    var out strings.Builder
+    for part in node.text {
+        if not blank(part) { out.writeString(part) }
+    }
+    return out.string()
+}
+
+// The navigation stack borrows the parent's map. Storing the alias in
+// the allocating frame would transfer ownership out of the result.
+fun remember(nodes []Node, index int, fields map[string]any) {
+    nodes[index].fields = fields
+}
+
+// Plan repeated child counts before allocating the dynamic tree. Populate
+// each collection in its final owner, then lend views to the child nodes.
+// This avoids recursive calls and transferring siblings out of old arrays.
+fun assemble(nodes []Node) !any {
+    var root = alloc(map[string]any)
+    for i in 0..len(nodes) {
+        let key = nodes[i].key
+        let parent = nodes[i].parent
+        let text = contents(nodes[i])
+        var value any
+        if len(nodes[i].attrs) == 0 and len(nodes[i].counts) == 0 { value = text }
+        else {
+            var fields = alloc(map[string]any)
+            for attr in nodes[i].attrs { fields["@" + keyFor(attr.name)] = attr.value }
+            if len(text) > 0 { fields["#text"] = text }
+            for child, n in nodes[i].counts {
+                if n > 1 {
+                    var items = alloc([]any, n)
+                    var empty any
+                    for j in 0..n { items = append(items, empty) }
+                    fields[child] = items
+                }
+            }
+            value = fields
+        }
+        if parent < 0 { root[key] = value }
+        else if nodes[parent].counts[key] == 1 { nodes[parent].fields[key] = value }
+        else {
+            let items []any = nodes[parent].fields[key]
+            items[nodes[i].occurrence] = value
+        }
+        if len(nodes[i].counts) > 0 {
+            let object map[string]any = value
+            remember(nodes, i, object)
+        }
+    }
+    let result any = root
+    return .ok(result)
+}
+
+fun (dec &Decoder) readTree() !any {
+    var nodes = alloc([]Node, 0)
+    var parent = -1
+    var directive = false
+    for {
+        let before = dec.pos
+        let item = try dec.token()
+        if item == null { return XmlError.unexpectedEof }
+        let tok = __builtin_unwrap(item)
+        switch tok {
+            .startElement(el) :: {
+                var node Node
+                node.key = keyFor(el.name)
+                node.parent = parent
+                node.attrs = el.attr
+                node.counts = alloc(map[string]int)
+                if parent >= 0 {
+                    node.occurrence = nodes[parent].counts[node.key]
+                    nodes[parent].counts[node.key] = node.occurrence + 1
+                }
+                parent = len(nodes)
+                nodes = append(nodes, node)
+            },
+            .charData(text) :: {
+                if parent >= 0 { nodes[parent].text = append(nodes[parent].text, text) }
+                else if not blank(string(dec.data[before..dec.pos])) { return XmlError.syntaxError }
+            },
+            .endElement(_) :: {
+                if parent < 0 { return XmlError.mismatchedTag }
+                parent = nodes[parent].parent
+            },
+            .directive(_) :: {
+                if parent >= 0 or directive { return XmlError.syntaxError }
+                directive = true
+            },
+            _ :: {},
+        }
+        if parent < 0 and len(nodes) > 0 { break }
+    }
+    return assemble(nodes)
+}
+
+fun destination(v any) !void {
+    let present any? = v
+    let object (map[string]any)? = v
+    if present != null and object == null { return XmlError.syntaxError }
+}
+
+// decode consumes one complete element, leaving sibling roots for later calls.
+pub fun (dec &Decoder) decode(target &any) !void {
+    try destination(target.*)
+    let result = try dec.readTree()
+    target.* = result
+}
+
+// unmarshal requires a single document and commits only after validating
+// all trailing whitespace, comments and processing instructions.
+pub fun unmarshal(data []byte, target &any) !void {
+    try destination(target.*)
+    var dec = newDecoder(data)
+    let value = try dec.readTree()
+    for {
+        let before = dec.pos
+        let next = try dec.token()
+        if next == null { break }
+        switch __builtin_unwrap(next) {
+            .charData(_) :: { if not blank(string(dec.data[before..dec.pos])) { return XmlError.syntaxError } },
+            .comment(_) :: {}, .procInst(_) :: {},
+            _ :: { return XmlError.syntaxError },
+        }
+    }
+    target.* = value
+}
+
+fun scalar(v any) !string {
+    let present any? = v
+    if present == null { return .ok("") }
+    let text string? = v
+    switch text { .some(x) :: { return .ok(x) }, .null :: {} }
+    let number int? = v
+    switch number { .some(x) :: { return .ok(strconv.itoa(x)) }, .null :: {} }
+    let real f64? = v
+    switch real { .some(x) :: { return .ok(strconv.formatFloat(x, 'g', -1)) }, .null :: {} }
+    let flag bool? = v
+    switch flag { .some(x) :: { return .ok(strconv.formatBool(x)) }, .null :: {} }
+    return XmlError.syntaxError
+}
+
+Pending struct {
+    name Name
+    closing bool
+    value any
+}
+
+fun (enc &Encoder) emit(pending &[]Pending, item Pending) !void {
+    if item.closing {
+        try enc.encodeToken(Token.endElement(EndElement{name: item.name}))
+        return
+    }
+    var attrs = alloc([]Attr, 0)
+    var text = ""
+    var empty any
+    pending.* = append(pending.*, Pending{name: item.name, closing: true, value: empty})
+    let object (map[string]any)? = item.value
+    switch object {
+        .some(m) :: {
+            var keys = alloc([]string, len(m))
+            for key, _ in m { keys = append(keys, key) }
+            sort.stringsSort(keys)
+            for key in keys {
+                if key == "#text" { text = try scalar(m[key]) }
+                else if strings.hasPrefix(key, "@") {
+                    let name = try nameFor(key[1..], true)
+                    attrs = append(attrs, Attr{name: name, value: try scalar(m[key])})
+                }
+            }
+            for i in 0..len(keys) {
+                let key = keys[len(keys) - i - 1]
+                if key == "#text" or strings.hasPrefix(key, "@") { continue }
+                let name = try nameFor(key, false)
+                let child = m[key]
+                let list ([]any)? = child
+                switch list {
+                    .some(values) :: {
+                        for j in 0..len(values) {
+                            pending.* = append(pending.*, Pending{name: name, closing: false, value: values[len(values) - j - 1]})
+                        }
+                    },
+                    .null :: { pending.* = append(pending.*, Pending{name: name, closing: false, value: child}) },
+                }
+            }
+        },
+        .null :: { text = try scalar(item.value) },
+    }
+    try enc.encodeToken(Token.startElement(StartElement{name: item.name, attr: attrs}))
+    if len(text) > 0 { try enc.encodeToken(Token.charData(text)) }
+}
+
+// Use the token API for mixed content with a specific sibling order.
+// Dynamic elements emit attributes, #text and sorted child names, in order.
+pub fun (enc &Encoder) encode(v any) !void {
+    let root (map[string]any)? = v
+    if root == null { return XmlError.syntaxError }
+    let tree = __builtin_unwrap(root)
+    if len(tree) != 1 { return XmlError.syntaxError }
+    var pending = alloc([]Pending, 1)
+    for key, value in tree {
+        let name = try nameFor(key, false)
+        pending = append(pending, Pending{name: name, closing: false, value: value})
+    }
+    for len(pending) != 0 {
+        let n = len(pending) - 1
+        let item = pending[n]
+        pending = pending[..n]
+        try enc.emit(&pending, item)
+    }
+    try enc.flush()
+}
+
+fun serialize(v any, prefix string, indent string, pretty bool) ![]byte {
+    var buffer bytes.Buffer
+    var enc = newEncoder(&buffer)
+    enc.setIndent(prefix, indent)
+    try enc.encodeToken(Token.procInst(ProcInst{target: "xml", inst: "version=\"1.0\" encoding=\"UTF-8\""}))
+    if pretty and prefix == "" and indent == "" { try enc.send("\n") }
+    try enc.encode(v)
+    return .ok(buffer.bytes())
+}
+
+pub fun marshal(v any) ![]byte { return serialize(v, "", "", false) }
+
+pub fun marshalIndent(v any, prefix string, indent string) ![]byte {
+    return serialize(v, prefix, indent, true)
+}

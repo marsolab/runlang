@@ -118,6 +118,7 @@ fun errorSetMessage(b &Backend, value CValue) string {
 }
 
 fun recordFields(b &Backend, ty string) AstNode {
+    if b.globals.traceReads { checkRecordRead(b,ty) }
     decl := b.nodes[b.records[ty]]
     if decl.tag == "struct_decl" {
         return AstNode{tag: "type_anon_struct", mainToken: decl.mainToken, lhs: decl.lhs + 1 + b.extra[decl.lhs], rhs: decl.rhs}
@@ -368,6 +369,9 @@ fun recordValue(b &Backend, id int, ty string) CValue {
             if seen[key] != 0 { continue }
             field := b.nodes[b.extra[fields.lhs + i]]
             if field.rhs == 0 {
+                // An empty named literal starts at zero and still evaluates
+                // explicit defaults. A partial literal must supply the rest.
+                if n.tag == "simd_literal" and count == 0 { continue }
                 backendError(b, id, "missing struct field '" + key + "'")
                 break
             }
@@ -439,7 +443,7 @@ fun backendExpected(b &Backend, id int, ty string) CValue {
 
 fun nullableValue(b &Backend, id int, v CValue, ty string) CValue {
     if v.ty == "null" { return tempValue(b, ty, "{0}") }
-    if (v.ty == "any" and b.interfaces[ty[1..]] != 0) or ((v.ty == "any" or b.interfaces[v.ty] != 0) and dynamicConcrete(b, ty[1..])) {
+    if (v.ty == "any" and b.interfaces[ty[1..]] != 0) or ((v.ty == "any" or b.interfaces[v.ty] != 0) and dynamicPayload(b, ty[1..])) {
         return dynamicExtraction(b, id, v, ty[1..], true)
     }
     // A checked extraction into T? returns null on a dynamic type mismatch.

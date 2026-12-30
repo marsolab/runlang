@@ -4,342 +4,297 @@ sidebar:
   order: 1
 ---
 
+Import a package by its path. Use the final component as the qualifier.
+For example, `use "encoding/hex"` makes `hex.encode` available.
+The [function and method reference](/stdlib/api/) gives the exact SDK
+declarations. This guide describes how the packages work together.
 
-This catalog describes implemented and planned standard library APIs. To check
-whether an SDK function or method has a native implementation, call it directly
-from an application (`package main`) and use `run check`. A standalone library
-can type-check against declarations alone.
+`run check` on a `package main` client checks the native call path.
+`run build` produces a program and `run run` executes one. A successful
+build alone says nothing about the values a program will return.
 
-## Design Principles
+## Input, output and errors
 
-- **Batteries-included** — Ship everything needed to build servers, CLI tools, and systems software
-- **Return errors, don't panic** — Use `!T` for fallible operations, sum types for error categories
-- **Small interfaces** — Many small interfaces (`Reader`, `Writer`, `Closer`) over few large ones
-- **Explicit cleanup** — `defer` for resource cleanup, no implicit finalization
-- **No generics** — Built-in collections (`[]T`, `map[K]V`, `chan[T]`) are the polymorphic containers
-- **Go-familiar** — A Go developer should feel at home, but leverage Run's error unions, sum types, and generational references where they improve the API
-- **Minimal surface** — Start with the 80% use case per package, extend later
+### `fmt` — Formatting and printing
 
-## Priority Tiers
+`print` writes to standard output. `println` adds spaces between arguments
+and a final newline. `eprintln` uses the same layout on standard error.
+Use `sprint`, `sprintln` or `sprintf` for a string result.
+`fprintf` takes an `io.Writer` and reports a byte count or an error.
 
-| Tier | Meaning | Milestone |
-|------|---------|-----------|
-| **P0** | Core — everything depends on these | M10 |
-| **P1** | Essential utilities — needed by most programs | M11 |
-| **P2** | Important ecosystem — needed for real applications | M12 |
-| **P3** | Advanced/specialized — systems programming power | M13 |
+### `io` — Readers and writers
 
----
+`readFull` fills a buffer or reports a short input. `copy` transfers until
+the end of the input, while `copyN` takes a count. `limitReader` caps a
+stream and `sectionReader` restricts reads to an interval.
+`multiReader` concatenates inputs. `multiWriter` duplicates writes.
+`teeReader` copies data to a writer as it is read.
 
-## P0 — Core Packages
+Flush a buffered writer to send pending bytes to the underlying writer.
+With `pipe`, the producer and consumer can run in separate tasks. Closing
+the writer signals the end of the input. Closing the reader interrupts
+pending writes.
 
-### `fmt` — Formatting and Printing
+### `bufio` — Token scanning
 
-**Purpose:** String formatting, printing to stdout/stderr, and the `Stringer` interface.
+Construct a scanner with `newScanner`. Choose `scanLines`, `scanWords`,
+`scanRunes` or `scanBytes` with `split`. Use `buffer` to configure the
+working storage and maximum token size. Read `text()` or `bytes()` after a
+successful `scan()`. After the loop, check `err()` for I/O errors, invalid
+split offsets or a token that exceeded the configured maximum.
 
-**Key types and functions:**
-```
-Stringer          interface    — types that can format themselves as strings
-println(args)                 — print with spaces and newline to stdout
-print(args)                   — print without separator or newline
-printf(format, args)          — formatted print with verbs (%d, %s, %v, %f, %x, %o, %b)
-eprintln(args)                — print to stderr
-sprintf(format, args) string  — format to string
-sprint(args) string           — concatenate to string
-sprintln(args) string         — concatenate with spaces and newline
-```
+### `errors` — Error identity and wrapping
 
-**Dependencies:** `io` (for Writer interface)
-**Status:** Stub exists
+`new` creates an error from a string. `wrap` and `wrapF` add context.
+`unwrap` returns an optional cause. `join` groups errors and can return
+null when there are no errors to report. `is` searches for a match and
+`as` writes a matching value into a typed target stored in `any`.
+`JoinedError.errors()` returns a copy of the list.
 
----
+### `os` — Files and process information
 
-### `io` — I/O Interfaces and Utilities
+`open`, `create` and `openFile` return files. Close a file after the last
+read, write or seek. Use `readFile` and `writeFile` for entire files. `stat` follows a symbolic link and
+`lstat` inspects the link. `readDir` enumerates directory entries.
 
-**Purpose:** Core I/O interfaces that all I/O types implement. Buffered wrappers. Utility functions for copying, limiting, and composing streams.
+`args` includes the program name. `getenv` returns an optional string.
+A missing variable is distinct from an empty one. Changes through `setenv`
+and `unsetenv` affect the process environment. File descriptors used with
+`readFd`, `writeFd` and `closeFd` are separate from file objects.
 
-**Key types and functions:**
-```
-Reader            interface    — read(buf []byte) !int
-Writer            interface    — write(data []byte) !int
-Closer            interface    — close() !
-Seeker            interface    — seek(offset int, whence SeekWhence) !int
-ReadWriter        interface    — Reader + Writer
-ReadCloser        interface    — Reader + Closer
-WriteCloser       interface    — Writer + Closer
-ReadWriteCloser   interface    — Reader + Writer + Closer
-ReadSeeker        interface    — Reader + Seeker
+### `os/exec` — Child processes
 
-SeekWhence        sum type     — .start | .current | .end
-IoError           sum type     — .unexpectedEof | .brokenPipe | .timeout | .closed
+Construct a command with `command`. Use `addArgsCmd` for individual
+arguments, `setDirCmd` for the working directory and `setEnvCmd` for an
+explicit environment. `runCmd` starts and waits. With `startCmd`, call
+`waitCmd` before inspecting the completed `processStateCmd` and releasing
+resources with `freeCmd`. A failed launch or nonzero exit returns an error.
 
-BufferedReader    struct       — wraps Reader with internal buffer
-BufferedWriter    struct       — wraps Writer with internal buffer
+On POSIX, obtain pipe descriptors before starting the child. Close the
+input after writing and drain the output before waiting. The caller owns
+these descriptors. `outputCmd` captures stdout and `combinedOutputCmd`
+captures both streams. Process launch is available on POSIX and Windows.
+The compiler rejects process calls on WASI and iOS.
 
-read_all(Reader) ![]byte                  — read everything until EOF
-copy(Writer, Reader) !int                 — stream copy
-copy_n(Writer, Reader, int) !int          — copy exactly n bytes
-limit_reader(Reader, int) Reader          — reader that stops after n bytes
-discard                       Writer      — writer that discards all data
-```
+### `path` — Slash-separated names
 
-**Dependencies:** None (leaf package)
-**Status:** Stub exists
+`clean` and `join` operate on lexical path components. `base`, `dir`,
+`ext` and `split` extract parts of a name. `rel` checks that the roots are
+compatible. `match` handles wildcards, ranges and escapes and reports
+malformed patterns. Lexical normalization does not inspect symlinks.
 
----
+### `io/fs` — Filesystem interfaces
 
-### `os` — Operating System Interface
+`FS.open` accepts a relative, slash-separated name. `validPath` permits
+`.` for the root and rejects empty names, invalid UTF-8, leading or
+trailing slashes, empty elements and embedded `.` or `..` elements.
+`sub` limits a view to one subtree. `readFile` reads a file through an
+`FS`. For a `ReadDirFS`, `walkDir` visits entries and `glob` applies the
+path matcher to successive components.
 
-**Purpose:** File system operations, environment variables, process control, and path manipulation. Path utilities live here (not a separate package).
+### `os/signal` — Signal delivery
 
-**Key types and functions:**
-```
-File              struct       — open file handle (implements io.Reader, io.Writer, io.Closer, io.Seeker)
-FileInfo          struct       — file metadata (name, size, is_dir, mode, mod_time)
-DirEntry          struct       — directory entry (name, is_dir, type)
-FileMode          sum type     — .regular | .directory | .symlink | .socket | .pipe | .device
-FileError         sum type     — .notFound | .permissionDenied | .alreadyExists | .isDirectory | .notDirectory | .diskFull | .tooManyOpen
+Use a buffered `chan signal.Signal` with `notify(c, signals...)`. Calls for the
+same channel add subscriptions. Omit the list to subscribe to all eleven
+signals. Delivery is nonblocking. Signals can coalesce or be dropped when
+the buffer is full. `stop(c)` detaches the channel and leaves it open.
+`ignore(signals...)` removes the selected subscriptions and ignores those
+signals. `reset(signals...)` restores default handling. Both select every
+supported signal when called without arguments.
 
-open(path) !File              — open for reading
-create(path) !File            — create/truncate for writing
-open_file(path, flags, mode) !File — open with full control
-stat(path) !FileInfo          — file metadata
-lstat(path) !FileInfo         — metadata without following symlinks
-read_file(path) ![]byte       — read entire file
-write_file(path, data) !  — write entire file
-read_dir(path) ![]DirEntry    — list directory contents
-mkdir(path) !             — create directory
-mkdir_all(path) !         — create directory tree
-remove(path) !            — remove file or empty directory
-remove_all(path) !        — remove tree
-rename(old, new) !        — rename/move
-symlink(target, link) !   — create symlink
-read_link(path) !string       — read symlink target
-chmod(path, mode) !       — change permissions
-chown(path, uid, gid) !   — change ownership
-temp_dir() string             — OS temp directory
-create_temp(prefix) !File     — create temp file
-temp_file(prefix) !File       — backward-compatible alias for create_temp
+The variants are `.interrupt`, `.terminate`, `.hangup`, `.usr1`, `.usr2`,
+`.pipe`, `.alarm`, `.child`, `.cont`, `.stop` and `.quit`.
+The terminal stop variant corresponds to SIGTSTP. SIGSTOP cannot be caught.
 
-// Path utilities (no separate path package)
-join_path(parts []string) string   — join path components
-base(path) string                  — last element of path
-dir(path) string                   — all but last element
-ext(path) string                   — file extension
-clean(path) string                 — clean/normalize path
-abs(path) !string                  — absolute path
-is_abs(path) bool                  — is path absolute
-split_path(path) (string, string)  — split into dir and file
-glob(pattern) ![]string            — match file pattern
+`notifyContext(signals...)` returns a `signal.Notification` with a public
+`done` channel and a `cancel()` method. Copies share the same subscription.
+The first matching signal or call to `cancel()` unsubscribes it and closes
+`done` once. Cancel abandoned subscriptions. For a deferred cancellation,
+write `defer n.cancel()` where `n` is the returned notification.
+On targets without POSIX signal support, including WASI and Windows, only
+explicit cancellation closes the channel.
 
-// Process and environment
-args() []string               — command-line arguments
-getenv(key) string?            — get environment variable
-setenv(key, value) !       — set environment variable
-unsetenv(key) !            — remove environment variable
-environ() []string             — all environment variables as KEY=VALUE
-exit(code)                     — terminate process
-getpid() int                   — current process ID
-hostname() !string             — machine hostname
-cwd() !string                  — current working directory
-getwd() !string                — backward-compatible alias for cwd
-chdir(path) !              — change working directory
-user_home_dir() !string        — user home directory
+### `embed` — Compile-time files
 
-// stdin, stdout, stderr as package-level File values
+```run
+package main
+
+use "embed"
+use "fmt"
+use "io/fs"
+
+#embed "assets/logo.png"
+var logo embed.File
+
+#embed "assets" "templates/*.html"
+var content embed.Dir
+
+pub fun main() {
+    fmt.println(logo.name(), logo.size(), logo.isEmpty())
+    for file in content.readDir() {
+        fmt.println(file.name(), file.size())
+    }
+    switch fs.readFile(content.fsys(), "assets/logo.png") {
+        .ok(data) :: { fmt.println(len(data)) },
+        .err(e) :: { panic(e) },
+    }
+}
 ```
 
-**Dependencies:** `io`
-**Status:** Stub exists
+Each pattern is relative to its source file. Select exactly one regular file
+for a `string`, `[]byte` or `embed.File`. An `embed.Dir` stores all matched
+files in bytewise path order. Directory recursion skips dot and underscore
+names unless the pattern begins with `all:`. A direct wildcard match such
+as `assets/*` includes them at that level. Every pattern must contribute
+files. Duplicate paths, symlinks and special files cause a build error.
+The compiler limits file data to 256 MiB in total.
 
----
+`File.bytes()` and `File.string()` preserve every byte, including NULs.
+The views are read-only. Copy the data to change it. `Dir.open`,
+`readFile` and `readFileString` report `EmbedError.notFound` for missing
+paths. `lookup` returns null. `glob` follows `path.match` and reports
+`EmbedError.invalidPattern` even on an empty directory.
 
-### `errors` — Error Creation, Wrapping, Inspection
+`Dir.readDir()` lists files recursively. Use `Dir.fsys()` for the
+`io/fs.ReadDirFS` interface, including immediate directory listings,
+independent read cursors, zero modification times and `fs.walkDir`.
+File names in the archive are complete relative paths. Filesystem
+entries and metadata return the base name.
 
-**Purpose:** Create, wrap, and inspect error chains. Run has `!T` error unions but needs a standard way to build and traverse error values.
+## Numbers and collections
 
-Native applications can use `errors.new("message")` where an error union
-is expected, including as the payload of `.err(...)`. A declaration such
-as `e := errors.new("message")` lacks that context and fails `run check`.
+### `math` — Floating-point operations
 
-**Planned API**
-```
-Error             interface    — message() string
-Wrapper           interface    — unwrap() Error?
-SimpleError       struct       — basic error with message string
-WrappedError      struct       — error that wraps another with context
+Use `signbit` and `copysign` to inspect and preserve the sign of zero.
+`isNan` and `isInf` classify exceptional values. The package also provides
+rounding, powers, logarithms, trigonometry and remainders. `absInt`,
+`minInt`, `maxInt` and `clampInt` operate on integers.
 
-new(msg string) Error                     — create a simple error
-wrap(err Error, msg string) Error         — wrap error with context
-wrap_f(err Error, fmt string, args...) Error — wrap with formatted context
-unwrap(err Error) Error?                  — get inner error
-is(err Error, target Error) bool          — walk chain checking match
-as(err Error, target &any) bool           — type-narrow within chain
-join(errs []Error) Error?                 — combine multiple errors
-```
+### `math/bits` — Integer bits
 
-**Dependencies:** None (leaf package)
-**Status:** Stub exists
+The unsuffixed operations use a 64-bit word. Use `leadingZeros32`,
+`trailingZeros32` and `onesCount32` for 32-bit counts. `add` and `sub`
+expose carry and borrow. `mul` returns both halves of the unsigned
+product. `mulHigh` returns just the high half.
 
----
+### `math/rand` — Reproducible sequences
 
-## P1 — Essential Utility Packages
+`new(seed)` constructs a generator. `seed` restarts its sequence.
+`float64` and `f64` produce values in `[0, 1)`. `intN` takes an exclusive
+upper bound. `shuffle` changes the input order and `choice` returns null
+on an empty input. See `crypto/rand` for operating system randomness.
 
-### `strings` — String Manipulation
+### `cmp` — Ordering
 
-**Purpose:** Functions for searching, splitting, joining, trimming, and transforming strings.
+`compare` returns an `Ordering` of `less`, `equal` or `greater`.
+An `Ordered` value can supply its own comparison. Use the typed integer
+and floating-point helpers for scalar bounds. A clamp with reversed
+bounds panics.
 
-**Key types and functions:**
-```
-Builder           struct       — efficient string concatenation
+### `iter` — Iterators
 
-contains(s, substr) bool
-has_prefix(s, prefix) bool
-has_suffix(s, suffix) bool
-index_of(s, substr) int?
-last_index_of(s, substr) int?
-count(s, substr) int
-split(s, sep) []string
-split_n(s, sep, n) []string
-fields(s) []string             — split on whitespace
-join(parts, sep) string
-replace(s, old, new) string
-replace_n(s, old, new, n) string
-trim(s) string
-trim_left(s) string
-trim_right(s) string
-trim_prefix(s, prefix) string
-trim_suffix(s, suffix) string
-trim_chars(s, cutset) string
-to_upper(s) string
-to_lower(s) string
-to_title(s) string
-repeat(s, count) string
-equal_fold(a, b) bool          — case-insensitive comparison
-```
+`fromSlice` and `range` create inputs for `map`, `filter`, `flatMap`,
+`take` and `skip`. Combine inputs with `zip` or `chain`. `collect`,
+`count`, `reduce` and `forEach` consume the sequence. `anyMatch` and
+`allMatch` can stop as soon as the result is known.
 
-**Dependencies:** None
-**Status:** Stub exists
+### `slices` — Slice operations
 
----
+`index` and `lastIndex` report optional positions. `reverse` and `sortFunc`
+modify the input. Retain the returned slice from `grow`, `compact`,
+`insert` and `delete`. `clone` copies the sequence. `binarySearchFunc`
+requires the same ordering used to sort the slice.
 
-### `bytes` — Byte Slice Utilities
+### `maps` — Map operations
 
-**Purpose:** Functions that operate on `[]byte`, mirroring `strings` where applicable. Includes a `Buffer` type for growable byte buffers.
+Use `has` to distinguish a missing key from a stored zero value. `keys`
+and `values` enumerate a map. `clone` creates another map. `copy` writes
+into the supplied destination and `deleteFunc` removes matching entries.
+`equalFunc` accepts a value comparison callback.
 
-**Key types and functions:**
-```
-Buffer            struct       — growable byte buffer (implements io.Reader, io.Writer)
-  write_string(s string) !int
-  write_byte(b byte) !
-  bytes() []byte
-  string() string
-  reset()
-  len() int
-  cap() int
+### `sort` — Sorting and searching
 
-contains(b, sub []byte) bool
-index(b, sub []byte) int?
-split(b, sep []byte) [][]byte
-join(parts [][]byte, sep []byte) []byte
-trim(b []byte) []byte
-equal(a, b []byte) bool
-has_prefix(b, prefix []byte) bool
-has_suffix(b, suffix []byte) bool
-repeat(b []byte, count int) []byte
-to_lower(b []byte) []byte
-to_upper(b []byte) []byte
-```
+Use `ints`, `floats` and `stringsSort` for the corresponding slice types.
+`stable` preserves the order of equal elements. `search` expects a
+predicate that changes from false to true at most once. The typed
+search functions operate on sorted inputs.
 
-**Dependencies:** `io`
+### `strconv` — String conversions
 
----
+`parseInt` and `parseUint` take a string and a base. Check the error for
+malformed input and overflow. `atoi` and `itoa` use decimal notation.
+`formatFloat` selects the notation and precision. The `append` helpers
+return the updated byte slice. `quote` and `unquote` handle escaped text.
 
-### `math` — Mathematical Functions
+## Applications and concurrency
 
-**Purpose:** Math constants, floating-point and integer arithmetic functions.
+### `time` — Clocks and timers
 
-**Key types and functions:**
-```
-// Constants: pi, e, phi, sqrt2, ln2, ln10, max_f64, min_f64, max_int, min_int, inf, nan
+`now` returns a wall-clock time. `monotonicNanos` is suitable for elapsed
+time within a process. `unix` and `date` construct times. Use `unixSeconds`,
+`unixMilli` or `unixNano` for the corresponding epoch unit.
+`format` and `parse` use a reference layout, for example `2006-01-02`.
+`newTimer` schedules a single event and `newTicker` produces recurring
+events. Stop timers and tickers when their events are no longer needed.
 
-abs(x f64) f64
-abs_int(x int) int
-min(a, b f64) f64
-max(a, b f64) f64
-min_int(a, b int) int
-max_int(a, b int) int
-floor(x f64) f64
-ceil(x f64) f64
-round(x f64) f64
-trunc(x f64) f64
-sqrt(x f64) f64
-cbrt(x f64) f64
-pow(base, exp f64) f64
-log(x f64) f64
-log2(x f64) f64
-log10(x f64) f64
-exp(x f64) f64
-exp2(x f64) f64
-sin(x f64) f64
-cos(x f64) f64
-tan(x f64) f64
-asin(x f64) f64
-acos(x f64) f64
-atan(x f64) f64
-atan2(y, x f64) f64
-sinh(x f64) f64
-cosh(x f64) f64
-tanh(x f64) f64
-hypot(x, y f64) f64
-fma(x, y, z f64) f64          — fused multiply-add
-mod(x, y f64) f64
-remainder(x, y f64) f64
-is_nan(x f64) bool
-is_inf(x f64) bool
-is_finite(x f64) bool
-clamp(x, lo, hi f64) f64
-clamp_int(x, lo, hi int) int
-copysign(x, y f64) f64
-```
+### `context` — Cancellation and deadlines
 
-**Dependencies:** None
-**Status:** Stub exists
+Start with `empty()` or `TODO()`. `withCancel`, `withTimeout` and
+`withDeadline` return a result containing `ctx` and a `cancel()` method.
+Defer the cancellation when the child is no longer needed. A child
+inherits an earlier deadline from its parent. Observe `done()` for a
+notification and `err()` for its cause. `withValue` can shadow a parent
+value without changing the parent.
 
----
+### `sync` — Shared state
 
-### `math/rand` — Pseudo-Random Number Generation
+Use `Mutex` for exclusive access and `RwMutex` to separate readers and
+writers. Pair each successful lock, including `tryLock`, with the
+corresponding unlock. For a `WaitGroup`, add the work before starting
+the tasks and call `done` once for each unit of work. `Once.do` handles
+one-time initialization. The package also provides atomic operations
+for integers and booleans.
 
-**Purpose:** Fast, non-cryptographic PRNG for simulations, testing, and general use.
+### `flag` — Command-line flags
 
-**Key types and functions:**
-```
-Rand              struct       — PRNG state (xoshiro256**)
+Declare flags on a set created with `new` or `newWithDescription`.
+There are separate forms for required values. Use `isSet` to distinguish
+an explicit value, including false, from a default. `parse` separates
+the options, selected command and remaining arguments. `helpText` returns
+text, while `usage` writes the usage message.
 
-new(seed int) Rand             — create seeded PRNG
-int() int                      — random int
-int_n(n int) int               — random int in [0, n)
-f64() f64                      — random float in [0.0, 1.0)
-bool() bool                    — random boolean
-shuffle(s []any)               — in-place shuffle
-choice(s []any) any            — random element
-```
+### `cli` — Command trees
 
-**Dependencies:** `math`
+Use `new` and `addCommand` to build a tree. Define command-specific
+options with `flags` and options for descendants with `persistentFlags`.
+A local flag shadows the inherited name. Configure aliases, argument
+validation and pre-run, run and post-run hooks on the command.
+`executeWith` takes an explicit argument list. `usageText` and `helpText`
+return strings for applications that control their own output.
 
----
+### `log` — Structured logging
+
+Choose `newTextHandler` or `newJsonHandler` and pass the handler to `new`.
+Use `with` for a logger carrying additional attributes. `setLevel`
+selects the severity threshold. The package-level `debug`, `info`,
+`warn` and `error` calls use the logger selected by `setDefault`.
+
+### `metrics` — Counters, gauges and distributions
+
+`newSet` creates a registry. Choose a counter or a floating-point counter
+for accumulated values and a gauge for values that can move in either
+direction. Histograms and summaries accept observations and report counts
+and sums. A summary also reports quantiles. `writePrometheus` writes the
+registry in text exposition format. Use a separate set to isolate the
+metrics of a component.
 
 ### `testing` — Test Framework
 
-Today, [`run test`](/tour/35-testing/) discovers functions named `test_*` and
-type-checks their files without running the functions. The compiler reports
-named `test` blocks as unsupported.
+[`run test`](/tour/35-testing/) executes named blocks and `test_*` functions
+in a native binary per package. The [testing proposal](/stdlib/testing-rfc/)
+also describes features under consideration.
 
-The [testing proposal](/stdlib/testing-rfc/) describes the blocks and context
-API below, including table-driven tests, fuzzing, benchmarks and assertion
-operators inspired by [go-testdeep](https://github.com/maxatome/go-testdeep).
-
-**Proposed syntax**
+**Syntax**
 ```
 test "name" (t) { body }                              — unit test block
 for test "name" in ["case" :: {}, ...] (t) { body }   — table-driven test
@@ -354,7 +309,7 @@ test beforeEach { }                                — per-test setup
 test afterEach { }                                 — per-test teardown
 ```
 
-**Proposed types and functions**
+**Types and functions**
 ```
 Operator          struct       — comparison operator for t.expect
 
@@ -369,7 +324,7 @@ T                 struct       — test context (explicit `t` parameter)
   fatal(msg)                   — log + fail + stop
   fatalf(format, args)         — formatted log + fail + stop
   skip(reason)                 — skip this test
-  run(name) (t) { }            — launch a subtest
+  run(name, fun(t &T) { })            — launch a subtest
   parallel()                   — mark safe for parallel execution
   name() string                — current test name
   deadline() int               — timeout deadline
@@ -403,7 +358,7 @@ B                 struct       — benchmark context (explicit `b` parameter)
   stopTimer()                  — pause timing
   reportMetric(name, val, unit) — custom metric
   bytesPerOp(n)                — for throughput calculation
-  run(name) (b) { }            — sub-benchmark
+  run(name, fun(b &B) { })            — sub-benchmark
 
 F                 struct       — fuzz context
   add(args)                    — add seed corpus entry
@@ -418,1881 +373,956 @@ TestResult        struct       — test run summary
   ok() bool
 ```
 
-**Dependencies:** `fmt`, `strings`
-**Status:** Stub exists (redesigned)
+See the [testing guide](/tour/35-testing/) for the lifecycle and timeout rules.
+
+## Network protocols
+
+### `net` — Addresses, sockets and DNS
+
+Use `parseIp` and `parseCidr` for addresses and networks. `joinHostPort`
+and `splitHostPort` handle brackets around IPv6 addresses. `resolveTcpAddr`
+and `resolveUdpAddr` return typed endpoints. For streams, `listen` returns
+a listener and `dial` returns a connection. For datagrams, use `listenUdp`
+or `dialUdp`. The package also provides Unix socket entry points on
+supported systems. Close listeners and their connections separately.
+
+`Resolver` supports address, reverse, canonical name, port, mail, text,
+nameserver and service lookups. The zero value uses system address lookup.
+On POSIX, set `preferGo` to use the Run DNS client for host names. Its
+optional `configPath` and `hostsPath` fields select resolv.conf and hosts
+files per resolver. Supplying either path selects the Run client. An
+unreadable explicit file or a custom configuration without a valid server
+returns an error when needed. Empty paths keep the system defaults.
+Package-level lookups use `net.defaultResolver`. Set it before starting
+concurrent lookups. Use `dialTimeout` to bound a connection attempt and
+the connection's read and write deadlines to bound subsequent I/O.
+
+### `url` — URLs and queries
+
+`parse` returns a URL with methods for its hostname, request URI and
+absolute status. `resolveReference` resolves a reference against a base.
+`pathEscape` and `queryEscape` follow different rules for spaces and plus
+signs. `parseQuery` retains repeated values. Use `set` to replace values
+or `add` to append before calling `encode`.
+
+### `mime` — Media types and extensions
+
+Map an extension to its media type with `typeByExtension`. The reverse
+lookup can return one extension or all known extensions. `addExtensionType`
+registers a mapping for the process. Use `parseMediaType` and
+`formatMediaType` for parameters that require quoting or escaping.
+
+### `net/http` — HTTP client and server
+
+Use `http.newClient()` for redirects, cookies and an overall timeout.
+The package functions `get`, `head`, `post` and `postForm` share
+`defaultClient`. Inspect the status even after a successful request.
+Read the response through EOF for trailers and close every response.
 
----
-
-### `time` — Time, Duration, and Timers
-
-**Purpose:** Wall clock time, monotonic time, durations, formatting/parsing, timers, and tickers for periodic events.
-
-**Key types and functions:**
-```
-Time              struct       — point in time (wall + monotonic)
-Duration          struct       — time interval in nanoseconds
-Month             sum type     — .january | .february | ... | .december
-Weekday           sum type     — .sunday | .monday | ... | .saturday
-Location          struct       — timezone
-
-// Duration constants
-nanosecond, microsecond, millisecond, second, minute, hour Duration
-
-now() Time                     — current time
-since(t Time) Duration         — time elapsed since t
-until(t Time) Duration         — time remaining until t
-sleep(d Duration)              — pause current green thread
-
-// Time methods
-(t @Time) add(d Duration) Time
-(t @Time) sub(other Time) Duration
-(t @Time) before(other Time) bool
-(t @Time) after(other Time) bool
-(t @Time) equal(other Time) bool
-(t @Time) unix() int           — seconds since epoch
-(t @Time) unix_milli() int     — milliseconds since epoch
-(t @Time) unix_nano() int      — nanoseconds since epoch
-(t @Time) year() int
-(t @Time) month() Month
-(t @Time) day() int
-(t @Time) hour() int
-(t @Time) minute() int
-(t @Time) second() int
-(t @Time) weekday() Weekday
-(t @Time) format(layout string) string
-parse(layout, value string) !Time
-
-// Timers and Tickers
-Timer             struct       — one-shot timer with channel
-Ticker            struct       — repeating ticker with channel
-new_timer(d Duration) Timer
-new_ticker(d Duration) Ticker
-(t &Timer) stop()
-(t &Timer) reset(d Duration)
-(tk &Ticker) stop()
-```
-
-**Dependencies:** None (uses compiler builtins for clock)
-
----
-
-### `log` — Structured Logging
-
-**Purpose:** Leveled, structured logging with configurable output.
-
-**Key types and functions:**
-```
-Level             sum type     — .debug | .info | .warn | .error
-Logger            struct       — configurable logger
-Handler           interface    — custom log output backend
-
-new(handler Handler) Logger
-default() Logger               — package-level default logger
-
-// Package-level functions (use default logger)
-debug(msg, fields...)
-info(msg, fields...)
-warn(msg, fields...)
-error(msg, fields...)
-
-// Logger methods
-(l &Logger) debug(msg, fields...)
-(l &Logger) info(msg, fields...)
-(l &Logger) warn(msg, fields...)
-(l &Logger) error(msg, fields...)
-(l &Logger) with(fields...) Logger   — create child logger with preset fields
-(l &Logger) set_level(level Level)
-
-// Built-in handlers
-TextHandler       struct       — human-readable text output
-JsonHandler       struct       — structured JSON output
-```
-
-**Dependencies:** `io`, `time`, `fmt`
-
----
-
-### `iter` — Iterator Protocol and Combinators
-
-**Purpose:** Lazy iteration abstraction with functional combinators. Uses `any` types; see `run gen` for type-safe specializations.
-
-**Key types and functions:**
-```
-Iterator          interface    — next() any?
-
-from_slice(s []any) Iterator              — iterate over slice elements
-range(start, end int) Iterator            — iterate over integer range
-map(it Iterator, f fun(any) any) Iterator — apply f to each element
-filter(it Iterator, f fun(any) bool) Iterator — yield only matching elements
-reduce(it Iterator, init any, f fun(acc, item any) any) any — fold
-take(it Iterator, n int) Iterator         — yield at most n elements
-skip(it Iterator, n int) Iterator         — skip first n elements
-zip(a, b Iterator) Iterator              — combine element-wise
-chain(a, b Iterator) Iterator            — concatenate sequentially
-enumerate(it Iterator) Iterator          — yield (index, item) pairs
-collect(it Iterator) []any               — consume into slice
-count(it Iterator) int                   — count remaining elements
-any_match(it Iterator, f fun(any) bool) bool — true if any match
-all_match(it Iterator, f fun(any) bool) bool — true if all match
-for_each(it Iterator, f fun(any))        — apply f for side effects
-flat_map(it Iterator, f fun(any) Iterator) Iterator — map and flatten
-take_while(it Iterator, f fun(any) bool) Iterator
-skip_while(it Iterator, f fun(any) bool) Iterator
-```
-
-**Dependencies:** None
-**Status:** Stub exists
-
----
-
-### `slices` — Slice Utilities
-
-**Purpose:** Common operations on slices: search, sort, transform, compare.
-
-**Key types and functions:**
-```
-contains(s []any, v any) bool             — membership test
-index(s []any, v any) int?               — first index of v
-lastIndex(s []any, v any) int?          — last index of v
-compact(s []any) []any                   — remove consecutive duplicates
-sortFunc(s []any, cmp fun(a, b any) int) — sort in-place
-isSortedFunc(s []any, cmp fun(a, b any) int) bool
-reverse(s []any)                         — reverse in place
-grow(s []any, n int) []any               — increase capacity
-insert(s []any, i int, v any) []any      — insert at index
-delete(s []any, i int) []any             — remove at index
-clone(s []any) []any                     — shallow copy
-equal(a, b []any) bool                   — element-wise equality
-minFunc(s []any, cmp fun) any           — minimum by comparator
-maxFunc(s []any, cmp fun) any           — maximum by comparator
-binarySearchFunc(s []any, target any, cmp fun) int?
-chunk(s []any, size int) [][]any         — split into chunks
-concat(slices [][]any) []any             — concatenate slices
-```
-
-**Dependencies:** None
-**Bootstrap support.** Import `slices` to compile these functions from the bundled source.
-Create heterogeneous slices with `alloc([]any, capacity)` and populate them with `append`.
-Boxed values support null, booleans, strings, and primitive numbers. Equality uses the
-dynamic type and value, including numeric width and signedness. Strings compare by contents.
-A comparator can extract a scalar into a typed local. A mismatched dynamic type raises a runtime error.
-The slices returned by `chunk` borrow the input storage. When calling the compiled
-object from C, pass `run_slice_borrow(s)` to retain ownership of the input slice.
-
----
-
-### `maps` — Map Utilities
-
-**Purpose:** Common operations on maps: key/value extraction, comparison, copying.
-
-Built-in [maps](/tour/15-maps/) accept `int`, `string` or `any` keys.
-Direct reference values (`&T` and `@T`) are unsupported, even through a named type.
-
-**Key types and functions:**
-```
-keys(m map[any]any) []any                — all keys as slice
-values(m map[any]any) []any              — all values as slice
-clone(m map[any]any) map[any]any         — shallow copy
-equal(a, b map[any]any) bool             — key/value equality
-equalFunc(a, b map[any]any, eq fun) bool — equality with custom comparator
-deleteFunc(m map[any]any, f fun(key, value any) bool) — conditional delete
-copy(dst, src map[any]any)               — copy all entries from src to dst
-has(m map[any]any, key any) bool         — key membership test
-```
-
-**Dependencies:** None
-**Bootstrap support.** Import `maps` to compile these functions from the bundled source.
-Pass a `map[any]any` to the package functions. Its keys and values accept the same scalar
-types as `[]any`. Both `maps.has(m, key)` and the built-in `hasKey(m, key)` test entry
-presence, including when the stored value is zero or null. The built-ins `hasKey` and
-`delete` also work on concrete map types. `delete(m, key)` reports whether it removed an entry.
-
----
-
-### `cmp` — Comparison and Ordering
-
-**Purpose:** Comparison interfaces and ordering utilities.
-
-**Key types and functions:**
-```
-Ordering          sum type     — .less | .equal | .greater
-Ordered           interface    — compare(other any) Ordering
-
-compare(a, b any) Ordering               — generic comparison
-min(a, b any) any                        — smaller of two values
-max(a, b any) any                        — larger of two values
-clamp(val, lo, hi any) any               — constrain to range
-min_int(a, b int) int                    — integer min
-max_int(a, b int) int                    — integer max
-clamp_int(val, lo, hi int) int           — integer clamp
-min_float(a, b f64) f64                  — float min
-max_float(a, b f64) f64                  — float max
-```
-
-**Dependencies:** None
-**Status:** Stub exists
-
----
-
-### `math/bits` — Bit Manipulation
-
-**Purpose:** Bit counting, rotation, reversal, and extended arithmetic operations.
-
-**Key types and functions:**
-```
-leading_zeros(x int) int                 — count leading zeros
-trailing_zeros(x int) int               — count trailing zeros
-ones_count(x int) int                   — population count
-rotate_left(x int, k int) int           — rotate left by k bits
-rotate_right(x int, k int) int          — rotate right by k bits
-reverse(x int) int                      — reverse bit order
-reverse_bytes(x int) int                — byte swap
-len(x int) int                          — bit length
-add(x, y, carry int) int               — extended add with carry
-sub(x, y, borrow int) int              — extended sub with borrow
-mul(x, y int) int                      — full-width multiply
-leading_zeros32(x int) int             — 32-bit leading zeros
-trailing_zeros32(x int) int            — 32-bit trailing zeros
-ones_count32(x int) int                — 32-bit popcount
-```
-
-**Dependencies:** None
-**Status:** Stub exists
-
----
-
-### `path` — OS-Independent Path Manipulation
-
-**Purpose:** Clean path manipulation using forward slashes, independent of OS. For OS-specific paths use `os` package path functions.
-
-**Key types and functions:**
-```
-join(parts ...string) string             — join path elements
-base(p string) string                    — last path element
-dir(p string) string                     — all but last element
-ext(p string) string                     — file extension
-clean(p string) string                   — shortest equivalent path
-is_abs(p string) bool                    — absolute path check
-split(p string) string                   — directory + file components
-match(pattern, name string) !bool        — shell pattern match
-rel(base, target string) !string         — relative path
-```
-
-**Dependencies:** None
-**Status:** Stub exists
-
----
-
-## P2 — Application Packages
-
-### `net` — Networking
-
-**Purpose:** TCP/UDP sockets, DNS resolution, IP address types. Foundation for all network protocols.
-
-**Key types and functions:**
-```
-Addr              interface    — network address
-TcpAddr           struct       — TCP address (ip + port)
-UdpAddr           struct       — UDP address (ip + port)
-Ip                struct       — IP address (v4 or v6)
-Listener          struct       — TCP listener (implements io.Closer)
-Conn              struct       — network connection (implements io.Reader, io.Writer, io.Closer)
-UdpConn           struct       — UDP connection
-
-NetError          sum type     — .connectionRefused | .connectionReset | .timeout
-                                | .addressInUse | .hostUnreachable | .networkUnreachable
-                                | .dnsNotFound
-
-listen(network, address string) !Listener   — start TCP listener
-(l &Listener) accept() !Conn               — accept connection
-dial(network, address string) !Conn         — connect to address
-dial_timeout(network, address string, timeout Duration) !Conn
-resolve_ip(host string) ![]Ip               — DNS lookup
-
-(c &Conn) read(buf []byte) !int
-(c &Conn) write(data []byte) !int
-(c &Conn) close() !
-(c &Conn) set_deadline(t Time) !
-(c &Conn) set_read_deadline(t Time) !
-(c &Conn) set_write_deadline(t Time) !
-(c @Conn) local_addr() Addr
-(c @Conn) remote_addr() Addr
-```
-
-**Dependencies:** `io`, `time`, `os`
-
----
-
-### `net/http` — HTTP Client and Server
-
-**Purpose:** HTTP/1.1 client and server with high-performance routing, middleware, and streaming support. The built-in router uses a **radix tree (Patricia trie)** for O(k) route matching (where k is path length), similar to chi/httprouter. No need for third-party routers.
-
-**Key types and functions:**
-```
-// Server
-Server            struct       — HTTP server
-Handler           interface    — fun serve_http(w &ResponseWriter, r @Request)
-Middleware        type         — fun(next Handler) Handler
-ResponseWriter    struct       — write HTTP responses (implements io.Writer)
-
-listen_and_serve(addr string, handler Handler) !
-listen_and_serve_tls(addr, cert_file, key_file string, handler Handler) !
-
-// Router — Patricia trie based, chi-style
-Router            struct       — radix tree request router
-new_router() Router
-
-// Route registration — supports path parameters and wildcards
-(r &Router) get(pattern string, handler Handler)
-(r &Router) post(pattern string, handler Handler)
-(r &Router) put(pattern string, handler Handler)
-(r &Router) delete(pattern string, handler Handler)
-(r &Router) patch(pattern string, handler Handler)
-(r &Router) head(pattern string, handler Handler)
-(r &Router) options(pattern string, handler Handler)
-(r &Router) handle(pattern string, handler Handler)           — any method
-(r &Router) handle_func(pattern string, fun(&ResponseWriter, @Request))
-(r &Router) method(method, pattern string, handler Handler)   — custom method
-
-// Route groups and middleware (chi-style)
-(r &Router) group(fn fun(sub &Router))              — inline group
-(r &Router) route(prefix string, sub Handler)       — mount sub-router at prefix
-(r &Router) use(middlewares ...Middleware)            — apply middleware to group
-(r &Router) with(middlewares ...Middleware) Router    — return new router with middleware
-
-// Path parameters — extracted from {name} segments
-//   Pattern: "/users/{id}/posts/{post_id}"
-//   Pattern: "/files/{path...}"  (wildcard catch-all)
-url_param(r @Request, name string) string
-
-// Request/Response
-Request           struct       — HTTP request
-  method string
-  url    Url
-  header Header
-  body   io.ReadCloser
-Response          struct       — HTTP response
-  status      int
-  status_text string
-  header      Header
-  body        io.ReadCloser
-Header            struct       — HTTP headers (wraps map[string][]string)
-Url               struct       — parsed URL
-Cookie            struct       — HTTP cookie
-
-// ResponseWriter helpers
-(w &ResponseWriter) write_header(status_code int)
-(w &ResponseWriter) set_header(key, value string)
-(w &ResponseWriter) write_json(status int, value any) !
-(w &ResponseWriter) redirect(url string, code int)
-
-// Client
-Client            struct       — HTTP client with timeouts and redirects
-get(url string) !Response
-post(url, content_type string, body io.Reader) !Response
-head(url string) !Response
-(c &Client) do(req @Request) !Response
-
-// Built-in middleware
-log_middleware() Middleware            — request logging
-recover_middleware() Middleware        — panic recovery
-timeout_middleware(d Duration) Middleware
-cors_middleware(opts CorsOptions) Middleware
-metrics_middleware(opts MetricsOptions) Middleware  — Prometheus metrics per route
-
-// MetricsOptions for metrics middleware
-type MetricsOptions struct {
-    set               &metrics.Set?   — custom Set, nil = default set
-    request_counter   string          — counter name (default: "http_requests_total")
-    duration_histogram string         — histogram name (default: "http_request_duration_seconds")
-    in_flight_gauge   string          — gauge name (default: "http_requests_in_flight")
-    response_size     string          — counter name (default: "http_response_bytes_total")
-}
-// Labels added automatically: method, path, status
-
-// Status codes as constants
-status_ok, status_created, status_not_found, status_internal_server_error, ...
-```
-
-**Router design notes:**
-- Patricia trie stores compressed path segments for memory efficiency
-- Route conflicts are detected at registration time, not at request time
-- `{param}` matches a single path segment, `{param...}` matches the rest of the path
-- Method-specific trees — each HTTP method has its own trie for zero-allocation matching
-- Middleware stacks are chi-style: `Use()` for group-level, `With()` for inline
-
-**Example:**
 ```run
-package main
+package example
+
+use "io"
+use "net/http"
+use "time"
+
+pub fun download(address string) ![]byte {
+    var client = http.newClient()
+    defer client.closeIdleConnections()
+    client.timeout = time.Duration(10 * time.second)
+    var response = try client.get(address)
+    defer response.close()
+    if response.status != http.Status.ok { return http.HttpError.protocolError }
+    switch response.body {
+        .some(body) :: { return try io.readAll(body) },
+        .null :: { return []byte{} },
+    }
+}
+```
+
+A `Transport` performs a single round trip. Set its connection limits,
+dial, handshake, idle and response header timeouts before the first call.
+A client timeout includes redirects and reads of the final body.
+`newRequestWithContext` accepts a shorter deadline or cancellation.
+Copies of a request share the body cursor. `clone` copies header and
+form values. A 307 or 308 redirect needs a replayable body. Cross-origin
+redirects drop credentials. Use `checkRedirect` to restrict destinations.
+The default redirect limit is ten. HTTPS negotiates HTTP/2 or HTTP/1.1
+via ALPN. Cleartext defaults to HTTP/1.1. Set `forceAttemptHttp2` to
+require HTTP/2 over TLS or to use HTTP/2 prior knowledge over cleartext.
+
+#### Serving requests
+
+```run
+package example
 
 use "net/http"
+use "time"
 
-pub fun main() {
-    r := http.new_router()
-
-    // Middleware
-    r.use(http.log_middleware())
-    r.use(http.recover_middleware())
-
-    // Routes
-    r.get("/", index_handler)
-    r.route("/api", fun(api &http.Router) {
-        api.use(auth_middleware())
-        api.get("/users/{id}", get_user)
-        api.post("/users", create_user)
-        api.get("/files/{path...}", serve_file)
-    })
-
-    http.listen_and_serve(":8080", r)
+fun greet(w &http.ResponseWriter, r @http.Request) {
+    w.writeString("Hello, " + http.urlParam(r, "name"))
 }
 
-fun get_user(w &http.ResponseWriter, r @http.Request) {
-    id := http.url_param(r, "id")
-    // ...
+pub fun serve() !void {
+    var router = http.newRouter()
+    router.use(http.logMiddleware(), http.recoverMiddleware())
+    router.handleFunc("/hello/{name}", greet)
+    var server = http.newServer("127.0.0.1:8080", router)
+    server.readTimeout = time.Duration(5 * time.second)
+    server.writeTimeout = time.Duration(10 * time.second)
+    try server.listenAndServe()
 }
 ```
 
-**Dependencies:** `net`, `io`, `fmt`, `strings`, `time`, `context`, `metrics`
+Configure the router before serving. The most specific matching path
+wins, with literal segments ahead of `{name}` and a trailing
+`{name...}`. `handleFunc` accepts all methods. Use `get`, `post` or
+`method` to constrain a route. Duplicate and conflicting registrations
+panic. `use` on the root applies to existing routes too. `group` and
+`with` scope new layers to the registrations made through the derived
+router. Keep captured state alive throughout serving.
 
----
+`writeHeader` snapshots headers. The first write defaults to 200.
+`flush` starts streaming. HEAD counts bytes without sending a body.
+`redirect` resolves relative references and defaults to 302 for a
+non-redirect status. Use `maxBytesReader(w, body, n)` to limit incoming
+bodies. A negative limit means zero. Reading one byte beyond the limit
+returns `HttpError.bodyTooLarge`. On HTTP/1 the server closes the connection
+after its response. Other HTTP/2 streams remain independent. Closing the
+reader closes the underlying body once.
+The default request header limit is 1 MiB. `fileServer` serves a trusted,
+stable directory tree and rejects parent path components and symlinks.
+Use `serveFile` with a path selected by the application.
 
-### `net/http2` — HTTP/2 Protocol
+`serve` accepts an existing listener. `listenAndServeTls` loads a PEM
+chain and its private key before listening. `shutdown(ctx)` closes idle
+connections and waits for active requests and registered shutdown hooks.
+`close` interrupts connections immediately. A stopped server cannot restart.
 
-**Purpose:** HTTP/2 framing, multiplexed streams, flow control, and HPACK header compression. Used directly by `net/http` for h2 connections and as the transport layer for gRPC.
+#### Middleware behavior
 
-**Key types and functions:**
-```
-Transport         struct       — HTTP/2 client transport (implements http round-tripper)
-Server            struct       — HTTP/2 server (used automatically by net/http when TLS is configured)
+- `recoverMiddleware` catches explicit panics from the handler, runs
+  deferred calls, and replaces uncommitted output with a 500 response.
+  A committed response terminates the connection. Panics in unrelated
+  tasks and fatal runtime checks remain outside the recovery scope.
+- `timeoutMiddleware(d)` buffers up to 32 MiB, cancels the request
+  context on expiry and sends a 503. It rejects late writes. The worker
+  stays alive until the handler returns, so observe cancellation in long
+  operations. Nonpositive durations disable the layer.
+- `corsMiddleware` returns 204 for preflights, omitting permission
+  headers on denial. With credentials enabled a wildcard echoes the
+  allowed origin. Ordinary requests always reach the next handler.
+- `metricsMiddleware` records the method, registered route pattern and
+  status in the request counter, plus duration, active requests and size.
+  Set `MetricsOptions.set` to a live registry. A null registry disables
+  collection. `logMiddleware` logs the method, path, status, response
+  size, elapsed milliseconds and peer address.
 
-Frame             sum type     — .data | .headers | .priority | .rst_stream | .settings
-                                | .push_promise | .ping | .goaway | .window_update | .continuation
-Stream            struct       — single HTTP/2 stream within a connection
+### `net/http2` — HTTP/2 over TLS and cleartext
 
-// Most users don't interact with net/http2 directly.
-// net/http uses it automatically for HTTP/2 connections.
-// grpc uses it as its transport layer.
+Call `http2.configureServer(&server)` once before serving connections.
+The same handlers receive HTTP/1.1 and HTTP/2 requests. Check `r.proto`
+for `"HTTP/2.0"`. The TLS listener offers `h2` and `http/1.1` via ALPN.
+A cleartext listener accepts the HTTP/2 preface directly. There is no
+HTTP/1.1 upgrade or server push.
 
-configure_server(srv &http.Server) !   — enable HTTP/2 on existing HTTP server
-configure_transport(t &http.Transport) !
-```
+```run
+package example
 
-**Dependencies:** `net`, `net/http`, `io`, `sync`, `crypto/tls`
+use "net/http"
+use "net/http2"
 
----
-
-### `net/grpc` — gRPC Client and Server
-
-**Purpose:** Full gRPC support — unary RPCs, server streaming, client streaming, and bidirectional streaming. Integrates with Run's green threads for natural concurrency and channels for streaming patterns.
-
-**Key types and functions:**
-```
-// Server
-Server            struct       — gRPC server
-ServiceDesc       struct       — service descriptor (generated from .proto)
-MethodDesc        struct       — method descriptor
-StreamDesc        struct       — streaming method descriptor
-
-new_server(opts ...ServerOption) Server
-(s &Server) register_service(desc @ServiceDesc, impl any)
-(s &Server) serve(listener net.Listener) !
-(s &Server) graceful_stop()
-(s &Server) stop()
-
-ServerOption      sum type     — .max_recv_msg_size(int) | .max_send_msg_size(int)
-                                | .max_concurrent_streams(int)
-                                | .keepalive(KeepaliveParams)
-                                | .creds(Credentials)
-                                | .interceptor(UnaryServerInterceptor)
-                                | .stream_interceptor(StreamServerInterceptor)
-
-// Client
-ClientConn        struct       — gRPC client connection
-dial(target string, opts ...DialOption) !ClientConn
-(cc &ClientConn) close() !
-
-DialOption        sum type     — .insecure | .block | .timeout(Duration)
-                                | .creds(Credentials)
-                                | .keepalive(KeepaliveParams)
-                                | .interceptor(UnaryClientInterceptor)
-                                | .stream_interceptor(StreamClientInterceptor)
-                                | .default_service_config(string)
-
-// RPC invocation (used by generated code)
-invoke(cc &ClientConn, method string, req any, reply &any, opts ...CallOption) !
-new_stream(cc &ClientConn, desc @StreamDesc, method string, opts ...CallOption) !ClientStream
-
-// Streaming interfaces
-type ServerStream interface {
-    send(msg any) !
-    recv(msg &any) !
-    send_header(Metadata) !
-    set_trailer(Metadata)
-}
-type ClientStream interface {
-    send(msg any) !
-    recv(msg &any) !
-    close_send() !
-    header() !Metadata
-    trailer() Metadata
+pub fun serve(handler http.Handler) !void {
+    var server = http.newServer("127.0.0.1:8443", handler)
+    try http2.configureServer(&server)
+    try server.listenAndServeTls("server.chain", "server.key")
 }
 
-// Status and errors
-Status            struct       — gRPC status (code + message + details)
-Code              sum type     — .ok | .cancelled | .unknown | .invalid_argument
-                                | .deadline_exceeded | .not_found | .already_exists
-                                | .permission_denied | .resource_exhausted
-                                | .failed_precondition | .aborted | .out_of_range
-                                | .unimplemented | .internal | .unavailable
-                                | .data_loss | .unauthenticated
-
-new_status(code Code, msg string) Status
-(s @Status) err() error
-(s @Status) code() Code
-(s @Status) message() string
-from_error(err error) Status
-
-// Metadata (request/response headers)
-Metadata          struct       — key-value pairs attached to RPCs
-new_metadata(pairs ...string) Metadata
-(md &Metadata) get(key string) []string
-(md &Metadata) set(key string, values ...string)
-(md &Metadata) append(key string, values ...string)
-
-// Interceptors
-UnaryServerInterceptor    type — fun(ctx Context, req any, info @UnaryServerInfo, handler UnaryHandler) !any
-StreamServerInterceptor   type — fun(srv any, stream ServerStream, info @StreamServerInfo, handler StreamHandler) !
-UnaryClientInterceptor    type — fun(ctx Context, method string, req any, reply &any, cc &ClientConn, invoker UnaryInvoker, opts ...CallOption) !
-StreamClientInterceptor   type — fun(ctx Context, desc @StreamDesc, cc &ClientConn, method string, streamer Streamer, opts ...CallOption) !ClientStream
-
-// Credentials
-type Credentials interface {
-    require_transport_security() bool
+pub fun status(address string) !int {
+    var transport = http2.newTransport()
+    defer transport.closeIdleConnections()
+    let req = try http.newRequest(http.Method.get, address, null)
+    var response = try transport.roundTrip(@req)
+    defer response.close()
+    return response.status.code()
 }
-insecure_credentials() Credentials
-tls_credentials(config @tls.Config) Credentials
+```
 
-// Keepalive
-type KeepaliveParams struct {
-    time              Duration   — ping interval when idle
-    timeout           Duration   — wait for ping ack
-    permit_without_stream bool   — ping even with no active RPCs
+`http2.Transport` requires TLS with ALPN `h2` unless you explicitly set
+`allowHttp` for an `http://` URL. A transport shares a connection per
+origin. Configure `tlsConfig`, `dialTimeout` in nanoseconds and
+`maxHeaderListSize` before first use. Defaults are system trust, 30 seconds
+and 10 MiB. `newClientConn("host:port")` opens a separate TLS connection
+for health checks. An explicit `http://host:port` uses prior knowledge
+when enabled. `ping()` waits up to 15 seconds for a matching acknowledgement.
+`close()` is idempotent.
+
+`configureServerWith` accepts an `http2.Server` value. Defaults are 250
+concurrent streams and a 1 MiB inbound frame limit. Valid explicit frame
+limits are 16,384 through 16,777,215 bytes. `idleTimeout` is in nanoseconds.
+The server uses `http.Server.maxHeaderBytes` or 16 KiB for each decoded
+header list. Each stream starts with 65,535 bytes of receive credit.
+Reading the response releases stream credit. Read to EOF to obtain
+trailers and close each response, including after an early return.
+Cancellation resets the stream. A refused, repeatable, safe request may
+be retried once. Graceful shutdown sends GOAWAY and drains active streams.
+
+Set `http.Server.readTimeout` to bound the wait for a request body on each
+stream. A timeout cancels only that stream. Before sending a buffered
+success response, the server drains small pending bodies to check the
+declared length. A short or overlong body triggers a stream protocol
+error. Use `flush()` for a streaming response that must start before the
+upload finishes. Error responses can also be sent early.
+
+### `net/grpc` — gRPC client and server
+
+The transport exchanges byte slices over HTTP/2. Encode and decode the
+message payloads separately, for example with `encoding/proto`.
+
+```run
+package example
+
+use "context"
+use "net/grpc"
+
+pub fun echo(ctx context.Context, request []byte) ![]byte {
+    var conn = try grpc.dial("api.example.test:443")
+    defer conn.close()
+    return try conn.invoke(ctx, "/example.Echo/Send", request)
 }
-
-// Health checking
-HealthServer      struct       — standard gRPC health check service (grpc.health.v1)
-(hs &HealthServer) set_status(service string, status ServingStatus)
-ServingStatus     sum type     — .unknown | .serving | .not_serving
 ```
 
-**Design notes:**
-- gRPC streaming maps naturally to Run's channels — a bidirectional stream can be bridged to `chan[Request]` / `chan[Response]` pairs
-- Green threads mean each RPC handler runs concurrently without callback complexity
-- `context.Context` carries deadlines and cancellation across RPC boundaries
-- Interceptors provide middleware for auth, logging, metrics, and tracing
-- Protocol Buffers serialization is handled by `encoding/proto`; service stubs are generated by a `protoc-gen-run` tool
-
-**Dependencies:** `net`, `net/http2`, `encoding/proto`, `context`, `time`, `sync`, `crypto/tls`
-
----
-
-### `encoding/proto` — Protocol Buffers
-
-**Purpose:** Protocol Buffers binary serialization (proto3). Encode and decode protobuf messages. Foundation for gRPC wire format.
-
-**Key types and functions:**
-```
-Message           interface    — types that can be serialized as protobuf
-  proto_marshal() ![]byte
-  proto_unmarshal(data []byte) !
-
-marshal(msg Message) ![]byte           — encode message to wire format
-unmarshal(data []byte, msg &Message) !  — decode wire format into message
-size(msg @Message) int                 — encoded size in bytes
-
-// Wire types (used by generated code and reflection)
-WireType          sum type     — .varint | .fixed64 | .length_delimited | .fixed32
-
-// Field descriptors (for reflection / dynamic messages)
-type FieldDescriptor struct {
-    number    int
-    name      string
-    wire_type WireType
-    repeated  bool
-}
-
-// Encoding helpers (used by generated code)
-encode_varint(buf &bytes.Buffer, v int) !
-encode_bytes(buf &bytes.Buffer, data []byte) !
-encode_fixed32(buf &bytes.Buffer, v u32) !
-encode_fixed64(buf &bytes.Buffer, v u64) !
-decode_varint(data []byte, offset int) !(int, int)
-decode_bytes(data []byte, offset int) !([]byte, int)
-```
-
-**Design notes:**
-- Run structs with field tags (e.g., `@proto(1)`) map to protobuf fields
-- `protoc-gen-run` generates Run struct definitions + marshal/unmarshal from `.proto` files
-- No reflection-based encoding — generated code is fast and type-safe
-
-**Dependencies:** `bytes`, `io`
-
----
-
-### `encoding/json` — JSON Encoding/Decoding
-
-**Purpose:** Encode Run values to JSON and decode JSON into Run values. Struct field tags control serialization.
-
-**Key types and functions:**
-```
-Value             sum type     — .null | .bool(bool) | .int(int) | .float(f64)
-                                | .string(string) | .array([]Value) | .object(map[string]Value)
-JsonError         sum type     — .syntaxError | .unexpectedToken | .overflow | .missingField
-
-marshal(value any) ![]byte                — encode to JSON bytes
-marshal_indent(value any, indent string) ![]byte
-unmarshal(data []byte, target &any) ! — decode into target
-marshal_string(value any) !string         — encode to JSON string
-
-// Streaming
-Encoder           struct       — streaming JSON encoder (wraps io.Writer)
-Decoder           struct       — streaming JSON decoder (wraps io.Reader)
-new_encoder(w io.Writer) Encoder
-new_decoder(r io.Reader) Decoder
-(e &Encoder) encode(value any) !
-(d &Decoder) decode(target &any) !
-
-// Value manipulation
-parse(data []byte) !Value      — parse to dynamic Value tree
-(v @Value) get(key string) Value?
-(v @Value) index(i int) Value?
-(v @Value) as_string() string?
-(v @Value) as_int() int?
-(v @Value) as_float() f64?
-(v @Value) as_bool() bool?
-```
-
-**Dependencies:** `io`, `strings`, `bytes`, `fmt`
-
----
-
-### `encoding/csv` — CSV Encoding/Decoding
-
-**Purpose:** Read and write CSV files with configurable delimiters.
-
-**Key types and functions:**
-```
-Reader            struct       — CSV reader (wraps io.Reader)
-Writer            struct       — CSV writer (wraps io.Writer)
-
-new_reader(r io.Reader) Reader
-new_writer(w io.Writer) Writer
-
-(r &Reader) read() ![]string           — read one record
-(r &Reader) read_all() ![][]string     — read all records
-(w &Writer) write(record []string) !
-(w &Writer) write_all(records [][]string) !
-(w &Writer) flush() !
-```
-
-**Dependencies:** `io`, `strings`, `bytes`
-
----
-
-### `encoding/base64` — Base64 Encoding
-
-**Purpose:** Standard and URL-safe base64 encoding/decoding.
-
-**Key types and functions:**
-```
-Encoding          struct       — encoding configuration
-
-std_encoding      Encoding     — standard base64 (RFC 4648)
-url_encoding      Encoding     — URL-safe base64
-raw_std_encoding  Encoding     — no padding
-raw_url_encoding  Encoding     — URL-safe, no padding
-
-encode(src []byte) string
-decode(s string) ![]byte
-(enc @Encoding) encode(src []byte) string
-(enc @Encoding) decode(s string) ![]byte
-encoded_len(n int) int
-decoded_len(n int) int
-```
-
-**Dependencies:** None
-
----
-
-### `encoding/hex` — Hexadecimal Encoding
-
-**Purpose:** Hex encoding/decoding and hex dump utilities.
-
-**Key types and functions:**
-```
-encode(src []byte) string
-decode(s string) ![]byte
-dump(data []byte) string       — hex dump with offsets and ASCII
-```
-
-**Dependencies:** `bytes`
-
----
-
-### `crypto` — Cryptographic Primitives
-
-**Purpose:** Cryptographically secure random numbers and the `Hash` interface.
-
-**Key types and functions:**
-```
-Hash              interface    — write([]byte) !int, sum() []byte, reset(), size() int, block_size() int
-rand_bytes(n int) ![]byte     — cryptographically secure random bytes
-rand_int() !int               — cryptographically secure random int
-```
-
-**Dependencies:** `io`
-
----
-
-### `crypto/sha256` — SHA-256
-
-**Purpose:** SHA-256 hash function.
-
-**Key types and functions:**
-```
-Digest            struct       — implements crypto.Hash
-new() Digest
-sum(data []byte) []byte        — one-shot hash
-```
-
-**Dependencies:** `crypto`
-
----
-
-### `crypto/sha512` — SHA-512
-
-**Purpose:** SHA-512 hash function.
-
-**Key types and functions:**
-```
-Digest            struct       — implements crypto.Hash
-new() Digest
-sum(data []byte) []byte
-```
-
-**Dependencies:** `crypto`
-
----
-
-### `crypto/hmac` — HMAC
-
-**Purpose:** Keyed-hash message authentication codes.
-
-**Key types and functions:**
-```
-new(hash_fn fun() crypto.Hash, key []byte) crypto.Hash
-equal(a, b []byte) bool       — constant-time comparison
-```
-
-**Dependencies:** `crypto`
-
----
-
-### `crypto/aes` — AES Encryption
-
-**Purpose:** AES block cipher.
-
-**Key types and functions:**
-```
-Cipher            struct       — AES cipher block
-new(key []byte) !Cipher
-(c @Cipher) encrypt(dst, src []byte)
-(c @Cipher) decrypt(dst, src []byte)
-block_size() int
-```
-
-**Dependencies:** `crypto`
-
----
-
-### `crypto/tls` — TLS
-
-**Purpose:** TLS client and server support for secure connections.
-
-**Key types and functions:**
-```
-Config            struct       — TLS configuration
-Conn              struct       — TLS connection (implements net.Conn, io.ReadWriteCloser)
-
-dial(network, addr string, config @Config) !Conn
-listen(network, addr string, config @Config) !net.Listener
-```
-
-**Dependencies:** `crypto`, `crypto/sha256`, `crypto/aes`, `net`, `io`
-
----
-
-### `sync` — Synchronization Primitives
-
-**Purpose:** Mutexes, read-write locks, wait groups, atomics, and once-initialization for shared-memory concurrency.
-
-**Key types and functions:**
-```
-Mutex             struct       — mutual exclusion lock
-  lock()
-  unlock()
-  try_lock() bool
-
-RwMutex           struct       — read-write lock
-  read_lock()
-  read_unlock()
-  write_lock()
-  write_unlock()
-
-WaitGroup         struct       — wait for goroutine completion
-  add(delta int)
-  done()
-  wait()
-
-Once              struct       — run initialization exactly once
-  do(f fun())
-
-Atomic            struct       — atomic integer operations
-  load() int
-  store(val int)
-  add(delta int) int
-  swap(new int) int
-  compare_and_swap(old, new int) bool
-```
-
-**Dependencies:** None (uses compiler builtins for atomics)
-
----
-
-### `unsafe` — Low-Level Operations
-
-**Purpose:** Raw pointer manipulation, type layout introspection, and escape hatches from the safety model. Importing `unsafe` signals that a file does low-level operations.
-
-**Key types and functions:**
-```
-Pointer           struct       — raw untyped pointer
-
-ptr(ref &any) Pointer          — convert typed ref to raw pointer
-cast(type, p Pointer) &type    — convert raw pointer to typed ref
-sizeof(type) int               — size of type in bytes
-alignof(type) int              — alignment in bytes, currently limited to SIMD types
-offsetof(type, field) int      — field offset in bytes
-slice(ptr Pointer, len int) []byte  — create slice from raw pointer
-```
-
-**Dependencies:** None
-
-`unsafe.loadByte(address)` and `unsafe.storeByte(address, value)` access one byte. `unsafe.loadWord(address)` and `unsafe.storeWord(address, value)` access eight bytes in native byte order, even at an unaligned address. Addresses and values are `int`. The general pointer conversion and layout functions above are still design work.
-
-#### Raw memory operations
-
-Import `unsafe/memory` to work with byte slices or buffers provided by a host. Keep both buffers alive for the entire call. The caller checks bounds and write permissions. Counts are measured in bytes. A nonpositive count performs no memory access and allows null addresses.
-
-| Run call | Result |
-| --- | --- |
-| `memory.memcpy(dst, src, count)` | Copies disjoint ranges and returns `dst`. |
-| `memory.memmove(dst, src, count)` | Copies possibly overlapping ranges and returns `dst`. |
-| `memory.memset(dst, value, count)` | Repeats the low byte of `value` and returns `dst`. |
-| `memory.memcmp(left, right, count)` | Returns zero for equal ranges. Otherwise the sign follows the first differing pair of unsigned bytes. |
-| `memory.indexByte(address, value, count)` | Returns the first byte offset equal to the low byte of `value`, or `-1` when absent. |
-
-All parameters and return values are `int`. In hosted programs, `unsafe.sliceData(data)` borrows the address of the first byte of a writable `[]byte`. It checks the generation and returns zero for an empty slice. A nonempty read-only slice is rejected. Keep the owner alive and obtain a fresh address after any append that can move the buffer. An integer address carries no lifetime or bounds checks.
-
-For a known writable span, `unsafe.fillBlock16(dst, value)`, `unsafe.fillBlock32(dst, value)` and `unsafe.fillBlock(dst, value)` write exactly 16, 32 and 64 bytes, respectively. They take two `int` arguments, repeat the low byte at any alignment and return no value. Each call requires the full span to be writable. `unsafe.streamFillBlock(dst, value)` writes 64 bytes with the same semantics and allows the backend to use non-temporal stores for long fills. The hint has no effect on the memory order or the alignment contract.
+`dial` validates `host:port` or `dns:///host:port`. The first RPC opens the
+connection. Concurrent calls share it. TLS with certificate verification
+and ALPN `h2` is the default. Use `withTlsConfig(cfg)` to supply a configuration
+or `withInsecure()` for cleartext HTTP/2 prior knowledge. Options apply in
+order. The last transport choice wins and `withTimeout(d)` sets the connection
+timeout independently. Set per-call deadlines with `context.withTimeout`.
+After a failed connection attempt the next call waits for exponential
+backoff with jitter. The library never replays a request automatically.
+
+Use `newStream(ctx, method)` for streaming calls. Send each message with
+`send`, finish the request with `closeSend` and read with `recv` until
+`GrpcError.endOfStream` or another error. A zero-length message is valid.
+Consume the final status before reading `trailer()`. Use `header()` to wait
+for initial metadata. Close the connection when done.
+
+Create metadata with `newMetadata()`. Use `set` to replace values and
+`add` to append. `get` returns the first value or an empty string.
+`values` and `keys` return snapshots. Use lowercase keys. The transport
+reserves `grpc-*` and protocol fields. Ordinary values must be printable
+ASCII without surrounding spaces. Values for `-bin` keys are raw bytes
+in a Run string. The transport handles base64. Attach a snapshot with
+`withMetadata(ctx, md)` and read incoming request metadata with
+`incomingMetadata(ctx)`.
+
+On a `newServer()`, register a `ServiceDesc` with a service name and slices
+of `MethodDesc` and `StreamDesc` before calling `serve(listener)`. The
+server copies the descriptors. Missing handlers, invalid or duplicate names,
+late registration and streams without a direction panic. Set `tlsConfig`
+before serving to enable TLS. An unset server configuration accepts
+cleartext HTTP/2. `stop()` aborts active calls. `gracefulStop()` stops
+accepting new calls and waits for the handlers to return.
+
+A handler can return `errorf(code, format, args...)` as an error.
+`Status` implements `errors.Error`. Use `fromError(e)` on the error string
+from a failed call, then read `code` and `text`. `code.number()` and
+`codeFromNumber(n)` map the 17 wire codes. Unknown codes map to
+`Code.unknown`. An explicit handler panic becomes an internal error.
+Fatal runtime traps still terminate the process.
+
+Both endpoints accept messages up to 4 MiB and support identity encoding.
+The request header list limit is 16 KiB, including 32 bytes per field.
+Deadline expiry interrupts waits for data and flow-control credit.
+Handlers doing other work should also observe `ctx.done()`.
+
+## Text and data formats
+
+### `strings` — String manipulation
+
+`contains`, `indexOf`, `lastIndexOf`, `hasPrefix` and `hasSuffix` use
+byte offsets. Missing indices return null. `startsWith` and `endsWith`
+are aliases. `count` counts non-overlapping matches. With an empty search
+string, `count`, `replace` and `replaceN` use UTF-8 rune boundaries,
+including the beginning and end. A negative replacement limit means all.
+
+`split` and `splitN` split on a literal separator, or into individual
+runes for an empty separator. `splitN` returns at most n fields, zero for
+n = 0, and all fields for negative n. `join` inserts a separator between
+fields. `fields`, `trim`, `trimLeft` and `trimRight` use Unicode whitespace.
+`trimChars` takes a set of runes. `trimPrefix` and `trimSuffix` remove at
+most one occurrence. `repeat` returns an empty string for nonpositive counts.
+
+`toUpper` and `toLower` map ASCII letters. `toTitle` capitalizes
+ASCII words separated by whitespace. `equalFold` uses simple Unicode
+case equivalence without multi-character expansions. Protocol token
+comparisons in HTTP and DNS remain ASCII-only.
+
+Append to a `Builder` with `writeString` and `writeByte`. `len()` counts
+bytes. `string()` returns the text and clears the builder. `reset()`
+discards it.
+
+### `bytes` — Byte slice utilities
+
+`Buffer` implements `io.Reader` and `io.Writer`. The zero value is ready
+to use. `write`, `writeString` and `writeByte` append to the buffer.
+`read` consumes up to the requested number of bytes and returns zero at
+EOF. `len()` counts unread bytes and `cap()` reports backing storage.
+`bytes()` returns a view valid until the next modification. `string()`
+returns the unread contents without draining the buffer. `reset()`
+clears the storage.
+
+Use `bytes.countByte(data, 10)` to count line feeds in a byte slice.
+It also accepts read-only views. Adjacent matches each count once.
+
+`contains`, `index`, `equal`, `hasPrefix`, `hasSuffix`, `split`, `join`,
+`trim`, `repeat`, `toLower` and `toUpper` work on byte slices. An empty
+separator splits into bytes. Case conversion maps only ASCII letters.
+
+### `regex` — Regular expressions
+
+`compile(pattern)` returns a `Regex` or a `RegexError`.
+`mustCompile(pattern)` panics with the quoted pattern and error.
+`matchString(pattern, input)` combines compilation and matching.
+
+The engine matches bytes. It handles anchors, alternatives, greedy
+`*`, `+` and `?`, byte classes, ranges, escaped metacharacters,
+`\d`, `\w`, `\s` and their uppercase complements. A dot excludes the
+newline byte. Groups can capture, omit a capture with `(?:...)`, or
+have a name with `(?P<name>...)`. Nest up to 64 groups.
+
+`isMatch`, `find`, `findAll` and `findN` use leftmost matching.
+`Match.string()` returns the entire match. `group(0)` also selects it.
+`group(i)` and `groupByName(@re, name)` return null for missing captures.
+`replace` and `replaceAll` replace every match. `replaceN` limits the
+number of replacements. Use `$0` through `$9` in replacements.
+`split` and `splitN` discard separators and their captures. A negative
+limit is unlimited.
+
+### `text/template` — Text templates
+
+`parse(text)` returns `!Template`. Use `try` or a switch for recoverable
+errors. For a fixed template, `template.must(template.parse(text))` returns
+the parsed template or panics with the parse error. `must` also accepts a
+ready template. Its function type is `fun(!Template) Template`.
+`new(name)` creates an empty named template. `parseFiles(filenames...)` uses the first
+base name as the root and shares named definitions across the files.
+`getName()` returns the selected root name.
 
 ```run
 package main
 
 use "fmt"
-use "unsafe"
-use "unsafe/memory"
+use "text/template"
 
 pub fun main() {
-    var data []byte = "abcd"
-    p := unsafe.sliceData(data)
-    memory.memmove(p + 1, p, len(data) - 1)
-    memory.memset(p, 'X', 1)
-    var text string = data
-    fmt.println(text) // Xabc
+    var t = template.must(template.parse("{{range .}}{{.}} {{else}}empty{{end}}"))
+    switch t.executeString([]any{"one", "two"}) {
+        .ok(text) :: { fmt.println(text) },
+        .err(e) :: { panic(e) },
+    }
 }
 ```
 
-In a [freestanding object](/reference/compiler-status/#direct-machine-code-generation), take the address and byte count from the caller.
-
-```run
-package buffer
-
-use "unsafe/memory"
-
-pub fun shift(address int, length int) {
-    if length <= 0 { return }
-    memory.memmove(address + 1, address, length - 1)
-    memory.memset(address, 0, 1)
-}
-```
-
----
-
-### `sort` — Sorting
-
-**Purpose:** Sorting slices of concrete types and custom sort via a comparator interface.
-
-**Key types and functions:**
-```
-Less              interface    — fun less(i, j int) bool
-
-ints(s []int)                  — sort int slice ascending
-floats(s []f64)                — sort f64 slice ascending
-strings_sort(s []string)       — sort string slice ascending
-sort(s []any, cmp fun(a, b any) int)  — sort with comparator
-is_sorted(s []any, cmp fun(a, b any) int) bool
-reverse(s []any)               — reverse slice in place
-search(s []any, target any, cmp fun(a, b any) int) int?  — binary search
-```
-
-**Dependencies:** None
-
----
-
-### `strconv` — String Conversions
-
-**Purpose:** Convert between strings and basic types (int, float, bool).
-
-**Key types and functions:**
-```
-ParseError        sum type     — .invalidSyntax | .outOfRange
-
-parse_int(s string, base int) !int
-parse_float(s string) !f64
-parse_bool(s string) !bool
-format_int(i int, base int) string
-format_float(f f64, fmt byte, prec int) string
-format_bool(b bool) string
-atoi(s string) !int            — shorthand for parse_int(s, 10)
-itoa(i int) string             — shorthand for format_int(i, 10)
-quote(s string) string         — add quotes and escape
-unquote(s string) !string      — remove quotes and unescape
-```
-
-**Dependencies:** `strings`
-
----
-
-### `regex` — Regular Expressions
-
-**Purpose:** Regular expression matching and replacement.
-
-**Key types and functions:**
-```
-Regex             struct       — compiled regular expression
-Match             struct       — match result with captures
-
-compile(pattern string) !Regex
-must_compile(pattern string) Regex    — panics on invalid pattern
-
-(re @Regex) is_match(s string) bool
-(re @Regex) find(s string) Match?
-(re @Regex) find_all(s string) []Match
-(re @Regex) replace(s, replacement string) string
-(re @Regex) replace_all(s, replacement string) string
-(re @Regex) split(s string) []string
-
-(m @Match) text() string
-(m @Match) start() int
-(m @Match) end() int
-(m @Match) group(n int) string?
-```
-
-**Dependencies:** `strings`
-
----
-
-### `hash` — Hash Function Interfaces
-
-**Purpose:** Non-cryptographic hash functions (FNV, xxhash) for hash maps and checksums.
-
-**Key types and functions:**
-```
-Hash32            interface    — sum32() u32
-Hash64            interface    — sum64() u64
-
-fnv32() Hash32
-fnv64() Hash64
-xxhash64() Hash64
-```
-
-**Dependencies:** None
-
----
-
-### `compress/gzip` — Gzip Compression
-
-**Purpose:** Gzip compression and decompression (RFC 1952).
-
-**Key types and functions:**
-```
-Reader            struct       — decompression reader (implements io.Reader)
-Writer            struct       — compression writer (implements io.WriteCloser)
-
-new_reader(r io.Reader) !Reader
-new_writer(w io.Writer) Writer
-new_writer_level(w io.Writer, level int) Writer
-```
-
-**Dependencies:** `io`, `compress/flate`
-
----
-
-### `compress/flate` — DEFLATE Compression
-
-**Purpose:** Raw DEFLATE compression/decompression (RFC 1951). Foundation for gzip and zip.
-
-**Key types and functions:**
-```
-Reader            struct       — implements io.Reader
-Writer            struct       — implements io.WriteCloser
-
-new_reader(r io.Reader) Reader
-new_writer(w io.Writer) Writer
-new_writer_level(w io.Writer, level int) Writer
-```
-
-**Dependencies:** `io`
-
----
-
-### `compress/zlib` — Zlib Compression
-
-**Purpose:** Zlib format compression/decompression (RFC 1950).
-
-**Key types and functions:**
-```
-Reader            struct       — implements io.Reader
-Writer            struct       — implements io.WriteCloser
-
-new_reader(r io.Reader) !Reader
-new_writer(w io.Writer) Writer
-```
-
-**Dependencies:** `io`, `compress/flate`
-
----
-
-### `archive/tar` — Tar Archives
-
-**Purpose:** Read and write tar archives.
-
-**Key types and functions:**
-```
-Reader            struct       — tar archive reader
-Writer            struct       — tar archive writer
-Header            struct       — file header (name, size, mode, mod_time)
-
-new_reader(r io.Reader) Reader
-new_writer(w io.Writer) Writer
-(r &Reader) next() !Header?
-(r &Reader) read(buf []byte) !int
-(w &Writer) write_header(hdr @Header) !
-(w &Writer) write(data []byte) !int
-(w &Writer) close() !
-```
-
-**Dependencies:** `io`, `os`, `time`
-
----
-
-### `archive/zip` — Zip Archives
-
-**Purpose:** Read and write zip archives.
-
-**Key types and functions:**
-```
-Reader            struct       — zip archive reader
-Writer            struct       — zip archive writer
-File              struct       — file within archive
-
-open_reader(path string) !Reader
-(r @Reader) files() []File
-(f &File) open() !io.ReadCloser
-new_writer(w io.Writer) Writer
-(w &Writer) create(name string) !io.Writer
-(w &Writer) close() !
-```
-
-**Dependencies:** `io`, `os`, `compress/flate`, `time`
-
----
-
-### `bufio` — Buffered I/O Convenience
-
-**Purpose:** Scanner for line-by-line or token-by-token reading. Higher-level than `io.BufferedReader`.
-
-**Key types and functions:**
-```
-Scanner           struct       — read input by lines or tokens
-SplitFunc         type         — custom tokenizer function
-
-new_scanner(r io.Reader) Scanner
-(s &Scanner) scan() bool
-(s &Scanner) text() string
-(s &Scanner) bytes() []byte
-(s &Scanner) err() error?
-(s &Scanner) split(f SplitFunc)
-
-scan_lines        SplitFunc    — split by newline (default)
-scan_words        SplitFunc    — split by whitespace
-scan_bytes        SplitFunc    — split by byte
-```
-
-**Dependencies:** `io`, `bytes`
-
----
-
-### `flag` — Command-Line Flag Parsing
-
-**Purpose:** Parse command-line flags and arguments with subcommand support.
-
-**Key types and functions:**
-```
-FlagSet           struct       — set of defined flags
-FlagError         sum type     — .undefinedFlag | .invalidValue | .helpRequested | .missingRequired | .unknownCommand
-Command           struct       — subcommand with its own flag set
-FlagInfo          struct       — metadata about a defined flag
-
-new(name string) FlagSet
-new_with_description(name, description string) FlagSet
-
-// Flag definition (with defaults)
-(fs &FlagSet) string_flag(name, default, usage string) &string
-(fs &FlagSet) int_flag(name string, default int, usage string) &int
-(fs &FlagSet) bool_flag(name string, default bool, usage string) &bool
-(fs &FlagSet) float_flag(name string, default f64, usage string) &f64
-(fs &FlagSet) duration_flag(name string, default time.Duration, usage string) &time.Duration
-
-// Required flags (no default, parse fails if missing)
-(fs &FlagSet) string_flag_required(name, usage string) &string
-(fs &FlagSet) int_flag_required(name, usage string) &int
-(fs &FlagSet) bool_flag_required(name, usage string) &bool
-(fs &FlagSet) float_flag_required(name, usage string) &f64
-(fs &FlagSet) duration_flag_required(name, usage string) &time.Duration
-
-// Subcommands
-(fs &FlagSet) add_command(name, description string) &FlagSet
-(fs @FlagSet) command() &FlagSet?      — matched subcommand after parse
-(fs @FlagSet) command_name() string    — matched subcommand name
-
-// Parsing and inspection
-(fs &FlagSet) parse(args []string) !
-(fs &FlagSet) set_description(desc string)
-(fs @FlagSet) args() []string          — non-flag arguments
-(fs @FlagSet) n_arg() int
-(fs @FlagSet) arg(i int) string
-(fs @FlagSet) n_flag() int
-(fs @FlagSet) is_set(name string) bool
-(fs @FlagSet) usage()                  — print usage to stderr
-(fs @FlagSet) help_text() string       — return usage as string
-(fs @FlagSet) flag_info(name string) FlagInfo?
-(fs @FlagSet) visit_flags(visitor fun(info FlagInfo))
-
-// Package-level (default FlagSet)
-string_flag(name, default, usage) &string
-int_flag(name, default, usage) &int
-bool_flag(name, default, usage) &bool
-float_flag(name, default, usage) &f64
-duration_flag(name, default, usage) &time.Duration
-string_flag_required(name, usage) &string
-int_flag_required(name, usage) &int
-bool_flag_required(name, usage) &bool
-float_flag_required(name, usage) &f64
-duration_flag_required(name, usage) &time.Duration
-add_command(name, description) &FlagSet
-parse() !
-args() []string
-usage()
-command() &FlagSet?
-command_name() string
-```
-
-**Dependencies:** `os`, `fmt`, `strconv`, `time`
-
----
-
-### `cli` — Command-Line Application Framework
-
-**Purpose:** Build CLI applications with command trees, lifecycle hooks, argument validation, and auto-generated help. Composes the `flag` package for flag parsing while providing higher-level orchestration — analogous to Cobra in Go.
-
-**Key types and functions:**
-```
-CliError          sum type     — .unknownCommand(string) | .invalidArgs(string) | .flagError(string) | .silentError
-RunFunc           type         — fun(cmd &Command, args []string) !
-ArgsValidator     type         — fun(cmd @Command, args []string) !
-Command           struct       — CLI command with flags, subcommands, and hooks
-
-new(name string) Command
-
-// Builder-style configuration (return &Command for chaining)
-(c &Command) set_short(desc string) &Command
-(c &Command) set_long(desc string) &Command
-(c &Command) set_example(example string) &Command
-(c &Command) set_version(version string) &Command
-(c &Command) set_deprecated(msg string) &Command
-(c &Command) set_hidden(hidden bool) &Command
-(c &Command) set_run(f RunFunc) &Command
-(c &Command) set_pre_run(f RunFunc) &Command
-(c &Command) set_post_run(f RunFunc) &Command
-(c &Command) set_args_validator(v ArgsValidator) &Command
-(c &Command) set_silence_errors(v bool) &Command
-(c &Command) set_silence_usage(v bool) &Command
-
-// Command tree
-(c &Command) add_command(sub &Command)
-(c &Command) add_commands(subs ...&Command)
-(c &Command) remove_command(name string)
-(c @Command) has_subcommands() bool
-(c @Command) parent() &Command?
-(c @Command) root() &Command
-(c @Command) find_command(args []string) struct { cmd &Command, remaining []string }
-
-// Flag access (local + persistent + inherited)
-(c &Command) flags() &flag.FlagSet
-(c &Command) persistent_flags() &flag.FlagSet
-(c @Command) inherited_flags() []flag.FlagInfo
-(c @Command) all_flags(visitor fun(info flag.FlagInfo))
-(c @Command) has_flags() bool
-(c @Command) has_persistent_flags() bool
-(c @Command) has_inherited_flags() bool
-
-// Execution
-(c &Command) execute() !              — main entry point, parses os.args()
-(c &Command) execute_with(args []string) !  — testable variant
-
-// Help and usage
-(c @Command) help()
-(c @Command) help_text() string
-(c @Command) usage()
-(c @Command) usage_text() string
-(c @Command) full_name() string
-(c @Command) name_and_aliases() string
-(c @Command) is_runnable() bool
-
-// Built-in argument validators
-no_args() ArgsValidator
-exact_args(n int) ArgsValidator
-min_args(n int) ArgsValidator
-max_args(n int) ArgsValidator
-range_args(min, max int) ArgsValidator
-arbitrary_args() ArgsValidator
-valid_args(valid []string) ArgsValidator
-
-// Package-level (default app)
-add_command(sub &Command)
-execute() !
-set_version(version string)
-```
-
-**Dependencies:** `flag`, `fmt`, `os`, `strings`
-
----
-
-### `context` — Cancellation and Deadlines
-
-**Purpose:** Carry deadlines, cancellation signals, and request-scoped values across API boundaries and between green threads.
-
-**Key types and functions:**
-```
-Context           interface    — deadline() Time?, done() chan[void], err() error?, value(key string) any?
-
-background() Context           — empty, never-cancelled root context
-todo() Context                 — placeholder for undecided contexts
-with_cancel(parent Context) (Context, CancelFunc)
-with_timeout(parent Context, timeout Duration) (Context, CancelFunc)
-with_deadline(parent Context, deadline Time) (Context, CancelFunc)
-with_value(parent Context, key string, val any) Context
-
-CancelFunc        type         — fun()
-```
-
-**Dependencies:** `time`
-
----
-
-### `metrics` — Application Metrics (VictoriaMetrics-style)
-
-**Purpose:** Lightweight, high-performance application metrics with Prometheus exposition format. Ported from [VictoriaMetrics/metrics](https://github.com/VictoriaMetrics/metrics) — the same zero-allocation, lock-free design philosophy. Counters, gauges, histograms, and summaries with automatic Prometheus-compatible output. No separate exposition library needed.
-
-**Key types and functions:**
-```
-// ─── Set (metric registry) ───────────────────────────────────────
-
-Set               struct       — collection of named metrics (concurrent-safe)
-
-new_set() Set
-default_set() &Set             — package-level default registry
-
-(s &Set) write_prometheus(w io.Writer) !      — write all metrics in Prometheus exposition format
-(s &Set) unregister(name string) bool
-(s &Set) unregister_all()
-(s &Set) list_metric_names() []string
-(s &Set) register_metrics_writer(f fun(w io.Writer))  — custom metrics callback
-
-// Register a Set for inclusion in global write_prometheus output
-register_set(s &Set)
-unregister_set(s &Set)
-
-// ─── Counter ─────────────────────────────────────────────────────
-
-Counter           struct       — monotonically increasing integer counter (atomic)
-
-// Create via Set or package-level (default set)
-(s &Set) new_counter(name string) &Counter
-(s &Set) get_or_create_counter(name string) &Counter
-new_counter(name string) &Counter
-get_or_create_counter(name string) &Counter
-
-(c &Counter) inc()
-(c &Counter) dec()
-(c &Counter) add(n int)
-(c &Counter) set(n int)
-(c @Counter) get() int
-
-// ─── FloatCounter ────────────────────────────────────────────────
-
-FloatCounter      struct       — monotonically increasing float counter (atomic)
-
-(s &Set) new_float_counter(name string) &FloatCounter
-(s &Set) get_or_create_float_counter(name string) &FloatCounter
-new_float_counter(name string) &FloatCounter
-get_or_create_float_counter(name string) &FloatCounter
-
-(c &FloatCounter) add(n f64)
-(c @FloatCounter) get() f64
-
-// ─── Gauge ───────────────────────────────────────────────────────
-
-Gauge             struct       — float64 value that can go up and down (atomic)
-
-// Optional callback: if provided, gauge value comes from calling f()
-(s &Set) new_gauge(name string, f fun() f64) &Gauge
-(s &Set) get_or_create_gauge(name string, f fun() f64) &Gauge
-new_gauge(name string, f fun() f64) &Gauge
-get_or_create_gauge(name string, f fun() f64) &Gauge
-
-(g &Gauge) set(v f64)
-(g &Gauge) inc()
-(g &Gauge) dec()
-(g &Gauge) add(v f64)
-(g @Gauge) get() f64
-
-// ─── Histogram ───────────────────────────────────────────────────
-
-Histogram         struct       — value distribution with auto-generated log-scale buckets
-                                 (VictoriaMetrics vmrange-style, better compression than cumulative)
-
-(s &Set) new_histogram(name string) &Histogram
-(s &Set) get_or_create_histogram(name string) &Histogram
-new_histogram(name string) &Histogram
-get_or_create_histogram(name string) &Histogram
-
-(h &Histogram) update(v f64)
-(h &Histogram) update_duration(start time.Time)   — record elapsed time since start
-(h &Histogram) reset()
-(h &Histogram) merge(src @Histogram)
-(h @Histogram) visit_non_zero_buckets(f fun(vmrange string, count int))
-
-// Standard Prometheus histogram (cumulative buckets) when needed
-PrometheusHistogram  struct    — traditional cumulative bucket histogram
-
-(s &Set) new_prometheus_histogram(name string) &PrometheusHistogram
-(s &Set) new_prometheus_histogram_ext(name string, upper_bounds []f64) &PrometheusHistogram
-(s &Set) get_or_create_prometheus_histogram(name string) &PrometheusHistogram
-
-(ph &PrometheusHistogram) update(v f64)
-(ph &PrometheusHistogram) update_duration(start time.Time)
-
-// ─── Summary ─────────────────────────────────────────────────────
-
-Summary           struct       — streaming quantile estimation over a time window
-
-(s &Set) new_summary(name string) &Summary
-(s &Set) new_summary_ext(name string, window time.Duration, quantiles []f64) &Summary
-(s &Set) get_or_create_summary(name string) &Summary
-(s &Set) get_or_create_summary_ext(name string, window time.Duration, quantiles []f64) &Summary
-new_summary(name string) &Summary
-new_summary_ext(name string, window time.Duration, quantiles []f64) &Summary
-get_or_create_summary(name string) &Summary
-get_or_create_summary_ext(name string, window time.Duration, quantiles []f64) &Summary
-
-(sm &Summary) update(v f64)
-(sm &Summary) update_duration(start time.Time)
-
-// Default quantiles: 0.5, 0.9, 0.97, 0.99, 1.0
-// Default window: 5 minutes
-
-// ─── Global exposition ───────────────────────────────────────────
-
-write_prometheus(w io.Writer, expose_process_metrics bool) !
-write_process_metrics(w io.Writer) !    — memory, CPU, FDs, green thread count
-
-// Metric names follow Prometheus conventions:
-//   "http_requests_total"
-//   "http_request_duration_seconds{method=\"GET\",path=\"/api\"}"
-//   Labels are embedded in the metric name string, not as separate args
-
-// ─── Push gateway support ────────────────────────────────────────
-
-type PushOptions struct {
-    extra_labels  string         — "key=value,key2=value2" appended to all metrics
-    headers       map[string]string  — custom HTTP headers
-    disable_compression bool
-}
-
-init_push(url string, interval time.Duration, extra_labels string) !
-init_push_with_options(ctx context.Context, url string, interval time.Duration, opts @PushOptions) !
-push_metrics(url string, extra_labels string) !
-
-(s &Set) init_push(url string, interval time.Duration, extra_labels string) !
-(s &Set) push_metrics(url string, extra_labels string) !
-
-// ─── Metadata control ────────────────────────────────────────────
-
-expose_metadata(enabled bool)  — toggle TYPE/HELP lines in Prometheus output
-
-// ─── Write helpers (for custom metrics writers) ──────────────────
-
-write_counter_int(w io.Writer, name string, value int) !
-write_counter_float(w io.Writer, name string, value f64) !
-write_gauge_int(w io.Writer, name string, value int) !
-write_gauge_float(w io.Writer, name string, value f64) !
-```
-
-**Design notes:**
-- Ported from VictoriaMetrics/metrics — same philosophy: metric names are strings with embedded labels, no label-builder API, zero-allocation hot paths
-- All metric types are concurrent-safe using atomic operations (no mutexes on the hot path)
-- Histogram uses VictoriaMetrics vmrange-style log-scale buckets by default (better compression, no cumulative overhead), with traditional Prometheus cumulative histogram available via `PrometheusHistogram`
-- Summary uses a sliding time window for quantile estimation
-- `get_or_create_*` is the primary API — idempotent, safe to call from any green thread
-- Labels embedded in name strings: `get_or_create_counter("http_requests_total{method=\"GET\"}")` — simple, no type-level label machinery needed
-- Process metrics include: memory allocation stats (from generational allocator), green thread count, OS thread count, FD count, CPU time
-
-**Example:**
-```run
-package main
-
-use "metrics"
-use "time"
-use "net/http"
-
-pub fun main() {
-    // Counters
-    requests := metrics.get_or_create_counter("http_requests_total")
-    errors := metrics.get_or_create_counter("http_errors_total")
-
-    // Histogram for latency
-    duration := metrics.get_or_create_histogram("http_request_duration_seconds")
-
-    // Gauge with callback
-    metrics.get_or_create_gauge("goroutines_count", fun() f64 {
-        return f64(runtime.num_goroutine())
-    })
-
-    r := http.new_router()
-
-    // Expose /metrics endpoint
-    r.get("/metrics", fun(w &http.ResponseWriter, req @http.Request) {
-        metrics.write_prometheus(w, true)
-    })
-
-    r.get("/api/data", fun(w &http.ResponseWriter, req @http.Request) {
-        start := time.now()
-        defer duration.update_duration(start)
-
-        requests.inc()
-        // ... handle request ...
-    })
-
-    http.listen_and_serve(":8080", r)
-}
-```
-
-**Dependencies:** `io`, `time`, `sync`, `context`, `net/http` (for push only)
-
----
-
-### `url` — URL Parsing
-
-**Purpose:** Parse, construct, and escape URLs.
-
-**Key types and functions:**
-```
-Url               struct       — parsed URL
-  scheme, host, port, path, raw_query, fragment string
-  user UserInfo?
-
-parse(raw string) !Url
-(u @Url) string() string
-(u @Url) query() map[string][]string
-path_escape(s string) string
-path_unescape(s string) !string
-query_escape(s string) string
-query_unescape(s string) !string
-```
-
-**Dependencies:** `strings`, `strconv`
-
----
-
-### `mime` — MIME Types
-
-**Purpose:** MIME type detection and file extension mapping.
-
-**Key types and functions:**
-```
-type_by_extension(ext string) string
-extension_by_type(mime_type string) string?
-parse_media_type(s string) !(string, map[string]string)
-format_media_type(mime_type string, params map[string]string) string
-```
-
-**Dependencies:** `strings`
-
----
-
-### `unicode` — Unicode Tables and Properties
-
-**Purpose:** Unicode character classification and properties.
-
-**Key types and functions:**
-```
-is_letter(r rune) bool
-is_digit(r rune) bool
-is_upper(r rune) bool
-is_lower(r rune) bool
-is_space(r rune) bool
-is_punct(r rune) bool
-is_control(r rune) bool
-is_graphic(r rune) bool
-is_print(r rune) bool
-to_upper(r rune) rune
-to_lower(r rune) rune
-to_title(r rune) rune
-```
-
-**Dependencies:** None
-
----
-
-### `unicode/utf8` — UTF-8 Encoding
-
-**Purpose:** UTF-8 encoding/decoding, validation, and rune manipulation.
-
-**Key types and functions:**
-```
-encode(r rune) []byte
-decode(b []byte) (rune, int)
-decode_string(s string, pos int) (rune, int)
-valid(b []byte) bool
-valid_string(s string) bool
-rune_count(b []byte) int
-rune_count_string(s string) int
-rune_len(r rune) int
-full_rune(b []byte) bool
-```
-
-**Dependencies:** None
-
----
-
-### `os/exec` — Running External Processes
-
-**Purpose:** Run external commands and capture their output.
-
-**Key types and functions:**
-```
-Cmd               struct       — external command configuration
-ProcessError      sum type     — .notFound | .permissionDenied | .exitError(int)
-
-command(name string, args ...string) Cmd
-(c &Cmd) run() !
-(c &Cmd) output() ![]byte
-(c &Cmd) combined_output() ![]byte
-(c &Cmd) start() !
-(c &Cmd) wait() !
-(c &Cmd) stdin_pipe() !io.WriteCloser
-(c &Cmd) stdout_pipe() !io.ReadCloser
-(c &Cmd) stderr_pipe() !io.ReadCloser
-```
-
-**Dependencies:** `os`, `io`, `bytes`
-
----
-
-### `os/signal` — OS Signal Handling
-
-**Purpose:** Receive and handle OS signals (SIGINT, SIGTERM, etc.) via channels.
-
-**Key types and functions:**
-```
-Signal            sum type     — .interrupt | .terminate | .hangup | .usr1 | .usr2 | .pipe
-
-notify(c chan[Signal], signals ...Signal)   — relay signals to channel
-stop(c chan[Signal])                        — stop relaying
-ignore(signals ...Signal)                  — ignore signals
-reset(signals ...Signal)                   — reset to default behavior
-```
-
-**Dependencies:** `os`
-
----
+`execute(writer, data)` writes the same text to an `io.Writer`, retries partial
+writes and reports stalled or failed writes as `TemplateError.exec_error`.
+Earlier output may have reached the writer. Data can contain `map[string]any`,
+`[]any`, strings, integers, f64 values, booleans and null. Map iterations
+sort string keys. An absent key prints `<no value>`. Field access on a null
+value fails. Templates produce plain text without automatic HTML escaping.
+
+Use `if`, `with`, `range`, `else`, `break`, `continue` and `end` for control
+flow. `define`, `block` and `template` share a namespace with templates
+associated using `addTemplate(name, sub)`. Each invocation receives a new
+`$` root. A pipeline passes its result as the last argument. `addFuncs`
+accepts a map of `fun(args ...any) any` callbacks. Both registration methods
+update the receiver and return the modified template. In addition to
+comparison, indexing, logical, formatting and escape functions, `upper`
+and `lower` are available by default.
+
+Parsing rejects nesting beyond 100 and undefined variables. Execution
+limits nested template calls to 1,000 and reports unknown functions,
+incorrect argument counts and invalid operands. Only execute trusted
+templates, especially when exposing callbacks.
+
+### `unicode` — Character properties
+
+Query the category or case of a rune with helpers such as `isLetter`,
+`isDigit`, `isNumber` and `isSpace`. `toUpper`, `toLower` and `toTitle`
+each map one rune to one rune.
+
+### `unicode/utf8` — UTF-8
+
+Use `valid` or `validString` to check a complete input and `fullRune` to
+test whether a buffer contains enough bytes to decode its first rune.
+`decode` and `decodeString` report the rune and width. `runeLen` gives
+the encoded length of one rune. `runeCount` counts runes in a byte slice.
+
+### `html` — HTML entities
+
+`escapeString` replaces HTML metacharacters with character references.
+`unescapeString` decodes named and numeric references. Template rendering
+and entity conversion are separate operations.
+
+### `encoding/base64` — Base64
+
+Choose `stdEncoding` or `urlEncoding` for padded data. The corresponding
+unpadded variants are `rawStdEncoding` and `rawUrlEncoding`. The encoding
+value exposes length calculations and operations on strings and byte
+slices. The byte operations accept read-only inputs and return independent
+storage. Decoding ignores carriage returns and line feeds. Check decoding
+errors before using the output.
+
+### `encoding/hex` — Hexadecimal
+
+`encode` emits hexadecimal text and `decode` returns the corresponding
+bytes. Byte-oriented variants and encoded and decoded length helpers are
+also available. `dump` formats bytes for inspection.
+
+### `encoding/csv` — Delimited records
+
+Use `newReader` with `read` for one record at a time or `readAll` for the
+remaining records. Configure comments and delimiters before reading.
+`newWriter` quotes fields as needed, including fields containing newlines.
+Check `flush` to detect failures while sending buffered output.
+
+### `encoding/json` — JSON
+
+Inspect the type of a parsed value before extracting its payload.
+`get` and `getIndex` distinguish a missing member or index from a JSON
+null. `parseStrict` rejects duplicate decoded names, invalid UTF-8 and
+unpaired surrogate escapes. For streams, use `newEncoder` and `newDecoder`.
+`setIndent` controls the layout of encoded output.
+
+Use `json.parseFields(data, []string{"id", "name"})` for an object or an
+array of objects. It keeps the selected values, including their entire
+subtrees, and validates the rest without building a tree for it. Keys are
+matched after decoding escapes. The last duplicate wins, absent fields stay
+absent and an empty selection returns empty objects. Other input shapes
+return `JsonError.typeMismatch` after syntax validation.
+
+`try decoder.decodeFields([]string{"id"})` consumes one complete value.
+It shares unread input and the first error with `decode`. Either method
+can read the next value. A call to `more()` reads at most one chunk,
+which may consist entirely of whitespace.
+
+### `encoding/proto` — Protocol Buffers
+
+Implement `Message` with `proto_marshal`, `proto_unmarshal` and `proto_size`
+for use with `marshal`, `unmarshal` and `size`. A `Buffer` reads or writes
+varints, fixed-width words, length-delimited bytes, strings and tags.
+Use `remaining` or `isFinished` to check the cursor. `skipField` advances
+past an unknown field or reports invalid or truncated wire data.
 
 ### `encoding/toml` — TOML Parsing and Serialization
 
-**Purpose:** Parse and generate TOML configuration files. Required by the package manager (`run.toml`).
+Use `toml.parse(text)` or `toml.parseFile(path)` to read a UTF-8 document.
+Both return `!toml.Value`. The root is a table. Each variant carries its data,
+including the original date or time text in `.datetime(string)`.
+Integers must fit in a signed 64-bit word. A numeric literal that overflows
+`f64` is an error. Spell infinity explicitly as `inf` or `-inf`.
+The nesting limit is 256.
 
-**Key types and functions:**
-```
-TomlError         sum type     — .syntax_error | .type_mismatch | .duplicate_key | .invalid_datetime | .mixed_array
-Value             sum type     — .string | .int | .float | .bool | .datetime | .array | .table
+| Method | Result |
+| --- | --- |
+| `get(key)`, `getTable(key)` | `Value?` |
+| `getString(key)` | `string?` |
+| `getBool(key)` | `bool?` |
+| `getInt(key)` | `int?` |
+| `getFloat(key)` | `f64?` |
+| `getArray(key)` | `([]Value)?` |
 
-parse(data string) !Value                — parse TOML string to Value tree
-parse_file(path string) !Value           — read and parse TOML file
-marshal(value any) !string               — encode to TOML string
-unmarshal(data string, target &any) ! — decode into target
+Each lookup selects one key. A missing key or a mismatched type returns
+`null`. Code written against the former placeholder declarations must
+handle the optional result. A present `0`, `false` or empty string is
+distinct from a missing value.
 
-(v Value) get(key string) Value?         — lookup by key
-(v Value) get_string(key string) string? — get string value
-(v Value) get_int(key string) int?       — get integer value
-(v Value) get_bool(key string) bool?     — get boolean value
-(v Value) get_table(key string) Value?   — get table value
-(v Value) get_array(key string) []Value? — get array value
+`toml.marshal(value)` returns a deterministic `!string` for a table.
+`toml.unmarshal(data, &target)` writes a TOML tree when the target holds
+a `Value`. An empty `any` or `map[string]any` receives a dynamic map,
+with dates and times represented as strings. Unsupported destinations
+return `TomlError.type_mismatch` and keep their original value.
+`newDecoder(reader)` consumes one document. A second `decode` returns
+`TomlError.unexpected_eof`. `newEncoder(writer)` retries short writes.
 
-Encoder           struct       — streaming TOML encoder
-Decoder           struct       — streaming TOML decoder
-```
+### `encoding/yaml` — YAML parsing and serialization
 
-**Dependencies:** `io`
-**Status:** Stub exists
+Use `parse(data []byte)` or `parseString(s string)` for one UTF-8
+document. Empty input yields `Value.null`. The parser uses YAML 1.2 core
+scalar resolution, so plain `yes` is a string and `1e4` is a float.
+Quote a scalar to preserve its spelling as a string.
 
----
+```run
+package example
 
-### `encoding/yaml` — YAML Parsing and Serialization
+use "encoding/yaml"
 
-**Purpose:** Parse and generate YAML, the most common configuration format (Kubernetes, CI/CD, Docker Compose).
-
-**Key types and functions:**
-```
-YamlError         sum type     — .syntax_error | .duplicate_key | .invalid_anchor | .circular_reference | .type_mismatch | .unsupported_tag
-Value             sum type     — .null | .bool | .int | .float | .string | .sequence | .mapping
-
-marshal(value any) ![]byte              — encode to YAML bytes
-unmarshal(data []byte, target &any) ! — decode YAML bytes
-marshal_string(value any) !string       — encode to YAML string
-parse(data []byte) !Value               — parse to Value tree
-parse_string(s string) !Value           — parse string to Value tree
-
-(v Value) get(key string) Value?        — lookup by key
-(v Value) index(i int) Value?           — lookup by index in sequence
-(v Value) as_string() string?           — extract string value
-(v Value) as_int() int?                 — extract int value
-(v Value) as_float() f64?              — extract float value
-(v Value) as_bool() bool?              — extract bool value
-(v Value) as_sequence() []Value?       — extract sequence
-(v Value) as_mapping() map[string]Value? — extract mapping
-
-Encoder           struct       — streaming YAML encoder
-Decoder           struct       — streaming YAML decoder (multi-document)
-```
-
-**Dependencies:** `io`
-**Status:** Stub exists
-
----
-
-### `encoding/xml` — XML Parsing and Serialization
-
-**Purpose:** XML encoding/decoding with streaming token-based and tree-based APIs.
-
-**Key types and functions:**
-```
-XmlError          sum type     — .syntax_error | .unexpected_eof | .invalid_character | .unclosed_tag | .mismatched_tag
-Token             sum type     — .start_element | .end_element | .char_data | .comment | .proc_inst | .directive
-
-Name              struct       — local string, space string
-Attr              struct       — name Name, value string
-StartElement      struct       — name Name, attr []Attr
-EndElement        struct       — name Name
-ProcInst          struct       — target string, inst string
-
-marshal(v any) ![]byte                  — encode to XML
-marshal_indent(v any, prefix, indent string) ![]byte
-unmarshal(data []byte, target &any) ! — decode XML
-
-Encoder           struct       — streaming XML encoder
-Decoder           struct       — streaming XML decoder
-(d Decoder) token() !Token?            — read next token
-(d Decoder) decode(target &any) !  — decode element
-(d Decoder) skip() !              — skip current element
+pub fun load(data []byte) !int {
+    let doc = try yaml.parse(data)
+    switch doc.get("count") {
+        .some(v) :: {
+            switch v.asInt() {
+                .some(n) :: { return n },
+                .null :: {},
+            }
+        },
+        .null :: {},
+    }
+    return yaml.YamlError.type_mismatch
+}
 ```
 
-**Dependencies:** `io`
-**Status:** Stub exists
+`Value` holds null, bool, int, float, string, sequence or mapping data.
+Use `isNull`, `isBool`, `isInt`, `isFloat`, `isString`, `isSequence`
+and `isMapping` to inspect the kind. The corresponding `asBool`,
+`asInt`, `asFloat`, `asString`, `asSequence` and `asMapping` return
+an optional payload of the exact kind. A missing key or invalid sequence
+index yields an absent value from `get` or `index`.
 
----
+Scalar mapping keys become strings. A duplicate after conversion is an
+error. Complex keys and custom tags are unsupported. Core tags and
+`!!binary` are accepted. Aliases expand into independent values. The
+limits are 1,000 levels and a budget of 1,000,000 parsed and expanded
+nodes per document. Cycles return `.circular_reference`. An unknown
+alias returns `.invalid_anchor`. The key `<<` has no special meaning.
 
-### `compress/zstd` — Zstandard Compression
+`marshal` returns bytes and `marshalString` returns text. Mapping keys
+are sorted. Both accept a `Value`, scalars and supported slices and
+string-keyed maps. `unmarshal(data, &target)` writes a typed tree into
+an `any` holding a `Value`, or a dynamic tree into an empty `any`.
+Convert user-defined records explicitly. Errors leave the destination
+unchanged.
 
-**Purpose:** Modern, fast compression with better ratios than gzip at comparable speeds.
+For a stream use `newDecoder(reader)`, `more()` and `decode(&target)`.
+Lookahead buffers one document. Call `decode` to distinguish a reader
+error from clean exhaustion (`.unexpected_eof`). `newEncoder(writer)`
+separates successive `encode` calls with `---`. Closing a nonempty stream
+writes `...`. Subsequent writes fail with `.unexpected_eof`.
 
-**Key types and functions:**
-```
-ZstdError         sum type     — .corrupt_input | .window_too_large | .dictionary_mismatch | .unexpected_eof
+### `encoding/xml` — XML parsing and serialization
 
-compress(data []byte) ![]byte           — compress with default level
-compress_level(data []byte, level int) ![]byte — compress with specific level (1-19)
-decompress(data []byte) ![]byte         — decompress
+Use `newDecoder(data)` for UTF-8 XML. Its `token()` method returns a
+`Token?` or an error. Empty tags yield both `startElement` and
+`endElement`. Other variants are `charData`, `comment`, `procInst` and
+`directive`. Call `skip()` after a start token to consume the subtree.
+`Name.space` holds the namespace URI. Declarations remain in `attr`.
+The decoder accepts predefined XML entities and character references,
+normalizes line endings and treats directives as opaque text. It does
+not retrieve external resources or expand custom DTD entities. Limits
+are 10,000 nested elements and 10,000 attributes per element.
 
-Reader            struct       — streaming decompressor (io.Reader + io.Closer)
-Writer            struct       — streaming compressor (io.Writer + io.Closer)
-new_reader(r io.Reader) !Reader
-new_writer(w io.Writer) Writer
-new_writer_level(w io.Writer, level int) !Writer
-```
+`unmarshal(data, &value)` expects one document. `decode(&value)` reads
+one element at a time. Both leave the destination unchanged on failure.
+The dynamic value is a single-key `map[string]any`. A leaf without
+attributes is a string. Other elements use maps with `@name` attributes,
+`#text` and child names. Repeated names hold `[]any` in document order.
+Expanded names use `{uri}local`. Namespace bindings use `@xmlns` and
+`@xmlns:prefix`. Whitespace-only runs between children are discarded.
 
-**Dependencies:** `io`
-**Status:** Stub exists
+`marshal(value)` and `marshalIndent(value, prefix, indent)` include the
+UTF-8 declaration. Scalar contents may be strings, integers, floats or
+booleans. Null produces an empty element. Struct reflection and tag
+mapping are unsupported. Dynamic output writes attributes, text and then
+children by sorted name. For mixed content in a specific order, use
+`newEncoder(writer)`, `setIndent(prefix, indent)` and `encodeToken(token)`.
+`encode(value)` emits a tree without a declaration. Output is synchronous.
+`flush()` reports write errors. Callers must close all open elements.
 
----
+## Archives, compression and checksums
 
-### `io/fs` — Virtual Filesystem Interface
+### `archive/tar` — TAR streams
 
-**Purpose:** Abstract filesystem interface for testable I/O, embedded files, and archive access.
+`Reader.next` advances to the next header. Read entry bytes before moving
+on. `Writer.writeHeader` starts a new entry. Match the payload to the
+declared size and check `close` for errors while finishing the archive.
 
-**Key types and functions:**
-```
-FsError           sum type     — .not_found | .permission_denied | .not_directory | .invalid_path
-FileMode          sum type     — .regular | .directory | .symlink | .socket | .pipe | .device
+### `archive/zip` — ZIP files
 
-FS                interface    — open(name string) !File
-File              interface    — stat() !FileInfo, read(buf) !int, close() !
-ReadDirFS         interface    — FS + read_dir(name string) ![]DirEntry
-StatFS            interface    — FS + stat(name string) !FileInfo
-FileInfo          interface    — name, size, mode, mod_time, is_dir
-DirEntry          interface    — name, is_dir, type_mode, info
+`openReader` reads an archive by name. `newReader` accepts an existing
+input. List entries with `files` and open an entry before reading it.
+On output, `create` or `createHeader` starts an entry. Finish writing that
+entry before creating the next. Close the archive writer to complete its
+directory.
 
-walk_dir(fsys FS, root string, fn fun(path, d, err))
-sub(fsys FS, dir string) !FS
-glob(fsys FS, pattern string) ![]string
-read_file(fsys FS, name string) ![]byte
-valid_path(name string) bool
-```
+### `compress/flate` — DEFLATE
 
-**Dependencies:** `io`
-**Status:** Stub exists
+Use `newReader` and `newWriter` for raw streams. Choose
+`newWriterLevel` to specify the compression level. The dictionary
+constructors take a preset dictionary on both sides. `flush` makes pending
+output available and `close` finishes the stream.
 
----
+### `compress/gzip` — Gzip streams
 
-### `html` — HTML Escaping
+Set the writer header before the first write. Check `close` for errors
+while writing the trailer. `reset` starts a new stream with another
+destination. On input, `header` exposes record metadata and `multiReader`
+controls the processing of concatenated streams.
 
-**Purpose:** Security-critical HTML entity escaping and unescaping to prevent XSS attacks.
+### `compress/zlib` — Zlib streams
 
-**Key types and functions:**
-```
-escape_string(s string) string           — < > & " ' → entities
-unescape_string(s string) string         — entities → characters
-```
+`newReaderDict` and `newWriterLevelDict` support preset dictionaries.
+The reader validates the wrapper and checksum. `flush` sends pending
+output while allowing more writes. `close` finishes the stream.
 
-**Dependencies:** None
-**Status:** Stub exists
+### `compress/zstd` — Zstandard compression
 
----
+`compress(data)` uses level 3. `compressLevel(data, level)` accepts 1
+through 19. One-shot frames include the content size and an XXH64
+checksum. `decompress(data)` concatenates decoded frames and ignores
+skippable frames. Empty input decodes to an empty slice.
 
-### `text/template` — Text Templating
+For streaming input, call `newReader(source)` or
+`newReaderDict(source, dictionary)`. The first frame header is validated
+at construction. `read(buf)` returns zero at a frame boundary only when
+the input ends, or when the supplied buffer is empty. Window sizes above
+128 MiB are rejected. One-shot decompression retains the entire result.
+Use streaming reads with an application-specific output limit for large
+or untrusted inputs.
 
-**Purpose:** Data-driven text templates with field access, conditionals, iteration, and pipelines.
+Construct a writer with `newWriter(sink)`, `newWriterLevel(sink, level)`
+or `newWriterDict(sink, level, dictionary)`. Readers and writers accept
+raw content and formatted dictionaries. `write(data)` buffers up to
+128 KiB per block. `flush()` emits pending bytes and leaves the frame
+open. `close()` finishes the frame and checksum. `reset(sink)` starts a
+fresh frame with the same level and dictionary. Closing either wrapper
+leaves the underlying stream open.
 
-**Key types and functions:**
-```
-TemplateError     sum type     — .parse_error | .exec_error | .undefined_variable | .undefined_function | .wrong_arg_count
+`ZstdError` distinguishes `unexpectedEof`, `corruptInput`,
+`windowTooLarge` and `dictionaryMismatch`. The wrappers propagate I/O
+failures. A repeated close or a read or write after close reports
+`corruptInput`.
 
-Template          struct       — compiled template
+### `hash` — Non-cryptographic hashes
 
-new(name string) Template
-parse(text string) !Template
-parse_files(filenames ...string) !Template
-must(t Template) Template
+The FNV-1 and FNV-1a constructors select a width of 32, 64 or 128 bits.
+Use `sum32` and `sum64` for the smaller widths.
+`Fnv128.sum(prefix)` appends a 16-byte big-endian value to its input.
+`xxhash64` provides an incremental 64-bit digest.
 
-(t Template) execute(wr io.Writer, data any) !
-(t Template) execute_string(data any) !string
-(t Template) name() string
-```
+### `hash/fnv` — FNV constructors
 
-**Dependencies:** `io`
-**Status:** Stub exists
-
----
+`new32`, `new64` and `new128` select FNV-1. The names ending in `a`
+select FNV-1a. Both 128-bit constructors return `hash.Fnv128`.
+A reset retains the selected variant.
 
 ### `hash/crc32` — CRC-32
 
-**Purpose:** CRC-32 checksum computation with IEEE, Castagnoli, and Koopman polynomials.
+Build a lookup table with `makeTable`. Pass it to `new` for incremental
+writes or to `checksum` for a single buffer. `update` extends a previous
+checksum. `checksumIeee` selects the IEEE polynomial.
 
-**Key types and functions:**
+## Cryptography and credentials
+
+The descriptions below identify the algorithms and formats used by the
+library. Consult the repository's [security policy](https://github.com/marsolab/runlang/blob/main/SECURITY.md)
+for its assurance limits. Vector tests check outputs for particular inputs.
+They do not measure timing leakage or constitute a security assessment.
+
+### `crypto` — Common operations
+
+`hash` returns 32 bytes of BLAKE3 output. `deriveKey` derives 32 bytes
+using HKDF with BLAKE3. `encrypt` uses a 32-byte key and prefixes the
+XChaCha20-Poly1305 ciphertext with a fresh 24-byte nonce. Pass the whole
+result to `decrypt`. Both `sign` and `verify` use Ed25519 keys.
+`randBytes` reads operating system randomness.
+
+### `crypto/rand` — Operating system randomness
+
+`read` fills a writable buffer. `bytes(n)` returns a new buffer.
+`int(max)` and `intn(max)` choose a value in `[0, max)` for positive
+bounds. `shuffle` calls the supplied swap function. Check all errors,
+including failures to read the system entropy source.
+
+The historical name `prime(bits)` denotes an **odd candidate** with its
+top two bits set. It does not check primality. The result uses big-endian
+byte order and the minimum accepted width is two bits.
+
+### `crypto/sha256` — SHA-224 and SHA-256
+
+`new224` and `new` return incremental digests. Use `write` for successive
+chunks, `sum(prefix)` to append a digest to a prefix and `reset` before
+starting a new message. `sum224` and `sum256` handle a single byte slice.
+
+### `crypto/sha512` — SHA-512 variants
+
+`new`, `new384`, `new512224` and `new512256` select SHA-512, SHA-384,
+SHA-512/224 and SHA-512/256. Query `size` for the output width in bytes.
+`sum512` and `sum384` return fixed-size arrays.
+
+### `crypto/sha3` — Fixed and variable digest lengths
+
+Use `new256` or `new512` for a fixed digest. With `newShake128` and
+`newShake256`, write the input first. Each `read` continues the same
+output stream. A write after a read fails until `reset` starts a new
+message.
+
+### `crypto/blake2b` — BLAKE2b
+
+`new256`, `new384` and `new512` take a byte slice for the key. Pass an
+empty slice for unkeyed hashing. A reset retains the selected output
+size and key. The single-input helpers are `sum256` and `sum512`.
+
+### `crypto/blake3` — BLAKE3
+
+Choose `new`, `newKeyed` or `newDeriveKey` for the corresponding mode.
+`write` accepts successive chunks. `sum` appends the digest to the
+supplied prefix. `sum256` computes the unkeyed digest in one call.
+
+### `crypto/md5` — MD5 interoperability
+
+`new` creates a streaming digest. `sum` returns the 16-byte digest of a
+single input. These entry points support existing data formats.
+
+### `crypto/sha1` — SHA-1 interoperability
+
+`new` creates a streaming digest. `sum` returns the 20-byte digest of a
+single input. These entry points support existing data formats.
+
+### `crypto/hmac` — Message authentication
+
+Pass a hash constructor and a key to `new`. `write` accepts message
+chunks, `sum` appends the tag to its argument and `reset` begins another
+message with the same key. `equal` compares tags.
+
+### `crypto/hkdf` — Extraction and expansion
+
+`extract` takes the hash constructor, secret and salt. `expand` takes the
+constructor, extracted key, application information and output size.
+`new` exposes the combined operation as an `io.Reader`. Expansion is
+limited to 255 digest blocks for a given extraction and information value.
+
+### `crypto/pbkdf2` — PBKDF2
+
+`key` takes the password and salt as bytes, the iteration count, the
+requested output length in bytes and a hash constructor.
+
+### `crypto/scrypt` — scrypt
+
+`key` accepts the password and salt, the cost parameters `n`, `r` and `p`,
+and the output size in bytes. Invalid parameters return an error, including
+an `n` that is less than two or not a power of two.
+
+### `crypto/argon2` — Argon2
+
+`idKey`, `key` and `dKey` select Argon2id, Argon2i and Argon2d.
+The parameter order after password and salt is the number of passes,
+memory in KiB, the number of lanes and the requested byte length.
+The implementation uses version 19.
+
+### `crypto/aes` — Block operations
+
+`newCipher` accepts keys of 16, 24 or 32 bytes. `Block.encrypt` and
+`Block.decrypt` process a 16-byte block. Pass destination before source.
+The block can also be supplied to `crypto/cipher`.
+
+### `crypto/cipher` — Block modes and GCM
+
+`newGCM` and `newGCMWithNonceSize` provide `seal` and `open` with
+additional authenticated data. Query `nonceSize` and `overhead` for
+buffer sizing. Use `cryptBlocks` for whole CBC blocks and
+`xorKeyStream` for successive CTR, CFB or OFB chunks. Mode objects
+advance their state across calls.
+
+### `crypto/chacha20` — ChaCha20 streams
+
+`newUnauthenticated` and `newXUnauthenticated` construct streams with
+12-byte and 24-byte nonces respectively. `xorKeyStream` continues at the
+previous offset. `setCounter` selects a block position. Automatic counter
+wraparound is rejected. These operations produce no authentication tag.
+
+### `crypto/chacha20poly1305` — Authenticated encryption
+
+`new` selects ChaCha20-Poly1305 and `newX` selects XChaCha20-Poly1305.
+Use the same nonce and additional data for `open` that you used for
+`seal`. A failed authentication returns an error.
+
+### `crypto/ed25519` — Ed25519 signatures
+
+`generateKey` returns a key pair. `newKeyFromSeed` takes a 32-byte seed.
+The private key exposes `seed` and the full 64-byte representation via
+`bytes`. `newPublicKey` accepts the 32-byte public encoding.
+`sign` and `verify` take the original message bytes.
+
+### `crypto/x25519` — X25519 keys
+
+`newPrivateKey` and `newPublicKey` copy 32-byte inputs. `bytes` returns a
+copy. Use `generateKey` to obtain a pair, `publicKey` to derive the public
+key and `ecdh` to compute the shared value with a peer. `scalarBaseMult`
+and `scalarMult` expose the corresponding operations on byte slices.
+
+### `crypto/ecdh` — Key agreement
+
+Select `Curve.p256`, `Curve.p384` or `Curve.x25519`. `generateKey`
+returns a private key. `newPublicKey` checks a peer's encoding for the
+selected curve. `ecdh` takes a reference to the peer public key.
+
+### `crypto/ecdsa` — ECDSA signatures
+
+Use `generateKey` or `newPrivateKey` for P-256, P-384 or P-521.
+`signASN1` and `verifyASN1` take a digest and use a DER signature.
+`PrivateKey.sign` takes a message and applies SHA-256, SHA-384 or
+SHA-512 respectively before signing.
+
+### `crypto/rsa` — RSA keys and signatures
+
+Use `generateKey` for a new private key. `newPrivateKey` imports key
+components. Use matching hash and label parameters for `encryptOAEP`
+and `decryptOAEP`. The package exposes PKCS #1 v1.5 and PSS signature
+operations on digests. `PrivateKey.sign` takes a message and uses
+RSA-PSS with SHA-256 and a 32-byte salt.
+
+### `crypto/jwt` — Compact signed tokens
+
+`sign` and `parse` use a shared secret with HS256, HS384 or HS512.
+`signWithKey` and `parseWithKey` use typed keys for EdDSA (Ed25519),
+ES256 (P-256), ES384 (P-384) and RS256, RS384 or RS512 (RSA with a
+modulus of at least 2048 bits). The verified parsers check the signature
+and time claims.
+`validate` checks expiration and the earliest permitted use. Check the
+issuer and audience against application requirements. `parseUnverified`
+decodes a token without authenticating it and leaves `valid` false.
+
+### `crypto/subtle` — Byte and integer operations
+
+Use `constantTimeCompare` for byte slices and `constantTimeByteEq` or
+`constantTimeEq` for scalar comparisons. `constantTimeSelect` and
+`constantTimeCopy` take a selection flag. `xorBytes` writes the XOR of the
+two inputs and returns the number of bytes written.
+
+### `crypto/jwk` — JSON Web Keys
+
+`parseKey` and `parseKeySet` accept at most 1 MiB of strict JSON with up
+to 128 nested containers. A set skips unknown key families and rejects
+malformed keys in known families. `findKey(kid)` returns the first match.
+Check `keyType()`, `keyId()`, `algorithm()` and the optional `keyUse()`
+against the application's policy before verification. An absent use
+remains unspecified. Enforce the expected algorithm independently.
+
+`toPublicKey()` imports two-prime RSA, P-256, P-384, P-521, Ed25519 and
+X25519 public components. Symmetric keys have no public part. RSA import
+accepts odd moduli of 512 to 16,384 bits. Use at least 2048 bits in new
+deployments. Public `bytes()` returns the modulus for RSA, the uncompressed
+point for EC and the raw 32-byte key for Ed25519 and X25519.
+
+`fromPublicKey(key, kid)` produces a public JWK. **Private JWKs retain
+their secrets.** Both parsed private keys and the result of
+`fromPrivateKey` include private material in `toJSON()`. Publish only
+an explicit public export. Serialization preserves extensions and member
+order, removing whitespace outside strings.
+
+`fetchKeySet(address)` applies a ten-second deadline to the complete
+transfer, accepts at most three redirects to HTTPS, requires a 200
+response with a JSON media type and applies the same 1 MiB limit.
+Only the initial URL may use HTTP on localhost, 127.0.0.1 or ::1.
+Use a trusted endpoint. The caller controls caching and refresh.
+
+### `crypto/x509` — Certificates and trust
+
+`parseCertificate` reads one DER certificate. `parseCertificates` reads a
+concatenated list. `parseCertificatePEM` selects the first certificate in a
+PEM file. A certificate must pass verification before its identity is trusted.
+
+```run
+package example
+
+use "crypto/x509"
+
+pub fun checkPeer(leafPem []byte, rootPem []byte) !bool {
+    let leaf = try x509.parseCertificatePEM(leafPem)
+    let root = try x509.parseCertificatePEM(rootPem)
+    var trusted = x509.newCertPool()
+    trusted.addCert(root)
+    let opts = x509.verifyOptions(@trusted, "api.example.test")
+    return try leaf.verify(opts)
+}
 ```
-Table             struct       — precomputed polynomial table
 
-make_table(poly int) Table              — build table from polynomial
-new(tab Table) hash.Hash32              — new Hash32 using table
-checksum(data []byte, tab Table) int    — compute CRC-32
-checksum_ieee(data []byte) int          — CRC-32 with IEEE polynomial
-update(crc int, tab Table, data []byte) int — update running CRC
+Set `opts.intermediates` to a separate pool of untrusted issuers. By default
+verification checks the current time and server authentication. A nonempty
+name must match a DNS or IP SAN. DNS wildcards cover one leftmost label.
+An empty name skips the identity check. Public fields are informational.
+Verification reparses the original signed bytes.
+
+A null roots argument loads the system PEM bundle. Set `SSL_CERT_FILE` or
+`SSL_CERT_DIR` to select an explicit local bundle or directory. Neither
+missing anchors nor a failed verification yields success. Restart to pick
+up changed contents at a cached path. The verifier accepts RSA signatures
+with SHA-2 and PKCS#1 v1.5 or PSS, ECDSA with SHA-2 on P-256, P-384 and
+P-521, and Ed25519. It requires RSA keys of at least 2048 bits. It checks
+the certificate chain, name constraints and allowed purposes. It does not
+check revocation, fetch missing issuers or evaluate policy OIDs.
+
+### `crypto/tls` — TLS connections
+
+Use `tls.defaultConfig()` to enable TLS 1.2 and TLS 1.3 with peer and
+hostname checks. The client derives the name from the address unless
+`serverName` overrides it. A null `rootCAs` selects the system PEM store.
+Keep verification enabled. Setting `insecureSkipVerify` disables chain and
+name checks and is unsafe with untrusted peers.
+
+```run
+package example
+
+use "crypto/tls"
+
+pub fun connect() !tls.ConnectionState {
+    var config = tls.defaultConfig()
+    config.nextProtos = []string{"http/1.1"}
+    var conn = try tls.dialWithDialer("tcp", "example.test:443", @config, 5000)
+    defer conn.close()
+    return conn.connectionState()
+}
 ```
 
-**Dependencies:** `hash`
-**Status:** Stub exists
+`dial` and `dialWithDialer` complete the handshake before returning. The
+last argument to `dialWithDialer` is a timeout in milliseconds. To serve,
+load a leaf-first PEM chain and its unencrypted key with
+`tls.loadX509KeyPair`, set `config.certificates`, then call
+`tls.newListener` on a TCP listener. Each `accept` performs a server
+handshake. Keys may use PKCS #8, SEC 1 or two-prime PKCS #1.
+TLS requires at least 2048 bits for RSA handshake signatures.
+Use `tls.client(conn, @config)` or `tls.server(conn, @config)` to
+perform the handshake on an existing connection.
 
----
+`read` returns zero after a clean close notification. A truncated transport
+returns an error. Copies share record counters, buffered reads and close
+state. Use `setReadDeadline`, `setWriteDeadline` or `setDeadline` for
+application I/O. A zero `time.Time` clears the deadline.
 
-### `hash/fnv` — FNV Hash
+The implementation negotiates X25519 or P-256 and AES-GCM or
+ChaCha20-Poly1305. TLS 1.2 requires extended master secret and ECDHE.
+`cipherSuites` selects the allowed TLS 1.2 AEAD suites. TLS 1.3 has a fixed
+preference order. Static RSA exchange, compression, client certificates,
+early data, session resumption and renegotiation are outside this profile.
+Certificate validation has the limitations described for `crypto/x509`.
 
-**Purpose:** FNV-1 and FNV-1a hash functions in 32, 64, and 128-bit variants.
+## System services
 
-**Key types and functions:**
-```
-new32() hash.Hash32                     — FNV-1 32-bit
-new32a() hash.Hash32                    — FNV-1a 32-bit
-new64() hash.Hash64                     — FNV-1 64-bit
-new64a() hash.Hash64                    — FNV-1a 64-bit
-new128() hash.Hash64                    — FNV-1 128-bit
-new128a() hash.Hash64                   — FNV-1a 128-bit
-```
+### `asm` — Processor features and ordering
 
-**Dependencies:** `hash`
-**Status:** Stub exists
+`arch` identifies the target. Check the corresponding `has` query, such
+as `hasAvx2` or `hasNeon`, before selecting a specialized code path.
+`cacheLineSize` reports the data cache line size in bytes and uses 64
+when the system cannot report it. `prefetch` is a hint.
 
----
+Use `fence` for a full barrier, `loadFence` for acquire ordering and
+`storeFence` for release ordering. On Windows Arm64, `flushCacheLine`
+issues a full memory fence. It cannot guarantee eviction or writeback
+on that target.
 
-### `crypto/subtle` — Constant-Time Operations
+### `numa` — Memory placement
 
-**Purpose:** Constant-time operations for avoiding timing side-channel attacks in cryptographic code.
+`nodeCount` returns at least one node. `available` reports whether there
+are multiple nodes. `cpuCount` and `memoryOnNode` return zero for an
+invalid node. `distance` returns 10 for local access and -1 if either
+node is invalid.
 
-**Key types and functions:**
-```
-constant_time_compare(a, b []byte) bool — constant-time byte comparison
-constant_time_eq(a, b int) bool         — constant-time integer equality
-constant_time_select(v, a, b int) int   — constant-time conditional select
-constant_time_copy(v int, dst, src []byte) — conditional copy
-xor_bytes(dst, a, b []byte) int         — XOR byte slices
-```
-
-**Dependencies:** None
-**Status:** Stub exists
-
----
-
-## P3 — Advanced/Specialized Packages
+Check the optional pointer from `nodeAlloc`, `localAlloc` or
+`interleaveAlloc` before use. Release a successful allocation with
+`free` using its original size in bytes. `bindThread` and
+`setMemoryPolicy` report failure with -1. `bindGreenThread` sets a
+scheduler preference and `preferredNode` returns -1 for no preference.
+Actual placement depends on the operating system and host topology.
 
 ### `simd` — SIMD Vector Operations
 
@@ -2370,284 +1400,139 @@ f32ToI32(v) vector                     — convert v4f32/v8f32 to v4i32/v8i32
   ordinary package loading.
 - `unsafe.alignof(T)` returns the natural SIMD alignment (`16` for 128-bit
   vectors, `32` for 256-bit vectors).
+- `f32ToI32` uses the current rounding direction for four lanes on SSE2
+  and up to eight on AVX. The default is nearest with ties to even.
+  Out-of-range inputs and NaNs produce the minimum signed 32-bit value
+  on those paths. Other paths truncate towards zero, saturate out-of-range
+  values and convert NaN to zero. The same rules apply to callbacks.
 
 **Dependencies:** None (compiler-recognized namespace lowered to runtime helpers/intrinsics)
 
----
+### `debug` — Debugging utilities
 
-### `numa` — NUMA-Aware Memory and Scheduling
+`stackTrace(skip)` starts with the immediate caller for zero and skips
+additional frames for positive values. A negative or excessive skip returns
+an empty slice. Each `StackFrame` exposes `function`, `file` and `line`.
+Without debug symbols or a symbolizer the file may be the module name and
+the line may be zero. Compile with `-g` and make `addr2line` on Linux or
+`atos` on macOS available to the program for source locations.
+`formatStack(frames)` emits a function name followed by an indented
+`file:line` on the next line. `printStack()` writes the trace to stderr.
 
-**Purpose:** Topology discovery, NUMA-aware allocation, and thread/green-thread affinity. Allows programs to optimize for memory locality on multi-socket systems.
+`assert(condition, message)` and `assertEq(expected, actual)` remain active
+in optimized programs. Equality includes the dynamic types. `todo(message)`
+and `unreachable(message)` always panic. `breakpoint()` lets a debugger
+stop execution on supported targets. On WASI it returns immediately.
 
-**Key types and functions:**
-```
-Node              struct       — NUMA node
-  id int
-  cpus []int
-  memory_total int
-  memory_free int
+### `runtime` — Runtime introspection
 
-Topology          struct       — system NUMA topology
-  nodes []Node
-  distances [][]int
+`numCpu()` reports logical CPUs. `numGoroutine()` includes the caller.
+`gomaxprocs(n)` returns the previous scheduler limit. Query it with zero.
+Choose the startup limit with the `RUN_MAXPROCS` environment variable.
+`yield()` gives another runnable task a chance to execute. `version()`
+returns the Run version.
 
-topology() Topology            — discover system NUMA topology
-available() bool               — is NUMA actually present?
-node_count() int               — number of NUMA nodes
-current_node() int             — NUMA node of calling thread
-preferred_node() int           — preferred allocation node
+`memStats()` reports `allocCount`, `freeCount`, `bytesAllocated`,
+`bytesFreed`, `generationChecks` and `generationFailures`. These counters
+can change concurrently. `gcDisable()` and `gcEnable()` control the
+process-wide generation checker.
 
-// Memory placement
-Allocator         struct       — NUMA-aware allocator
-local_alloc(size int) &byte              — allocate on current node
-node_alloc(node int, size int) &byte     — allocate on specific node
-interleave_alloc(size int) &byte         — interleave across nodes
+`caller(skip)` returns a `Caller` with `file`, `line` and `ok`.
+Zero selects the caller. Unavailable or invalid frames have `ok == false`.
+`stack()` returns a formatted stack trace.
 
-// Affinity
-bind_thread(node int) !              — bind current OS thread to node
-bind_green_thread(node int) !        — prefer scheduling on node
-set_memory_policy(policy Policy) !
+### `unsafe` — Borrowed pointers and storage layout
 
-Policy            sum type     — .local | .bind(node int) | .interleave | .preferred(node int)
-```
+A `Pointer` holds a byte address. Keep the owner alive and in place until
+the last use of every alias. Never retain an address across a slice growth,
+move or free, or write through a read-only borrow.
 
-**Dependencies:** `os`, `unsafe`
+```run
+package main
 
----
+use "unsafe"
 
-### `asm` — Inline Assembly Utilities
+type Header struct { tag byte, length int }
 
-**Purpose:** Helpers for working with Run's inline assembly blocks. Register constants, constraint helpers, and platform detection.
-
-**Key types and functions:**
-```
-Arch              sum type     — .x86_64 | .aarch64 | .riscv64 | .wasm32
-arch() Arch                    — current target architecture
-
-// Platform detection (compile-time constants)
-is_x86_64    bool
-is_aarch64   bool
-is_riscv64   bool
-is_wasm32    bool
-
-// CPU feature detection (runtime)
-has_avx() bool
-has_avx2() bool
-has_avx512() bool
-has_sse42() bool
-has_neon() bool
-has_sve() bool
-
-// Memory barriers
-fence()                        — full memory fence
-load_fence()                   — load-acquire fence
-store_fence()                  — store-release fence
-
-// Cache control
-prefetch(addr &byte)
-cache_line_size() int
-flush_cache_line(addr &byte)
+pub fun main() {
+    var data = []byte{1, 2, 3, 4}
+    p := unsafe.ptr(data)
+    unsafe.copy(unsafe.add(p, 1), p, 3)
+    view := unsafe.slice(p, 4, 4)
+    if view[1] != 1 or view[2] != 2 or view[3] != 3 { panic("copy failed") }
+    var length = unsafe.sizeof(Header)
+    field := unsafe.offsetof(Header, "length")
+    alignment := unsafe.alignof(Header)
+    r := unsafe.cast(&int, unsafe.ptr(&length))
+    r.* = field + alignment
+}
 ```
 
-**Dependencies:** `unsafe`
+- `ptr` accepts a mutable scalar reference, a byte slice, a reference to
+  that slice or a supported boxed value. An empty slice gives `nullPtr()`.
+  Check an address with `isNull` or compare two addresses with `eq`.
+- `add` and `sub` take byte displacements. Use `diff(a, b)` only within
+  one allocation. `align` rounds up to a positive power-of-two boundary.
+- `cast(&T, p)` and `cast(@T, p)` produce aligned mutable and read-only
+  scalar references. `cast(T, p)` means `cast(&T, p)`. The one-argument
+  `cast(p)` returns a boxed byte reference or null.
+- `slice(p, length, capacity)`, `slice(p, length)` and `read(p, length)`
+  borrow storage. The two-argument forms set capacity to length. These views
+  cannot grow. `write(p, data)` and `copy(dst, src, n)` allow overlap.
+  `zero(p, n)` clears bytes. A null address is valid only for zero bytes.
+  Address arithmetic checks integer overflow, not allocation boundaries.
+- `sizeof`, `alignof` and `offsetof` use target ABI layout. The first
+  argument is a type. Field names must be string literals. Record layout
+  describes the exported ABI. Managed Run records may use a different
+  internal representation. Take the address of a scalar field directly.
 
----
+`unsafe.loadByte(address)` and `unsafe.storeByte(address, value)` access one byte. `unsafe.loadWord(address)` and `unsafe.storeWord(address, value)` access eight bytes in native byte order, even at an unaligned address. Addresses and values are `int`. The general pointer conversion and layout functions above are still design work.
 
-### `embed` — Embed Files at Compile Time
+### `unsafe/memory` — Byte ranges
 
-**Purpose:** Embed file contents into the binary at compile time.
+#### Raw memory operations
 
-**Key types and functions:**
-```
-// Used via compiler directive
-// @embed("path/to/file") produces a []byte or string at compile time
+Import `unsafe/memory` to work with byte slices or buffers provided by a host. Keep both buffers alive for the entire call. The caller checks bounds and write permissions. Counts are measured in bytes. A nonpositive count performs no memory access and allows null addresses.
 
-File              struct       — embedded file
-  name string
-  data []byte
+| Run call | Result |
+| --- | --- |
+| `memory.memcpy(dst, src, count)` | Copies disjoint ranges and returns `dst`. |
+| `memory.memmove(dst, src, count)` | Copies possibly overlapping ranges and returns `dst`. |
+| `memory.memset(dst, value, count)` | Repeats the low byte of `value` and returns `dst`. |
+| `memory.memcmp(left, right, count)` | Returns zero for equal ranges. Otherwise the sign follows the first differing pair of unsigned bytes. |
+| `memory.indexByte(address, value, count)` | Returns the first byte offset equal to the low byte of `value`, or `-1` when absent. |
 
-Dir               struct       — embedded directory tree
-  (d @Dir) open(name string) !File
-  (d @Dir) read_dir() []string
-```
+All parameters and return values are `int`. In hosted programs, `unsafe.sliceData(data)` borrows the address of the first byte of a writable `[]byte`. It checks the generation and returns zero for an empty slice. A nonempty read-only slice is rejected. Keep the owner alive and obtain a fresh address after any append that can move the buffer. An integer address carries no lifetime or bounds checks.
 
-**Dependencies:** None (compiler feature)
+For a known writable span, `unsafe.fillBlock16(dst, value)`, `unsafe.fillBlock32(dst, value)` and `unsafe.fillBlock(dst, value)` write exactly 16, 32 and 64 bytes, respectively. They take two `int` arguments, repeat the low byte at any alignment and return no value. Each call requires the full span to be writable. `unsafe.streamFillBlock(dst, value)` writes 64 bytes with the same semantics and allows the backend to use non-temporal stores for long fills. The hint has no effect on the memory order or the alignment contract.
 
----
+```run
+package main
 
-### `debug` — Debugging Utilities
+use "fmt"
+use "unsafe"
+use "unsafe/memory"
 
-**Purpose:** Stack traces, assertions, and diagnostic tools for development.
-
-**Key types and functions:**
-```
-StackFrame        struct       — function, file, line
-stack_trace() []StackFrame     — capture current stack
-print_stack()                  — print stack to stderr
-assert(condition bool, msg string)  — panic with message if false
-unreachable(msg string)        — panic with "unreachable" message
-todo(msg string)               — panic with "not implemented" message
-breakpoint()                   — trigger debugger breakpoint
-```
-
-**Dependencies:** `fmt`, `os`
-
----
-
-### `runtime` — Runtime Introspection
-
-**Purpose:** Query and control the Run runtime: green thread count, memory stats, GC-free allocation stats, scheduler info.
-
-**Key types and functions:**
-```
-MemStats          struct       — allocator statistics
-  alloc_count int
-  free_count int
-  bytes_allocated int
-  bytes_freed int
-  generation_checks int
-  generation_failures int
-
-num_cpu() int                  — number of logical CPUs
-num_goroutine() int            — number of active green threads
-gomaxprocs(n int) int          — set/get OS thread count for scheduler
-mem_stats() MemStats           — memory allocator statistics
-version() string               — Run version string
-gc_disable()                   — disable generation checks (unsafe, for benchmarks)
-gc_enable()                    — re-enable generation checks
-yield()                        — yield current green thread to scheduler
+pub fun main() {
+    var data []byte = "abcd"
+    p := unsafe.sliceData(data)
+    memory.memmove(p + 1, p, len(data) - 1)
+    memory.memset(p, 'X', 1)
+    var text string = data
+    fmt.println(text) // Xabc
+}
 ```
 
-**Dependencies:** None (compiler builtins)
+In a [freestanding object](/reference/compiler-status/#direct-machine-code-generation), take the address and byte count from the caller.
 
----
+```run
+package buffer
 
-## Package Dependency Graph
+use "unsafe/memory"
 
+pub fun shift(address int, length int) {
+    if length <= 0 { return }
+    memory.memmove(address + 1, address, length - 1)
+    memory.memset(address, 0, 1)
+}
 ```
-                    ┌──────────┐
-                    │ unsafe   │
-                    └──────────┘
-                         │
-    ┌────────────────────┼────────────────────┐
-    │                    │                    │
-┌───▼──┐           ┌────▼───┐           ┌────▼──┐
-│  io  │           │  sync  │           │ numa  │
-└───┬──┘           └────────┘           └───────┘
-    │
-    ├──────────────┬──────────────┐
-    │              │              │
-┌───▼──┐      ┌───▼───┐     ┌───▼────┐
-│  os  │      │ bytes │     │  fmt   │
-└───┬──┘      └───┬───┘     └───┬────┘
-    │             │             │
-    ├─────────────┼─────────────┤
-    │             │             │
-┌───▼─────┐  ┌───▼────┐  ┌────▼───┐
-│strings  │  │strconv │  │  time  │
-└─────────┘  └────────┘  └────┬───┘
-                              │
-    ┌─────────────────────────┤
-    │                         │
-┌───▼──┐                 ┌───▼──────┐
-│ log  │                 │ context  │
-└──────┘                 └──────────┘
-
-┌─────────┐    ┌────────┐    ┌──────────┐    ┌───────────────┐
-│  net    │───▶│net/http│───▶│net/http2 │───▶│   net/grpc    │
-└─────────┘    └───┬────┘    └──────────┘    └───────┬───────┘
-                   │  │                              │
-                   │  ▼                              ▼
-                   │ ┌────────────┐        ┌────────────────┐
-                   │ │encoding/*  │        │ encoding/proto  │
-                   │ └────────────┘        └────────────────┘
-                   ▼
-              ┌─────────┐
-              │ metrics │◀── Prometheus exposition, push gateway
-              └─────────┘
-
-┌────────┐    ┌──────┐    ┌──────┐
-│  math  │    │ simd │    │ asm  │
-└───┬────┘    └──────┘    └──────┘
-    │
-┌───▼───────┐
-│ math/rand │
-└───────────┘
-```
-
-## Complete Package List
-
-| Package | Purpose | Priority | Dependencies |
-|---------|---------|----------|-------------|
-| `io` | I/O interfaces, buffered I/O, utilities | P0 | — |
-| `fmt` | Formatting and printing | P0 | `io` |
-| `os` | Files, processes, env, paths | P0 | `io` |
-| `errors` | Error creation, wrapping, inspection | P0 | — |
-| `strings` | String manipulation | P1 | — |
-| `bytes` | Byte slice utilities, Buffer | P1 | `io` |
-| `math` | Math functions and constants | P1 | — |
-| `math/rand` | Pseudo-random numbers | P1 | `math` |
-| `math/bits` | Bit counting, rotation, extended arithmetic | P1 | — |
-| `testing` | Test framework and assertions | P1 | `fmt`, `strings` |
-| `time` | Time, duration, timers | P1 | — |
-| `log` | Structured logging | P1 | `io`, `time`, `fmt` |
-| `strconv` | String/number conversions | P1 | `strings` |
-| `unicode` | Unicode character properties | P1 | — |
-| `unicode/utf8` | UTF-8 encoding/decoding | P1 | — |
-| `sort` | Sorting algorithms | P1 | — |
-| `bufio` | Scanner, line-by-line reading | P1 | `io`, `bytes` |
-| `iter` | Iterator protocol and combinators | P1 | — |
-| `slices` | Slice utilities | P1 | — |
-| `maps` | Map utilities | P1 | — |
-| `cmp` | Comparison and ordering | P1 | — |
-| `path` | OS-independent path manipulation | P1 | — |
-| `net` | TCP/UDP, DNS | P2 | `io`, `time`, `os` |
-| `net/http` | HTTP client and server | P2 | `net`, `io`, `fmt`, `strings`, `time`, `context`, `metrics` |
-| `net/http2` | HTTP/2 protocol | P2 | `net`, `net/http`, `io`, `sync`, `crypto/tls` |
-| `net/grpc` | gRPC client and server | P2 | `net`, `net/http2`, `encoding/proto`, `context`, `time`, `sync`, `crypto/tls` |
-| `encoding/proto` | Protocol Buffers | P2 | `bytes`, `io` |
-| `encoding/json` | JSON encode/decode | P2 | `io`, `strings`, `bytes`, `fmt` |
-| `encoding/csv` | CSV read/write | P2 | `io`, `strings`, `bytes` |
-| `encoding/base64` | Base64 encode/decode | P2 | — |
-| `encoding/hex` | Hex encode/decode | P2 | `bytes` |
-| `encoding/toml` | TOML parsing and serialization | P2 | `io` |
-| `encoding/yaml` | YAML parsing and serialization | P2 | `io` |
-| `encoding/xml` | XML parsing and serialization | P2 | `io` |
-| `crypto` | Hash/AEAD/signing interfaces, recommended defaults | P2 | `io` |
-| `crypto/sha256` | SHA-256 | P2 | `crypto` |
-| `crypto/sha512` | SHA-512 | P2 | `crypto` |
-| `crypto/hmac` | HMAC | P2 | `crypto` |
-| `crypto/aes` | AES block cipher | P2 | `crypto` |
-| `crypto/tls` | TLS connections | P2 | `crypto/*`, `net`, `io` |
-| `crypto/subtle` | Constant-time operations | P2 | — |
-| `sync` | Mutex, RwMutex, WaitGroup, Atomic | P2 | — |
-| `unsafe` | Raw pointers, type layout | P2 | — |
-| `context` | Cancellation and deadlines | P2 | `time` |
-| `metrics` | Application metrics, Prometheus exposition | P2 | `io`, `time`, `sync`, `context` |
-| `url` | URL parsing and escaping | P2 | `strings`, `strconv` |
-| `mime` | MIME types | P2 | `strings` |
-| `flag` | CLI flag parsing | P2 | `os`, `fmt`, `strconv` |
-| `cli` | CLI application framework | P3 | `flag`, `fmt`, `os`, `strings` |
-| `os/exec` | Run external commands | P2 | `os`, `io`, `bytes` |
-| `os/signal` | OS signal handling | P2 | `os` |
-| `regex` | Regular expressions | P2 | `strings` |
-| `hash` | Non-crypto hash functions | P2 | — |
-| `hash/crc32` | CRC-32 checksums | P2 | `hash` |
-| `hash/fnv` | FNV hash functions | P2 | `hash` |
-| `compress/flate` | DEFLATE compression | P2 | `io` |
-| `compress/gzip` | Gzip compression | P2 | `io`, `compress/flate` |
-| `compress/zlib` | Zlib compression | P2 | `io`, `compress/flate` |
-| `compress/zstd` | Zstandard compression | P2 | `io` |
-| `archive/tar` | Tar archives | P2 | `io`, `os`, `time` |
-| `archive/zip` | Zip archives | P2 | `io`, `os`, `compress/flate`, `time` |
-| `io/fs` | Virtual filesystem interface | P2 | `io` |
-| `html` | HTML escaping | P2 | — |
-| `text/template` | Text templating | P2 | `io` |
-| `simd` | SIMD vector operations | P3 | — |
-| `numa` | NUMA topology and allocation | P3 | `os`, `unsafe` |
-| `asm` | Assembly utilities, CPU features | P3 | `unsafe` |
-| `embed` | Compile-time file embedding | P3 | — |
-| `debug` | Stack traces, assertions | P3 | `fmt`, `os` |
-| `runtime` | Runtime introspection | P3 | — |
-
-**Total: 67 packages**

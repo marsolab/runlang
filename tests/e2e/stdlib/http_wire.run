@@ -1,0 +1,127 @@
+package http
+
+use "net/internal/httpwire"
+use "encoding/hex"
+use "os"
+use "fmt"
+use "strings"
+use "net"
+use "io"
+use "time"
+use "strconv"
+
+Script struct {
+    implements { net.Conn }
+    input string
+    offset chan int
+    out chan string
+    step int
+}
+
+fun (s Script) read(buf []byte) !int {
+    let offset = <-s.offset
+    var n = len(s.input) - offset
+    if n > len(buf) { n = len(buf) }
+    if n > s.step { n = s.step }
+    for i in 0..n { buf[i] = s.input[offset + i] }
+    s.offset <- offset + n
+    return n
+}
+
+fun (s Script) write(buf []byte) !int {
+    let old = <-s.out
+    let n = if len(buf) > 3 :: 3 else len(buf)
+    s.out <- old + string(buf[..n])
+    return n
+}
+
+fun (s Script) close() !void {}
+fun (s Script) localAddr() net.Addr { var a net.TcpAddr
+    return a }
+fun (s Script) remoteAddr() net.Addr { var a net.TcpAddr
+    return a }
+fun (s Script) setDeadline(t time.Time) !void {}
+fun (s Script) setReadDeadline(t time.Time) !void {}
+fun (s Script) setWriteDeadline(t time.Time) !void {}
+
+fun scripted(data string, step int) Script {
+    let s = Script{input: data, offset: alloc(chan int, 1), out: alloc(chan string, 1), step: step}
+    s.offset <- 0
+    s.out <- ""
+    return s
+}
+
+fun encoded(s string) string { let data []byte = s
+    return hex.encode(data) }
+
+fun readAllBody(reader io.ReadCloser?) !string {
+    switch reader {
+        .some(b) :: { return string(try io.readAll(b)) },
+        .null :: { return "" },
+    }
+}
+
+fun checkWire(mode string, step int, data string) !string {
+    let s = scripted(data, step)
+    var cursor httpwire.Cursor
+    if mode == "req" or mode == "limit" {
+        let r = try readRequest(&cursor, s, if mode == "limit" :: 64 else 0)
+        let body = try readAllBody(r.body)
+        return fmt.sprintf("%s %s %s %s %d %t %s|%s", r.method.string(), r.requestUri, r.host, r.proto,
+            r.contentLength, r.close, encoded(body), encoded(<-s.out))
+    }
+    if mode == "pair" {
+        let first = try readRequest(&cursor, s, 0)
+        switch first.body {
+            .some(b) :: {
+                try b.close()
+                switch asWireBody(b) {
+                    .some(w) :: { if not w.resume(&cursor) { return "no reuse" } },
+                    .null :: { panic("wrong body") },
+                }
+            },
+            .null :: {},
+        }
+        let second = try readRequest(&cursor, s, 0)
+        return second.requestUri
+    }
+    if mode == "write" or mode == "fixed" or mode == "inject" {
+        var r = try newRequest(Method.post, "http://test:80/a%2Fb?k=v#frag", null)
+        r.body = memoryBody(data)
+        r.contentLength = if mode == "fixed" :: len(data) else -1
+        if mode == "inject" { r.header.set("X-Injected", "\r\nBad: value") }
+        try writeRequest(s, r, false)
+        return encoded(<-s.out)
+    }
+    let ready = alloc(chan bool, 1)
+    let method = if mode == "head" :: Method.head else Method.get
+    var response = try readResponse(&cursor, s, method, fun(reuse bool) { ready <- reuse })
+    var text = ""
+    if mode != "drain" { text = try readAllBody(response.body) }
+    try response.close()
+    try response.close()
+    return fmt.sprintf("%d %s %d %t %s|%s|%s", response.status.code(), response.proto, response.contentLength,
+        <-ready, encoded(text), response.trailer.get("X-Test"), response.trailer.get("Content-Length"))
+}
+
+fun testWire() !void {
+    let args = os.args()
+    let data = string(try os.readFile(args[1]))
+    for line in strings.split(data, "\n") {
+        let fields = strings.fields(line)
+        if len(fields) == 0 { continue }
+        let step = try strconv.atoi(fields[1])
+        let message = string(try hex.decode(fields[2][1..]))
+        switch checkWire(fields[0], step, message) {
+            .ok(output) :: { fmt.println(output) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch testWire() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

@@ -1,7 +1,5 @@
 package signal
 
-use "os"
-
 // Signal represents an operating system signal.
 pub type Signal = .interrupt
     | .terminate
@@ -15,29 +13,65 @@ pub type Signal = .interrupt
     | .stop
     | .quit
 
-// notify causes the package to relay incoming signals to c.
-// If no signals are provided, all incoming signals will be relayed.
-// Signal delivery will not block sending to c.
+
+// The mask uses the runtime's platform-independent ordinal table.
+// Terminal stop means SIGTSTP. SIGSTOP cannot be caught.
+fun bit(s Signal) int {
+    switch s {
+        .interrupt :: { return 1 },
+        .terminate :: { return 2 },
+        .hangup :: { return 4 },
+        .usr1 :: { return 8 },
+        .usr2 :: { return 16 },
+        .pipe :: { return 32 },
+        .alarm :: { return 64 },
+        .child :: { return 128 },
+        .cont :: { return 256 },
+        .stop :: { return 512 },
+        .quit :: { return 1024 },
+    }
+}
+
+fun mask(signals []Signal) int {
+    if len(signals) == 0 { return 2047 }
+    var result = 0
+    for s in signals {
+        let flag = bit(s)
+        if result / flag % 2 == 0 { result = result + flag }
+    }
+    return result
+}
+
+// Subscribe to all supported signals when the list is empty. Calls for
+// the same channel add to its subscriptions. Delivery never blocks, so
+// supply room in the channel. Targets without POSIX signals do not notify.
 pub fun notify(c chan Signal, signals ...Signal) {
+    __builtin_runtime_signal_notify(c, mask(signals))
 }
 
-// stop causes the package to stop relaying incoming signals to c.
-pub fun stop(c chan Signal) {
+// Detach this channel without closing it or discarding queued values.
+pub fun stop(c chan Signal) { __builtin_runtime_signal_stop(c) }
+
+// Remove subscriptions and ignore the selected signals, or all if empty.
+pub fun ignore(signals ...Signal) { __builtin_runtime_signal_ignore(mask(signals)) }
+
+// Remove subscriptions and restore default dispositions.
+pub fun reset(signals ...Signal) { __builtin_runtime_signal_reset(mask(signals)) }
+
+// Copies share the same subscription. Its channel closes after the first
+// matching signal or an explicit cancellation, whichever comes first.
+pub Notification struct {
+    pub done chan struct {}
 }
 
-// ignore causes the provided signals to be ignored.
-// If no signals are provided, all incoming signals are ignored.
-pub fun ignore(signals ...Signal) {
+// Cancel an abandoned subscription. Repeated calls are safe, including
+// after delivery and on targets without signal delivery.
+pub fun (n @Notification) cancel() {
+    __builtin_runtime_signal_cancel(n.done)
 }
 
-// reset undoes the effect of any prior calls to notify or ignore
-// for the provided signals. If no signals are provided, all signal
-// handlers are reset.
-pub fun reset(signals ...Signal) {
-}
-
-// notifyContext returns a context that is cancelled when one of the
-// provided signals is received.
-pub fun notifyContext(signals ...Signal) struct { done chan struct {}, cancel fun() } {
-    return .{ done: alloc(chan struct {}), cancel: fun() {} }
+pub fun notifyContext(signals ...Signal) Notification {
+    let done = alloc(chan struct {})
+    __builtin_runtime_signal_watch(done, mask(signals))
+    return Notification{done: done}
 }

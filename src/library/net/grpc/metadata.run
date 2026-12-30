@@ -1,0 +1,142 @@
+package grpc
+
+use "context"
+use "encoding/base64"
+use "net/internal/h2"
+use "sort"
+use "strings"
+
+// Binary values are raw bytes held in strings. The wire codec, not the
+// caller, applies Base64 to keys with a -bin suffix.
+pub fun newMetadata() Metadata {
+    return Metadata{data: alloc(map[string][]string), initialized: true}
+}
+
+fun reserved(name string) bool {
+    if strings.hasPrefix(name, "grpc-") { return true }
+    switch name {
+        "te", "content-type", "user-agent", "host", "content-length", "transfer-encoding", "connection",
+        "keep-alive", "upgrade", "proxy-connection", "trailer" :: { return true },
+        _ :: { return false },
+    }
+}
+
+fun validKey(key string) bool {
+    if key == "" or reserved(key) { return false }
+    for c in key {
+        if (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.' { continue }
+        return false
+    }
+    return true
+}
+
+fun validate(key string, value string) !void {
+    if not validKey(key) { return GrpcError.invalidMetadata }
+    if strings.hasSuffix(key, "-bin") { return }
+    for c in value { if c < 32 or c > 126 { return GrpcError.invalidMetadata } }
+    if len(value) > 0 and (value[0] == ' ' or value[len(value) - 1] == ' ') { return GrpcError.invalidMetadata }
+}
+
+pub fun (m &Metadata) set(key string, value string) !void {
+    try validate(key, value)
+    if not m.initialized { m.* = newMetadata() }
+    m.data[key] = []string{value}
+}
+
+pub fun (m &Metadata) add(key string, value string) !void {
+    try validate(key, value)
+    m.insert(key, value)
+}
+
+fun (m &Metadata) insert(key string, value string) {
+    if not m.initialized { m.* = newMetadata() }
+    if not hasKey(m.data, key) { m.data[key] = []string{value} }
+    else { m.data[key] = append(m.data[key], value) }
+}
+
+pub fun (m @Metadata) get(key string) string {
+    if not m.initialized or not hasKey(m.data, key) { return "" }
+    return m.data[key][0]
+}
+
+pub fun (m @Metadata) values(key string) []string {
+    var values = alloc([]string, 0)
+    if m.initialized and hasKey(m.data, key) {
+        for v in m.data[key] { values = append(values, v) }
+    }
+    return values
+}
+
+pub fun (m @Metadata) keys() []string {
+    var names = alloc([]string, 0)
+    if m.initialized {
+        for key, values in m.data { names = append(names, key) }
+    }
+    sort.stringsSort(names)
+    return names
+}
+
+fun (m @Metadata) snapshot() Metadata {
+    var result = newMetadata()
+    for key in m.keys() { result.data[key] = m.values(key) }
+    return result
+}
+
+let outgoingKey = "net/grpc.outgoing"
+let incomingKey = "net/grpc.incoming"
+
+pub fun withMetadata(ctx context.Context, md Metadata) context.Context {
+    return context.withValue(ctx, outgoingKey, md.snapshot())
+}
+
+fun metadataFrom(ctx context.Context, key string) Metadata {
+    let value = ctx.value(key)
+    if value == null { return newMetadata() }
+    let md Metadata? = __builtin_unwrap(value)
+    if md == null { return newMetadata() }
+    let stored = __builtin_unwrap(md)
+    return stored.snapshot()
+}
+
+pub fun incomingMetadata(ctx context.Context) Metadata {
+    return metadataFrom(ctx, incomingKey)
+}
+
+fun binaryValue(text string) !string {
+    let token = strings.trim(text)
+    var end = len(token)
+    for end > 0 and token[end - 1] == '=' { end = end - 1 }
+    switch base64.rawStdEncoding.decode(token[..end]) {
+        .ok(data) :: {
+            if base64.rawStdEncoding.encode(data) == token or base64.stdEncoding.encode(data) == token { return string(data) }
+        },
+        .err(_) :: {},
+    }
+    return GrpcError.invalidMetadata
+}
+
+fun parseMetadata(fields []h2.Field) !Metadata {
+    var md = newMetadata()
+    for f in fields {
+        if reserved(f.name) and f.name != "grpc-status-details-bin" { continue }
+        if strings.hasSuffix(f.name, "-bin") {
+            if f.name != "grpc-status-details-bin" and not validKey(f.name) { return GrpcError.invalidMetadata }
+            for part in strings.split(f.value, ",") { md.insert(f.name, try binaryValue(part)) }
+        } else { try md.add(f.name, f.value) }
+    }
+    return md
+}
+
+fun addMetadata(fields []h2.Field, md Metadata) ![]h2.Field {
+    var result = fields
+    for key in md.keys() {
+        for value in md.values(key) {
+            try validate(key, value)
+            if strings.hasSuffix(key, "-bin") {
+                let data []byte = value
+                result = append(result, h2.field(key, base64.rawStdEncoding.encode(data)))
+            } else { result = append(result, h2.field(key, value)) }
+        }
+    }
+    return .ok(result)
+}

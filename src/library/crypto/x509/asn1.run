@@ -1,0 +1,162 @@
+package x509
+
+use "crypto/internal/der"
+use "strings"
+use "time"
+use "unicode/utf8"
+
+fun digits(buf []byte, pos int, n int) !int {
+    var value = 0
+    for i in pos..pos + n {
+        if buf[i] < '0' or buf[i] > '9' { return CertError.malformedCertificate }
+        value = value * 10 + int(buf[i]) - 48
+    }
+    return value
+}
+
+fun certificateTime(item der.Element) !time.Time {
+    let data = item.data
+    var year = 0
+    if item.tag == 23 and len(data) == 13 {
+        year = try digits(data, 0, 2)
+        if year >= 50 { year = year + 1900 }
+        else { year = year + 2000 }
+    } else if item.tag == 24 and len(data) == 15 {
+        year = try digits(data, 0, 4)
+        if year < 2050 { return CertError.malformedCertificate }
+    } else { return CertError.malformedCertificate }
+    if data[len(data) - 1] != 'Z' { return CertError.malformedCertificate }
+    let start = len(data) - 11
+    let month = try digits(data, start, 2)
+    let day = try digits(data, start + 2, 2)
+    let hour = try digits(data, start + 4, 2)
+    let minute = try digits(data, start + 6, 2)
+    let second = try digits(data, start + 8, 2)
+    if month == 0 or month > 12 or day == 0 or day > 31 or hour > 23 or minute > 59 or second > 59 {
+        return CertError.malformedCertificate
+    }
+    let t = time.date(year, month, day, hour, minute, second, 0, @time.utc)
+    if t.day() != day { return CertError.malformedCertificate }
+    return t
+}
+
+fun ascii(data []byte) !string {
+    for c in data {
+        if c < 32 or c >= 127 { return CertError.malformedCertificate }
+    }
+    return .ok(string(data))
+}
+
+fun attribute(item der.Element) !string {
+    let data = item.data
+    if item.tag == 12 {
+        if not utf8.valid(data) { return CertError.malformedCertificate }
+        return .ok(string(data))
+    }
+    if item.tag == 19 {
+        for c in data {
+            if (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') { continue }
+            var allowed = false
+            for b in " '()+,-./:=?" { if b == c { allowed = true } }
+            if not allowed { return CertError.malformedCertificate }
+        }
+        return .ok(string(data))
+    }
+    if item.tag == 22 or item.tag == 18 { return try ascii(data) }
+    if item.tag != 20 and item.tag != 30 and item.tag != 28 { return CertError.malformedCertificate }
+    var width = 1
+    if item.tag == 30 { width = 2 }
+    if item.tag == 28 { width = 4 }
+    if len(data) % width != 0 { return CertError.malformedCertificate }
+    var out strings.Builder
+    var buf = []byte{0, 0, 0, 0}
+    for i in 0..len(data) / width {
+        var r = 0
+        for j in 0..width { r = r * 256 + int(data[i * width + j]) }
+        let n = utf8.encode(buf, r)
+        if n == 0 { return CertError.malformedCertificate }
+        for j in 0..n { out.writeByte(buf[j]) }
+    }
+    return .ok(out.string())
+}
+
+fun readName(item der.Element) !Name {
+    if item.tag != 48 { return CertError.malformedCertificate }
+    var name Name
+    var r = der.input(item.data)
+    for r.more() {
+        var set = try r.child(49)
+        if not set.more() { return CertError.malformedCertificate }
+        for set.more() {
+            var pair = try set.sequence()
+            let id = try pair.oid()
+            let val = try attribute(try pair.next())
+            try pair.end()
+            if id == "2.5.4.3" { name.commonName = val }
+            if id == "2.5.4.10" { name.organization = append(name.organization, val) }
+            if id == "2.5.4.11" { name.organizationalUnit = append(name.organizationalUnit, val) }
+            if id == "2.5.4.6" { name.country = append(name.country, val) }
+        }
+    }
+    return .ok(name)
+}
+
+fun decodeCertificate(encoded string) !Certificate {
+    let raw []byte = encoded
+    try der.validate(raw)
+    var top = der.input(raw)
+    var outer = try top.sequence()
+    try top.end()
+    let body = try outer.next()
+    if body.tag != 48 { return CertError.malformedCertificate }
+    let alg = try outer.next()
+    var cert Certificate
+    cert.pathLimit = -1
+    cert.signatureAlgorithm = try signatureType(alg)
+    cert.signature = try outer.bits()
+    if len(cert.signature) == 0 { return CertError.malformedCertificate }
+    try outer.end()
+    var fields = der.input(body.data)
+    var version = 0
+    if fields.peek() == 160 {
+        var explicit = try fields.child(160)
+        version = try explicit.number()
+        try explicit.end()
+        if version < 1 or version > 2 { return CertError.malformedCertificate }
+    }
+    cert.serialNumber = try fields.integer()
+    if len(cert.serialNumber) > 20 or (len(cert.serialNumber) == 1 and cert.serialNumber[0] == 0) {
+        return CertError.malformedCertificate
+    }
+    let inner = try fields.next()
+    if string(inner.raw) != string(alg.raw) { return CertError.malformedCertificate }
+    let issuer = try fields.next()
+    if len(issuer.data) == 0 { return CertError.malformedCertificate }
+    cert.rawIssuer = issuer.raw
+    cert.issuer = try readName(issuer)
+    var validity = try fields.sequence()
+    cert.notBefore = try certificateTime(try validity.next())
+    cert.notAfter = try certificateTime(try validity.next())
+    try validity.end()
+    if cert.notAfter.before(cert.notBefore) { return CertError.malformedCertificate }
+    let subject = try fields.next()
+    cert.rawSubject = subject.raw
+    cert.subject = try readName(subject)
+    cert.publicKey = try subjectKey(try fields.sequence())
+    for tag in []int{129, 130} {
+        if fields.peek() == tag {
+            if version == 0 or not der.validBits(try fields.take(tag)) { return CertError.malformedCertificate }
+        }
+    }
+    if fields.more() {
+        if version != 2 { return CertError.malformedCertificate }
+        var extensions = try fields.child(163)
+        try cert.readExtensions(try extensions.sequence())
+        try extensions.end()
+    }
+    try fields.end()
+    cert.tbs = body.raw
+    cert.encoded = encoded
+    cert.raw = raw
+    return .ok(cert)
+}

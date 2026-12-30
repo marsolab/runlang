@@ -1,0 +1,365 @@
+package main
+
+// A cached parse is an outline of a successful file: import sites, stable
+// declaration positions, and the exact extent of each parsed function body.
+// A changed file is parsed in isolation before we trust any of its boundaries.
+// Retain the original text and offsets even for elided bodies.
+fun checkTokens(c &CheckCache, source string, origin int) []Token {
+    tokens := alloc([]Token,32)
+    offset := 0
+    for true {
+        t := nextToken(source,offset)
+        if c.onlyFunctions and (t.tag == "kw_pub" or t.tag == "kw_fun" or t.tag == "kw_inline") {
+            end := c.omit[origin+t.start]
+            if end > 0 {
+                offset = end-origin
+                continue
+            }
+        }
+        tokens = append(tokens,t)
+        if t.tag == "eof" { break }
+        offset = t.end
+        if t.tag == "l_brace" {
+            end := c.skip[origin+t.start]
+            if end > 0 { offset = end-origin-1 }
+        }
+    }
+    return tokens
+}
+
+fun checkBodyEnd(p &Parser, token int) int {
+    depth := 0
+    for i in token..len(p.tokens) {
+        t := p.tokens[i]
+        if t.tag == "l_brace" { depth = depth+1 }
+        if t.tag == "r_brace" {
+            depth = depth-1
+            if depth == 0 { return t.end }
+        }
+    }
+    return 0
+}
+
+// Resolve the same local receiver and method token as methodName. A signature
+// edit can introduce a previously missing candidate even with the same number
+// of declarations. Unsupported receiver forms require a full check.
+fun checkCandidateKey(p &Parser, n AstNode, pkg int) string {
+    count := 0
+    for p.extra[n.lhs+count] != count { count = count+1 }
+    recv := p.extra[n.lhs+count+1]
+    if recv == 0 { return "" }
+    ty := p.nodes[p.nodes[recv].lhs]
+    if ty.tag == "type_ptr" or ty.tag == "type_const_ptr" { ty = p.nodes[ty.lhs] }
+    if ty.tag != "type_name" { return "" }
+    owner := p.tokens[ty.mainToken]
+    member := p.tokens[ty.mainToken+2]
+    return packageSymbol(pkg,p.source[owner.start..owner.end]) + "." + p.source[member.start..member.end]
+}
+
+// A record containing plain scalar fields has no transitive layout, ownership
+// or default-expression dependencies. Keep complex shapes in the namespace.
+fun checkSimpleRecord(p &Parser, n AstNode) bool {
+    if n.tag != "type_decl" or n.rhs != 0 { return false }
+    fields := p.nodes[n.lhs]
+    if fields.tag != "type_anon_struct" { return false }
+    for i in 0..fields.rhs {
+        f := p.nodes[p.extra[fields.lhs+i]]
+        ty := p.nodes[f.lhs]
+        if f.rhs != 0 or ty.tag != "type_name" { return false }
+        tok := p.tokens[ty.mainToken]
+        name := p.source[tok.start..tok.end]
+        if not isNumber(name) and name != "bool" { return false }
+    }
+    return true
+}
+
+// Global initializers maintain a separate transitive graph. Avoid injecting
+// type reads into it. In that case any layout edit triggers a full check.
+fun checkRecordRead(b &Backend, ty string) {
+    id := b.records[ty]
+    if len(b.globals.order) == 0 and id != 0 and b.nodes[id].tag == "type_decl" {
+        globalDependency(b,id)
+    }
+}
+
+// The layout guards import sites, visibility, global bindings, complex types
+// and free function names. Track methods, signatures (including ownership),
+// simple record fields and function bodies as separate facts.
+fun checkOutline(c &CheckCache, p &Parser, root AstNode, index int, path string, pkg int, origin int, source string, comparing bool) bool {
+    saved := c.files[index]
+    first := if comparing :: saved.first else c.declCount+1
+    layout := cacheHash()
+    last := 0
+    count := 0
+    for i in 0..root.rhs {
+        n := p.nodes[p.extra[root.lhs+i]]
+        outer := p.tokens[n.mainToken].start-origin
+        if n.tag == "inline_decl" { n = p.nodes[n.lhs] }
+        if n.tag == "pub_decl" { n = p.nodes[n.lhs] }
+        if n.tag == "package_decl" or n.tag == "import_decl" { continue }
+        isRecord := checkSimpleRecord(p,n)
+        var brace = 0
+        if n.tag == "fn_decl" and n.rhs != 0 {
+            brace = p.nodes[n.rhs].mainToken
+        } else {
+            c.onlyFunctions = false
+            if not isRecord { continue }
+            brace = p.nodes[n.lhs].mainToken+1
+            for p.tokens[brace].tag == "newline" { brace = brace+1 }
+            if p.tokens[brace].tag != "l_brace" { continue }
+        }
+        start := p.tokens[n.mainToken].start-origin
+        open := p.tokens[brace].start-origin
+        end := checkBodyEnd(p,brace)-origin
+        if start < last or open <= start or end <= open+1 or end > len(source) {
+            c.path = ""
+            return false
+        }
+        name := p.tokens[n.mainToken+1]
+        if name.tag == "l_paren" { c.onlyFunctions = false }
+        cacheBytes(&layout,source[last..name.end-origin])
+        last = end
+        id := first+count
+        sig := checkDigest(source[start..open])
+        body := checkDigest(source[open..end])
+        item := CheckDecl{record:isRecord,misses:alloc([]CacheHash,0),outer:outer,name:name.start-origin,nameEnd:name.end-origin,start:start,open:open,end:end,signature:sig,body:body,reads:alloc([]int,0)}
+        if comparing {
+            if count >= saved.count { return false }
+            old := c.decls[id]
+            if old.record != isRecord { return false }
+            item.reads = old.reads
+            item.misses = old.misses
+            item.initializer = old.initializer
+            item.dirty = not sameFact(body,old.body) or not sameFact(sig,old.signature)
+            if not sameFact(sig,old.signature) or (isRecord and item.dirty) {
+                c.changed[id] = true
+                if name.tag == "l_paren" {
+                    key := checkCandidateKey(p,n,pkg)
+                    if key == "" { return false }
+                    version := checkDigest(key)
+                    c.candidates[cacheName(&version)] = true
+                }
+            }
+        }
+        c.decls[id] = item
+        if not comparing { c.at[origin+start] = id }
+        count = count+1
+    }
+    cacheBytes(&layout,source[last..])
+    if comparing and (saved.count != count or not sameFact(layout,saved.layout)) { return false }
+    c.files[index] = CheckFile{input:c.inputs[path],layout:layout,first:first,count:count}
+    if not comparing { c.declCount = c.declCount+count }
+    return true
+}
+
+// Reuse the checker's resolved declaration edges, including function values
+// and bound methods. A body consumes the callee's contract, not its source.
+// Builds and test executables always compile all bodies from current sources.
+fun checkRememberReads(c &CheckCache, b &Backend) {
+    if len(b.globals.assets.inputs) != 0 or len(b.contracts.loaded) != 0 {
+        c.path = ""
+        return
+    }
+    if not c.selective { checkInitializers(c,b) }
+    root := b.nodes[0]
+    for i in 0..root.rhs {
+        id := checkDecl(b,b.extra[root.lhs+i])
+        n := b.nodes[id]
+        if n.tag == "type_decl" and len(b.globals.order) != 0 {
+            slot := c.at[b.tokens[n.mainToken].start]
+            if slot != 0 {
+                item := c.decls[slot]
+                item.initializer = true
+                c.decls[slot] = item
+            }
+        }
+        if n.tag != "fn_decl" or n.rhs == 0 { continue }
+        index := c.at[b.tokens[n.mainToken].start]
+        if index == 0 { c.path = ""
+            return }
+        body := c.decls[index]
+        if c.selective and not body.dirty { continue }
+        reads := alloc([]int,0)
+        link := b.globals.heads[id]
+        for link != 0 {
+            edge := b.globals.edges[link]
+            other := b.nodes[edge.target]
+            if other.tag == "fn_decl" or other.tag == "type_decl" {
+                target := c.at[b.tokens[other.mainToken].start]
+                if target != 0 { reads = append(reads,target) }
+            }
+            link = edge.next
+        }
+        body.reads = reads
+        missed := alloc([]CacheHash,0)
+        link = b.globals.missedHeads[id]
+        for link != 0 {
+            miss := b.globals.misses[link]
+            missed = append(missed,miss.key)
+            link = miss.next
+        }
+        body.misses = missed
+        c.decls[index] = body
+    }
+}
+
+// Initializers depend on transitive bodies as well as signatures. Record
+// their closure after resolving interface dispatch. If any member changes,
+// rebuild all edges and run the ordinary global cycle check.
+fun checkInitializers(c &CheckCache, b &Backend) {
+    work := alloc([]int,len(b.globals.order))
+    for id in b.globals.order { work = append(work,id) }
+    seen := alloc(map[int]bool)
+    i := 0
+    for i < len(work) {
+        id := work[i]
+        i = i+1
+        if seen[id] { continue }
+        seen[id] = true
+        node := b.nodes[id]
+        if node.tag == "fn_decl" and node.rhs != 0 {
+            index := c.at[b.tokens[node.mainToken].start]
+            if index != 0 {
+                body := c.decls[index]
+                body.initializer = true
+                c.decls[index] = body
+            }
+        }
+        link := b.globals.heads[id]
+        for link != 0 {
+            edge := b.globals.edges[link]
+            work = append(work,edge.target)
+            link = edge.next
+        }
+    }
+}
+
+fun checkPlan(c &CheckCache, g &PackageGraph) string {
+    if c.path == "" { return "disabled" }
+    if c.fileCount != g.fileCount { return "full" }
+    changed := 0
+    for i in 0..g.fileCount {
+        file := g.files[i]
+        input := c.inputs[file.path]
+        saved := c.files[i]
+        if not sameFact(saved.input.identity,input.identity) { return "files" }
+        if sameFact(saved.input.content,input.content) { continue }
+        changed = changed+1
+        p := parseDocument(file.source)
+        if p.errorCount != 0 { return "syntax" }
+        if not checkOutline(c,&p,p.nodes[0],i,file.path,file.packageId,0,file.source,true) { return "namespace" }
+    }
+    if changed == 0 { return "hit" }
+    origin := 0
+    for i in 0..g.fileCount {
+        f := c.files[i]
+        source := g.files[i].source
+        for j in f.first..f.first+f.count {
+            body := c.decls[j]
+            if body.end > len(source) or source[body.open] != '{' or source[body.end-1] != '}' { return "invalid" }
+            if len(c.changed) != 0 {
+                for target in body.reads {
+                    if c.changed[target] {
+                        body.dirty = true
+                        break
+                    }
+                }
+            }
+            if len(c.candidates) != 0 {
+                for key in body.misses {
+                    if c.candidates[cacheName(&key)] { body.dirty = true }
+                }
+            }
+            if body.dirty and body.initializer { return "globals" }
+            if body.dirty {
+                f.size = 0
+                c.decls[j] = body
+            }
+            if not c.onlyFunctions or body.dirty {
+                c.at[origin+body.start] = j
+                if not body.dirty and not body.record { c.skip[origin+body.open] = origin+body.end }
+            }
+        }
+        c.files[i] = f
+        origin = origin+len(source)+1
+    }
+    if c.onlyFunctions { checkRequiredNames(c,g) }
+    c.selective = true
+    return "partial"
+}
+
+// In a graph of free functions there are no implicit method candidates,
+// default expressions or initialization edges. All possible new references
+// in a changed body are spelled in its tokens. Keep those declarations even
+// when the last successful check did not read them (including shadowed
+// built-ins), plus the entry point. Keep the full namespace in every other
+// graph. No file, import or source coordinate is removed.
+fun checkRequiredNames(c &CheckCache, g &PackageGraph) {
+    names := alloc(map[string]bool)
+    names["main"] = true
+    for i in 0..g.fileCount {
+        f := c.files[i]
+        source := g.files[i].source
+        for j in f.first..f.first+f.count {
+            body := c.decls[j]
+            if not body.dirty { continue }
+            pos := body.start
+            for pos < body.end {
+                token := nextToken(source,pos)
+                if token.tag == "eof" { break }
+                if isNameToken(token.tag) { names[source[token.start..token.end]] = true }
+                pos = token.end
+            }
+        }
+    }
+    origin := 0
+    for i in 0..g.fileCount {
+        f := c.files[i]
+        source := g.files[i].source
+        for j in f.first..f.first+f.count {
+            body := c.decls[j]
+            if body.dirty { continue }
+            if names[source[body.name..body.nameEnd]] {
+                c.at[origin+body.start] = j
+                c.skip[origin+body.open] = origin+body.end
+            } else {
+                c.omit[origin+body.outer] = origin+body.end
+            }
+        }
+        origin = origin+len(source)+1
+    }
+}
+
+fun checkPackageCached(paths []string, g &PackageGraph) BackendResult {
+    start := profileStart()
+    plan := checkPlan(&g.reuse,g)
+    if plan == "hit" {
+        profileEnd(start,"bodies",0,plan)
+        return BackendResult{code:"",diagnostic:""}
+    }
+    if g.reuse.path != "" and not g.reuse.selective {
+        g.reuse.fileCount = g.fileCount
+        g.reuse.declCount = 0
+        g.reuse.onlyFunctions = true
+        g.reuse.at = alloc(map[int]int)
+    }
+    result := analyzePackage(paths,g,false,false,true)
+    profileEnd(start,"bodies",g.reuse.checked,plan)
+    if result.diagnostic != "" and g.reuse.selective {
+        // Reconstruct even secondary errors, suggestions and source locations
+        // with a complete tree. Failed checks never replace a good snapshot.
+        g.reuse.path = ""
+        g.reuse.selective = false
+        retry := profileStart()
+        g.reuse.checked = 0
+        full := analyzePackage(paths,g,false,false,true)
+        profileEnd(retry,"diagnostic-bodies",g.reuse.checked,"full")
+        return full
+    }
+    if result.diagnostic == "" and g.reuse.path != "" {
+        writing := profileStart()
+        ok := writeCheckCache(&g.reuse)
+        profileEnd(writing,"check-cache",g.reuse.declCount,if ok :: "stored" else "unwritable")
+    }
+    return result
+}

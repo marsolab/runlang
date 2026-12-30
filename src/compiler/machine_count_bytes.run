@@ -1,0 +1,70 @@
+package main
+
+// count_bytes consumes a positive multiple of 64 no larger than 64 * 255.
+// All input addresses refer to one checked, contiguous read-only block.
+fun armCountBytes(out &MachineBytes) {
+    machineWord(out, 0x4e010c30) // dup v16.16b, w1
+    for i in 0..4 { machineWord(out, 0x4f00e400 + i) } // movi v0..3.16b, #0
+    loop := out.used
+    machineWord(out, 0xacc11404) // ldp q4, q5, [x0], #32
+    machineWord(out, 0xacc11c06) // ldp q6, q7, [x0], #32
+    for i in 0..4 { machineWord(out, 0x6e308c84 + i * 33) } // cmeq v4..7.16b, vN.16b, v16.16b
+    for i in 0..4 { machineWord(out, 0x6e248400 + i * 65569) } // sub the all-ones masks
+    machineWord(out, 0xf1010042) // subs x2, x2, #64
+    machineWord(out, 0x54000001 + (524288 + (loop - out.used) / 4) * 32) // b.ne loop
+    machineWord(out, 0x6e202800) // uaddlp v0.8h, v0.16b
+    for i in 1..4 { machineWord(out, 0x6e206800 + i * 32) } // uadalp v0.8h, vN.16b
+    machineWord(out, 0x4e71b800) // addv h0, v0.8h
+    machineWord(out, 0x0e023c00) // umov w0, v0.h[0]
+}
+
+// SSE2 uses only xmm0..5, volatile on both Windows and System V. PSADBW
+// against zero widens and sums each group of eight unsigned counters.
+fun x64CountBytes(out &MachineBytes) {
+    machineHex(out,"660f6ec1660f60c0660f61c0660f70c000") // broadcast cl
+    for i in 1..5 {
+        machineHex(out,"660fef")
+        machineByte(out,0xc0 + i * 9) // pxor xmmN, xmmN
+    }
+    loop := out.used
+    for i in 0..4 {
+        machineHex(out,"f30f6f68")
+        machineByte(out, i * 16) // movdqu xmm5, [rax+offset]
+        machineHex(out,"660f74e8") // pcmpeqb xmm5, xmm0
+        machineHex(out,"660ff8")
+        machineByte(out,0xcd + i * 8) // psubb xmmN, xmm5
+    }
+    machineHex(out,"4883c0404883ea4075") // add rax,64 / sub rdx,64 / jne
+    machineByte(out,256 + loop - out.used - 1)
+    machineHex(out,"660fefc0") // pxor xmm0, xmm0
+    for i in 1..5 {
+        machineHex(out,"660ff6")
+        machineByte(out,0xc0 + i * 8) // psadbw xmmN, xmm0
+    }
+    machineHex(out,"660fd4ca660fd4dc660fd4cb") // paddq across four pairs
+    machineHex(out,"660f6fd1660f73da08660fd4ca66480f7ec8") // sum halves, return in rax
+}
+
+// Wasm has a baseline population-count instruction. Extract each equality
+// mask directly and keep all temporaries in the two standard i64 scratch slots.
+fun wasmCountBytes(out &MachineBytes, ptr int, value int, count int, scratch int) {
+    wasmGet(out,count)
+    wasmSet(out,scratch)
+    wasmConst(out,0)
+    wasmSet(out,scratch+1)
+    machineHex(out,"0340") // loop
+    wasmGet(out,scratch)
+    wasmConst(out,16)
+    machineByte(out,0x7d) // i64.sub
+    wasmSet(out,scratch)
+    wasmGet(out,scratch+1)
+    wasmGet(out,ptr)
+    wasmGet(out,scratch)
+    machineHex(out,"7ca7fd000000") // i64.add / i32.wrap_i64 / v128.load align=1
+    wasmGet(out,value)
+    machineHex(out,"a7fd0ffd23fd6469ad7c") // splat, eq, bitmask, popcnt, extend, add
+    wasmSet(out,scratch+1)
+    wasmGet(out,scratch)
+    machineHex(out,"50450d000b") // continue while bytes remain
+    wasmGet(out,scratch+1)
+}

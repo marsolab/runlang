@@ -1,10 +1,10 @@
 package json
 
 use "io"
-
-// Helper functions for type conversions.
-fun toBytes(s string) []byte { return s }
-fun toString(b []byte) string { return b }
+use "sort"
+use "strconv"
+use "strings"
+use "unicode/utf8"
 
 // Value represents a JSON value.
 pub type Value = .null
@@ -23,14 +23,13 @@ pub type JsonError = .syntaxError
     | .unknownField
     | .overflow
 
-// --------------------------------------------------------------------------
-// Value accessor methods
-// --------------------------------------------------------------------------
-
-// get retrieves a nested value by key path from a Value.
+// get looks up one key. A missing key is distinct from a JSON null.
 pub fun (v Value) get(key string) Value? {
     switch v {
-        .object(m) :: { return m[key] },
+        .object(m) :: {
+            if not hasKey(m, key) { return null }
+            return .some(m[key])
+        },
         _ :: { return null },
     }
 }
@@ -99,10 +98,6 @@ pub fun (v Value) asObject() (map[string]Value)? {
     }
 }
 
-// --------------------------------------------------------------------------
-// Type checking methods
-// --------------------------------------------------------------------------
-
 // isNull reports whether the Value is null.
 pub fun (v @Value) isNull() bool {
     switch v {
@@ -159,1076 +154,935 @@ pub fun (v @Value) isObject() bool {
     }
 }
 
-// --------------------------------------------------------------------------
-// Internal: string builder helper
-// --------------------------------------------------------------------------
 
-type Builder struct {
-    buf []byte
-}
-
-fun (b &Builder) writeString(s string) {
-    var data = toBytes(s)
-    var i = 0
-    for i < len(data) {
-        b.buf = append(b.buf, data[i])
-        i = i + 1
-    }
-}
-
-fun (b &Builder) writeByte(c byte) {
-    b.buf = append(b.buf, c)
-}
-
-fun (b @Builder) string() string {
-    return toString(b.buf)
-}
-
-fun (b @Builder) bytes() []byte {
-    return b.buf
-}
-
-fun newBuilder() Builder {
-    return Builder{ buf: alloc([]byte, 0) }
-}
-
-// --------------------------------------------------------------------------
-// Marshal: Value tree -> JSON
-// --------------------------------------------------------------------------
-
-// marshal encodes a value as JSON bytes.
-pub fun marshal(v any) ![]byte {
-    var b = newBuilder()
-    writeJsonValue(&b, v, "", "", 0)
-    return b.bytes()
-}
-
-// marshalIndent encodes a value as indented JSON bytes.
-pub fun marshalIndent(v any, prefix string, indent string) ![]byte {
-    var b = newBuilder()
-    writeJsonValue(&b, v, prefix, indent, 0)
-    return b.bytes()
-}
-
-// marshalString encodes a value as a JSON string.
-pub fun marshalString(v any) !string {
-    var b = newBuilder()
-    writeJsonValue(&b, v, "", "", 0)
-    return b.string()
-}
-
-fun writeJsonValue(b &Builder, v Value, prefix string, indent string, depth int) {
-    var pretty = len(indent) > 0
-    switch v {
-        .null :: {
-            b.writeString("null")
-        },
-        .bool(val) :: {
-            if val {
-                b.writeString("true")
-            } else {
-                b.writeString("false")
-            }
-        },
-        .int(n) :: {
-            writeInt(b, n)
-        },
-        .float(f) :: {
-            writeFloat(b, f)
-        },
-        .string(s) :: {
-            writeJsonString(b, s)
-        },
-        .array(arr) :: {
-            if len(arr) == 0 {
-                b.writeString("[]")
-            } else {
-                b.writeByte(91) // '['
-                var i = 0
-                for i < len(arr) {
-                    if i > 0 {
-                        b.writeByte(44) // ','
-                    }
-                    if pretty {
-                        b.writeByte(10) // '\n'
-                        writeIndent(b, prefix, indent, depth + 1)
-                    }
-                    writeJsonValue(b, arr[i], prefix, indent, depth + 1)
-                    i = i + 1
-                }
-                if pretty {
-                    b.writeByte(10) // '\n'
-                    writeIndent(b, prefix, indent, depth)
-                }
-                b.writeByte(93) // ']'
-            }
-        },
-        .object(m) :: {
-            if len(m) == 0 {
-                b.writeString("{}")
-            } else {
-                b.writeByte(123) // '{'
-                var first = true
-                for key, value in m {
-                    if !first {
-                        b.writeByte(44) // ','
-                    }
-                    first = false
-                    if pretty {
-                        b.writeByte(10) // '\n'
-                        writeIndent(b, prefix, indent, depth + 1)
-                    }
-                    writeJsonString(b, key)
-                    b.writeByte(58) // ':'
-                    if pretty {
-                        b.writeByte(32) // ' '
-                    }
-                    writeJsonValue(b, value, prefix, indent, depth + 1)
-                }
-                if pretty {
-                    b.writeByte(10) // '\n'
-                    writeIndent(b, prefix, indent, depth)
-                }
-                b.writeByte(125) // '}'
-            }
-        },
-    }
-}
-
-fun writeIndent(b &Builder, prefix string, indent string, depth int) {
-    b.writeString(prefix)
-    var i = 0
-    for i < depth {
-        b.writeString(indent)
-        i = i + 1
-    }
-}
-
-fun writeJsonString(b &Builder, s string) {
-    b.writeByte(34) // '"'
-    var data = toBytes(s)
-    var i = 0
-    for i < len(data) {
-        var c = data[i]
-        if c == 34 { // '"'
-            b.writeByte(92) // '\'
-            b.writeByte(34)
-        } else {
-            if c == 92 { // '\'
-                b.writeByte(92)
-                b.writeByte(92)
-            } else {
-                if c == 10 { // '\n'
-                    b.writeByte(92)
-                    b.writeByte(110) // 'n'
-                } else {
-                    if c == 13 { // '\r'
-                        b.writeByte(92)
-                        b.writeByte(114) // 'r'
-                    } else {
-                        if c == 9 { // '\t'
-                            b.writeByte(92)
-                            b.writeByte(116) // 't'
-                        } else {
-                            if c < 32 {
-                                // Control character: write \u00XX.
-                                b.writeByte(92)
-                                b.writeByte(117) // 'u'
-                                b.writeByte(48) // '0'
-                                b.writeByte(48) // '0'
-                                b.writeByte(hexDigit(c / 16))
-                                b.writeByte(hexDigit(c % 16))
-                            } else {
-                                b.writeByte(c)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        i = i + 1
-    }
-    b.writeByte(34) // '"'
-}
-
-fun hexDigit(n byte) byte {
-    if n < 10 {
-        return 48 + n // '0' + n
-    }
-    return 97 + n - 10 // 'a' + n - 10
-}
-
-fun writeInt(b &Builder, n int) {
-    if n < 0 {
-        b.writeByte(45) // '-'
-        writeInt(b, 0 - n)
-        return
-    }
-    if n == 0 {
-        b.writeByte(48) // '0'
-        return
-    }
-    // Write digits in reverse, then reverse them.
-    var digits = alloc([]byte, 0)
-    var val = n
-    for val > 0 {
-        var d = val % 10
-        digits = append(digits, 48 + d)
-        val = val / 10
-    }
-    // Reverse and write.
-    var i = len(digits) - 1
-    for i >= 0 {
-        b.writeByte(digits[i])
-        i = i - 1
-    }
-}
-
-fun writeFloat(b &Builder, f f64) {
-    // Simple float formatting: sign + integer part + decimal part.
-    if f < 0.0 {
-        b.writeByte(45) // '-'
-        writeFloat(b, 0.0 - f)
-        return
-    }
-    // Separate integer and fractional parts manually.
-    // Multiply by 1000000 to get 6 decimal places, then format.
-    var scaled = f * 1000000.0
-    // Round: add 0.5 before truncation.
-    scaled = scaled + 0.5
-    // We need integer division without a cast.
-    // Use repeated subtraction approach for the integer part.
-    var whole = 0
-    var rem = f
-    for rem >= 1.0 {
-        whole = whole + 1
-        rem = rem - 1.0
-    }
-    writeInt(b, whole)
-    b.writeByte(46) // '.'
-    // For the fractional part, multiply and extract digits.
-    var frac = f - f64FromInt(whole)
-    var di = 0
-    for di < 6 {
-        frac = frac * 10.0
-        var digit = intFromFloat(frac)
-        b.writeByte(48 + digit)
-        frac = frac - f64FromInt(digit)
-        di = di + 1
-    }
-}
-
-// intFromFloat extracts the integer part of a float via repeated subtraction.
-fun intFromFloat(f f64) int {
-    if f < 0.0 {
-        return 0 - intFromFloat(0.0 - f)
-    }
-    var n = 0
-    var rem = f
-    for rem >= 1.0 {
-        n = n + 1
-        rem = rem - 1.0
-    }
-    return n
-}
-
-// f64FromInt converts an int to f64 via repeated addition.
-fun f64FromInt(n int) f64 {
-    if n < 0 {
-        return 0.0 - f64FromInt(0 - n)
-    }
-    var result = 0.0
-    var i = 0
-    for i < n {
-        result = result + 1.0
-        i = i + 1
-    }
-    return result
-}
-
-// --------------------------------------------------------------------------
-// Parse: JSON string/bytes -> Value tree
-// --------------------------------------------------------------------------
-
-// Parser holds internal state for JSON parsing.
+// The input is borrowed only during parse. Offsets are byte offsets and
+// returned string values own their bytes.
 type Parser struct {
     data []byte
-    pos  int
+    pos int
+    strict bool
+    mismatch bool = false
 }
 
-// parse parses JSON bytes into a dynamic Value tree.
-pub fun parse(data []byte) !Value {
-    var p = Parser{ data: data, pos: 0 }
-    var result = p.parseValue()
-    switch result {
-        .err(e) :: { return .err(e) },
-        .ok(v) :: {
-            p.skipWhitespace()
-            return .ok(v)
-        },
-    }
+let nestingLimit = 10000
+
+fun whitespace(c byte) bool {
+    return c == 32 or c == 9 or c == 10 or c == 13
 }
 
-// parseString parses a JSON string into a dynamic Value tree.
-pub fun parseString(s string) !Value {
-    return parse(toBytes(s))
+fun (p &Parser) skip() {
+    let data = p.data
+    var i = p.pos
+    for i < len(data) and whitespace(data[i]) { i = i + 1 }
+    p.pos = i
 }
 
-fun (p &Parser) skipWhitespace() {
-    for p.pos < len(p.data) {
-        var c = p.data[p.pos]
-        if c == 32 {
-            p.pos = p.pos + 1
-        } else {
-            if c == 9 {
-                p.pos = p.pos + 1
-            } else {
-                if c == 10 {
-                    p.pos = p.pos + 1
-                } else {
-                    if c == 13 {
-                        p.pos = p.pos + 1
-                    } else {
-                        return
-                    }
-                }
-            }
-        }
-    }
-}
-
-fun (p &Parser) peek() byte {
-    if p.pos >= len(p.data) {
-        return 0
-    }
+fun (p &Parser) token() !byte {
+    p.skip()
+    if p.pos == len(p.data) { return JsonError.unexpectedEof }
     return p.data[p.pos]
 }
 
-fun (p &Parser) advance() byte {
-    var c = p.data[p.pos]
-    p.pos = p.pos + 1
-    return c
-}
-
-fun (p &Parser) parseValue() !Value {
-    p.skipWhitespace()
-    if p.pos >= len(p.data) {
-        return .err(JsonError.unexpectedEof)
-    }
-    var c = p.peek()
-    if c == 123 { // '{'
-        return p.parseObject()
-    }
-    if c == 91 { // '['
-        return p.parseArray()
-    }
-    if c == 34 { // '"'
-        return p.parseStringValue()
-    }
-    if c == 116 { // 't'
-        return p.parseTrue()
-    }
-    if c == 102 { // 'f'
-        return p.parseFalse()
-    }
-    if c == 110 { // 'n'
-        return p.parseNull()
-    }
-    if c == 45 { // '-'
-        return p.parseNumber()
-    }
-    if c >= 48 {
-        if c <= 57 { // '0'-'9'
-            return p.parseNumber()
-        }
-    }
-    return .err(JsonError.invalidCharacter)
-}
-
-fun (p &Parser) parseNull() !Value {
-    // Expect "null".
-    if p.pos + 4 > len(p.data) {
-        return .err(JsonError.unexpectedEof)
-    }
-    if p.data[p.pos] != 110 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 1] != 117 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 2] != 108 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 3] != 108 {
-        return .err(JsonError.syntaxError)
-    }
-    p.pos = p.pos + 4
-    return .ok(Value.null)
-}
-
-fun (p &Parser) parseTrue() !Value {
-    // Expect "true".
-    if p.pos + 4 > len(p.data) {
-        return .err(JsonError.unexpectedEof)
-    }
-    if p.data[p.pos] != 116 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 1] != 114 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 2] != 117 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 3] != 101 {
-        return .err(JsonError.syntaxError)
-    }
-    p.pos = p.pos + 4
-    return .ok(Value.bool(true))
-}
-
-fun (p &Parser) parseFalse() !Value {
-    // Expect "false".
-    if p.pos + 5 > len(p.data) {
-        return .err(JsonError.unexpectedEof)
-    }
-    if p.data[p.pos] != 102 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 1] != 97 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 2] != 108 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 3] != 115 {
-        return .err(JsonError.syntaxError)
-    }
-    if p.data[p.pos + 4] != 101 {
-        return .err(JsonError.syntaxError)
-    }
-    p.pos = p.pos + 5
-    return .ok(Value.bool(false))
-}
-
-fun (p &Parser) parseNumber() !Value {
-    var start = p.pos
-    var isFloat = false
-
-    // Optional leading minus.
-    if p.pos < len(p.data) {
-        if p.data[p.pos] == 45 { // '-'
-            p.pos = p.pos + 1
-        }
-    }
-
-    // Integer digits.
-    if p.pos >= len(p.data) {
-        return .err(JsonError.unexpectedEof)
-    }
-    if p.data[p.pos] == 48 { // '0'
-        p.pos = p.pos + 1
-    } else {
-        if p.data[p.pos] >= 49 {
-            if p.data[p.pos] <= 57 {
-                p.pos = p.pos + 1
-                for p.pos < len(p.data) {
-                    if p.data[p.pos] >= 48 {
-                        if p.data[p.pos] <= 57 {
-                            p.pos = p.pos + 1
-                        } else {
-                            break
-                        }
-                    } else {
-                        break
-                    }
-                }
-            } else {
-                return .err(JsonError.invalidCharacter)
-            }
-        } else {
-            return .err(JsonError.invalidCharacter)
-        }
-    }
-
-    // Fractional part.
-    if p.pos < len(p.data) {
-        if p.data[p.pos] == 46 { // '.'
-            isFloat = true
-            p.pos = p.pos + 1
-            if p.pos >= len(p.data) {
-                return .err(JsonError.unexpectedEof)
-            }
-            if p.data[p.pos] < 48 {
-                return .err(JsonError.invalidCharacter)
-            }
-            if p.data[p.pos] > 57 {
-                return .err(JsonError.invalidCharacter)
-            }
-            for p.pos < len(p.data) {
-                if p.data[p.pos] >= 48 {
-                    if p.data[p.pos] <= 57 {
-                        p.pos = p.pos + 1
-                    } else {
-                        break
-                    }
-                } else {
-                    break
-                }
-            }
-        }
-    }
-
-    // Exponent part (e or E).
-    if p.pos < len(p.data) {
-        if p.data[p.pos] == 101 { // 'e'
-            isFloat = true
-            p.pos = p.pos + 1
-            if p.pos < len(p.data) {
-                if p.data[p.pos] == 43 { // '+'
-                    p.pos = p.pos + 1
-                } else {
-                    if p.data[p.pos] == 45 { // '-'
-                        p.pos = p.pos + 1
-                    }
-                }
-            }
-            if p.pos >= len(p.data) {
-                return .err(JsonError.unexpectedEof)
-            }
-            for p.pos < len(p.data) {
-                if p.data[p.pos] >= 48 {
-                    if p.data[p.pos] <= 57 {
-                        p.pos = p.pos + 1
-                    } else {
-                        break
-                    }
-                } else {
-                    break
-                }
-            }
-        } else {
-            if p.data[p.pos] == 69 { // 'E'
-                isFloat = true
-                p.pos = p.pos + 1
-                if p.pos < len(p.data) {
-                    if p.data[p.pos] == 43 {
-                        p.pos = p.pos + 1
-                    } else {
-                        if p.data[p.pos] == 45 {
-                            p.pos = p.pos + 1
-                        }
-                    }
-                }
-                if p.pos >= len(p.data) {
-                    return .err(JsonError.unexpectedEof)
-                }
-                for p.pos < len(p.data) {
-                    if p.data[p.pos] >= 48 {
-                        if p.data[p.pos] <= 57 {
-                            p.pos = p.pos + 1
-                        } else {
-                            break
-                        }
-                    } else {
-                        break
-                    }
-                }
-            }
-        }
-    }
-
-    var numBytes = p.data[start..p.pos]
-    if isFloat {
-        var f = bytesToFloat(numBytes)
-        return .ok(Value.float(f))
-    }
-    var n = bytesToInt(numBytes)
-    return .ok(Value.int(n))
-}
-
-fun (p &Parser) parseStringValue() !Value {
-    var result = p.readString()
-    switch result {
-        .err(e) :: { return .err(e) },
-        .ok(s) :: { return .ok(Value.string(s)) },
-    }
-}
-
-fun (p &Parser) readString() !string {
-    // Skip opening quote.
-    if p.pos >= len(p.data) {
-        return .err(JsonError.unexpectedEof)
-    }
-    if p.data[p.pos] != 34 {
-        return .err(JsonError.invalidCharacter)
-    }
-    p.pos = p.pos + 1
-
-    var buf = alloc([]byte, 0)
-
-    for p.pos < len(p.data) {
-        var c = p.data[p.pos]
-        if c == 34 { // closing quote
-            p.pos = p.pos + 1
-            return .ok(toString(buf))
-        }
-        if c == 92 { // backslash escape
-            p.pos = p.pos + 1
-            if p.pos >= len(p.data) {
-                return .err(JsonError.unexpectedEof)
-            }
-            var esc = p.data[p.pos]
-            p.pos = p.pos + 1
-            if esc == 34 { // '"'
-                buf = append(buf, 34)
-            } else {
-                if esc == 92 { // '\'
-                    buf = append(buf, 92)
-                } else {
-                    if esc == 47 { // '/'
-                        buf = append(buf, 47)
-                    } else {
-                        if esc == 98 { // 'b'
-                            buf = append(buf, 8)
-                        } else {
-                            if esc == 102 { // 'f'
-                                buf = append(buf, 12)
-                            } else {
-                                if esc == 110 { // 'n'
-                                    buf = append(buf, 10)
-                                } else {
-                                    if esc == 114 { // 'r'
-                                        buf = append(buf, 13)
-                                    } else {
-                                        if esc == 116 { // 't'
-                                            buf = append(buf, 9)
-                                        } else {
-                                            if esc == 117 { // 'u' unicode escape
-                                                if p.pos + 4 > len(p.data) {
-                                                    return .err(JsonError.unexpectedEof)
-                                                }
-                                                var code = 0
-                                                var hi = 0
-                                                for hi < 4 {
-                                                    var hc = p.data[p.pos]
-                                                    p.pos = p.pos + 1
-                                                    code = code * 16 + hexVal(hc)
-                                                    hi = hi + 1
-                                                }
-                                                if code < 128 {
-                                                    buf = append(buf, code)
-                                                } else {
-                                                    if code < 2048 {
-                                                        buf = append(buf, 192 + code / 64)
-                                                        buf = append(buf, 128 + code % 64)
-                                                    } else {
-                                                        buf = append(buf, 224 + code / 4096)
-                                                        buf = append(buf, 128 + (code / 64) % 64)
-                                                        buf = append(buf, 128 + code % 64)
-                                                    }
-                                                }
-                                            } else {
-                                                return .err(JsonError.invalidCharacter)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            buf = append(buf, c)
-            p.pos = p.pos + 1
-        }
-    }
-    return .err(JsonError.unexpectedEof)
-}
-
-fun (p &Parser) parseArray() !Value {
-    // Skip '['.
-    p.pos = p.pos + 1
-    p.skipWhitespace()
-
-    var arr = alloc([]Value, 0)
-
-    // Empty array.
-    if p.pos < len(p.data) {
-        if p.data[p.pos] == 93 { // ']'
-            p.pos = p.pos + 1
-            return .ok(Value.array(arr))
-        }
-    }
-
-    // Parse elements.
-    for p.pos < len(p.data) {
-        var elem = p.parseValue()
-        switch elem {
-            .err(e) :: { return .err(e) },
-            .ok(v) :: {
-                arr = append(arr, v)
-            },
-        }
-        p.skipWhitespace()
-        if p.pos >= len(p.data) {
-            return .err(JsonError.unexpectedEof)
-        }
-        if p.data[p.pos] == 93 { // ']'
-            p.pos = p.pos + 1
-            return .ok(Value.array(arr))
-        }
-        if p.data[p.pos] != 44 { // ','
-            return .err(JsonError.invalidCharacter)
-        }
+fun (p &Parser) literal(word string) !void {
+    for i in 0..len(word) {
+        if p.pos == len(p.data) { return JsonError.unexpectedEof }
+        if p.data[p.pos] != word[i] { return JsonError.invalidCharacter }
         p.pos = p.pos + 1
     }
-    return .err(JsonError.unexpectedEof)
 }
 
-fun (p &Parser) parseObject() !Value {
-    // Skip '{'.
-    p.pos = p.pos + 1
-    p.skipWhitespace()
+fun digit(c byte) bool { return c >= 48 and c <= 57 }
 
-    var m = alloc(map[string]Value, 0)
+fun (p &Parser) digits() !void {
+    let data = p.data
+    var i = p.pos
+    if i == len(data) { return JsonError.unexpectedEof }
+    if not digit(data[i]) { return JsonError.invalidCharacter }
+    for i < len(data) and digit(data[i]) { i = i + 1 }
+    p.pos = i
+}
 
-    // Empty object.
-    if p.pos < len(p.data) {
-        if p.data[p.pos] == 125 { // '}'
-            p.pos = p.pos + 1
-            return .ok(Value.object(m))
-        }
-    }
-
-    // Parse key-value pairs.
-    for p.pos < len(p.data) {
-        p.skipWhitespace()
-        // Parse key.
-        var keyResult = p.readString()
-        var key = ""
-        switch keyResult {
-            .err(e) :: { return .err(e) },
-            .ok(k) :: { key = k },
-        }
-
-        p.skipWhitespace()
-        // Expect ':'.
-        if p.pos >= len(p.data) {
-            return .err(JsonError.unexpectedEof)
-        }
-        if p.data[p.pos] != 58 { // ':'
-            return .err(JsonError.invalidCharacter)
-        }
+// The grammar is stricter than strconv. Preserve exact int64 values and
+// parse larger integer literals as binary64 without an intermediate cast.
+fun (p &Parser) number(keep bool) !Value {
+    let data = p.data
+    let start = p.pos
+    if data[p.pos] == '-' { p.pos = p.pos + 1 }
+    if p.pos == len(data) { return JsonError.unexpectedEof }
+    if data[p.pos] == '0' {
         p.pos = p.pos + 1
-
-        // Parse value.
-        var valResult = p.parseValue()
-        switch valResult {
-            .err(e) :: { return .err(e) },
-            .ok(v) :: { m[key] = v },
-        }
-
-        p.skipWhitespace()
-        if p.pos >= len(p.data) {
-            return .err(JsonError.unexpectedEof)
-        }
-        if p.data[p.pos] == 125 { // '}'
-            p.pos = p.pos + 1
-            return .ok(Value.object(m))
-        }
-        if p.data[p.pos] != 44 { // ','
-            return .err(JsonError.invalidCharacter)
-        }
+        if p.pos < len(data) and digit(data[p.pos]) { return JsonError.syntaxError }
+    } else { try p.digits() }
+    var floating = false
+    if p.pos < len(data) and data[p.pos] == '.' {
+        floating = true
         p.pos = p.pos + 1
+        try p.digits()
     }
-    return .err(JsonError.unexpectedEof)
+    let exponent = p.pos < len(data) and (data[p.pos] == 'e' or data[p.pos] == 'E')
+    // A short exponent-free decimal has already passed the grammar and
+    // cannot overflow. Preserve the regular conversion for large magnitudes.
+    if not keep and not exponent and p.pos - start <= 18 { return .ok(Value.null) }
+    if exponent {
+        floating = true
+        p.pos = p.pos + 1
+        if p.pos < len(data) and (data[p.pos] == '+' or data[p.pos] == '-') { p.pos = p.pos + 1 }
+        try p.digits()
+    }
+    let text = string(data[start..p.pos])
+    if not floating {
+        switch strconv.atoi(text) {
+            .ok(v) :: { return .ok(Value.int(v)) },
+            .err(_) :: {},
+        }
+    }
+    switch strconv.parseFloat(text) {
+        .ok(v) :: { return .ok(Value.float(v)) },
+        .err(_) :: { return JsonError.overflow },
+    }
 }
 
-// --------------------------------------------------------------------------
-// Number conversion helpers
-// --------------------------------------------------------------------------
-
-fun hexVal(c byte) int {
-    if c >= 48 {
-        if c <= 57 {
-            return c - 48
-        }
-    }
-    if c >= 97 {
-        if c <= 102 {
-            return c - 97 + 10
-        }
-    }
-    if c >= 65 {
-        if c <= 70 {
-            return c - 65 + 10
-        }
-    }
-    return 0
-}
-
-fun bytesToInt(data []byte) int {
+fun codeUnit(data []byte, start int) !int {
     var result = 0
-    var neg = false
-    var i = 0
-    if len(data) > 0 {
-        if data[0] == 45 { // '-'
-            neg = true
-            i = 1
-        }
-    }
-    for i < len(data) {
-        result = result * 10 + (data[i] - 48)
-        i = i + 1
-    }
-    if neg {
-        return 0 - result
+    for i in start..start + 4 {
+        if i >= len(data) { return JsonError.unexpectedEof }
+        let c = data[i]
+        result = result * 16
+        if digit(c) { result = result + c - 48 }
+        else if c >= 'a' and c <= 'f' { result = result + c - 87 }
+        else if c >= 'A' and c <= 'F' { result = result + c - 55 }
+        else { return JsonError.invalidCharacter }
     }
     return result
 }
 
-fun bytesToFloat(data []byte) f64 {
-    // Simple float parser: handles [-]digits[.digits][e[+-]digits].
-    var result = 0.0
-    var neg = false
+fun (p &Parser) readString(keep bool) !string {
+    let data = p.data
+    var i = p.pos + 1
+    var start = i
+    var out = alloc([]byte, 0)
+    for i < len(data) {
+        let c = data[i]
+        if c == 34 {
+            p.pos = i + 1
+            if not keep { return "" }
+            if len(out) == 0 { return string(data[start..i]) }
+            for j in start..i { out = append(out, data[j]) }
+            return string(out)
+        }
+        if c < 32 { return JsonError.invalidCharacter }
+        if c >= 128 and keep {
+            let d = utf8.decode(data[i..])
+            if d.size > 1 {
+                i = i + d.size
+                continue
+            }
+            for j in start..i { out = append(out, data[j]) }
+            out = append(out, 239)
+            out = append(out, 191)
+            out = append(out, 189)
+            i = i + 1
+            start = i
+            continue
+        }
+        if c != 92 {
+            i = i + 1
+            continue
+        }
+        if keep {
+            for j in start..i { out = append(out, data[j]) }
+        }
+        i = i + 1
+        if i == len(data) { return JsonError.unexpectedEof }
+        let esc = data[i]
+        i = i + 1
+        switch esc {
+            34, 47, 92 :: { if keep { out = append(out, esc) } },
+            'b' :: { if keep { out = append(out, 8) } },
+            'f' :: { if keep { out = append(out, 12) } },
+            'n' :: { if keep { out = append(out, 10) } },
+            'r' :: { if keep { out = append(out, 13) } },
+            't' :: { if keep { out = append(out, 9) } },
+            'u' :: {
+                var r = try codeUnit(data, i)
+                i = i + 4
+                if not keep { continue }
+                if r >= 0xd800 and r < 0xdc00 and i + 1 < len(data) and data[i] == 92 and data[i + 1] == 'u' {
+                    let lo = try codeUnit(data, i + 2)
+                    if lo >= 0xdc00 and lo < 0xe000 {
+                        r = 0x10000 + (r - 0xd800) * 1024 + (lo - 0xdc00)
+                        i = i + 6
+                    }
+                }
+                if r >= 0xd800 and r < 0xe000 {
+                    if p.strict { return JsonError.invalidCharacter }
+                    r = 65533
+                }
+                var buf = []byte{0, 0, 0, 0}
+                let n = utf8.encode(buf, r)
+                for j in 0..n { out = append(out, buf[j]) }
+            },
+            _ :: { return JsonError.invalidCharacter },
+        }
+        start = i
+    }
+    return JsonError.unexpectedEof
+}
+
+fun (p &Parser) scalar(c byte) !Value {
+    switch c {
+        34 :: { return .ok(Value.string(try p.readString(true))) },
+        'n' :: {
+            try p.literal("null")
+            return .ok(Value.null)
+        },
+        't' :: {
+            try p.literal("true")
+            return .ok(Value.bool(true))
+        },
+        'f' :: {
+            try p.literal("false")
+            return .ok(Value.bool(false))
+        },
+        _ :: {
+            if c == '-' or digit(c) { return p.number(true) }
+            return JsonError.invalidCharacter
+        },
+    }
+}
+
+// Count array members outside strings before allocating their storage.
+// Attach each new container to its parent while the container is still
+// empty. This avoids searching a growing subtree at every ownership move.
+fun arrayLengths(data []byte) ![]int {
+    var lengths = alloc([]int, 0)
+    var parents = alloc([]int, 0)
+    var depth = 0
+    var current = -1
     var i = 0
-    if len(data) > 0 {
-        if data[0] == 45 {
-            neg = true
-            i = 1
+    for i < len(data) {
+        let c = data[i]
+        i = i + 1
+        if c == 34 {
+            for i < len(data) {
+                let b = data[i]
+                i = i + 1
+                if b == 34 { break }
+                if b == 92 and i < len(data) { i = i + 1 }
+            }
+        } else if c == '[' or c == '{' {
+            if depth == nestingLimit { return JsonError.syntaxError }
+            if depth == len(parents) { parents = append(parents, current) }
+            else { parents[depth] = current }
+            depth = depth + 1
+            current = -1
+            if c == '[' {
+                current = len(lengths)
+                lengths = append(lengths, 1)
+            }
+        } else if c == ']' or c == '}' {
+            if depth == 0 { break }
+            depth = depth - 1
+            current = parents[depth]
+        } else if c == ',' and current >= 0 {
+            lengths[current] = lengths[current] + 1
         }
     }
-    // Integer part.
-    for i < len(data) {
-        if data[i] >= 48 {
-            if data[i] <= 57 {
-                result = result * 10.0 + f64FromInt(data[i] - 48)
-                i = i + 1
+    return lengths
+}
+
+type Frame struct {
+    discard bool = false
+    project bool = false
+    closing byte
+    key string
+    index int
+    elements []Value
+    fields map[string]Value
+    items []any
+    members map[string]any
+}
+
+fun (p &Parser) member(keep bool) !string {
+    if (try p.token()) != 34 { return JsonError.syntaxError }
+    let key = try p.readString(keep)
+    if (try p.token()) != ':' { return JsonError.syntaxError }
+    p.pos = p.pos + 1
+    return key
+}
+
+fun remember(stack []Frame, depth int, frame Frame) {
+    stack[depth] = frame
+}
+
+fun scalarValue(node Value) any {
+    switch node {
+        .bool(b) :: { return b },
+        .string(s) :: { return s },
+        .int(n) :: { return n },
+        .float(f) :: { return f },
+        _ :: { return null },
+    }
+}
+
+type FieldSelection struct {
+    enabled bool
+    names map[string]bool
+}
+
+// Build the requested representation directly. The stack holds borrowed
+// views. The result owns every container before we start filling it.
+fun (p &Parser) value(dynamic bool, fields FieldSelection) !any {
+    let lengths = try arrayLengths(p.data)
+    var number = 0
+    var stack = alloc([]Frame, 0)
+    var depth = 0
+    var root any
+    for {
+        let c = try p.token()
+        var node any
+        var frame Frame
+        if fields.enabled {
+            if depth == 0 or (depth == 1 and stack[0].closing == ']') {
+                frame.project = c == '{'
+                if not frame.project and (depth != 0 or c != '[') { p.mismatch = true }
             } else {
-                break
+                let parent = depth - 1
+                frame.discard = stack[parent].discard or (stack[parent].project and not fields.names[stack[parent].key])
             }
+        }
+        var descend = false
+        if c == '[' or c == '{' {
+            if depth == nestingLimit { return JsonError.syntaxError }
+            p.pos = p.pos + 1
+            if c == '[' {
+                frame.closing = ']'
+                descend = (try p.token()) != ']'
+                let n = if descend :: lengths[number] else 0
+                number = number + 1
+                if dynamic {
+                    frame.items = alloc([]any, n)
+                    var empty any
+                    for i in 0..n { frame.items = append(frame.items, empty) }
+                    node = frame.items
+                } else if not frame.discard {
+                    frame.elements = alloc([]Value, n)
+                    for i in 0..n { frame.elements = append(frame.elements, Value.null) }
+                    node = Value.array(frame.elements)
+                }
+            } else {
+                frame.closing = '}'
+                descend = (try p.token()) != '}'
+                if dynamic {
+                    frame.members = alloc(map[string]any)
+                    node = frame.members
+                } else if not frame.discard {
+                    frame.fields = alloc(map[string]Value)
+                    node = Value.object(frame.fields)
+                }
+                if descend { frame.key = try p.member(not frame.discard) }
+            }
+            if not descend { p.pos = p.pos + 1 }
+        } else if frame.discard {
+            if c == 34 { try p.readString(false) }
+            else if c == '-' or digit(c) { try p.number(false) }
+            else { try p.scalar(c) }
         } else {
+            let single = try p.scalar(c)
+            if dynamic { node = scalarValue(single) }
+            else { node = single }
+        }
+        if depth == 0 { root = node }
+        else if not frame.discard {
+            let i = depth - 1
+            if stack[i].closing == ']' {
+                let at = stack[i].index
+                if dynamic { stack[i].items[at] = node }
+                else {
+                    let child Value = node
+                    stack[i].elements[at] = child
+                }
+                stack[i].index = at + 1
+            } else {
+                let key = stack[i].key
+                if dynamic { stack[i].members[key] = node }
+                else {
+                    if p.strict and hasKey(stack[i].fields, key) { return JsonError.syntaxError }
+                    let child Value = node
+                    stack[i].fields[key] = child
+                }
+            }
+        }
+        if descend {
+            if depth == len(stack) {
+                var empty Frame
+                stack = append(stack, empty)
+            }
+            remember(stack, depth, frame)
+            depth = depth + 1
+            continue
+        }
+        for {
+            if depth == 0 { return .ok(root) }
+            let i = depth - 1
+            let next = try p.token()
+            p.pos = p.pos + 1
+            if next == stack[i].closing {
+                depth = i
+                continue
+            }
+            if next != ',' { return JsonError.syntaxError }
+            if stack[i].closing == '}' { stack[i].key = try p.member(not stack[i].discard) }
+            else if (try p.token()) == ']' { return JsonError.syntaxError }
             break
         }
     }
-    // Fractional part.
-    if i < len(data) {
-        if data[i] == 46 {
-            i = i + 1
-            var frac = 0.0
-            var div = 1.0
-            for i < len(data) {
-                if data[i] >= 48 {
-                    if data[i] <= 57 {
-                        frac = frac * 10.0 + f64FromInt(data[i] - 48)
-                        div = div * 10.0
-                        i = i + 1
-                    } else {
-                        break
-                    }
-                } else {
-                    break
-                }
-            }
-            result = result + frac / div
-        }
-    }
-    // Exponent part.
-    if i < len(data) {
-        if data[i] == 101 { // 'e'
-            i = i + 1
-            var expNeg = false
-            if i < len(data) {
-                if data[i] == 45 {
-                    expNeg = true
-                    i = i + 1
-                } else {
-                    if data[i] == 43 {
-                        i = i + 1
-                    }
-                }
-            }
-            var exp = 0
-            for i < len(data) {
-                if data[i] >= 48 {
-                    if data[i] <= 57 {
-                        exp = exp * 10 + (data[i] - 48)
-                        i = i + 1
-                    } else {
-                        break
-                    }
-                } else {
-                    break
-                }
-            }
-            var mul = 1.0
-            var ei = 0
-            for ei < exp {
-                mul = mul * 10.0
-                ei = ei + 1
-            }
-            if expNeg {
-                result = result / mul
-            } else {
-                result = result * mul
-            }
-        } else {
-            if data[i] == 69 { // 'E'
-                i = i + 1
-                var expNeg = false
-                if i < len(data) {
-                    if data[i] == 45 {
-                        expNeg = true
-                        i = i + 1
-                    } else {
-                        if data[i] == 43 {
-                            i = i + 1
-                        }
-                    }
-                }
-                var exp = 0
-                for i < len(data) {
-                    if data[i] >= 48 {
-                        if data[i] <= 57 {
-                            exp = exp * 10 + (data[i] - 48)
-                            i = i + 1
-                        } else {
-                            break
-                        }
-                    } else {
-                        break
-                    }
-                }
-                var mul = 1.0
-                var ei = 0
-                for ei < exp {
-                    mul = mul * 10.0
-                    ei = ei + 1
-                }
-                if expNeg {
-                    result = result / mul
-                } else {
-                    result = result * mul
-                }
-            }
-        }
-    }
-    if neg {
-        return 0.0 - result
-    }
-    return result
 }
 
-// --------------------------------------------------------------------------
-// unmarshal: JSON bytes -> target value
-// --------------------------------------------------------------------------
+fun readValue(data []byte, dynamic bool, strict bool) !any {
+    var p = Parser{data:data, pos:0, strict:strict}
+    var selection FieldSelection
+    let result = try p.value(dynamic, selection)
+    p.skip()
+    if p.pos != len(data) { return JsonError.syntaxError }
+    return .ok(result)
+}
 
-// unmarshal decodes JSON bytes into a value.
+// parse replaces invalid UTF-8 and unpaired UTF-16 surrogates with U+FFFD.
+// Object keys use the last supplied value. More than 10000 nested
+// containers or trailing non-whitespace data are syntax errors.
+pub fun parse(data []byte) !Value {
+    let result Value = try readValue(data, false, false)
+    return .ok(result)
+}
+
+// parseFields parses one object or an array of objects, retaining only the
+// named fields of each object. Selected subtrees are returned in full.
+// Names are decoded before matching. Missing fields are absent and the last
+// occurrence wins. An empty list keeps no fields. Invalid JSON, including
+// discarded values, has the same errors as parse.
+pub fun parseFields(data []byte, fields []string) !Value {
+    var p = Parser{data:data, pos:0, strict:false}
+    var names = alloc(map[string]bool)
+    for name in fields { names[name] = true }
+    let result Value = try p.value(false, FieldSelection{enabled:true, names:names})
+    p.skip()
+    if p.pos != len(data) { return JsonError.syntaxError }
+    if p.mismatch { return JsonError.typeMismatch }
+    return .ok(result)
+}
+
+// parseStrict also rejects duplicate decoded object names at every
+// depth, invalid UTF-8 and unpaired UTF-16 surrogates in string escapes.
+pub fun parseStrict(data []byte) !Value {
+    if not utf8.valid(data) { return JsonError.invalidCharacter }
+    let result Value = try readValue(data, false, true)
+    return .ok(result)
+}
+
+pub fun parseString(s string) !Value { return parse(s) }
+
+// unmarshal writes a Value if the destination holds one. Otherwise an
+// empty any, []any or map[string]any receives a dynamic tree. JSON null
+// is an empty any. User-defined structs require an explicit conversion.
 pub fun unmarshal(data []byte, v &any) !void {
-    // TODO: requires pointer dereference assignment support.
-    // Parse the data to validate it.
-    var result = parse(data)
-    switch result {
-        .err(e) :: { return .err(e) },
-        .ok(_) :: { return },
+    let old = v.*
+    let tree Value? = old
+    let present any? = old
+    let array ([]any)? = old
+    let object (map[string]any)? = old
+    let result = try readValue(data, tree == null, false)
+    if present != null and tree == null and array == null and object == null {
+        return JsonError.typeMismatch
+    }
+    v.* = result
+}
+
+// A writer keeps a contiguous byte buffer and a stack of open arrays
+// and objects. Each object sorts only its own list of keys.
+type Output struct {
+    data []byte
+    prefix string
+    indent string
+    pretty bool
+}
+
+fun (w &Output) text(s string) {
+    var data = w.data
+    for i in 0..len(s) { data = append(data, s[i]) }
+    w.data = data
+}
+
+fun (w &Output) quote(s string) {
+    let hex = "0123456789abcdef"
+    var data = append(w.data, 34)
+    let bytes []byte = s
+    var i = 0
+    for i < len(bytes) {
+        let c = bytes[i]
+        i = i + 1
+        if c >= 128 {
+            let d = utf8.decode(bytes[i - 1..])
+            if d.size == 1 {
+                for j in 0..6 { data = append(data, "\\ufffd"[j]) }
+            } else {
+                for j in i - 1..i - 1 + d.size { data = append(data, bytes[j]) }
+                i = i + d.size - 1
+            }
+        } else if c >= 32 and c != 34 and c != 92 { data = append(data, c) }
+        else {
+            data = append(data, 92)
+            switch c {
+                34, 92 :: { data = append(data, c) },
+                8 :: { data = append(data, 'b') },
+                9 :: { data = append(data, 't') },
+                10 :: { data = append(data, 'n') },
+                12 :: { data = append(data, 'f') },
+                13 :: { data = append(data, 'r') },
+                _ :: {
+                    data = append(data, 'u')
+                    data = append(data, '0')
+                    data = append(data, '0')
+                    data = append(data, hex[int(c) / 16])
+                    data = append(data, hex[int(c) % 16])
+                },
+            }
+        }
+    }
+    w.data = append(data, 34)
+}
+
+fun (w &Output) number(f f64) !void {
+    let magnitude = if f < 0.0 :: -f else f
+    if f != f or magnitude > 1.7976931348623157e308 { return JsonError.typeMismatch }
+    if magnitude >= 1e21 or (magnitude > 0.0 and magnitude < 1e-6) {
+        w.text(strings.replace(strconv.formatFloat(f, 'e', -1), "e-0", "e-"))
+    } else { w.text(strconv.formatFloat(f, 'f', -1)) }
+}
+
+fun (w &Output) line(depth int) {
+    if not w.pretty { return }
+    w.data = append(w.data, 10)
+    w.text(w.prefix)
+    for i in 0..depth { w.text(w.indent) }
+}
+
+type Collection = .values([]Value)
+    | .items([]any)
+    | .ints([]int)
+    | .floats([]f64)
+    | .stringsList([]string)
+    | .bools([]bool)
+    | .fields(map[string]Value)
+    | .members(map[string]any)
+    | .stringsMap(map[string]string)
+    | .intsMap(map[string]int)
+
+type Cursor struct {
+    collection Collection
+    keys []string
+    index int
+    size int
+    closing byte
+}
+
+fun array(c Collection, n int) Cursor {
+    return Cursor{collection:c, keys:[]string{}, index:0, size:n, closing:']'}
+}
+
+fun object(c Collection, keys []string) Cursor {
+    sort.stringsSort(keys)
+    return Cursor{collection:c, keys:keys, index:0, size:len(keys), closing:'}'}
+}
+
+fun (cur Cursor) item(i int) any {
+    switch cur.collection {
+        .values(a) :: { return a[i] },
+        .items(a) :: { return a[i] },
+        .ints(a) :: { return a[i] },
+        .floats(a) :: { return a[i] },
+        .stringsList(a) :: { return a[i] },
+        .bools(a) :: { return a[i] },
+        .fields(m) :: { return m[cur.keys[i]] },
+        .members(m) :: { return m[cur.keys[i]] },
+        .stringsMap(m) :: { return m[cur.keys[i]] },
+        .intsMap(m) :: { return m[cur.keys[i]] },
     }
 }
 
-// --------------------------------------------------------------------------
-// Encoder: streaming JSON writer
-// --------------------------------------------------------------------------
+// A cursor with a zero closing byte denotes a scalar already written.
+fun (w &Output) tree(v Value) !Cursor {
+    var scalar Cursor
+    switch v {
+        .null :: { w.text("null") },
+        .bool(b) :: { w.text(strconv.formatBool(b)) },
+        .int(n) :: { w.text(strconv.itoa(n)) },
+        .float(f) :: { try w.number(f) },
+        .string(s) :: { w.quote(s) },
+        .array(a) :: { return .ok(array(Collection.values(a), len(a))) },
+        .object(m) :: {
+            var keys = alloc([]string, len(m))
+            for k, _ in m { keys = append(keys, k) }
+            return .ok(object(Collection.fields(m), keys))
+        },
+    }
+    return .ok(scalar)
+}
 
-// Encoder writes JSON values to an output stream.
+fun (w &Output) begin(v any) !Cursor {
+    var scalar Cursor
+    let value Value? = v
+    switch value { .some(x) :: { return w.tree(x) }, .null :: {} }
+    let present any? = v
+    if present == null {
+        w.text("null")
+        return .ok(scalar)
+    }
+    let number int? = v
+    switch number {
+        .some(x) :: {
+            w.text(strconv.itoa(x))
+            return .ok(scalar)
+        },
+        .null :: {},
+    }
+    let text string? = v
+    switch text {
+        .some(x) :: {
+            w.quote(x)
+            return .ok(scalar)
+        },
+        .null :: {},
+    }
+    let decimal f64? = v
+    switch decimal {
+        .some(x) :: {
+            try w.number(x)
+            return .ok(scalar)
+        },
+        .null :: {},
+    }
+    let truth bool? = v
+    switch truth {
+        .some(x) :: {
+            w.text(strconv.formatBool(x))
+            return .ok(scalar)
+        },
+        .null :: {},
+    }
+    let list ([]any)? = v
+    switch list {
+        .some(a) :: { return .ok(array(Collection.items(a), len(a))) },
+        .null :: {},
+    }
+    let fields (map[string]any)? = v
+    switch fields {
+        .some(m) :: {
+            var keys = alloc([]string, len(m))
+            for k, _ in m { keys = append(keys, k) }
+            return .ok(object(Collection.members(m), keys))
+        },
+        .null :: {},
+    }
+    let values ([]Value)? = v
+    switch values {
+        .some(a) :: { return .ok(array(Collection.values(a), len(a))) },
+        .null :: {},
+    }
+    let nodes (map[string]Value)? = v
+    switch nodes {
+        .some(m) :: {
+            var keys = alloc([]string, len(m))
+            for k, _ in m { keys = append(keys, k) }
+            return .ok(object(Collection.fields(m), keys))
+        },
+        .null :: {},
+    }
+    let integers ([]int)? = v
+    switch integers {
+        .some(a) :: { return .ok(array(Collection.ints(a), len(a))) },
+        .null :: {},
+    }
+    let reals ([]f64)? = v
+    switch reals {
+        .some(a) :: { return .ok(array(Collection.floats(a), len(a))) },
+        .null :: {},
+    }
+    let words ([]string)? = v
+    switch words {
+        .some(a) :: { return .ok(array(Collection.stringsList(a), len(a))) },
+        .null :: {},
+    }
+    let flags ([]bool)? = v
+    switch flags {
+        .some(a) :: { return .ok(array(Collection.bools(a), len(a))) },
+        .null :: {},
+    }
+    let texts (map[string]string)? = v
+    switch texts {
+        .some(m) :: {
+            var keys = alloc([]string, len(m))
+            for k, _ in m { keys = append(keys, k) }
+            return .ok(object(Collection.stringsMap(m), keys))
+        },
+        .null :: {},
+    }
+    let counts (map[string]int)? = v
+    switch counts {
+        .some(m) :: {
+            var keys = alloc([]string, len(m))
+            for k, _ in m { keys = append(keys, k) }
+            return .ok(object(Collection.intsMap(m), keys))
+        },
+        .null :: {},
+    }
+    w.text(try integerText(v))
+    return .ok(scalar)
+}
+
+fun integerText(v any) !string {
+    let signed8 i8? = v
+    switch signed8 { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    let signed16 i16? = v
+    switch signed16 { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    let signed32 i32? = v
+    switch signed32 { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    let signed64 i64? = v
+    switch signed64 { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    let unsigned16 u16? = v
+    switch unsigned16 { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    let unsigned32 u32? = v
+    switch unsigned32 { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    let unsigned64 u64? = v
+    switch unsigned64 { .some(n) :: { return .ok(strconv.formatUint(n, 10)) }, .null :: {} }
+    let octet byte? = v
+    switch octet { .some(n) :: { return .ok(strconv.itoa(int(n))) }, .null :: {} }
+    return JsonError.typeMismatch
+}
+
+fun (w &Output) open(stack &[]Cursor, depth int, v any) !bool {
+    let next = try w.begin(v)
+    if next.closing == 0 { return false }
+    if depth == nestingLimit { return JsonError.syntaxError }
+    if next.closing == ']' { w.data = append(w.data, '[') }
+    else { w.data = append(w.data, '{') }
+    if depth == len(stack.*) { stack.* = append(stack.*, next) }
+    else { stack.*[depth] = next }
+    return true
+}
+
+fun (w &Output) write(v any) !void {
+    var stack = alloc([]Cursor, 0)
+    var depth = 0
+    var current = v
+    for {
+        if try w.open(&stack, depth, current) { depth = depth + 1 }
+        for {
+            if depth == 0 { return }
+            let k = depth - 1
+            let i = stack[k].index
+            if i == stack[k].size {
+                if i != 0 { w.line(k) }
+                w.data = append(w.data, stack[k].closing)
+                depth = k
+                continue
+            }
+            if i != 0 { w.data = append(w.data, ',') }
+            w.line(depth)
+            if stack[k].closing == '}' {
+                w.quote(stack[k].keys[i])
+                w.data = append(w.data, ':')
+                if w.pretty { w.data = append(w.data, 32) }
+            }
+            current = stack[k].item(i)
+            stack[k].index = i + 1
+            break
+        }
+    }
+}
+
+// marshal accepts JSON values, dynamic trees, scalars, scalar lists and
+// string-keyed maps of strings or integers. Other types, including structs,
+// return typeMismatch. HTML characters, U+2028 and U+2029 remain UTF-8.
+pub fun marshal(v any) ![]byte { return marshalIndent(v, "", "") }
+
+pub fun marshalIndent(v any, prefix string, indent string) ![]byte {
+    var w = Output{data:alloc([]byte, 64), prefix:prefix, indent:indent, pretty:len(prefix) + len(indent) != 0}
+    try w.write(v)
+    return .ok(w.data)
+}
+
+pub fun marshalString(v any) !string { return .ok(string(try marshal(v))) }
+
 pub Encoder struct {
     writer io.Writer
     indent string
     prefix string
 }
 
-// newEncoder returns a new Encoder that writes to w.
 pub fun newEncoder(w io.Writer) Encoder {
-    return Encoder{ writer: w, indent: "", prefix: "" }
+    return Encoder{writer:w, indent:"", prefix:""}
 }
 
-// encode writes the JSON encoding of v to the stream.
+// encode terminates each value with a newline. An I/O failure applies
+// only to that call. A later value may be sent to the same writer.
 pub fun (enc &Encoder) encode(v any) !void {
-    var data = alloc([]byte, 0)
-    if len(enc.indent) > 0 {
-        var result = marshalIndent(v, enc.prefix, enc.indent)
-        switch result {
-            .err(e) :: { return .err(e) },
-            .ok(d) :: { data = d },
-        }
-    } else {
-        var result = marshal(v)
-        switch result {
-            .err(e) :: { return .err(e) },
-            .ok(d) :: { data = d },
-        }
+    var data = try marshalIndent(v, enc.prefix, enc.indent)
+    data = append(data, 10)
+    var pos = 0
+    for pos < len(data) {
+        let n = try enc.writer.write(data[pos..])
+        if n <= 0 or n > len(data) - pos { return .err("IoError.brokenPipe") }
+        pos = pos + n
     }
-    // Append newline.
-    data = append(data, 10) // '\n'
-    enc.writer.write(data)
-    return
 }
 
-// setIndent sets the indentation for subsequent encoding.
 pub fun (enc &Encoder) setIndent(prefix string, indent string) {
     enc.prefix = prefix
     enc.indent = indent
 }
 
-// --------------------------------------------------------------------------
-// Decoder: streaming JSON reader
-// --------------------------------------------------------------------------
-
-// Decoder reads and decodes JSON values from an input stream.
+// Decoder buffers unread bytes independently of the value being decoded.
+// A failed decode is sticky. Use more to check for clean end of input,
+// since decode returns unexpectedEof when no value remains.
 pub Decoder struct {
     reader io.Reader
-    buf    []byte
-    done   bool
+    buf []byte
+    pos int
+    end int
+    done bool
+    failed bool
+    failure string
 }
 
-// newDecoder returns a new Decoder that reads from r.
 pub fun newDecoder(r io.Reader) Decoder {
-    return Decoder{ reader: r, buf: alloc([]byte, 0), done: false }
+    var buf = alloc([]byte, 4096)
+    for i in 0..4096 { buf = append(buf, 0) }
+    return Decoder{reader:r, buf:buf, pos:0, end:0, done:false, failed:false, failure:""}
 }
 
-// decode reads the next JSON value from the stream and stores it
-// in the value pointed to by v.
-pub fun (dec &Decoder) decode(v &any) !void {
-    // Read all available data into buffer.
-    if !dec.done {
-        var chunk = alloc([]byte, 4096)
-        var n = try dec.reader.read(chunk)
-        if n > 0 {
-            var i = 0
-            for i < n {
-                dec.buf = append(dec.buf, chunk[i])
-                i = i + 1
+fun (d &Decoder) fill() !bool {
+    if d.done { return false }
+    let n = try d.reader.read(d.buf)
+    if n < 0 or n > len(d.buf) { return JsonError.unexpectedEof }
+    d.pos = 0
+    d.end = n
+    d.done = n == 0
+    return n != 0
+}
+
+fun (d &Decoder) skipSpace(once bool) !bool {
+    var read = false
+    for {
+        for d.pos < d.end and whitespace(d.buf[d.pos]) { d.pos = d.pos + 1 }
+        if d.pos < d.end { return true }
+        if once and read { return false }
+        if not (try d.fill()) { return false }
+        read = true
+    }
+}
+
+// more peeks without consuming a value. It performs at most one read.
+// Another call can look past an entire chunk of whitespace.
+pub fun (d &Decoder) more() bool {
+    if d.failed { return false }
+    switch d.skipSpace(true) {
+        .ok(ready) :: { return ready and d.buf[d.pos] != ']' and d.buf[d.pos] != '}' },
+        .err(e) :: {
+            d.failed = true
+            d.failure = e
+            return false
+        },
+    }
+}
+
+// Scan the boundary of exactly one value across chunks. The regular
+// parser then checks its grammar once, even for single-byte readers.
+fun (d &Decoder) nextValue() ![]byte {
+    if not (try d.skipSpace(false)) { return JsonError.unexpectedEof }
+    let first = d.buf[d.pos]
+    let number = first == '-' or digit(first)
+    var word = ""
+    if first == 't' { word = "true" }
+    else if first == 'f' { word = "false" }
+    else if first == 'n' { word = "null" }
+    else if not number and first != '[' and first != '{' and first != 34 {
+        return JsonError.invalidCharacter
+    }
+    var value = alloc([]byte, 64)
+    var quoted = false
+    var escape = false
+    var depth = 0
+    var previous byte = 0
+    for {
+        let buf = d.buf
+        var i = d.pos
+        for i < d.end {
+            let c = buf[i]
+            if number and len(value) != 0 and not digit(c) and c != '.' and c != 'e' and c != 'E' {
+                if (c != '+' and c != '-') or (previous != 'e' and previous != 'E') {
+                    d.pos = i
+                    return .ok(value)
+                }
             }
-        } else {
-            dec.done = true
+            value = append(value, c)
+            i = i + 1
+            previous = c
+            if number { continue }
+            if len(word) != 0 {
+                if word[len(value) - 1] != c { return JsonError.invalidCharacter }
+                if len(value) != len(word) { continue }
+            } else if quoted {
+                if c < 32 { return JsonError.invalidCharacter }
+                if escape { escape = false }
+                else if c == 92 { escape = true }
+                else if c == 34 { quoted = false }
+            } else if c == 34 { quoted = true }
+            else if c == '[' or c == '{' {
+                if depth == nestingLimit { return JsonError.syntaxError }
+                depth = depth + 1
+            } else if c == ']' or c == '}' { depth = depth - 1 }
+            if depth == 0 and not quoted {
+                d.pos = i
+                return .ok(value)
+            }
         }
-    }
-    if len(dec.buf) == 0 {
-        return .err(JsonError.unexpectedEof)
-    }
-    // TODO: requires pointer dereference assignment support.
-    var result = parse(dec.buf)
-    switch result {
-        .err(e) :: { return .err(e) },
-        .ok(_) :: { return },
+        if not (try d.fill()) { return .ok(value) }
     }
 }
 
-// more reports whether there is another element in the current
-// array or object being parsed.
-pub fun (dec &Decoder) more() bool {
-    if dec.done {
-        return false
+fun (d &Decoder) readOne(v &any) !void {
+    let data = try d.nextValue()
+    try unmarshal(data, v)
+}
+
+pub fun (d &Decoder) decode(v &any) !void {
+    if d.failed { return .err(d.failure) }
+    switch d.readOne(v) {
+        .ok :: {},
+        .err(e) :: {
+            d.failed = true
+            d.failure = e
+            return .err(e)
+        },
     }
-    return len(dec.buf) > 0
+}
+
+fun (d &Decoder) readFields(fields []string) !Value {
+    let data = try d.nextValue()
+    return parseFields(data, fields)
+}
+
+// decodeFields consumes exactly one value using the same buffering and
+// sticky error state as decode. See parseFields for the accepted shapes.
+pub fun (d &Decoder) decodeFields(fields []string) !Value {
+    if d.failed { return .err(d.failure) }
+    switch d.readFields(fields) {
+        .ok(value) :: { return .ok(value) },
+        .err(e) :: {
+            d.failed = true
+            d.failure = e
+            return .err(e)
+        },
+    }
 }

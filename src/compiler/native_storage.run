@@ -63,7 +63,7 @@ fun nativeRefCell(b &Backend,m &NativeLower,index int,ty string,slot int,depth i
 }
 
 fun nativeCaptureRead(b &Backend,m &NativeLower,ref int,ty string) int {
-    if nativeKind(b,ty) == 0 { return nativeInvoke(b,m,"run_native_ref_capture_get",true,[]int{ref}) }
+    if nativeKind(b,ty) == 0 { return nativeLoadedWord(b,m,ty,nativeInvoke(b,m,"run_native_ref_capture_get",true,[]int{ref})) }
     return nativeResult(b,m,ty,nativeInvoke(b,m,"run_native_ref_capture_load",true,[]int{ref}))
 }
 

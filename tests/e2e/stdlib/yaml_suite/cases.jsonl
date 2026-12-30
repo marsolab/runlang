@@ -1,0 +1,402 @@
+{"id":"229Q","input":"-\n  name: Mark McGwire\n  hr:   65\n  avg:  0.278\n-\n  name: Sammy Sosa\n  hr:   63\n  avg:  0.288\n","docs":[[{"name":"Mark McGwire","hr":65,"avg":0.278},{"name":"Sammy Sosa","hr":63,"avg":0.288}]]}
+{"id":"236B","input":"foo:\n  bar\ninvalid\n","invalid":true}
+{"id":"26DV","input":"\"top1\" : \n  \"key1\" : &alias1 scalar1\n'top2' : \n  'key2' : &alias2 scalar2\ntop3: &node3 \n  *alias1 : scalar3\ntop4: \n  *alias2 : scalar4\ntop5   :    \n  scalar5\ntop6: \n  &anchor6 'key6' : scalar6\n","docs":[{"top1":{"key1":"scalar1"},"top2":{"key2":"scalar2"},"top3":{"scalar1":"scalar3"},"top4":{"scalar2":"scalar4"},"top5":"scalar5","top6":{"key6":"scalar6"}}]}
+{"id":"27NA","input":"%YAML 1.2\n--- text\n","docs":["text"]}
+{"id":"2AUY","input":" - !!str a\n - b\n - !!int 42\n - d\n","docs":[["a","b",42,"d"]]}
+{"id":"2CMS","input":"this\n is\n  invalid: x\n","invalid":true}
+{"id":"2EBW","input":"a!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~: safe\n?foo: safe question mark\n:foo: safe colon\n-foo: safe dash\nthis is#not: a comment\n","docs":[{"a!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~":"safe","?foo":"safe question mark",":foo":"safe colon","-foo":"safe dash","this is#not":"a comment"}]}
+{"id":"2G84/00","input":"--- |0\n","invalid":true}
+{"id":"2G84/01","input":"--- |10\n","invalid":true}
+{"id":"2G84/02","input":"--- |1-","docs":[""]}
+{"id":"2G84/03","input":"--- |1+","docs":[""]}
+{"id":"2JQS","input":": a\n: b\n","error":"duplicate_key"}
+{"id":"2LFX","input":"%FOO  bar baz # Should be ignored\n              # with a warning.\n---\n\"foo\"\n","docs":["foo"]}
+{"id":"2SXE","input":"&a: key: &a value\nfoo:\n  *a:\n","docs":[{"key":"value","foo":"key"}]}
+{"id":"2XXW","input":"# Sets are represented as a\n# Mapping where each key is\n# associated with a null value\n--- !!set\n? Mark McGwire\n? Sammy Sosa\n? Ken Griff\n","error":"unsupported_tag"}
+{"id":"33X3","input":"---\n- !!int 1\n- !!int -2\n- !!int 33\n","docs":[[1,-2,33]]}
+{"id":"35KP","input":"--- !!map\n? a\n: b\n--- !!seq\n- !!str c\n--- !!str\nd\ne\n","docs":[{"a":"b"},["c"],"d e"]}
+{"id":"36F6","input":"---\nplain: a\n b\n\n c\n","docs":[{"plain":"a b\nc"}]}
+{"id":"3ALJ","input":"- - s1_i1\n  - s1_i2\n- s2\n","docs":[[["s1_i1","s1_i2"],"s2"]]}
+{"id":"3GZX","input":"First occurrence: &anchor Foo\nSecond occurrence: *anchor\nOverride anchor: &anchor Bar\nReuse anchor: *anchor\n","docs":[{"First occurrence":"Foo","Second occurrence":"Foo","Override anchor":"Bar","Reuse anchor":"Bar"}]}
+{"id":"3HFZ","input":"---\nkey: value\n... invalid\n","invalid":true}
+{"id":"3MYT","input":"---\nk:#foo\n &a !t s\n","docs":["k:#foo &a !t s"]}
+{"id":"3R3P","input":"&sequence\n- a\n","docs":[["a"]]}
+{"id":"3RLN/00","input":"\"1 leading\n    \\ttab\"\n","docs":["1 leading \ttab"]}
+{"id":"3RLN/01","input":"\"2 leading\n    \\\ttab\"\n","docs":["2 leading \ttab"]}
+{"id":"3RLN/02","input":"\"3 leading\n    \ttab\"\n","docs":["3 leading tab"]}
+{"id":"3RLN/03","input":"\"4 leading\n    \\t  tab\"\n","docs":["4 leading \t  tab"]}
+{"id":"3RLN/04","input":"\"5 leading\n    \\\t  tab\"\n","docs":["5 leading \t  tab"]}
+{"id":"3RLN/05","input":"\"6 leading\n    \t  tab\"\n","docs":["6 leading tab"]}
+{"id":"3UYS","input":"escaped slash: \"a\\/b\"\n","docs":[{"escaped slash":"a/b"}]}
+{"id":"4ABK","input":"{\nunquoted : \"separate\",\nhttp://foo.com,\nomitted value:,\n}\n","docs":[{"unquoted":"separate","http://foo.com":null,"omitted value":null}]}
+{"id":"4CQQ","input":"plain:\n  This unquoted scalar\n  spans many lines.\n\nquoted: \"So does this\n  quoted scalar.\\n\"\n","docs":[{"plain":"This unquoted scalar spans many lines.","quoted":"So does this quoted scalar.\n"}]}
+{"id":"4EJS","input":"---\na:\n\tb:\n\t\tc: value\n","invalid":true}
+{"id":"4FJ6","input":"---\n[\n  [ a, [ [[b,c]]: d, e]]: 23\n]\n","error":"type_mismatch"}
+{"id":"4GC6","input":"'here''s to \"quotes\"'\n","docs":["here's to \"quotes\""]}
+{"id":"4H7K","input":"---\n[ a, b, c ] ]\n","invalid":true}
+{"id":"4HVU","input":"key:\n   - ok\n   - also ok\n  - wrong\n","invalid":true}
+{"id":"4JVG","input":"top1: &node1\n  &k1 key1: val1\ntop2: &node2\n  &v2 val2\n","invalid":true}
+{"id":"4MUZ/00","input":"{\"foo\"\n: \"bar\"}\n","docs":[{"foo":"bar"}]}
+{"id":"4MUZ/01","input":"{\"foo\"\n: bar}\n","docs":[{"foo":"bar"}]}
+{"id":"4MUZ/02","input":"{foo\n: bar}\n","docs":[{"foo":"bar"}]}
+{"id":"4Q9F","input":"--- >\n ab\n cd\n \n ef\n\n\n gh\n","docs":["ab cd\nef\n\ngh\n"]}
+{"id":"4QFQ","input":"- |\n detected\n- >\n \n  \n  # detected\n- |1\n  explicit\n- >\n detected\n","docs":[["detected\n","\n\n# detected\n"," explicit\n","detected\n"]]}
+{"id":"4RWC","input":"  [1, 2, 3]  \n  ","docs":[[1,2,3]]}
+{"id":"4UYU","input":"\"foo: bar\\\": baz\"\n","docs":["foo: bar\": baz"]}
+{"id":"4V8U","input":"---\nplain\\value\\with\\backslashes\n","docs":["plain\\value\\with\\backslashes"]}
+{"id":"4WA9","input":"- aaa: |2\n    xxx\n  bbb: |\n    xxx\n","docs":[[{"aaa":"xxx\n","bbb":"xxx\n"}]]}
+{"id":"4ZYM","input":"plain: text\n  lines\nquoted: \"text\n  \tlines\"\nblock: |\n  text\n   \tlines\n","docs":[{"plain":"text lines","quoted":"text lines","block":"text\n \tlines\n"}]}
+{"id":"52DL","input":"---\n! a\n","docs":["a"]}
+{"id":"54T7","input":"{foo: you, bar: far}\n","docs":[{"foo":"you","bar":"far"}]}
+{"id":"55WF","input":"---\n\"\\.\"\n","invalid":true}
+{"id":"565N","input":"canonical: !!binary \"\\\n R0lGODlhDAAMAIQAAP//9/X17unp5WZmZgAAAOfn515eXvPz7Y6OjuDg4J+fn5\\\n OTk6enp56enmlpaWNjY6Ojo4SEhP/++f/++f/++f/++f/++f/++f/++f/++f/+\\\n +f/++f/++f/++f/++f/++SH+Dk1hZGUgd2l0aCBHSU1QACwAAAAADAAMAAAFLC\\\n AgjoEwnuNAFOhpEMTRiggcz4BNJHrv/zCFcLiwMWYNG84BwwEeECcgggoBADs=\"\ngeneric: !!binary |\n R0lGODlhDAAMAIQAAP//9/X17unp5WZmZgAAAOfn515eXvPz7Y6OjuDg4J+fn5\n OTk6enp56enmlpaWNjY6Ojo4SEhP/++f/++f/++f/++f/++f/++f/++f/++f/+\n +f/++f/++f/++f/++f/++SH+Dk1hZGUgd2l0aCBHSU1QACwAAAAADAAMAAAFLC\n AgjoEwnuNAFOhpEMTRiggcz4BNJHrv/zCFcLiwMWYNG84BwwEeECcgggoBADs=\ndescription:\n The binary value above is a tiny arrow encoded as a gif image.\n","binary":{"canonical":"R0lGODlhDAAMAIQAAP//9/X17unp5WZmZgAAAOfn515eXvPz7Y6OjuDg4J+fn5OTk6enp56enmlpaWNjY6Ojo4SEhP/++f/++f/++f/++f/++f/++f/++f/++f/++f/++f/++f/++f/++f/++SH+Dk1hZGUgd2l0aCBHSU1QACwAAAAADAAMAAAFLCAgjoEwnuNAFOhpEMTRiggcz4BNJHrv/zCFcLiwMWYNG84BwwEeECcgggoBADs=","generic":"R0lGODlhDAAMAIQAAP//9/X17unp5WZmZgAAAOfn515eXvPz7Y6OjuDg4J+fn5\nOTk6enp56enmlpaWNjY6Ojo4SEhP/++f/++f/++f/++f/++f/++f/++f/++f/+\n+f/++f/++f/++f/++f/++SH+Dk1hZGUgd2l0aCBHSU1QACwAAAAADAAMAAAFLC\nAgjoEwnuNAFOhpEMTRiggcz4BNJHrv/zCFcLiwMWYNG84BwwEeECcgggoBADs=\n","description":"The binary value above is a tiny arrow encoded as a gif image."}}
+{"id":"57H4","input":"sequence: !!seq\n- entry\n- !!seq\n - nested\nmapping: !!map\n foo: bar\n","docs":[{"sequence":["entry",["nested"]],"mapping":{"foo":"bar"}}]}
+{"id":"58MP","input":"{x: :x}\n","docs":[{"x":":x"}]}
+{"id":"5BVJ","input":"literal: |\n  some\n  text\nfolded: >\n  some\n  text\n","docs":[{"literal":"some\ntext\n","folded":"some text\n"}]}
+{"id":"5C5M","input":"- { one : two , three: four , }\n- {five: six,seven : eight}\n","docs":[[{"one":"two","three":"four"},{"five":"six","seven":"eight"}]]}
+{"id":"5GBF","input":"Folding:\n  \"Empty line\n   \t\n  as a line feed\"\nChomping: |\n  Clipped empty lines\n \n\n","docs":[{"Folding":"Empty line\nas a line feed","Chomping":"Clipped empty lines\n"}]}
+{"id":"5KJE","input":"- [ one, two, ]\n- [three ,four]\n","docs":[[["one","two"],["three","four"]]]}
+{"id":"5LLU","input":"block scalar: >\n \n  \n   \n invalid\n","invalid":true}
+{"id":"5MUD","input":"---\n{ \"foo\"\n  :bar }\n","docs":[{"foo":"bar"}]}
+{"id":"5NYZ","input":"key:    # Comment\n  value\n","docs":[{"key":"value"}]}
+{"id":"5T43","input":"- { \"key\":value }\n- { \"key\"::value }\n","docs":[[{"key":"value"},{"key":":value"}]]}
+{"id":"5TRB","input":"---\n\"\n---\n\"\n","invalid":true}
+{"id":"5TYM","input":"%TAG !m! !my-\n--- # Bulb here\n!m!light fluorescent\n...\n%TAG !m! !my-\n--- # Color here\n!m!light green\n","error":"unsupported_tag"}
+{"id":"5U3A","input":"key: - a\n     - b\n","invalid":true}
+{"id":"5WE3","input":"? explicit key # Empty value\n? |\n  block key\n: - one # Explicit compact\n  - two # block value\n","docs":[{"explicit key":null,"block key\n":["one","two"]}]}
+{"id":"62EZ","input":"---\nx: { y: z }in: valid\n","invalid":true}
+{"id":"652Z","input":"{ ?foo: bar,\nbar: 42\n}\n","docs":[{"?foo":"bar","bar":42}]}
+{"id":"65WH","input":"- foo\n","docs":[["foo"]]}
+{"id":"6BCT","input":"- foo:\t bar\n- - baz\n  -\tbaz\n","docs":[[{"foo":"bar"},["baz","baz"]]]}
+{"id":"6BFJ","input":"---\n&mapping\n&key [ &item a, b, c ]: value\n","error":"type_mismatch"}
+{"id":"6CA3","input":"\t[\n\t]\n","docs":[[]]}
+{"id":"6CK3","input":"%TAG !e! tag:example.com,2000:app/\n---\n- !local foo\n- !!str bar\n- !e!tag%21 baz\n","error":"unsupported_tag"}
+{"id":"6FWR","input":"--- |+\n ab\n \n  \n...\n","docs":["ab\n\n \n"]}
+{"id":"6H3V","input":"'foo: bar\\': baz'\n","docs":[{"foo: bar\\":"baz'"}]}
+{"id":"6HB6","input":"  # Leading comment line spaces are\n   # neither content nor indentation.\n    \nNot indented:\n By one space: |\n    By four\n      spaces\n Flow style: [    # Leading spaces\n   By two,        # in flow style\n  Also by two,    # are neither\n  \tStill by two   # content nor\n    ]             # indentation.\n","docs":[{"Not indented":{"By one space":"By four\n  spaces\n","Flow style":["By two","Also by two","Still by two"]}}]}
+{"id":"6JQW","input":"# ASCII Art\n--- |\n  \\//||\\/||\n  // ||  ||__\n","docs":["\\//||\\/||\n// ||  ||__\n"]}
+{"id":"6JTT","input":"---\n[ [ a, b, c ]\n","invalid":true}
+{"id":"6JWB","input":"foo: !!seq\n  - !!str a\n  - !!map\n    key: !!str value\n","docs":[{"foo":["a",{"key":"value"}]}]}
+{"id":"6KGN","input":"---\na: &anchor\nb: *anchor\n","docs":[{"a":null,"b":null}]}
+{"id":"6LVF","input":"%FOO  bar baz # Should be ignored\n              # with a warning.\n--- \"foo\"\n","docs":["foo"]}
+{"id":"6M2F","input":"? &a a\n: &b b\n: *a\n","docs":[{"a":"b","null":"a"}]}
+{"id":"6PBE","input":"---\n?\n- a\n- b\n:\n- c\n- d\n","error":"type_mismatch"}
+{"id":"6S55","input":"key:\n - bar\n - baz\n invalid\n","invalid":true}
+{"id":"6SLA","input":"\"foo\\nbar:baz\\tx \\\\$%^&*()x\": 23\n'x\\ny:z\\tx $%^&*()x': 24\n","docs":[{"foo\nbar:baz\tx \\$%^&*()x":23,"x\\ny:z\\tx $%^&*()x":24}]}
+{"id":"6VJK","input":">\n Sammy Sosa completed another\n fine season with great stats.\n\n   63 Home Runs\n   0.288 Batting Average\n\n What a year!\n","docs":["Sammy Sosa completed another fine season with great stats.\n\n  63 Home Runs\n  0.288 Batting Average\n\nWhat a year!\n"]}
+{"id":"6WLZ","input":"# Private\n---\n!foo \"bar\"\n...\n# Global\n%TAG ! tag:example.com,2000:app/\n---\n!foo \"bar\"\n","error":"unsupported_tag"}
+{"id":"6WPF","input":"---\n\"\n  foo \n \n    bar\n\n  baz\n\"\n","docs":[" foo\nbar\nbaz "]}
+{"id":"6XDY","input":"---\n---\n","docs":[null,null]}
+{"id":"6ZKB","input":"Document\n---\n# Empty\n...\n%YAML 1.2\n---\nmatches %: 20\n","docs":["Document",null,{"matches %":20}]}
+{"id":"735Y","input":"-\n  \"flow in block\"\n- >\n Block scalar\n- !!map # Block collection\n  foo : bar\n","docs":[["flow in block","Block scalar\n",{"foo":"bar"}]]}
+{"id":"74H7","input":"!!str a: b\nc: !!int 42\ne: !!str f\ng: h\n!!str 23: !!bool false\n","docs":[{"a":"b","c":42,"e":"f","g":"h","23":false}]}
+{"id":"753E","input":"--- |-\n ab\n \n \n...\n","docs":["ab"]}
+{"id":"7A4E","input":"\" 1st non-empty\n\n 2nd non-empty \n\t3rd non-empty \"\n","docs":[" 1st non-empty\n2nd non-empty 3rd non-empty "]}
+{"id":"7BMT","input":"---\ntop1: &node1\n  &k1 key1: one\ntop2: &node2 # comment\n  key2: two\ntop3:\n  &k3 key3: three\ntop4: &node4\n  &k4 key4: four\ntop5: &node5\n  key5: five\ntop6: &val6\n  six\ntop7:\n  &val7 seven\n","docs":[{"top1":{"key1":"one"},"top2":{"key2":"two"},"top3":{"key3":"three"},"top4":{"key4":"four"},"top5":{"key5":"five"},"top6":"six","top7":"seven"}]}
+{"id":"7BUB","input":"---\nhr:\n  - Mark McGwire\n  # Following node labeled SS\n  - &SS Sammy Sosa\nrbi:\n  - *SS # Subsequent occurrence\n  - Ken Griffey\n","docs":[{"hr":["Mark McGwire","Sammy Sosa"],"rbi":["Sammy Sosa","Ken Griffey"]}]}
+{"id":"7FWL","input":"!<tag:yaml.org,2002:str> foo :\n  !<!bar> baz\n","error":"unsupported_tag"}
+{"id":"7LBH","input":"\"a\\nb\": 1\n\"c\n d\": 1\n","invalid":true}
+{"id":"7MNF","input":"top1:\n  key1: val1\ntop2\n","invalid":true}
+{"id":"7T8X","input":">\n\n folded\n line\n\n next\n line\n   * bullet\n\n   * list\n   * lines\n\n last\n line\n\n# Comment\n","docs":["\nfolded line\nnext line\n  * bullet\n\n  * list\n  * lines\n\nlast line\n"]}
+{"id":"7TMG","input":"---\n[ word1\n# comment\n, word2]\n","docs":[["word1","word2"]]}
+{"id":"7W2P","input":"? a\n? b\nc:\n","docs":[{"a":null,"b":null,"c":null}]}
+{"id":"7Z25","input":"---\nscalar1\n...\nkey: value\n","docs":["scalar1",{"key":"value"}]}
+{"id":"7ZZ5","input":"---\nnested sequences:\n- - - []\n- - - {}\nkey1: []\nkey2: {}\n","docs":[{"nested sequences":[[[[]]],[[{}]]],"key1":[],"key2":{}}]}
+{"id":"82AN","input":"---word1\nword2\n","docs":["---word1 word2"]}
+{"id":"87E4","input":"'implicit block key' : [\n  'implicit flow key' : value,\n ]\n","docs":[{"implicit block key":[{"implicit flow key":"value"}]}]}
+{"id":"8CWC","input":"---\nkey ends with two colons::: value\n","docs":[{"key ends with two colons::":"value"}]}
+{"id":"8G76","input":"  # Comment\n   \n\n\n","docs":[]}
+{"id":"8KB6","input":"---\n- { single line, a: b}\n- { multi\n  line, a: b}\n","docs":[[{"single line":null,"a":"b"},{"multi line":null,"a":"b"}]]}
+{"id":"8MK2","input":"! a\n","docs":["a"]}
+{"id":"8QBE","input":"key:\n - item1\n - item2\n","docs":[{"key":["item1","item2"]}]}
+{"id":"8UDB","input":"[\n\"double\n quoted\", 'single\n           quoted',\nplain\n text, [ nested ],\nsingle: pair,\n]\n","docs":[["double quoted","single quoted","plain text",["nested"],{"single":"pair"}]]}
+{"id":"8XDJ","input":"key: word1\n#  xxx\n  word2\n","invalid":true}
+{"id":"8XYN","input":"---\n- &\ud83d\ude01 unicode anchor\n","docs":[["unicode anchor"]]}
+{"id":"93JH","input":" - key: value\n   key2: value2\n -\n   key3: value3\n","docs":[[{"key":"value","key2":"value2"},{"key3":"value3"}]]}
+{"id":"93WF","input":"--- >-\n  trimmed\n  \n \n\n  as\n  space\n","docs":["trimmed\n\n\nas space"]}
+{"id":"96L6","input":"--- >\n  Mark McGwire's\n  year was crippled\n  by a knee injury.\n","docs":["Mark McGwire's year was crippled by a knee injury.\n"]}
+{"id":"96NN/00","input":"foo: |-\n \tbar\n","docs":[{"foo":"\tbar"}]}
+{"id":"96NN/01","input":"foo: |-\n \tbar","docs":[{"foo":"\tbar"}]}
+{"id":"98YD","input":"# Comment only.\n","docs":[]}
+{"id":"9BXH","input":"---\n- { \"single line\", a: b}\n- { \"multi\n  line\", a: b}\n","docs":[[{"single line":null,"a":"b"},{"multi line":null,"a":"b"}]]}
+{"id":"9C9N","input":"---\nflow: [a,\nb,\nc]\n","invalid":true}
+{"id":"9CWY","input":"key:\n - item1\n - item2\ninvalid\n","invalid":true}
+{"id":"9DXL","input":"Mapping: Document\n---\n# Empty\n...\n%YAML 1.2\n---\nmatches %: 20\n","docs":[{"Mapping":"Document"},null,{"matches %":20}]}
+{"id":"9FMG","input":"a:\n  b:\n    c: d\n  e:\n    f: g\nh: i\n","docs":[{"a":{"b":{"c":"d"},"e":{"f":"g"}},"h":"i"}]}
+{"id":"9HCY","input":"!foo \"bar\"\n%TAG ! tag:example.com,2000:app/\n---\n!foo \"bar\"\n","invalid":true}
+{"id":"9J7A","input":"foo:\n  bar: baz\n","docs":[{"foo":{"bar":"baz"}}]}
+{"id":"9JBA","input":"---\n[ a, b, c, ]#invalid\n","invalid":true}
+{"id":"9KAX","input":"---\n&a1\n!!str\nscalar1\n---\n!!str\n&a2\nscalar2\n---\n&a3\n!!str scalar3\n---\n&a4 !!map\n&a5 !!str key5: value4\n---\na6: 1\n&anchor6 b6: 2\n---\n!!map\n&a8 !!str key8: value7\n---\n!!map\n!!str &a10 key10: value9\n---\n!!str &a11\nvalue11\n","docs":["scalar1","scalar2","scalar3",{"key5":"value4"},{"a6":1,"b6":2},{"key8":"value7"},{"key10":"value9"},"value11"]}
+{"id":"9KBC","input":"--- key1: value1\n    key2: value2\n","invalid":true}
+{"id":"9MAG","input":"---\n[ , a, b, c ]\n","invalid":true}
+{"id":"9MMA","input":"%YAML 1.2\n","invalid":true}
+{"id":"9MMW","input":"- [ YAML : separate ]\n- [ \"JSON like\":adjacent ]\n- [ {JSON: like}:adjacent ]\n","error":"type_mismatch"}
+{"id":"9MQT/00","input":"--- \"a\n...x\nb\"\n","docs":["a ...x b"]}
+{"id":"9MQT/01","input":"--- \"a\n... x\nb\"\n","invalid":true}
+{"id":"9SA2","input":"---\n- { \"single line\": value}\n- { \"multi\n  line\": value}\n","docs":[[{"single line":"value"},{"multi line":"value"}]]}
+{"id":"9SHH","input":"single: 'text'\ndouble: \"text\"\n","docs":[{"single":"text","double":"text"}]}
+{"id":"9TFX","input":"---\n\" 1st non-empty\n\n 2nd non-empty \n 3rd non-empty \"\n","docs":[" 1st non-empty\n2nd non-empty 3rd non-empty "]}
+{"id":"9U5K","input":"---\n# Products purchased\n- item    : Super Hoop\n  quantity: 1\n- item    : Basketball\n  quantity: 4\n- item    : Big Shoes\n  quantity: 1\n","docs":[[{"item":"Super Hoop","quantity":1},{"item":"Basketball","quantity":4},{"item":"Big Shoes","quantity":1}]]}
+{"id":"9WXW","input":"# Private\n!foo \"bar\"\n...\n# Global\n%TAG ! tag:example.com,2000:app/\n---\n!foo \"bar\"\n","error":"unsupported_tag"}
+{"id":"9YRD","input":"a\nb  \n  c\nd\n\ne\n","docs":["a b c d\ne"]}
+{"id":"A2M4","input":"? a\n: -\tb\n  -  -\tc\n     - d\n","docs":[{"a":["b",["c","d"]]}]}
+{"id":"A6F9","input":"strip: |-\n  text\nclip: |\n  text\nkeep: |+\n  text\n","docs":[{"strip":"text","clip":"text\n","keep":"text\n"}]}
+{"id":"A984","input":"a: b\n c\nd:\n e\n  f\n","docs":[{"a":"b c","d":"e f"}]}
+{"id":"AB8U","input":"- single multiline\n - sequence entry\n","docs":[["single multiline - sequence entry"]]}
+{"id":"AVM7","input":"","docs":[]}
+{"id":"AZ63","input":"one:\n- 2\n- 3\nfour: 5\n","docs":[{"one":[2,3],"four":5}]}
+{"id":"AZW3","input":"- bla\"keks: foo\n- bla]keks: foo\n","docs":[[{"bla\"keks":"foo"},{"bla]keks":"foo"}]]}
+{"id":"B3HG","input":"--- >\n folded\n text\n\n\n","docs":["folded text\n"]}
+{"id":"B63P","input":"%YAML 1.2\n...\n","invalid":true}
+{"id":"BD7L","input":"- item1\n- item2\ninvalid: x\n","invalid":true}
+{"id":"BEC7","input":"%YAML 1.3 # Attempt parsing\n          # with a warning\n---\n\"foo\"\n","docs":["foo"]}
+{"id":"BF9H","input":"---\nplain: a\n       b # end of scalar\n       c\n","invalid":true}
+{"id":"BS4K","input":"word1  # comment\nword2\n","invalid":true}
+{"id":"BU8L","input":"key: &anchor\n !!map\n  a: b\n","docs":[{"key":{"a":"b"}}]}
+{"id":"C2DT","input":"{\n\"adjacent\":value,\n\"readable\": value,\n\"empty\":\n}\n","docs":[{"adjacent":"value","readable":"value","empty":null}]}
+{"id":"C2SP","input":"[23\n]: 42\n","invalid":true}
+{"id":"C4HZ","input":"%TAG ! tag:clarkevans.com,2002:\n--- !shape\n  # Use the ! handle for presenting\n  # tag:clarkevans.com,2002:circle\n- !circle\n  center: &ORIGIN {x: 73, y: 129}\n  radius: 7\n- !line\n  start: *ORIGIN\n  finish: { x: 89, y: 102 }\n- !label\n  start: *ORIGIN\n  color: 0xFFEEBB\n  text: Pretty vector drawing.\n","error":"unsupported_tag"}
+{"id":"CC74","input":"%TAG !e! tag:example.com,2000:app/\n---\n!e!foo \"bar\"\n","error":"unsupported_tag"}
+{"id":"CFD4","input":"- [ : empty key ]\n- [: another empty key]\n","docs":[[[{"null":"empty key"}],[{"null":"another empty key"}]]]}
+{"id":"CML9","input":"key: [ word1\n#  xxx\n  word2 ]\n","invalid":true}
+{"id":"CN3R","input":"&flowseq [\n a: b,\n &c c: d,\n { &e e: f },\n &g { g: h }\n]\n","docs":[[{"a":"b"},{"c":"d"},{"e":"f"},{"g":"h"}]]}
+{"id":"CPZ3","input":"---\ntab: \"\\tstring\"\n","docs":[{"tab":"\tstring"}]}
+{"id":"CQ3W","input":"---\nkey: \"missing closing quote\n","invalid":true}
+{"id":"CT4Q","input":"[\n? foo\n bar : baz\n]\n","docs":[[{"foo bar":"baz"}]]}
+{"id":"CTN5","input":"---\n[ a, b, c, , ]\n","invalid":true}
+{"id":"CUP7","input":"anchored: !local &anchor value\nalias: *anchor\n","error":"unsupported_tag"}
+{"id":"CVW2","input":"---\n[ a, b, c,#invalid\n]\n","invalid":true}
+{"id":"CXX2","input":"--- &anchor a: b\n","invalid":true}
+{"id":"D49Q","input":"'a\\nb': 1\n'c\n d': 1\n","invalid":true}
+{"id":"D83L","input":"- |2-\n  explicit indent and chomp\n- |-2\n  chomp and explicit indent\n","docs":[["explicit indent and chomp","chomp and explicit indent"]]}
+{"id":"D88J","input":"a: [b, c]\n","docs":[{"a":["b","c"]}]}
+{"id":"D9TU","input":"foo: bar\n","docs":[{"foo":"bar"}]}
+{"id":"DBG4","input":"# Outside flow collection:\n- ::vector\n- \": - ()\"\n- Up, up, and away!\n- -123\n- http://example.com/foo#bar\n# Inside flow collection:\n- [ ::vector,\n  \": - ()\",\n  \"Up, up and away!\",\n  -123,\n  http://example.com/foo#bar ]\n","docs":[["::vector",": - ()","Up, up, and away!",-123,"http://example.com/foo#bar",["::vector",": - ()","Up, up and away!",-123,"http://example.com/foo#bar"]]]}
+{"id":"DC7X","input":"a: b\t\nseq:\t\n - a\t\nc: d\t#X\n","docs":[{"a":"b","seq":["a"],"c":"d"}]}
+{"id":"DE56/00","input":"\"1 trailing\\t\n    tab\"\n","docs":["1 trailing\t tab"]}
+{"id":"DE56/01","input":"\"2 trailing\\t  \n    tab\"\n","docs":["2 trailing\t tab"]}
+{"id":"DE56/02","input":"\"3 trailing\\\t\n    tab\"\n","docs":["3 trailing\t tab"]}
+{"id":"DE56/03","input":"\"4 trailing\\\t  \n    tab\"\n","docs":["4 trailing\t tab"]}
+{"id":"DE56/04","input":"\"5 trailing\t\n    tab\"\n","docs":["5 trailing tab"]}
+{"id":"DE56/05","input":"\"6 trailing\t  \n    tab\"\n","docs":["6 trailing tab"]}
+{"id":"DFF7","input":"{\n? explicit: entry,\nimplicit: entry,\n?\n}\n","docs":[{"explicit":"entry","implicit":"entry","null":null}]}
+{"id":"DHP8","input":"[foo, bar, 42]\n","docs":[["foo","bar",42]]}
+{"id":"DK3J","input":"--- >\nline1\n# no comment\nline3\n","docs":["line1 # no comment line3\n"]}
+{"id":"DK4H","input":"---\n[ key\n  : value ]\n","invalid":true}
+{"id":"DK95/00","input":"foo:\n \tbar\n","docs":[{"foo":"bar"}]}
+{"id":"DK95/01","input":"foo: \"bar\n\tbaz\"\n","invalid":true}
+{"id":"DK95/02","input":"foo: \"bar\n  \tbaz\"\n","docs":[{"foo":"bar baz"}]}
+{"id":"DK95/03","input":" \t\nfoo: 1\n","docs":[{"foo":1}]}
+{"id":"DK95/04","input":"foo: 1\n\t\nbar: 2\n","docs":[{"foo":1,"bar":2}]}
+{"id":"DK95/05","input":"foo: 1\n \t\nbar: 2\n","docs":[{"foo":1,"bar":2}]}
+{"id":"DK95/06","input":"foo:\n  a: 1\n  \tb: 2\n","invalid":true}
+{"id":"DK95/07","input":"%YAML 1.2\n\t\n---\n","docs":[null]}
+{"id":"DK95/08","input":"foo: \"bar\n \t \t baz \t \t \"\n","docs":[{"foo":"bar baz \t \t "}]}
+{"id":"DMG6","input":"key:\n  ok: 1\n wrong: 2\n","invalid":true}
+{"id":"DWX9","input":"|\n \n  \n  literal\n   \n  \n  text\n\n # Comment\n","docs":["\n\nliteral\n \n\ntext\n"]}
+{"id":"E76Z","input":"&a a: &b b\n*b : *a\n","docs":[{"a":"b","b":"a"}]}
+{"id":"EB22","input":"---\nscalar1 # comment\n%YAML 1.2\n---\nscalar2\n","invalid":true}
+{"id":"EHF6","input":"!!map {\n  k: !!seq\n  [ a, !!str b]\n}\n","docs":[{"k":["a","b"]}]}
+{"id":"EW3V","input":"k1: v1\n k2: v2\n","invalid":true}
+{"id":"EX5H","input":"---\na\nb  \n  c\nd\n\ne\n","docs":["a b c d\ne"]}
+{"id":"EXG3","input":"---\n---word1\nword2\n","docs":["---word1 word2"]}
+{"id":"F2C7","input":" - &a !!str a\n - !!int 2\n - !!int &c 4\n - &d d\n","docs":[["a",2,4,"d"]]}
+{"id":"F3CP","input":"---\n{ a: [b, c, { d: [e, f] } ] }\n","docs":[{"a":["b","c",{"d":["e","f"]}]}]}
+{"id":"F6MC","input":"---\na: >2\n   more indented\n  regular\nb: >2\n\n\n   more indented\n  regular\n","docs":[{"a":" more indented\nregular\n","b":"\n\n more indented\nregular\n"}]}
+{"id":"F8F9","input":" # Strip\n  # Comments:\nstrip: |-\n  # text\n  \n # Clip\n  # comments:\n\nclip: |\n  # text\n \n # Keep\n  # comments:\n\nkeep: |+\n  # text\n\n # Trail\n  # comments.\n","docs":[{"strip":"# text","clip":"# text\n","keep":"# text\n\n"}]}
+{"id":"FBC9","input":"safe: a!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\n     !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\nsafe question mark: ?foo\nsafe colon: :foo\nsafe dash: -foo\n","docs":[{"safe":"a!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~ !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~","safe question mark":"?foo","safe colon":":foo","safe dash":"-foo"}]}
+{"id":"FH7J","input":"- !!str\n-\n  !!null : a\n  b: !!str\n- !!str : !!null\n","docs":[["",{"null":"a","b":""},{"":null}]]}
+{"id":"FP8R","input":"--- >\nline1\nline2\nline3\n","docs":["line1 line2 line3\n"]}
+{"id":"FQ7F","input":"- Mark McGwire\n- Sammy Sosa\n- Ken Griffey\n","docs":[["Mark McGwire","Sammy Sosa","Ken Griffey"]]}
+{"id":"FRK4","input":"{\n  ? foo :,\n  : bar,\n}\n","docs":[{"foo":null,"null":"bar"}]}
+{"id":"FTA2","input":"--- &sequence\n- a\n","docs":[["a"]]}
+{"id":"FUP4","input":"[a, [b, c]]\n","docs":[["a",["b","c"]]]}
+{"id":"G4RS","input":"unicode: \"Sosa did fine.\\u263A\"\ncontrol: \"\\b1998\\t1999\\t2000\\n\"\nhex esc: \"\\x0d\\x0a is \\r\\n\"\n\nsingle: '\"Howdy!\" he cried.'\nquoted: ' # Not a ''comment''.'\ntie-fighter: '|\\-*-/|'\n","docs":[{"unicode":"Sosa did fine.\u263a","control":"\b1998\t1999\t2000\n","hex esc":"\r\n is \r\n","single":"\"Howdy!\" he cried.","quoted":" # Not a 'comment'.","tie-fighter":"|\\-*-/|"}]}
+{"id":"G5U8","input":"---\n- [-, -]\n","invalid":true}
+{"id":"G7JE","input":"a\\nb: 1\nc\n d: 1\n","invalid":true}
+{"id":"G992","input":">\n folded\n text\n\n\n","docs":["folded text\n"]}
+{"id":"G9HC","input":"---\nseq:\n&anchor\n- a\n- b\n","invalid":true}
+{"id":"GDY7","input":"key: value\nthis is #not a: key\n","invalid":true}
+{"id":"GH63","input":"? a\n: 1.3\nfifteen: d\n","docs":[{"a":1.3,"fifteen":"d"}]}
+{"id":"GT5M","input":"- item1\n&node\n- item2\n","invalid":true}
+{"id":"H2RW","input":"foo: 1\n\nbar: 2\n    \ntext: |\n  a\n    \n  b\n\n  c\n \n  d\n","docs":[{"foo":1,"bar":2,"text":"a\n  \nb\n\nc\n\nd\n"}]}
+{"id":"H3Z8","input":"---\nwanted: love \u2665 and peace \u262e\n","docs":[{"wanted":"love \u2665 and peace \u262e"}]}
+{"id":"H7J7","input":"key: &x\n!!map\n  a: b\n","invalid":true}
+{"id":"H7TQ","input":"%YAML 1.2 foo\n---\n","invalid":true}
+{"id":"HM87/00","input":"[:x]\n","docs":[[":x"]]}
+{"id":"HM87/01","input":"[?x]\n","docs":[["?x"]]}
+{"id":"HMK4","input":"name: Mark McGwire\naccomplishment: >\n  Mark set a major league\n  home run record in 1998.\nstats: |\n  65 Home Runs\n  0.278 Batting Average\n","docs":[{"name":"Mark McGwire","accomplishment":"Mark set a major league home run record in 1998.\n","stats":"65 Home Runs\n0.278 Batting Average\n"}]}
+{"id":"HMQ5","input":"!!str &a1 \"foo\":\n  !!str bar\n&a2 baz : *a1\n","docs":[{"foo":"bar","baz":"foo"}]}
+{"id":"HRE5","input":"---\ndouble: \"quoted \\' scalar\"\n","invalid":true}
+{"id":"HS5T","input":"1st non-empty\n\n 2nd non-empty \n\t3rd non-empty\n","docs":["1st non-empty\n2nd non-empty 3rd non-empty"]}
+{"id":"HU3P","input":"key:\n  word1 word2\n  no: key\n","invalid":true}
+{"id":"HWV9","input":"...\n","docs":[]}
+{"id":"J3BT","input":"# Tabs and spaces\nquoted: \"Quoted \t\"\nblock:\t|\n  void main() {\n  \tprintf(\"Hello, world!\\n\");\n  }\n","docs":[{"quoted":"Quoted \t","block":"void main() {\n\tprintf(\"Hello, world!\\n\");\n}\n"}]}
+{"id":"J5UC","input":"foo: blue\nbar: arrr\nbaz: jazz\n","docs":[{"foo":"blue","bar":"arrr","baz":"jazz"}]}
+{"id":"J7PZ","input":"# The !!omap tag is one of the optional types\n# introduced for YAML 1.1. In 1.2, it is not\n# part of the standard tags and should not be\n# enabled by default.\n# Ordered maps are represented as\n# A sequence of mappings, with\n# each mapping having one key\n--- !!omap\n- Mark McGwire: 65\n- Sammy Sosa: 63\n- Ken Griffy: 58\n","error":"unsupported_tag"}
+{"id":"J7VC","input":"one: 2\n\n\nthree: 4\n","docs":[{"one":2,"three":4}]}
+{"id":"J9HZ","input":"---\nhr: # 1998 hr ranking\n  - Mark McGwire\n  - Sammy Sosa\nrbi:\n  # 1998 rbi ranking\n  - Sammy Sosa\n  - Ken Griffey\n","docs":[{"hr":["Mark McGwire","Sammy Sosa"],"rbi":["Sammy Sosa","Ken Griffey"]}]}
+{"id":"JEF9/00","input":"- |+\n\n\n","docs":[["\n\n"]]}
+{"id":"JEF9/01","input":"- |+\n   \n","docs":[["\n"]]}
+{"id":"JEF9/02","input":"- |+\n   ","docs":[["\n"]]}
+{"id":"JHB9","input":"# Ranking of 1998 home runs\n---\n- Mark McGwire\n- Sammy Sosa\n- Ken Griffey\n\n# Team ranking\n---\n- Chicago Cubs\n- St Louis Cardinals\n","docs":[["Mark McGwire","Sammy Sosa","Ken Griffey"],["Chicago Cubs","St Louis Cardinals"]]}
+{"id":"JKF3","input":"- - \"bar\nbar\": x\n","invalid":true}
+{"id":"JQ4R","input":"block sequence:\n  - one\n  - two : three\n","docs":[{"block sequence":["one",{"two":"three"}]}]}
+{"id":"JR7V","input":"- a?string\n- another ? string\n- key: value?\n- [a?string]\n- [another ? string]\n- {key: value? }\n- {key: value?}\n- {key?: value }\n","docs":[["a?string","another ? string",{"key":"value?"},["a?string"],["another ? string"],{"key":"value?"},{"key":"value?"},{"key?":"value"}]]}
+{"id":"JS2J","input":"First occurrence: &anchor Value\nSecond occurrence: *anchor\n","docs":[{"First occurrence":"Value","Second occurrence":"Value"}]}
+{"id":"JTV5","input":"? a\n  true\n: null\n  d\n? e\n  42\n","docs":[{"a true":"null d","e 42":null}]}
+{"id":"JY7Z","input":"key1: \"quoted1\"\nkey2: \"quoted2\" no key: nor value\nkey3: \"quoted3\"\n","invalid":true}
+{"id":"K3WX","input":"---\n{ \"foo\" # comment\n  :bar }\n","docs":[{"foo":"bar"}]}
+{"id":"K4SU","input":"- foo\n- bar\n- 42\n","docs":[["foo","bar",42]]}
+{"id":"K527","input":">-\n  trimmed\n  \n \n\n  as\n  space\n","docs":["trimmed\n\n\nas space"]}
+{"id":"K54U","input":"---\tscalar\n","docs":["scalar"]}
+{"id":"K858","input":"strip: >-\n\nclip: >\n\nkeep: |+\n\n","docs":[{"strip":"","clip":"","keep":"\n"}]}
+{"id":"KH5V/00","input":"\"1 inline\\ttab\"\n","docs":["1 inline\ttab"]}
+{"id":"KH5V/01","input":"\"2 inline\\\ttab\"\n","docs":["2 inline\ttab"]}
+{"id":"KH5V/02","input":"\"3 inline\ttab\"\n","docs":["3 inline\ttab"]}
+{"id":"KK5P","input":"complex1:\n  ? - a\ncomplex2:\n  ? - a\n  : b\ncomplex3:\n  ? - a\n  : >\n    b\ncomplex4:\n  ? >\n    a\n  :\ncomplex5:\n  ? - a\n  : - b\n","error":"type_mismatch"}
+{"id":"KMK3","input":"foo:\n  bar: 1\nbaz: 2\n","docs":[{"foo":{"bar":1},"baz":2}]}
+{"id":"KS4U","input":"---\n[\nsequence item\n]\ninvalid item\n","invalid":true}
+{"id":"KSS4","input":"--- \"quoted\nstring\"\n--- &node foo\n","docs":["quoted string","foo"]}
+{"id":"L24T/00","input":"foo: |\n  x\n   \n","docs":[{"foo":"x\n \n"}]}
+{"id":"L24T/01","input":"foo: |\n  x\n   ","docs":[{"foo":"x\n \n"}]}
+{"id":"L383","input":"--- foo  # comment\n--- foo  # comment\n","docs":["foo","foo"]}
+{"id":"L94M","input":"? !!str a\n: !!int 47\n? c\n: !!str d\n","docs":[{"a":47,"c":"d"}]}
+{"id":"L9U5","input":"implicit block key : [\n  implicit flow key : value,\n ]\n","docs":[{"implicit block key":[{"implicit flow key":"value"}]}]}
+{"id":"LE5A","input":"- !!str \"a\"\n- 'b'\n- &anchor \"c\"\n- *anchor\n- !!str\n","docs":[["a","b","c","c",""]]}
+{"id":"LHL4","input":"---\n!invalid{}tag scalar\n","invalid":true}
+{"id":"LP6E","input":"- [a, b , c ]\n- { \"a\"  : b\n   , c : 'd' ,\n   e   : \"f\"\n  }\n- [      ]\n","docs":[[["a","b","c"],{"a":"b","c":"d","e":"f"},[]]]}
+{"id":"LQZ7","input":"\"implicit block key\" : [\n  \"implicit flow key\" : value,\n ]\n","docs":[{"implicit block key":[{"implicit flow key":"value"}]}]}
+{"id":"LX3P","input":"[flow]: block\n","error":"type_mismatch"}
+{"id":"M29M","input":"a: |\n ab\n \n cd\n ef\n \n\n...\n","docs":[{"a":"ab\n\ncd\nef\n"}]}
+{"id":"M2N8/00","input":"- ? : x\n","error":"type_mismatch"}
+{"id":"M2N8/01","input":"? []: x\n","error":"type_mismatch"}
+{"id":"M5C3","input":"literal: |2\n  value\nfolded:\n   !foo\n  >1\n value\n","error":"unsupported_tag"}
+{"id":"M5DY","input":"? - Detroit Tigers\n  - Chicago cubs\n:\n  - 2001-07-23\n\n? [ New York Yankees,\n    Atlanta Braves ]\n: [ 2001-07-02, 2001-08-12,\n    2001-08-14 ]\n","error":"type_mismatch"}
+{"id":"M6YH","input":"- |\n x\n-\n foo: bar\n-\n - 42\n","docs":[["x\n",{"foo":"bar"},[42]]]}
+{"id":"M7A3","input":"Bare\ndocument\n...\n# No document\n...\n|\n%!PS-Adobe-2.0 # Not the first line\n","docs":["Bare document","%!PS-Adobe-2.0 # Not the first line\n"]}
+{"id":"M7NX","input":"---\n{\n a: [\n  b, c, {\n   d: [e, f]\n  }\n ]\n}\n","docs":[{"a":["b","c",{"d":["e","f"]}]}]}
+{"id":"M9B4","input":"|\n literal\n \ttext\n\n\n","docs":["literal\n\ttext\n"]}
+{"id":"MJS9","input":">\n  foo \n \n  \t bar\n\n  baz\n","docs":["foo \n\n\t bar\n\nbaz\n"]}
+{"id":"MUS6/00","input":"%YAML 1.1#...\n---\n","invalid":true}
+{"id":"MUS6/01","input":"%YAML 1.2\n---\n%YAML 1.2\n---\n","invalid":true}
+{"id":"MUS6/02","input":"%YAML  1.1\n---\n","docs":[null]}
+{"id":"MUS6/03","input":"%YAML \t 1.1\n---\n","docs":[null]}
+{"id":"MUS6/04","input":"%YAML 1.1  # comment\n---\n","docs":[null]}
+{"id":"MUS6/05","input":"%YAM 1.1\n---\n","docs":[null]}
+{"id":"MUS6/06","input":"%YAMLL 1.1\n---\n","docs":[null]}
+{"id":"MXS3","input":"- {a: b}\n","docs":[[{"a":"b"}]]}
+{"id":"MYW6","input":"|-\n ab\n \n \n...\n","docs":["ab"]}
+{"id":"MZX3","input":"- plain\n- \"double quoted\"\n- 'single quoted'\n- >\n  block\n- plain again\n","docs":[["plain","double quoted","single quoted","block\n","plain again"]]}
+{"id":"N4JP","input":"map:\n  key1: \"quoted1\"\n key2: \"bad indentation\"\n","invalid":true}
+{"id":"N782","input":"[\n--- ,\n...\n]\n","invalid":true}
+{"id":"NAT4","input":"---\na: '\n  '\nb: '  \n  '\nc: \"\n  \"\nd: \"  \n  \"\ne: '\n\n  '\nf: \"\n\n  \"\ng: '\n\n\n  '\nh: \"\n\n\n  \"\n","docs":[{"a":" ","b":" ","c":" ","d":" ","e":"\n","f":"\n","g":"\n\n","h":"\n\n"}]}
+{"id":"NB6Z","input":"key:\n  value\n  with\n  \t\n  tabs\n","docs":[{"key":"value with\ntabs"}]}
+{"id":"NHX8","input":":\n\n\n","docs":[{"null":null}]}
+{"id":"NJ66","input":"---\n- { single line: value}\n- { multi\n  line: value}\n","docs":[[{"single line":"value"},{"multi line":"value"}]]}
+{"id":"NKF9","input":"---\nkey: value\n: empty key\n---\n{\n key: value, : empty key\n}\n---\n# empty key and value\n:\n---\n# empty key and value\n{ : }\n","docs":[{"key":"value","null":"empty key"},{"key":"value","null":"empty key"},{"null":null},{"null":null}]}
+{"id":"NP9H","input":"\"folded \nto a space,\t\n \nto a line feed, or \t\\\n \\ \tnon-content\"\n","docs":["folded to a space,\nto a line feed, or \t \tnon-content"]}
+{"id":"P2AD","input":"- | # Empty header\u2193\n literal\n- >1 # Indentation indicator\u2193\n  folded\n- |+ # Chomping indicator\u2193\n keep\n\n- >1- # Both indicators\u2193\n  strip\n","docs":[["literal\n"," folded\n","keep\n\n"," strip"]]}
+{"id":"P2EQ","input":"---\n- { y: z }- invalid\n","invalid":true}
+{"id":"P76L","input":"%TAG !! tag:example.com,2000:app/\n---\n!!int 1 - 3 # Interval, not integer\n","error":"unsupported_tag"}
+{"id":"P94K","input":"key:    # Comment\n        # lines\n  value\n\n\n","docs":[{"key":"value"}]}
+{"id":"PBJ2","input":"american:\n  - Boston Red Sox\n  - Detroit Tigers\n  - New York Yankees\nnational:\n  - New York Mets\n  - Chicago Cubs\n  - Atlanta Braves\n","docs":[{"american":["Boston Red Sox","Detroit Tigers","New York Yankees"],"national":["New York Mets","Chicago Cubs","Atlanta Braves"]}]}
+{"id":"PRH3","input":"' 1st non-empty\n\n 2nd non-empty \n\t3rd non-empty '\n","docs":[" 1st non-empty\n2nd non-empty 3rd non-empty "]}
+{"id":"PUW8","input":"---\na: b\n---\n","docs":[{"a":"b"},null]}
+{"id":"PW8X","input":"- &a\n- a\n-\n  &a : a\n  b: &b\n-\n  &c : &a\n-\n  ? &d\n-\n  ? &e\n  : &a\n","docs":[[null,"a",{"null":"a","b":null},{"null":null},{"null":null},{"null":null}]]}
+{"id":"Q4CL","input":"key1: \"quoted1\"\nkey2: \"quoted2\" trailing content\nkey3: \"quoted3\"\n","invalid":true}
+{"id":"Q5MG","input":"\t{}\n","docs":[{}]}
+{"id":"Q88A","input":"- [ a, b ]\n- { a: b }\n- \"a\"\n- 'b'\n- c\n","docs":[[["a","b"],{"a":"b"},"a","b","c"]]}
+{"id":"Q8AD","input":"---\n\"folded \nto a space,\n \nto a line feed, or \t\\\n \\ \tnon-content\"\n","docs":["folded to a space,\nto a line feed, or \t \tnon-content"]}
+{"id":"Q9WF","input":"{ first: Sammy, last: Sosa }:\n# Statistics:\n  hr:  # Home runs\n     65\n  avg: # Average\n   0.278\n","error":"type_mismatch"}
+{"id":"QB6E","input":"---\nquoted: \"a\nb\nc\"\n","invalid":true}
+{"id":"QF4Y","input":"[\nfoo: bar\n]\n","docs":[[{"foo":"bar"}]]}
+{"id":"QLJ7","input":"%TAG !prefix! tag:example.com,2011:\n--- !prefix!A\na: b\n--- !prefix!B\nc: d\n--- !prefix!C\ne: f\n","invalid":true}
+{"id":"QT73","input":"# comment\n...\n","docs":[]}
+{"id":"R4YG","input":"- |\n detected\n- >\n \n  \n  # detected\n- |1\n  explicit\n- >\n \t\n detected\n","docs":[["detected\n","\n\n# detected\n"," explicit\n","\t\ndetected\n"]]}
+{"id":"R52L","input":"---\n{ top1: [item1, {key2: value2}, item3], top2: value2 }\n","docs":[{"top1":["item1",{"key2":"value2"},"item3"],"top2":"value2"}]}
+{"id":"RHX7","input":"---\nkey: value\n%YAML 1.2\n---\n","invalid":true}
+{"id":"RLU9","input":"foo:\n- 42\nbar:\n  - 44\n","docs":[{"foo":[42],"bar":[44]}]}
+{"id":"RR7F","input":"a: 4.2\n? d\n: 23\n","docs":[{"d":23,"a":4.2}]}
+{"id":"RTP8","input":"%YAML 1.2\n---\nDocument\n... # Suffix\n","docs":["Document"]}
+{"id":"RXY3","input":"---\n'\n...\n'\n","invalid":true}
+{"id":"RZP5","input":"a: \"double\n  quotes\" # lala\nb: plain\n value  # lala\nc  : #lala\n  d\n? # lala\n - seq1\n: # lala\n - #lala\n  seq2\ne: &node # lala\n - x: y\nblock: > # lala\n  abcde\n","error":"type_mismatch"}
+{"id":"RZT7","input":"---\nTime: 2001-11-23 15:01:42 -5\nUser: ed\nWarning:\n  This is an error message\n  for the log file\n---\nTime: 2001-11-23 15:02:31 -5\nUser: ed\nWarning:\n  A slightly different error\n  message.\n---\nDate: 2001-11-23 15:03:17 -5\nUser: ed\nFatal:\n  Unknown variable \"bar\"\nStack:\n  - file: TopClass.py\n    line: 23\n    code: |\n      x = MoreObject(\"345\\n\")\n  - file: MoreClass.py\n    line: 58\n    code: |-\n      foo = bar\n","docs":[{"Time":"2001-11-23 15:01:42 -5","User":"ed","Warning":"This is an error message for the log file"},{"Time":"2001-11-23 15:02:31 -5","User":"ed","Warning":"A slightly different error message."},{"Date":"2001-11-23 15:03:17 -5","User":"ed","Fatal":"Unknown variable \"bar\"","Stack":[{"file":"TopClass.py","line":23,"code":"x = MoreObject(\"345\\n\")\n"},{"file":"MoreClass.py","line":58,"code":"foo = bar"}]}]}
+{"id":"S3PD","input":"plain key: in-line value\n: # Both empty\n\"quoted key\":\n- entry\n","docs":[{"plain key":"in-line value","null":null,"quoted key":["entry"]}]}
+{"id":"S4GJ","input":"---\nfolded: > first line\n  second line\n","invalid":true}
+{"id":"S4JQ","input":"# Assuming conventional resolution:\n- \"12\"\n- 12\n- ! 12\n","docs":[["12",12,"12"]]}
+{"id":"S4T7","input":"aaa: bbb\n...\n","docs":[{"aaa":"bbb"}]}
+{"id":"S7BG","input":"---\n- :,\n","docs":[[":,"]]}
+{"id":"S98Z","input":"empty block scalar: >\n \n  \n   \n # comment\n","invalid":true}
+{"id":"S9E8","input":"sequence:\n- one\n- two\nmapping:\n  ? sky\n  : blue\n  sea : green\n","docs":[{"sequence":["one","two"],"mapping":{"sky":"blue","sea":"green"}}]}
+{"id":"SBG9","input":"{a: [b, c], [d, e]: f}\n","error":"type_mismatch"}
+{"id":"SF5V","input":"%YAML 1.2\n%YAML 1.2\n---\n","invalid":true}
+{"id":"SKE5","input":"---\nseq:\n &anchor\n- a\n- b\n","docs":[{"seq":["a","b"]}]}
+{"id":"SM9W/00","input":"-","docs":[[null]]}
+{"id":"SM9W/01","input":":","docs":[{"null":null}]}
+{"id":"SR86","input":"key1: &a value\nkey2: &b *a\n","invalid":true}
+{"id":"SSW6","input":"---\n'here''s to \"quotes\"'\n","docs":["here's to \"quotes\""]}
+{"id":"SU5Z","input":"key: \"value\"# invalid comment\n","invalid":true}
+{"id":"SU74","input":"key1: &alias value1\n&b *alias : value2\n","invalid":true}
+{"id":"SY6V","input":"&anchor - sequence entry\n","invalid":true}
+{"id":"SYW4","input":"hr:  65    # Home runs\navg: 0.278 # Batting average\nrbi: 147   # Runs Batted In\n","docs":[{"hr":65,"avg":0.278,"rbi":147}]}
+{"id":"T26H","input":"--- |\n \n  \n  literal\n   \n  \n  text\n\n # Comment\n","docs":["\n\nliteral\n \n\ntext\n"]}
+{"id":"T4YY","input":"---\n' 1st non-empty\n\n 2nd non-empty \n 3rd non-empty '\n","docs":[" 1st non-empty\n2nd non-empty 3rd non-empty "]}
+{"id":"T5N4","input":"--- |\n literal\n \ttext\n\n\n","docs":["literal\n\ttext\n"]}
+{"id":"T833","input":"---\n{\n foo: 1\n bar: 2 }\n","invalid":true}
+{"id":"TD5N","input":"- item1\n- item2\ninvalid\n","invalid":true}
+{"id":"TE2A","input":"block mapping:\n key: value\n","docs":[{"block mapping":{"key":"value"}}]}
+{"id":"TL85","input":"\"\n  foo \n \n  \t bar\n\n  baz\n\"\n","docs":[" foo\nbar\nbaz "]}
+{"id":"TS54","input":">\n ab\n cd\n \n ef\n\n\n gh\n","docs":["ab cd\nef\n\ngh\n"]}
+{"id":"U3C3","input":"%TAG !yaml! tag:yaml.org,2002:\n---\n!yaml!str \"foo\"\n","docs":["foo"]}
+{"id":"U3XV","input":"---\ntop1: &node1\n  &k1 key1: one\ntop2: &node2 # comment\n  key2: two\ntop3:\n  &k3 key3: three\ntop4:\n  &node4\n  &k4 key4: four\ntop5:\n  &node5\n  key5: five\ntop6: &val6\n  six\ntop7:\n  &val7 seven\n","docs":[{"top1":{"key1":"one"},"top2":{"key2":"two"},"top3":{"key3":"three"},"top4":{"key4":"four"},"top5":{"key5":"five"},"top6":"six","top7":"seven"}]}
+{"id":"U44R","input":"map:\n  key1: \"quoted1\"\n   key2: \"bad indentation\"\n","invalid":true}
+{"id":"U99R","input":"- !!str, xxx\n","invalid":true}
+{"id":"U9NS","input":"---\ntime: 20:03:20\nplayer: Sammy Sosa\naction: strike (miss)\n...\n---\ntime: 20:03:47\nplayer: Sammy Sosa\naction: grand slam\n...\n","docs":[{"time":"20:03:20","player":"Sammy Sosa","action":"strike (miss)"},{"time":"20:03:47","player":"Sammy Sosa","action":"grand slam"}]}
+{"id":"UDM2","input":"- { url: http://example.org }\n","docs":[[{"url":"http://example.org"}]]}
+{"id":"UDR7","input":"sequence: [ one, two, ]\nmapping: { sky: blue, sea: green }\n","docs":[{"sequence":["one","two"],"mapping":{"sky":"blue","sea":"green"}}]}
+{"id":"UGM3","input":"--- !<tag:clarkevans.com,2002:invoice>\ninvoice: 34843\ndate   : 2001-01-23\nbill-to: &id001\n    given  : Chris\n    family : Dumars\n    address:\n        lines: |\n            458 Walkman Dr.\n            Suite #292\n        city    : Royal Oak\n        state   : MI\n        postal  : 48046\nship-to: *id001\nproduct:\n    - sku         : BL394D\n      quantity    : 4\n      description : Basketball\n      price       : 450.00\n    - sku         : BL4438H\n      quantity    : 1\n      description : Super Hoop\n      price       : 2392.00\ntax  : 251.42\ntotal: 4443.52\ncomments:\n    Late afternoon is best.\n    Backup contact is Nancy\n    Billsmer @ 338-4338.\n","error":"unsupported_tag"}
+{"id":"UKK6/00","input":"- :\n","docs":[[{"null":null}]]}
+{"id":"UKK6/01","input":"::\n","docs":[{":":null}]}
+{"id":"UKK6/02","input":"!\n","docs":[""]}
+{"id":"UT92","input":"---\n{ matches\n% : 20 }\n...\n---\n# Empty\n...\n","docs":[{"matches %":20},null]}
+{"id":"UV7Q","input":"x:\n - x\n  \tx\n","docs":[{"x":["x x"]}]}
+{"id":"V55R","input":"- &a a\n- &b b\n- *a\n- *b\n","docs":[["a","b","a","b"]]}
+{"id":"V9D5","input":"- sun: yellow\n- ? earth: blue\n  : moon: white\n","error":"type_mismatch"}
+{"id":"VJP3/00","input":"k: {\nk\n:\nv\n}\n","invalid":true}
+{"id":"VJP3/01","input":"k: {\n k\n :\n v\n }\n","docs":[{"k":{"k":"v"}}]}
+{"id":"W42U","input":"- # Empty\n- |\n block node\n- - one # Compact\n  - two # sequence\n- one: two # Compact mapping\n","docs":[[null,"block node\n",["one","two"],{"one":"two"}]]}
+{"id":"W4TN","input":"%YAML 1.2\n--- |\n%!PS-Adobe-2.0\n...\n%YAML 1.2\n---\n# Empty\n...\n","docs":["%!PS-Adobe-2.0\n",null]}
+{"id":"W5VH","input":"a: &:@*!$\"<foo>: scalar a\nb: *:@*!$\"<foo>:\n","docs":[{"a":"scalar a","b":"scalar a"}]}
+{"id":"W9L4","input":"---\nblock scalar: |\n     \n  more spaces at the beginning\n  are invalid\n","invalid":true}
+{"id":"WZ62","input":"{\n  foo : !!str,\n  !!str : bar,\n}\n","docs":[{"foo":"","":"bar"}]}
+{"id":"X38W","input":"{ &a [a, &b b]: *b, *a : [c, *b, d]}\n","error":"type_mismatch"}
+{"id":"X4QW","input":"block: ># comment\n  scalar\n","invalid":true}
+{"id":"X8DW","input":"---\n? key\n# comment\n: value\n","docs":[{"key":"value"}]}
+{"id":"XLQ9","input":"---\nscalar\n%YAML 1.2\n","docs":["scalar %YAML 1.2"]}
+{"id":"XV9V","input":"Folding:\n  \"Empty line\n\n  as a line feed\"\nChomping: |\n  Clipped empty lines\n \n\n","docs":[{"Folding":"Empty line\nas a line feed","Chomping":"Clipped empty lines\n"}]}
+{"id":"XW4D","input":"a: \"double\n  quotes\" # lala\nb: plain\n value  # lala\nc  : #lala\n  d\n? # lala\n - seq1\n: # lala\n - #lala\n  seq2\ne:\n &node # lala\n - x: y\nblock: > # lala\n  abcde\n","error":"type_mismatch"}
+{"id":"Y2GN","input":"---\nkey: &an:chor value\n","docs":[{"key":"value"}]}
+{"id":"Y79Y/000","input":"foo: |\n\t\nbar: 1\n","invalid":true}
+{"id":"Y79Y/001","input":"foo: |\n \t\nbar: 1\n","docs":[{"foo":"\t\n","bar":1}]}
+{"id":"Y79Y/002","input":"- [\n\t\n foo\n ]\n","docs":[[["foo"]]]}
+{"id":"Y79Y/003","input":"- [\n\tfoo,\n foo\n ]\n","invalid":true}
+{"id":"Y79Y/004","input":"-\t-\n","invalid":true}
+{"id":"Y79Y/005","input":"- \t-\n","invalid":true}
+{"id":"Y79Y/006","input":"?\t-\n","invalid":true}
+{"id":"Y79Y/007","input":"? -\n:\t-\n","invalid":true}
+{"id":"Y79Y/008","input":"?\tkey:\n","invalid":true}
+{"id":"Y79Y/009","input":"? key:\n:\tkey:\n","invalid":true}
+{"id":"Y79Y/010","input":"-\t-1\n","docs":[[-1]]}
+{"id":"YD5X","input":"- [name        , hr, avg  ]\n- [Mark McGwire, 65, 0.278]\n- [Sammy Sosa  , 63, 0.288]\n","docs":[[["name","hr","avg"],["Mark McGwire",65,0.278],["Sammy Sosa",63,0.288]]]}
+{"id":"YJV2","input":"[-]\n","invalid":true}
+{"id":"Z67P","input":"literal: |2\n  value\nfolded: !foo >1\n value\n","error":"unsupported_tag"}
+{"id":"Z9M4","input":"%TAG !e! tag:example.com,2000:app/\n---\n- !e!foo \"bar\"\n","error":"unsupported_tag"}
+{"id":"ZCZ6","input":"a: b: c: d\n","invalid":true}
+{"id":"ZF4X","input":"Mark McGwire: {hr: 65, avg: 0.278}\nSammy Sosa: {\n    hr: 63,\n    avg: 0.288\n  }\n","docs":[{"Mark McGwire":{"hr":65,"avg":0.278},"Sammy Sosa":{"hr":63,"avg":0.288}}]}
+{"id":"ZH7C","input":"&a a: b\nc: &d d\n","docs":[{"a":"b","c":"d"}]}
+{"id":"ZK9H","input":"{ key: [[[\n  value\n ]]]\n}\n","docs":[{"key":[[["value"]]]}]}
+{"id":"ZL4Z","input":"---\na: 'b': c\n","invalid":true}
+{"id":"ZVH3","input":"- key: value\n - item1\n","invalid":true}
+{"id":"ZWK4","input":"---\na: 1\n? b\n&anchor c: 3\n","docs":[{"a":1,"b":null,"c":3}]}
+{"id":"ZXT5","input":"[ \"key\"\n  :value ]\n","invalid":true}

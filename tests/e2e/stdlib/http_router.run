@@ -1,0 +1,119 @@
+package main
+
+use "net/http"
+use "os"
+use "fmt"
+use "strings"
+
+Endpoint struct {
+    implements { http.Handler }
+    tag string
+}
+
+fun (h Endpoint) serveHttp(w &http.ResponseWriter, r @http.Request) {
+    w.setHeader("X-Tag", h.tag)
+    w.setHeader("X-Id", http.urlParam(r, "id"))
+    w.setHeader("X-Rest", http.urlParam(r, "rest"))
+    w.setHeader("X-Uri", r.requestUri)
+    w.writeString("handled")
+}
+
+fun handler(tag string) http.Handler { return Endpoint{tag: tag} }
+
+Wrap struct {
+    implements { http.Handler }
+    inner http.Handler
+    name string
+}
+
+fun (h Wrap) serveHttp(w &http.ResponseWriter, r @http.Request) {
+    w.header().add("X-Chain", h.name)
+    h.inner.serveHttp(w, r)
+    w.header().add("X-Chain", "/" + h.name)
+}
+
+fun named(label string) http.Middleware {
+    return fun(next http.Handler) http.Handler { return Wrap{inner: next, name: label} }
+}
+
+// The registered callback must outlive the setup function.
+let groupLayer = named("group")
+
+fun grouped(sub &http.Router) {
+    sub.use(groupLayer)
+    sub.get("/group/{id}", handler("grouped"))
+}
+
+fun custom404(w &http.ResponseWriter, r @http.Request) {
+    w.setHeader("X-Tag", "missing")
+    http.errorResponse(w, "missing", http.Status.notFound)
+}
+
+fun custom405(w &http.ResponseWriter, r @http.Request) {
+    w.setHeader("X-Tag", "unsupported")
+    http.errorResponse(w, "unsupported", http.Status.methodNotAllowed)
+}
+
+fun query(router @http.Router, method http.Method, path string) !void {
+    let req = try http.newRequest(method, path, null)
+    var w http.ResponseWriter
+    router.serveHttp(&w, @req)
+    let h = w.header()
+    fmt.println(strings.join([]string{h.get("X-Tag"), h.get("X-Id"), h.get("X-Rest"),
+        h.get("X-Uri"), h.get("Allow"), strings.join(h.values("X-Chain"), ",")}, "|"))
+    if http.urlParam(@req, "id") != "" { panic("modified request") }
+}
+
+fun exercise() !void {
+    let args = os.args()
+    var r = http.newRouter()
+    r.get("/v/{id}", handler("parameter"))
+    r.get("/v/{rest...}", handler("rest"))
+    r.get("/v/fixed", handler("static"))
+    r.get("/v/fixed/end", handler("leaf"))
+    r.get("/v/{id}/next", handler("backtrack"))
+    r.post("/v/{id}", handler("post"))
+    r.put("/v/{id}", handler("put"))
+    r.delete("/v/{id}", handler("delete"))
+    r.patch("/v/{id}", handler("patch"))
+    r.head("/v/head", handler("head"))
+    r.options("/status", handler("options"))
+    r.handle("/all", handler("all"))
+    r.handleFunc("/missing", http.notFoundHandler())
+    r.method(http.Method.trace, "/trace", handler("trace"))
+    if len(args) > 1 {
+        if args[1] == "matrix" {
+            let text = string(try os.readFile(args[2]))
+            let lines = strings.split(text, "\n")
+            for line in lines {
+                let parts = strings.fields(line)
+                if len(parts) == 0 { continue }
+                if parts[0] == "+" { r.get(parts[1], handler(parts[2])) }
+                else { try query(@r, http.Method.get, parts[1]) }
+            }
+            return
+        }
+        r.get(args[1], handler("invalid"))
+        return
+    }
+    r.use(named("outer"), named("inner"))
+    r.group(grouped)
+    var sub = r.with(named("custom"))
+    sub.get("/custom", handler("custom"))
+    r.route("/api", handler("mounted"))
+    let stripped = __builtin_unwrap(http.stripPrefix("/prefix", handler("stripped")))
+    r.handle("/prefix/{rest...}", stripped)
+    r.notFoundHandler(custom404)
+    r.methodNotAllowedHandler(custom405)
+    for path in []string{"/v/fixed", "/v/a%2Fb", "/v/a/b%20c", "/v/fixed/next", "/group/123", "/custom", "/api", "/api/abc?q=yes", "/prefix/a+b", "/none", "/all", "/missing"} {
+        try query(@r, http.Method.get, path)
+    }
+    for method in []http.Method{http.Method.head, http.Method.put, http.Method.post, http.Method.patch, http.Method.delete, http.Method.options, http.Method.trace} {
+        try query(@r, method, "/v/123")
+    }
+    try query(@r, http.Method.head, "/v/head")
+    try query(@r, http.Method.options, "/status")
+    try query(@r, http.Method.trace, "/trace")
+}
+
+pub fun main() { switch exercise() { .ok :: {}, .err(e) :: { panic(e) } } }

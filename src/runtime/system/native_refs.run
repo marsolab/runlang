@@ -14,7 +14,7 @@ type Reference struct {
 type Location struct {
     ptr int
     kind int
-    narrow bool
+    width int
 }
 
 fun referenceAt(value int) &Reference {
@@ -84,13 +84,17 @@ pub fun runNativeRefProject(value int, index int, readOnly int) int {
 fun resolve(ref &Reference, write bool) Location {
     base := int(runGenRefDeref(ref.root))
     if write and ref.readOnly { failRuntime(CString("cannot mutate a read-only reference")) }
+    if ref.sliceKind == rawReference {
+        if ref.length != 1 { failRuntime(CString("field access on a scalar pointer")) }
+        return Location{ptr: base, kind: wordKind, width: unsafe.loadWord(pathStart(ref))}
+    }
     if ref.sliceKind == numaReference {
         if ref.length != 0 { failRuntime(CString("field access on a byte")) }
-        return Location{ptr: int(liveRegion(base).data), kind: wordKind, narrow: true}
+        return Location{ptr: int(liveRegion(base).data), kind: wordKind, width: 1}
     }
     if ref.sliceKind >= 0 {
         if ref.length == 0 {
-            return Location{ptr: base, kind: runNativeSliceValueKind(ref.sliceKind), narrow: ref.sliceKind == 2}
+            return Location{ptr: base, kind: runNativeSliceValueKind(ref.sliceKind), width: if ref.sliceKind == byteElement :: 1 else 8}
         }
         if ref.sliceKind != 3 { failRuntime(CString("field access on a scalar element")) }
         base = unsafe.loadWord(base)
@@ -99,7 +103,7 @@ fun resolve(ref &Reference, write bool) Location {
     for i in 0..ref.length {
         slot := field(obj, unsafe.loadWord(pathStart(ref) + i * 8))
         if i + 1 == ref.length {
-            return Location{ptr: unsafe.address(&slot.word), kind: slot.kind, narrow: false}
+            return Location{ptr: unsafe.address(&slot.word), kind: slot.kind, width: 8}
         }
         if slot.kind != objectKind { failRuntime(CString("field access on a scalar")) }
         obj = objectAt(slot.word)
@@ -110,7 +114,12 @@ fun resolve(ref &Reference, write bool) Location {
 }
 
 fun readWord(loc Location) int {
-    if loc.narrow { return unsafe.loadByte(loc.ptr) }
+    if loc.width == 1 { return unsafe.loadByte(loc.ptr) }
+    if loc.width == -1 { return int(i8(unsafe.loadByte(loc.ptr))) }
+    if loc.width == 2 { return unsafe.load16(loc.ptr) }
+    if loc.width == -2 { return int(i16(unsafe.load16(loc.ptr))) }
+    if loc.width == 4 { return unsafe.load32(loc.ptr) }
+    if loc.width == -4 { return int(i32(unsafe.load32(loc.ptr))) }
     return unsafe.loadWord(loc.ptr)
 }
 
@@ -144,8 +153,10 @@ fun replaceWord(frame int, dst Location, item CCell) {
 pub fun runNativeRefSet(frame int, ref int, kind int, value int) {
     loc := resolve(referenceAt(ref), true)
     if kind != loc.kind { failRuntime(CString("incompatible native store")) }
-    if loc.narrow {
-        unsafe.storeByte(loc.ptr, value)
+    if loc.width != 8 {
+        if loc.width == 1 or loc.width == -1 { unsafe.storeByte(loc.ptr, value) }
+        else if loc.width == 2 or loc.width == -2 { unsafe.store16(loc.ptr, value) }
+        else { unsafe.store32(loc.ptr, value) }
         return
     }
     replaceWord(frame, loc, runNativeCellCopy(CCell{kind: kind, word: value}, false))
@@ -154,7 +165,7 @@ pub fun runNativeRefSet(frame int, ref int, kind int, value int) {
 pub fun runNativeRefMove(frame int, ref int, source int) {
     dst := resolve(referenceAt(ref), true)
     src := resolve(referenceAt(source), true)
-    if src.kind != dst.kind or src.narrow or dst.narrow { failRuntime(CString("incompatible native field transfer")) }
+    if src.kind != dst.kind or src.width != 8 or dst.width != 8 { failRuntime(CString("incompatible native field transfer")) }
     from := CCell{kind: src.kind, word: readWord(src)}
     copy := runNativeCellCopy(from, false)
     runNativeCellTake(&from, &copy, CConstPtr(dst.ptr))

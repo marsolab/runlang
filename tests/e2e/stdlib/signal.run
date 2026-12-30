@@ -1,0 +1,112 @@
+package main
+
+use "os"
+use "os/signal"
+use "runtime"
+use "time"
+
+fun report(line string) {
+    let bytes []byte = line + "\n"
+    os.writeFd(1, bytes)
+}
+
+fun name(s signal.Signal) string {
+    switch s {
+        .interrupt :: { return "interrupt" },
+        .terminate :: { return "terminate" },
+        .hangup :: { return "hangup" },
+        .usr1 :: { return "usr1" },
+        .usr2 :: { return "usr2" },
+        .pipe :: { return "pipe" },
+        .alarm :: { return "alarm" },
+        .child :: { return "child" },
+        .cont :: { return "cont" },
+        .stop :: { return "stop" },
+        .quit :: { return "quit" },
+    }
+}
+
+fun awaitExit() {
+    report("default")
+    time.sleep(10 * time.second)
+    panic("expected OS signal")
+}
+
+fun contexts() {
+    let count = runtime.numGoroutine()
+    for i in 0..1000 {
+        let c = signal.notifyContext(signal.Signal.usr1)
+        c.cancel()
+        c.cancel()
+        let done = c.done
+        <-done
+    }
+    if runtime.numGoroutine() != count { panic("cancel leaked a worker") }
+    report("cancelled")
+}
+
+pub fun main() {
+    let mode = os.args()[1]
+    let a = alloc(chan signal.Signal, 1)
+    let b = alloc(chan signal.Signal, 1)
+    switch mode {
+        "portable" :: {
+            signal.notify(a)
+            signal.ignore()
+            signal.reset()
+            signal.stop(a)
+            contexts()
+        },
+        "all" :: {
+            signal.notify(a)
+            report("ready")
+            for i in 0..11 { report(name(<-a)) }
+            signal.stop(a)
+            awaitExit()
+        },
+        "cancel" :: { contexts() },
+        "context" :: {
+            let ctx = signal.notifyContext(signal.Signal.terminate, signal.Signal.hangup)
+            report("ready")
+            let done = ctx.done
+            <-done
+            ctx.cancel()
+            report("cancelled")
+            awaitExit()
+        },
+        "ignore", "reset" :: {
+            signal.notify(a, signal.Signal.usr1, signal.Signal.usr2)
+            signal.ignore(signal.Signal.usr1)
+            report("ready")
+            report(name(<-a))
+            if mode == "ignore" { signal.reset(signal.Signal.usr1) }
+            else { signal.reset() }
+            awaitExit()
+        },
+        "two" :: {
+            signal.notify(a, signal.Signal.usr1)
+            signal.notify(a, signal.Signal.usr2, signal.Signal.usr2)
+            signal.notify(b, signal.Signal.usr1)
+            report("ready")
+            report(name(<-a))
+            report(name(<-b))
+            signal.stop(b)
+            signal.stop(b)
+            b <- signal.Signal.pipe
+            report(name(<-b))
+            report(name(<-a))
+            report(name(<-a))
+            signal.stop(a)
+        },
+        "full" :: {
+            signal.notify(a, signal.Signal.usr1, signal.Signal.usr2)
+            signal.notify(b, signal.Signal.usr2)
+            a <- signal.Signal.hangup
+            report("ready")
+            report(name(<-b))
+            report(name(<-a))
+            signal.stop(a)
+            signal.stop(b)
+        },
+    }
+}

@@ -43,7 +43,9 @@ fun nativeCliSpec(name string) NativeCallSpec {
         "os.writeFd" :: { return nativeSpec("int", "[]byte", "!void", "run_os_write_fd") }
         "os.closeFd" :: { return nativeSpec("int", "", "!void", "run_os_close_fd") }
         "os.readFile" :: { return nativeSpec("string", "", "![]byte", "run_os_read_file") }
+        "os.readFileLimited" :: { return nativeSpec("string", "int", "![]byte", "run_os_read_file_limited") }
         "os.writeFile" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_file") }
+        "os.writeCacheFile" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_cache_file") }
         "os.writeObject" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_object") }
         "os.writeExecutable" :: { return nativeSpec("string", "[]byte", "!void", "run_os_write_executable") }
         "os.mkdir" :: { return nativeSpec("string", "", "!void", "run_os_mkdir") }
@@ -51,6 +53,7 @@ fun nativeCliSpec(name string) NativeCallSpec {
         "os.isFile" :: { return nativeSpec("string", "", "bool", "run_os_is_file") }
         "os.readDirFileNames" :: { return nativeSpec("string", "", "![]string", "run_os_read_dir_file_names") }
         "os.readDirDirectoryNames" :: { return nativeSpec("string", "", "![]string", "run_os_read_dir_directory_names") }
+        "os.readDirSpecialNames" :: { return nativeSpec("string", "", "![]string", "run_os_read_dir_special_names") }
         "os.requireDistinctFiles" :: { return nativeSpec("string", "string", "!void", "run_os_require_distinct_files") }
         "os.writeTempFile" :: { return nativeSpec("string", "", "!string", "run_os_write_temp_file") }
         "os.cacheNativeInput" :: { return nativeSpec("string", "bool", "!string", "run_os_cache_native_input") }
@@ -86,6 +89,9 @@ fun nativeTypeError(name string, index int, want string, got string) string {
 
 fun backendNativeCli(b &Backend, id int, name string, start int, count int) CValue {
     spec := nativeCliSpec(name)
+    // Native builds resolve the SDK body through syscall.getenv. The C
+    // runtime returns an owned copy and distinguishes absent from empty.
+    if name == "os.getenv" { spec = nativeSpec("string", "", "?string", "run_os_lookup_env") }
     if spec.result == "" { return badValue(b, id, "unsupported native call " + name) }
     arity := nativeCountError(&spec, name, count)
     if arity != "" { return badValue(b, id, arity) }
@@ -93,9 +99,13 @@ fun backendNativeCli(b &Backend, id int, name string, start int, count int) CVal
     var first = ""
     var additions = ""
     var callee = spec.callee
+    local := b.nodes[b.nodes[id].lhs].tag == "ident"
     for i in 0..count {
         arg := b.extra[start + i]
         value := backendExpr(b, arg)
+        if local and value.ty == backendSymbol(b,id,"Cmd") {
+            value = CValue{ty:"exec.Cmd", code:"(" + value.code + ").m_handle"}
+        }
         reason := nativeTypeError(name, i, nativeExpectedType(&spec, i), value.ty)
         if reason != "" { return badValue(b, arg, reason) }
         if i == 0 { first = value.code }
@@ -112,6 +122,22 @@ fun backendNativeCli(b &Backend, id int, name string, start int, count int) CVal
         return CValue{ty: "void", code: ""}
     }
     call := callee + "(" + args + ")"
+    if local and spec.result == "exec.Cmd" {
+        ty := backendSymbol(b,id,"Cmd")
+        return tempValue(b,ty,"(" + backendCType(ty) + "){.m_handle=" + call + "}")
+    }
+    if local and spec.result == "exec.ProcessState" {
+        ty := backendSymbol(b,id,"ProcessState")
+        raw := freshName(b)
+        backendLine(b,"__auto_type " + raw + " = " + call + ";")
+        return tempValue(b,ty,"(" + backendCType(ty) + "){.m_pid=" + raw + ".pid,.m_exitCode=" + raw + ".exitCode,.m_success=" + raw + ".success}")
+    }
+    if spec.result == "?string" {
+        queueLayout(b, id, spec.result)
+        raw := freshName(b)
+        backendLine(b, "__auto_type " + raw + " = " + call + ";")
+        return tempValue(b, spec.result, "(" + backendCType(spec.result) + "){.has_value=!" + raw + ".is_error,.value=run_string_adopt(" + raw + ".value)}")
+    }
     if spec.result == "!string" { return nativeStringResult(b, call) }
     if spec.result == "!int" {
         raw := freshName(b)

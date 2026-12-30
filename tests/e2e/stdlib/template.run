@@ -1,23 +1,27 @@
-package template
+package main
 
 use "fmt"
 use "os"
+use "text/template"
 
 pub fun main() {
     let args = os.args()
-    switch parseFiles(args[1], args[2]) {
+    switch template.parseFiles(args[1], args[2]) {
         .ok(t) :: {
-            fmt.println(t.getName(), len(t.nodes), t.nodes[0].text)
-            let sub = t.subs["second.txt"]
-            fmt.println(sub.getName(), len(sub.nodes), sub.nodes[0].text)
+            var data = alloc(map[string]any)
+            data["name"] = "Bob"
+            switch t.executeString(data) {
+                .ok(s) :: { fmt.println(t.getName(), s) },
+                .err(e) :: { panic(e) },
+            }
         },
-        .err(e) :: fmt.println(e),
+        .err(e) :: { panic(e) },
     }
-    switch parseFiles(args[1], args[3]) {
+    switch template.parseFiles(args[1], args[3]) {
         .ok(_) :: fmt.println("unexpected success"),
         .err(_) :: fmt.println("read error"),
     }
-    switch parseFiles() {
+    switch template.parseFiles() {
         .ok(_) :: fmt.println("unexpected success"),
         .err(e) :: fmt.println(e),
     }

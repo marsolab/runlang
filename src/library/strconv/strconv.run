@@ -1,650 +1,1248 @@
 package strconv
 
-use "errors"
+use "fmt"
+use "strings"
+use "unicode"
+use "unicode/utf8"
+use "unsafe"
 
-// ParseError represents errors during string-to-value conversion.
 pub type ParseError = .invalidSyntax
     | .outOfRange
 
-// Helper functions for type conversions.
-fun toBytes(s string) []byte { return s }
-fun toString(b []byte) string { return b }
+let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
 
-// digitVal returns the numeric value of a digit character in the given base,
-// or -1 if the character is not a valid digit for that base.
 fun digitVal(c byte, base int) int {
-    var v = -1
-    if c >= 48 and c <= 57 {
-        v = c - 48
-    }
-    if c >= 97 and c <= 122 {
-        v = c - 97 + 10
-    }
-    if c >= 65 and c <= 90 {
-        v = c - 65 + 10
-    }
-    if v >= 0 and v < base {
-        return v
-    }
-    return -1
+    var d = -1
+    if c >= '0' and c <= '9' { d = c - 48 }
+    else if c >= 'a' and c <= 'z' { d = c - 87 }
+    else if c >= 'A' and c <= 'Z' { d = c - 55 }
+    return if d < base :: d else -1
 }
 
-// parseInt parses a string as an integer in the given base (0 for auto-detect).
-// Base 0 means auto-detect: "0x" prefix for hex, "0o" for octal, "0b" for binary,
-// otherwise decimal.
-pub fun parseInt(s string, base int) !int {
-    var sb = toBytes(s)
-    if len(sb) == 0 {
-        return errors.new("invalidSyntax")
-    }
-
-    var neg = false
-    var start = 0
-    if sb[0] == 45 {
-        neg = true
-        start = 1
-    }
-    if sb[0] == 43 {
-        start = 1
-    }
-
-    if start >= len(sb) {
-        return errors.new("invalidSyntax")
-    }
-
-    // Determine base.
-    var b = base
-    if b == 0 {
-        b = 10
-        if sb[start] == 48 and start + 1 < len(sb) {
-            if sb[start + 1] == 120 or sb[start + 1] == 88 {
-                b = 16
-                start = start + 2
-            }
-            if b == 10 and (sb[start + 1] == 111 or sb[start + 1] == 79) {
-                b = 8
-                start = start + 2
-            }
-            if b == 10 and (sb[start + 1] == 98 or sb[start + 1] == 66) {
-                b = 2
-                start = start + 2
-            }
-        }
-    }
-
-    if start >= len(sb) {
-        return errors.new("invalidSyntax")
-    }
-
-    if b < 2 or b > 36 {
-        return errors.new("invalidSyntax")
-    }
-
-    var result = 0
-    var i = start
-    var hasDigit = false
-    for i < len(sb) {
-        var d = digitVal(sb[i], b)
-        if d < 0 {
-            return errors.new("invalidSyntax")
-        }
-        hasDigit = true
-        result = result * b + d
-        i = i + 1
-    }
-
-    if !hasDigit {
-        return errors.new("invalidSyntax")
-    }
-
-    if neg {
-        return -result
-    }
-    return result
-}
-
-// parseFloat parses a string as a floating-point number.
-pub fun parseFloat(s string) !f64 {
-    var sb = toBytes(s)
-    if len(sb) == 0 {
-        return errors.new("invalidSyntax")
-    }
-
-    var neg = false
+// Base zero recognizes 0b, 0o, 0x, a leading octal zero, and separators
+// between digits or just after a prefix. Check the limit before multiplying.
+fun magnitude(s string, base int, limit u64) !u64 {
+    if len(s) == 0 { return ParseError.invalidSyntax }
+    var radix = base
     var pos = 0
-    if sb[0] == 45 {
-        neg = true
-        pos = 1
-    }
-    if sb[0] == 43 {
-        pos = 1
-    }
-
-    if pos >= len(sb) {
-        return errors.new("invalidSyntax")
-    }
-
-    // Parse integer part.
-    var intPart = 0.0
-    var hasInt = false
-    for pos < len(sb) and sb[pos] >= 48 and sb[pos] <= 57 {
-        intPart = intPart * 10.0 + (sb[pos] - 48)
-        hasInt = true
-        pos = pos + 1
-    }
-
-    // Parse fractional part.
-    var fracPart = 0.0
-    var hasFrac = false
-    if pos < len(sb) and sb[pos] == 46 {
-        pos = pos + 1
-        var scale = 0.1
-        for pos < len(sb) and sb[pos] >= 48 and sb[pos] <= 57 {
-            fracPart = fracPart + (sb[pos] - 48) * scale
-            scale = scale * 0.1
-            hasFrac = true
-            pos = pos + 1
+    if base == 0 {
+        radix = 10
+        if s[0] == '0' and len(s) > 1 {
+            switch s[1] {
+                'b', 'B' :: { radix = 2 },
+                'o', 'O' :: { radix = 8 },
+                'x', 'X' :: { radix = 16 },
+                _ :: { radix = 0 },
+            }
+            if radix == 0 { radix = 8 }
+            else { pos = 2 }
         }
     }
-
-    if !hasInt and !hasFrac {
-        return errors.new("invalidSyntax")
+    if radix < 2 or radix > 36 or pos == len(s) { return ParseError.invalidSyntax }
+    let cutoff u64 = limit / radix
+    let last = limit % radix
+    var n u64 = 0
+    var prev = pos > 0
+    for i in pos..len(s) {
+        if base == 0 and s[i] == '_' and prev {
+            prev = false
+            continue
+        }
+        let d = digitVal(s[i], radix)
+        if d < 0 { return ParseError.invalidSyntax }
+        if n > cutoff or (n == cutoff and d > last) { return ParseError.outOfRange }
+        n = n * radix + d
+        prev = true
     }
-
-    var result = intPart + fracPart
-
-    // Parse exponent part.
-    if pos < len(sb) and (sb[pos] == 101 or sb[pos] == 69) {
-        pos = pos + 1
-        var expNeg = false
-        if pos < len(sb) and sb[pos] == 45 {
-            expNeg = true
-            pos = pos + 1
-        }
-        if pos < len(sb) and sb[pos] == 43 {
-            pos = pos + 1
-        }
-        var expVal = 0
-        var hasExp = false
-        for pos < len(sb) and sb[pos] >= 48 and sb[pos] <= 57 {
-            expVal = expVal * 10 + (sb[pos] - 48)
-            hasExp = true
-            pos = pos + 1
-        }
-        if !hasExp {
-            return errors.new("invalidSyntax")
-        }
-        var mult = 1.0
-        var ei = 0
-        for ei < expVal {
-            mult = mult * 10.0
-            ei = ei + 1
-        }
-        if expNeg {
-            result = result / mult
-        } else {
-            result = result * mult
-        }
-    }
-
-    if pos != len(sb) {
-        return errors.new("invalidSyntax")
-    }
-
-    if neg {
-        return -result
-    }
-    return result
+    if not prev { return ParseError.invalidSyntax }
+    return n
 }
 
-// parseBool parses a string as a boolean.
-// Accepted values: "1", "t", "T", "TRUE", "true", "True",
-// "0", "f", "F", "FALSE", "false", "False".
-pub fun parseBool(s string) !bool {
-    if s == "1" or s == "t" or s == "T" or s == "TRUE" or s == "true" or s == "True" {
-        return true
-    }
-    if s == "0" or s == "f" or s == "F" or s == "FALSE" or s == "false" or s == "False" {
-        return false
-    }
-    return errors.new("invalidSyntax")
+pub fun parseInt(s string, base int) !int {
+    if len(s) == 0 { return ParseError.invalidSyntax }
+    let neg = s[0] == '-'
+    let start = if neg or s[0] == '+' :: 1 else 0
+    let limit u64 = if neg :: unsafe.shiftLeft(1, 63) else 9223372036854775807
+    let n int = try magnitude(s[start..], base, limit)
+    if neg and n > 0 { return -n }
+    return n
 }
 
-// parseUint parses a string as an unsigned integer in the given base.
 pub fun parseUint(s string, base int) !u64 {
-    var sb = toBytes(s)
-    if len(sb) == 0 {
-        return errors.new("invalidSyntax")
-    }
-
-    var start = 0
-    if sb[0] == 43 {
-        start = 1
-    }
-
-    if start >= len(sb) {
-        return errors.new("invalidSyntax")
-    }
-
-    // Reject negative numbers for unsigned parsing.
-    if sb[0] == 45 {
-        return errors.new("outOfRange")
-    }
-
-    // Determine base.
-    var b = base
-    if b == 0 {
-        b = 10
-        if sb[start] == 48 and start + 1 < len(sb) {
-            if sb[start + 1] == 120 or sb[start + 1] == 88 {
-                b = 16
-                start = start + 2
-            }
-            if b == 10 and (sb[start + 1] == 111 or sb[start + 1] == 79) {
-                b = 8
-                start = start + 2
-            }
-            if b == 10 and (sb[start + 1] == 98 or sb[start + 1] == 66) {
-                b = 2
-                start = start + 2
-            }
-        }
-    }
-
-    if start >= len(sb) {
-        return errors.new("invalidSyntax")
-    }
-
-    if b < 2 or b > 36 {
-        return errors.new("invalidSyntax")
-    }
-
-    var result = 0
-    var i = start
-    var hasDigit = false
-    for i < len(sb) {
-        var d = digitVal(sb[i], b)
-        if d < 0 {
-            return errors.new("invalidSyntax")
-        }
-        hasDigit = true
-        result = result * b + d
-        i = i + 1
-    }
-
-    if !hasDigit {
-        return errors.new("invalidSyntax")
-    }
-
-    return result
+    return magnitude(s, base, u64(-1))
 }
 
-// formatInt returns the string representation of i in the given base.
+pub fun parseBool(s string) !bool {
+    switch s {
+        "1", "t", "T", "TRUE", "true", "True" :: { return true },
+        "0", "f", "F", "FALSE", "false", "False" :: { return false },
+        _ :: { return ParseError.invalidSyntax },
+    }
+}
+
 pub fun formatInt(i int, base int) string {
-    if base < 2 or base > 36 {
-        return ""
-    }
-    if i == 0 {
-        return "0"
-    }
-
-    var neg = false
-    var val = i
-    if val < 0 {
-        neg = true
-        val = -val
-    }
-
-    // Build digits in reverse.
-    var buf = alloc([]byte, 0)
-    for val > 0 {
-        var rem = val - (val / base) * base
-        if rem < 10 {
-            buf = append(buf, rem + 48)
-        } else {
-            buf = append(buf, rem - 10 + 97)
-        }
-        val = val / base
-    }
-
-    if neg {
-        buf = append(buf, 45)
-    }
-
-    // Reverse the buffer.
-    var result = alloc([]byte, len(buf))
-    var j = 0
-    for j < len(buf) {
-        result = append(result, buf[len(buf) - 1 - j])
-        j = j + 1
-    }
-    return toString(result)
+    if base < 2 or base > 36 { return "" }
+    if i < 0 { return "-" + formatUint(u64(0) - u64(i), base) }
+    return formatUint(i, base)
 }
 
-// formatFloat converts the floating-point number f to a string,
-// using the given format ('f', 'e', 'g') and precision.
-pub fun formatFloat(f f64, fmt byte, prec int) string {
-    // Handle negative numbers.
-    if f < 0.0 {
-        return "-" + formatFloat(-f, fmt, prec)
-    }
-
-    // Handle zero.
-    if f == 0.0 {
-        if fmt == 101 or fmt == 69 {
-            var result = "0"
-            if prec > 0 {
-                result = result + "."
-                var k = 0
-                for k < prec {
-                    result = result + "0"
-                    k = k + 1
-                }
-            }
-            return result + "e+00"
-        }
-        var result = "0"
-        if prec > 0 {
-            result = result + "."
-            var k = 0
-            for k < prec {
-                result = result + "0"
-                k = k + 1
-            }
-        }
-        return result
-    }
-
-    // Format 'f' (fixed-point): default.
-    // Format 'e' (scientific notation).
-    // Format 'g' (shortest representation).
-    if fmt == 101 or fmt == 69 {
-        return formatSci(f, prec)
-    }
-
-    if fmt == 103 or fmt == 71 {
-        // Use 'e' if exponent is large, otherwise 'f'.
-        var val = f
-        var exp = 0
-        for val >= 10.0 {
-            val = val / 10.0
-            exp = exp + 1
-        }
-        for val < 1.0 and val > 0.0 {
-            val = val * 10.0
-            exp = exp - 1
-        }
-        if exp < -4 or exp >= prec {
-            return formatSci(f, prec - 1)
-        }
-        return formatFixed(f, prec - 1 - exp)
-    }
-
-    // Default: 'f' format.
-    return formatFixed(f, prec)
-}
-
-// formatFixed formats a non-negative float in fixed-point notation.
-fun formatFixed(f f64, prec int) string {
-    // Extract integer part.
-    var intVal = 0
-    var tmp = f
-    for tmp >= 1.0 {
-        intVal = intVal + 1
-        tmp = tmp - 1.0
-    }
-    // Recompute properly.
-    intVal = 0
-    var fp = f
-    // Count integer digits.
-    var intPart = fp
-    var iPart = 0
-    // Truncate to integer.
-    var whole = 0
-    var rem = f
-    for rem >= 1.0 {
-        whole = whole + 1
-        rem = rem - 1.0
-    }
-    // whole is now the integer part (approximately).
-    // For better precision, use repeated division.
-    var intStr = formatInt(whole, 10)
-
-    if prec <= 0 {
-        return intStr
-    }
-
-    // Extract fractional digits.
-    var frac = f
-    var iw = 0
-    for iw < whole {
-        frac = frac - 1.0
-        iw = iw + 1
-    }
-
-    var fracBuf = alloc([]byte, 0)
-    var p = 0
-    for p < prec {
-        frac = frac * 10.0
-        var digit = 0
-        for frac >= 1.0 {
-            digit = digit + 1
-            frac = frac - 1.0
-        }
-        // Clamp digit to 0-9.
-        if digit > 9 {
-            digit = 9
-        }
-        fracBuf = append(fracBuf, digit + 48)
-        p = p + 1
-    }
-
-    return intStr + "." + toString(fracBuf)
-}
-
-// formatSci formats a non-negative float in scientific notation.
-fun formatSci(f f64, prec int) string {
-    var val = f
-    var exp = 0
-    for val >= 10.0 {
-        val = val / 10.0
-        exp = exp + 1
-    }
-    for val < 1.0 and val > 0.0 {
-        val = val * 10.0
-        exp = exp - 1
-    }
-
-    // val is now in [1.0, 10.0).
-    var mantissa = formatFixed(val, prec)
-
-    var expStr = ""
-    if exp >= 0 {
-        expStr = "e+"
-    } else {
-        expStr = "e-"
-        exp = -exp
-    }
-    if exp < 10 {
-        expStr = expStr + "0" + formatInt(exp, 10)
-    } else {
-        expStr = expStr + formatInt(exp, 10)
-    }
-
-    return mantissa + expStr
-}
-
-// formatBool returns "true" or "false" according to the value of b.
-pub fun formatBool(b bool) string {
-    if b {
-        return "true"
-    }
-    return "false"
-}
-
-// formatUint returns the string representation of u in the given base.
 pub fun formatUint(u u64, base int) string {
-    if base < 2 or base > 36 {
-        return ""
+    if base < 2 or base > 36 { return "" }
+    if u == 0 { return "0" }
+    var n = u
+    var buf = alloc([]byte, 20)
+    for n != 0 {
+        buf = append(buf, digits[n % base])
+        n = n / base
     }
-    if u == 0 {
-        return "0"
-    }
-
-    var val = u
-    var buf = alloc([]byte, 0)
-    for val > 0 {
-        var rem = val - (val / base) * base
-        if rem < 10 {
-            buf = append(buf, rem + 48)
-        } else {
-            buf = append(buf, rem - 10 + 97)
-        }
-        val = val / base
-    }
-
-    // Reverse the buffer.
-    var result = alloc([]byte, len(buf))
-    var j = 0
-    for j < len(buf) {
-        result = append(result, buf[len(buf) - 1 - j])
-        j = j + 1
-    }
-    return toString(result)
-}
-
-// atoi is shorthand for parseInt(s, 10).
-pub fun atoi(s string) !int {
-    return parseInt(s, 10)
-}
-
-// itoa is shorthand for formatInt(i, 10).
-pub fun itoa(i int) string {
-    return formatInt(i, 10)
-}
-
-// quote returns a double-quoted string literal representing s,
-// using escape sequences (\t, \n, \r, \\, \") for control characters.
-pub fun quote(s string) string {
-    var sb = toBytes(s)
-    var buf = alloc([]byte, 0)
-    buf = append(buf, 34)
     var i = 0
-    for i < len(sb) {
-        var c = sb[i]
-        if c == 92 {
-            buf = append(buf, 92)
-            buf = append(buf, 92)
-        } else {
-            if c == 34 {
-                buf = append(buf, 92)
-                buf = append(buf, 34)
-            } else {
-                if c == 10 {
-                    buf = append(buf, 92)
-                    buf = append(buf, 110)
-                } else {
-                    if c == 13 {
-                        buf = append(buf, 92)
-                        buf = append(buf, 114)
-                    } else {
-                        if c == 9 {
-                            buf = append(buf, 92)
-                            buf = append(buf, 116)
-                        } else {
-                            buf = append(buf, c)
-                        }
-                    }
-                }
-            }
-        }
+    var j = len(buf) - 1
+    for i < j {
+        let c = buf[i]
+        buf[i] = buf[j]
+        buf[j] = c
         i = i + 1
+        j = j - 1
     }
-    buf = append(buf, 34)
-    return toString(buf)
+    return string(buf)
 }
 
-// unquote interprets a quoted string literal, returning the string value.
-pub fun unquote(s string) !string {
-    var sb = toBytes(s)
-    if len(sb) < 2 {
-        return errors.new("invalidSyntax")
-    }
-    if sb[0] != 34 or sb[len(sb) - 1] != 34 {
-        return errors.new("invalidSyntax")
-    }
-
-    var buf = alloc([]byte, 0)
-    var i = 1
-    var end = len(sb) - 1
-    for i < end {
-        if sb[i] == 92 {
-            i = i + 1
-            if i >= end {
-                return errors.new("invalidSyntax")
-            }
-            var esc = sb[i]
-            if esc == 110 {
-                buf = append(buf, 10)
-            } else {
-                if esc == 114 {
-                    buf = append(buf, 13)
-                } else {
-                    if esc == 116 {
-                        buf = append(buf, 9)
-                    } else {
-                        if esc == 92 {
-                            buf = append(buf, 92)
-                        } else {
-                            if esc == 34 {
-                                buf = append(buf, 34)
-                            } else {
-                                return errors.new("invalidSyntax")
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            buf = append(buf, sb[i])
-        }
-        i = i + 1
-    }
-    return toString(buf)
+pub fun formatBool(b bool) string {
+    return if b :: "true" else "false"
 }
 
-// appendInt appends the string representation of i in the given base to dst.
+pub fun atoi(s string) !int { return parseInt(s, 10) }
+pub fun itoa(i int) string { return formatInt(i, 10) }
+
+fun extend(dst []byte, s string) []byte {
+    var buf = dst
+    for i in 0..len(s) { buf = append(buf, s[i]) }
+    return buf
+}
+
 pub fun appendInt(dst []byte, i int, base int) []byte {
-    var s = toBytes(formatInt(i, base))
-    var result = dst
-    var j = 0
-    for j < len(s) {
-        result = append(result, s[j])
-        j = j + 1
-    }
-    return result
+    return extend(dst, formatInt(i, base))
 }
 
-// appendFloat appends the string form of the floating-point number f to dst.
 pub fun appendFloat(dst []byte, f f64, fmt byte, prec int) []byte {
-    var s = toBytes(formatFloat(f, fmt, prec))
-    var result = dst
-    var j = 0
-    for j < len(s) {
-        result = append(result, s[j])
-        j = j + 1
-    }
-    return result
+    return extend(dst, formatFloat(f, fmt, prec))
 }
 
-// appendBool appends "true" or "false" to dst.
 pub fun appendBool(dst []byte, b bool) []byte {
-    var s = toBytes(formatBool(b))
-    var result = dst
-    var j = 0
-    for j < len(s) {
-        result = append(result, s[j])
-        j = j + 1
+    return extend(dst, formatBool(b))
+}
+
+
+// Binary64 conversion. Keep the significand and exponents as integers
+// until the very last step. A power of ten is rounded up to 128 bits,
+// so the product can overshoot by less than the input multiplier.
+let hidden = 4503599627370496
+let infinity = 0x7ff0000000000000
+let signMask = -9223372036854775808
+
+fun powerExponent(k int) int {
+    return (k * 108853 - (if k < 0 :: 32767 else 0)) / 32768
+}
+
+type Product struct {
+    high int
+    middle int
+    low int
+}
+
+fun multiplyPower(m int, k int) Product {
+    let index = (k + 341) * 2
+    let a = powers[index]
+    let b = powers[index + 1]
+    let cross = unsafe.mulHigh(m, b)
+    let middle = m * a + cross
+    let carry = if u64(middle) < u64(cross) :: 1 else 0
+    return Product{high: unsafe.mulHigh(m, a) + carry, middle: middle, low: m * b}
+}
+
+// Exact fallback for numbers on a rounding boundary. Convert m * 2^e
+// to a decimal integer times 10^min(e,0). All limbs are below 10^9.
+fun compareExact(text string, power int, m int, e int) int {
+    var limbs = alloc([]int, 90)
+    limbs = append(limbs, m % 1000000000)
+    if m >= 1000000000 { limbs = append(limbs, m / 1000000000) }
+    var n = if e < 0 :: -e else e
+    let base = if e < 0 :: 5 else 2
+    let step = if e < 0 :: 12 else 29
+    for n > 0 {
+        var factor = 1
+        if n >= step {
+            factor = if e < 0 :: 244140625 else 536870912
+            n = n - step
+        } else {
+            for n > 0 {
+                factor = factor * base
+                n = n - 1
+            }
+        }
+        var carry = 0
+        for i in 0..len(limbs) {
+            let next = limbs[i] * factor + carry
+            limbs[i] = next % 1000000000
+            carry = next / 1000000000
+        }
+        if carry != 0 { limbs = append(limbs, carry) }
     }
-    return result
+    var top = len(limbs) - 1
+    let leading = itoa(limbs[top])
+    let diff = len(text) + power - (len(leading) + 9 * top + (if e < 0 :: e else 0))
+    if diff != 0 { return diff }
+    var pos = 0
+    for top >= 0 {
+        let part = itoa(limbs[top])
+        let pad = if top == len(limbs) - 1 :: 0 else 9 - len(part)
+        for j in 0..pad + len(part) {
+            let x = if pos < len(text) :: int(text[pos]) else 48
+            let y = if j < pad :: 48 else int(part[j - pad])
+            if x != y { return x - y }
+            pos = pos + 1
+        }
+        top = top - 1
+    }
+    for pos < len(text) {
+        if text[pos] != 48 { return 1 }
+        pos = pos + 1
+    }
+    return 0
+}
+
+// The top bit of word is set. Round once to nearest, ties to even.
+// For decimal inputs resolve exact midpoints and truncated digits
+// against the full text, including at the normal/subnormal boundary.
+fun rounded(word int, exp int, sticky bool, text string, power int, truncated bool) int {
+    if exp > 1023 { return infinity }
+    if exp < -1075 {
+        if truncated and exp == -1076 and compareExact(text, power, 1, -1075) > 0 { return 1 }
+        return 0
+    }
+    if exp == -1075 {
+        if len(text) > 0 and (truncated or word == signMask) {
+            return if compareExact(text, power, 1, -1075) > 0 :: 1 else 0
+        }
+        return if word != signMask or sticky :: 1 else 0
+    }
+    let normal = if exp < -1022 :: -1022 else exp
+    let shift = 11 + normal - exp
+    let m = unsafe.shiftRight(word, shift)
+    let half = unsafe.shiftLeft(1, shift - 1)
+    let tail = unsafe.bitAnd(word, unsafe.shiftLeft(1, shift) - 1)
+    let bits = (normal + 1022) * hidden + m
+    if len(text) > 0 and (truncated or tail == half) {
+        let cmp = compareExact(text, power, m * 2 + 1, normal - 53)
+        if cmp > 0 or (cmp == 0 and m % 2 != 0) { return bits + 1 }
+    } else if tail > half or (tail == half and (sticky or m % 2 != 0)) {
+        return bits + 1
+    }
+    return bits
+}
+
+fun decimalBits(text string, power int) int {
+    let order = len(text) + power - 1
+    if order > 308 { return infinity }
+    if order < -324 { return 0 }
+    let count = if len(text) < 18 :: len(text) else 18
+    var m = 0
+    for i in 0..count { m = 10 * m + int(text[i]) - 48 }
+    let k = order - count + 1
+    let shift = unsafe.leadingZeros(m)
+    let product = multiplyPower(unsafe.shiftLeft(m, shift), k)
+    var exp = powerExponent(k) + 64 - shift
+    var word = product.high
+    if word >= 0 {
+        exp = exp - 1
+        word = unsafe.bitOr(unsafe.shiftLeft(word, 1), unsafe.shiftRight(product.middle, 63))
+    }
+    return rounded(word, exp, false, text, power, count < len(text))
+}
+
+fun hexBits(text string, power int) int {
+    let count = if len(text) < 15 :: len(text) else 15
+    var m = 0
+    for i in 0..count { m = m * 16 + digitVal(text[i], 16) }
+    let shift = unsafe.leadingZeros(m)
+    let exp = 63 - shift + power + 4 * (len(text) - count)
+    return rounded(unsafe.shiftLeft(m, shift), exp, count < len(text), "", 0, false)
+}
+
+// parseFloat accepts a signed decimal number, a hexadecimal significand
+// with a binary exponent, Inf, Infinity, or NaN. A separator must lie
+// between digits or just after the hexadecimal prefix.
+pub fun parseFloat(s string) !f64 {
+    if len(s) == 0 { return ParseError.invalidSyntax }
+    let negative = s[0] == '-'
+    var i = if negative or s[0] == '+' :: 1 else 0
+    let sign = if negative :: signMask else 0
+    if i == len(s) { return ParseError.invalidSyntax }
+    if s[i] == 'I' or s[i] == 'i' or s[i] == 'n' or s[i] == 'N' {
+        let word = strings.toLower(s[i..])
+        if word == "inf" or word == "infinity" { return unsafe.float64FromBits(unsafe.bitOr(sign, infinity)) }
+        if word == "nan" and i == 0 { return unsafe.float64FromBits(0x7ff8000000000001) }
+        return ParseError.invalidSyntax
+    }
+    let hex = i + 1 < len(s) and s[i] == '0' and (s[i + 1] == 'x' or s[i + 1] == 'X')
+    if hex { i = i + 2 }
+    let base = if hex :: 16 else 10
+    let step = if hex :: 4 else 1
+    var mantissa = alloc([]byte, 20)
+    var dot = false
+    var digit = false
+    var prev = hex
+    var power = 0
+    for i < len(s) {
+        let c = s[i]
+        if c == '.' and not dot {
+            dot = true
+            prev = false
+        } else if hex and c == '_' and prev and i + 1 < len(s) and digitVal(s[i + 1], base) >= 0 {
+            prev = false
+        } else if digitVal(c, base) >= 0 {
+            if dot { power = power - step }
+            if c != '0' or len(mantissa) > 0 { mantissa = append(mantissa, c) }
+            prev = true
+            digit = true
+        } else { break }
+        i = i + 1
+    }
+    if not digit { return ParseError.invalidSyntax }
+    if hex or i < len(s) {
+        if i >= len(s) { return ParseError.invalidSyntax }
+        let c = s[i]
+        if hex {
+            if c != 'p' and c != 'P' { return ParseError.invalidSyntax }
+        } else if c != 'e' and c != 'E' { return ParseError.invalidSyntax }
+        i = i + 1
+        let minus = i < len(s) and s[i] == '-'
+        if i < len(s) and (minus or s[i] == '+') { i = i + 1 }
+        var e = 0
+        prev = false
+        for i < len(s) {
+            let d = digitVal(s[i], 10)
+            if hex and prev and s[i] == '_' { prev = false }
+            else {
+                if d < 0 { return ParseError.invalidSyntax }
+                if e <= 4 * len(s) + 1200 { e = e * 10 + d }
+                prev = true
+            }
+            i = i + 1
+        }
+        if not prev { return ParseError.invalidSyntax }
+        power = power + (if minus :: -e else e)
+    }
+    var end = len(mantissa)
+    if end == 0 { return unsafe.float64FromBits(sign) }
+    for mantissa[end - 1] == '0' {
+        end = end - 1
+        power = power + step
+    }
+    let text = string(mantissa[..end])
+    let bits = if hex :: hexBits(text, power) else decimalBits(text, power)
+    if bits == infinity { return ParseError.outOfRange }
+    return unsafe.float64FromBits(unsafe.bitOr(sign, bits))
+}
+
+
+// Floor of m * 2^e / 10^power and whether it is an exact integer.
+// The chosen scale places the decimal point 121..124 bits from the
+// bottom of the product. Its low words bound the table rounding error.
+type Point struct {
+    whole int
+    exact bool
+}
+
+fun scaled(m int, e int, power int) Point {
+    let k = -power
+    let product = multiplyPower(m, k)
+    let shift = 63 - powerExponent(k) - e
+    let n = unsafe.bitOr(unsafe.shiftLeft(product.high, 64 - shift), unsafe.shiftRight(product.middle, shift))
+    let rest = unsafe.bitAnd(product.middle, unsafe.shiftLeft(1, shift) - 1)
+    if rest != 0 or u64(product.low) >= u64(m) { return Point{whole:n, exact:false} }
+    if k >= 0 and k <= 55 { return Point{whole:n, exact:product.low == 0} }
+    let cmp = compareExact(itoa(n), power, m, e)
+    return Point{whole: if cmp > 0 :: n - 1 else n, exact:cmp == 0}
+}
+
+fun displayDigits(text string, power int, verb byte) string {
+    let point = len(text) + power
+    let exponent = point - 1
+    let general = verb == 'g' or verb == 'G'
+    if verb == 'e' or verb == 'E' or (general and (exponent < -4 or exponent >= 6)) {
+        var result = text[..1]
+        if len(text) > 1 { result = result + "." + text[1..] }
+        let marker = if verb == 'E' or verb == 'G' :: "E" else "e"
+        let sign = if exponent < 0 :: "-" else "+"
+        let exp = itoa(if exponent < 0 :: -exponent else exponent)
+        return result + marker + sign + (if len(exp) == 1 :: "0" else "") + exp
+    }
+    if point <= 0 { return "0." + strings.repeat("0", -point) + text }
+    if power >= 0 { return text + strings.repeat("0", power) }
+    return text[..point] + "." + text[point..]
+}
+
+// Find the coarsest decimal grid that intersects the IEEE rounding
+// interval. Use quarter ulps to include the shorter left interval at a
+// power of two. Even significands own both endpoints.
+fun shortest(bits int, verb byte) string {
+    if bits == 0 { return displayDigits("0", 0, verb) }
+    let field = bits / hidden
+    var m = bits % hidden
+    if field != 0 { m = m + hidden }
+    let e = (if field == 0 :: 1 else field) - 1077
+    let even = m % 2 == 0
+    let gap = if field > 1 and m == hidden :: 1 else 2
+    var power = (e * 78913 - (if e < 0 :: 262143 else 0)) / 262144 - 1
+    let lower = scaled(4 * m - gap, e, power)
+    let value = scaled(4 * m, e, power)
+    let upper = scaled(4 * m + 2, e, power)
+    var lo = lower.whole + (if even and lower.exact :: 0 else 1)
+    var hi = upper.whole - (if not even and upper.exact :: 1 else 0)
+    var divisor = 1
+    for (lo + 9) / 10 <= hi / 10 {
+        lo = (lo + 9) / 10
+        hi = hi / 10
+        power = power + 1
+        divisor = divisor * 10
+    }
+    var n = value.whole / divisor
+    let rem = 2 * (value.whole % divisor)
+    if rem > divisor or (rem == divisor and (not value.exact or n % 2 == 1)) { n = n + 1 }
+    if n < lo { n = lo }
+    if n > hi { n = hi }
+    return displayDigits(itoa(n), power, verb)
+}
+
+// Negative precision chooses the shortest round-tripping representation.
+// With an explicit precision use the runtime's exact decimal formatter.
+pub fun formatFloat(f f64, fmt byte, prec int) string {
+    return floatText(f, fmt, prec)
+}
+
+fun floatText(f f64, verb byte, prec int) string {
+    let raw = unsafe.float64Bits(f)
+    let bits = unsafe.bitAnd(raw, 9223372036854775807)
+    if bits > infinity { return "NaN" }
+    if bits == infinity { return if raw < 0 :: "-Inf" else "+Inf" }
+    let code = string([]byte{verb})
+    if verb != 'f' and verb != 'e' and verb != 'E' and verb != 'g' and verb != 'G' { return "%" + code }
+    if prec < 0 {
+        let text = shortest(bits, verb)
+        return if raw < 0 :: "-" + text else text
+    }
+    return fmt.sprintf("%." + itoa(prec) + code, f)
+}
+
+
+// quote produces a double-quoted literal, escaping non-printable code
+// points and preserving every invalid UTF-8 byte as a separate hex escape.
+pub fun quote(s string) string {
+    var result strings.Builder
+    result.writeByte(34)
+    let data []byte = s
+    var i = 0
+    for i < len(data) {
+        let c = data[i]
+        i = i + 1
+        switch c {
+            34, 92 :: {
+                result.writeByte(92)
+                result.writeByte(c)
+            },
+            7 :: { result.writeString("\\a") },
+            8 :: { result.writeString("\\b") },
+            9 :: { result.writeString("\\t") },
+            10 :: { result.writeString("\\n") },
+            11 :: { result.writeString("\\v") },
+            12 :: { result.writeString("\\f") },
+            13 :: { result.writeString("\\r") },
+            _ :: {
+                if c < 32 or c == 127 {
+                    escape(&result, 'x', 2, c)
+                } else if c < 128 {
+                    result.writeByte(c)
+                } else {
+                    let r = utf8.decode(data[i - 1..])
+                    if r.size == 1 { escape(&result, 'x', 2, c) }
+                    else if unicode.isPrint(r.rune) { result.writeString(s[i - 1..i - 1 + r.size]) }
+                    else if r.rune < 65536 { escape(&result, 'u', 4, r.rune) }
+                    else { escape(&result, 'U', 8, r.rune) }
+                    i = i + r.size - 1
+                }
+            },
+        }
+    }
+    result.writeByte(34)
+    return result.string()
+}
+
+fun escape(b &strings.Builder, kind byte, width int, value int) {
+    b.writeByte(92)
+    b.writeByte(kind)
+    var shift = width * 4
+    for shift > 0 {
+        shift = shift - 4
+        b.writeByte(digits[unsafe.shiftRight(value, shift) % 16])
+    }
+}
+
+fun escapedValue(text string, pos int, count int, base int) !int {
+    if pos + count >= len(text) { return ParseError.invalidSyntax }
+    var value = 0
+    for i in pos..pos + count {
+        let digit = digitVal(text[i], base)
+        if digit < 0 { return ParseError.invalidSyntax }
+        value = value * base + digit
+    }
+    return value
+}
+
+// unquote accepts double-quoted strings, single-quoted runes and raw
+// literals. Byte escapes may represent invalid UTF-8. Unicode escapes
+// must describe scalar values.
+pub fun unquote(s string) !string {
+    let end = len(s) - 1
+    if end < 1 or s[0] != s[end] { return ParseError.invalidSyntax }
+    let q = s[0]
+    var b strings.Builder
+    if q == 96 {
+        for j in 1..end {
+            if s[j] == q { return ParseError.invalidSyntax }
+            if s[j] != 13 { b.writeByte(s[j]) }
+        }
+        return b.string()
+    }
+    if q != 39 and q != 34 { return ParseError.invalidSyntax }
+    let data []byte = s
+    var i = 1
+    var count = 0
+    for i < end {
+        count = count + 1
+        let c = s[i]
+        i = i + 1
+        if c == q or c == 10 { return ParseError.invalidSyntax }
+        if c >= 128 {
+            let r = utf8.decode(data[i - 1..end])
+            if r.size == 1 { b.writeString("�") }
+            else { b.writeString(s[i - 1..i - 1 + r.size]) }
+            i = i + r.size - 1
+            continue
+        }
+        if c != 92 {
+            b.writeByte(c)
+            continue
+        }
+        if i >= end { return ParseError.invalidSyntax }
+        let esc = s[i]
+        i = i + 1
+        switch esc {
+            34, 39 :: {
+                if esc != q { return ParseError.invalidSyntax }
+                b.writeByte(esc)
+            },
+            92 :: { b.writeByte(92) },
+            'a' :: { b.writeByte(7) },
+            'b' :: { b.writeByte(8) },
+            'f' :: { b.writeByte(12) },
+            'n' :: { b.writeByte(10) },
+            'r' :: { b.writeByte(13) },
+            't' :: { b.writeByte(9) },
+            'v' :: { b.writeByte(11) },
+            'x' :: {
+                b.writeByte(try escapedValue(s, i, 2, 16))
+                i = i + 2
+            },
+            'u', 'U' :: {
+                let width = if esc == 'u' :: 4 else 8
+                let r = try escapedValue(s, i, width, 16)
+                if not utf8.validRune(r) { return ParseError.invalidSyntax }
+                var buf = []byte{0, 0, 0, 0}
+                let n = utf8.encode(buf, r)
+                for j in 0..n { b.writeByte(buf[j]) }
+                i = i + width
+            },
+            _ :: {
+                let value = try escapedValue(s, i - 1, 3, 8)
+                if value > 255 { return ParseError.invalidSyntax }
+                b.writeByte(value)
+                i = i + 2
+            },
+        }
+    }
+    if q == 39 and count != 1 { return ParseError.invalidSyntax }
+    return b.string()
+}
+
+// Generated by ecosystem/tools/decimal_powers.py.
+// Pairs of high and low words of ceil(10^k * 2^(127-floor(log2(10^k)))).
+let powers = []int{
+    -7685194413468457480, 5388497965526861064, // 10^-341
+    -4994806998408183946, 6735622456908576330, // 10^-340
+    -1631822729582842029, -803843965719055395, // 10^-339
+    -7937418233630358124, 8720969558280366186, // 10^-338
+    -5310086773610559751, -7545532125859093883, // 10^-337
+    -2025922448585811785, -208543120469091546, // 10^-336
+    -8183730558007214222, -130339450293182216, // 10^-335
+    -5617977179081629873, -4774610331293865674, // 10^-334
+    -2410785455424649437, -5968262914117332093, // 10^-333
+    -8424269937281487754, 5493207715531443250, // 10^-332
+    -5918651403174471789, -2356862392440471746, // 10^-331
+    -2786628235540701832, -2946077990550589682, // 10^-330
+    -8659171674854020501, -8758827771735200407, // 10^-329
+    -6212278575140137722, 7498209359040551107, // 10^-328
+    -3153662200497784248, 149389661945913075, // 10^-327
+    -8888567902952197011, 93368538716195672, // 10^-326
+    -6499023860262858360, 4728396691822632494, // 10^-325
+    -3512093806901185046, 5910495864778290618, // 10^-324
+    -9112587656954322510, 8305745933913819540, // 10^-323
+    -6779048552765515233, 1158810380537498617, // 10^-322
+    -3862124672529506138, -3163173042755514633, // 10^-321
+    -215969822234494768, -8565652321871781195, // 10^-320
+    -7052510166537641086, 6175682344898606513, // 10^-319
+    -4203951689744663454, -1503769105731517666, // 10^-318
+    -643253593753441413, -6491397400591784987, // 10^-317
+    -7319562523736982739, 5166248661484910191, // 10^-316
+    -4537767136243840520, -7377247228426025973, // 10^-315
+    -1060522901877412746, -4609873017105144562, // 10^-314
+    -7580355841314464822, 4036358391950366505, // 10^-313
+    -4863758783215693124, -4177924046916817677, // 10^-312
+    -1468012460592228501, -610719040218634193, // 10^-311
+    -7835036815511224669, 8841672636718129438, // 10^-310
+    -5182110000961642932, 6440404777470273893, // 10^-309
+    -1865951482774665761, 8050505971837842366, // 10^-308
+    -8083748704375247957, -6497648813669818281, // 10^-307
+    -5492999862041672042, -8122061017087272851, // 10^-306
+    -2254563809124702148, 3682481783923072648, // 10^-305
+    -8326631408344020699, -6921820921902855403, // 10^-304
+    -5796603242002637969, 571095884476206554, // 10^-303
+    -2634068034075909558, -3897816162832129711, // 10^-302
+    -8563821548938525330, -4741978110983775021, // 10^-301
+    -6093090917745768758, 7907585416552444935, // 10^-300
+    -3004677628754823043, 661109733835780361, // 10^-299
+    -8795452545612846258, 2719036592861056678, // 10^-298
+    -6382629663588669919, -5824576295778454961, // 10^-297
+    -3366601061058449494, 1942651667131707106, // 10^-296
+    -9021654690802612790, 5825843310384704846, // 10^-295
+    -6665382345075878084, -1941067898873894751, // 10^-294
+    -3720041912917459700, 2185351144835019465, // 10^-293
+    -38366372719436721, 2731688931043774331, // 10^-292
+    -6941508010590729807, 8624834609543440813, // 10^-291
+    -4065198994811024355, -3054014793352862696, // 10^-290
+    -469812725086392539, 5405853545163697438, // 10^-289
+    -7211161980820077193, 5684501474941004851, // 10^-288
+    -4402266457597708587, 2493940825248868160, // 10^-287
+    -891147053569747830, 7729112049988473104, // 10^-286
+    -7474495936122174250, -9004363024039368022, // 10^-285
+    -4731433901725329908, 2579604275232953684, // 10^-284
+    -1302606358729274481, 3224505344041192105, // 10^-283
+    -7731658001846878407, 8932844867666826922, // 10^-282
+    -5052886483881210105, -2669001970698630060, // 10^-281
+    -1704422086424124727, -3336252463373287575, // 10^-280
+    -7982792831656159810, 2526528228819083170, // 10^-279
+    -5366805021142811859, -6065211750830921845, // 10^-278
+    -2096820258001126919, 1641857348316123501, // 10^-277
+    -8228041688891786181, -5891368184943504668, // 10^-276
+    -5673366092687344822, -7364210231179380835, // 10^-275
+    -2480021597431793123, 4629795266307937668, // 10^-274
+    -8467542526035952558, 5199465050656154995, // 10^-273
+    -5972742139117552794, -2724040723534582064, // 10^-272
+    -2854241655469553088, -8016736922845615485, // 10^-271
+    -8701430062309552536, 6518754469289960082, // 10^-270
+    -6265101559459552766, 8148443086612450103, // 10^-269
+    -3219690930897053053, 962181821410786820, // 10^-268
+    -8929835859451740015, -1704479370831952189, // 10^-267
+    -6550608805887287114, 7092772823314835571, // 10^-266
+    -3576574988931720989, -357406007711231344, // 10^-265
+    -9152888395723407474, 8999993282035256218, // 10^-264
+    -6829424476226871438, 2026619565689294465, // 10^-263
+    -3925094576856201394, -6690097579743157727, // 10^-262
+    -294682202642863838, 5472436080603216553, // 10^-261
+    -7101705404292871755, 8031958568804398250, // 10^-260
+    -4265445736938701790, -3795109844276665900, // 10^-259
+    -720121152745989333, 9091170749936331337, // 10^-258
+    -7367604748107325189, 3376138709496513134, // 10^-257
+    -4597819916706768583, -391512631556746487, // 10^-256
+    -1135588877456072824, 8733981247408842699, // 10^-255
+    -7627272076051127371, 5458738279630526687, // 10^-254
+    -4922404076636521310, -7011635205744005353, // 10^-253
+    -1541319077368263733, 5070514048102157021, // 10^-252
+    -7880853450996246689, 863228270850154186, // 10^-251
+    -5239380795317920458, -3532650679864695172, // 10^-250
+    -1937539975720012668, -9027499368258256869, // 10^-249
+    -8128491512466089774, -3336344095947716591, // 10^-248
+    -5548928372155224313, -8782116138362033642, // 10^-247
+    -2324474446766642487, 7469098900757009563, // 10^-246
+    -8370325556870233411, -2249342214667950879, // 10^-245
+    -5851220927660403859, 6411694268519837209, // 10^-244
+    -2702340141148116920, -5820440219632367201, // 10^-243
+    -8606491615858654931, 7891439908798240260, // 10^-242
+    -6146428501395930760, -3970758169284363388, // 10^-241
+    -3071349608317525546, -351761693178066331, // 10^-240
+    -8837122532839535322, 6697677969404790400, // 10^-239
+    -6434717147622031249, -851274575098787809, // 10^-238
+    -3431710416100151157, -1064093218873484761, // 10^-237
+    -9062348037703676329, 8558313775058847833, // 10^-236
+    -6716249028702207507, 6086206200396171887, // 10^-235
+    -3783625267450371480, -6227300304786948854, // 10^-234
+    -117845565885576446, -3172439362556298163, // 10^-233
+    -6991182506319567135, -4288617610811380304, // 10^-232
+    -4127292114472071014, 3862600023340550428, // 10^-231
+    -547429124662700864, -4395122007679087773, // 10^-230
+    -7259672230555269896, 8782263791269039902, // 10^-229
+    -4462904269766699466, -7468914334623251739, // 10^-228
+    -966944318780986428, 4498915137003099038, // 10^-227
+    -7521869226879198374, -6411550076227838909, // 10^-226
+    -4790650515171610063, 5820620459997365076, // 10^-225
+    -1376627125537124675, -6559282480285457367, // 10^-224
+    -7777920981101784778, -8711237568605798758, // 10^-223
+    -5110715207949843068, 2946011094524915264, // 10^-222
+    -1776707991509915931, 3682513868156144080, // 10^-221
+    -8027971522334779313, 4607414176811284002, // 10^-220
+    -5423278384491086237, 1147581702586717098, // 10^-219
+    -2167411962186469893, -3177208890193991531, // 10^-218
+    -8272161504007625539, 7237616480483531101, // 10^-217
+    -5728515861582144020, -4788037454677749836, // 10^-216
+    -2548958808550292121, -1373360799919799391, // 10^-215
+    -8510628282985014432, -858350499949874619, // 10^-214
+    -6026599335303880135, 3538747893490044630, // 10^-213
+    -2921563150702462265, 9035120885289943692, // 10^-212
+    -8743505996830120772, -5882264492762254952, // 10^-211
+    -6317696477610263061, -2741144597525430787, // 10^-210
+    -3285434578585440922, -3426430746906788484, // 10^-209
+    -8970925639256982432, 4776009810824339054, // 10^-208
+    -6601971030643840136, 5970012263530423817, // 10^-207
+    -3640777769877412266, 7462515329413029772, // 10^-206
+    -9193015133814464522, 52386062455755703, // 10^-205
+    -6879582898840692749, -9157889458785081179, // 10^-204
+    -3987792605123478032, 6999382250228200142, // 10^-203
+    -373054737976959636, 8749227812785250178, // 10^-202
+    -7150688238876681629, -3755104653863994447, // 10^-201
+    -4326674280168464132, -4693880817329993059, // 10^-200
+    -796656831783192261, -1255665003235103419, // 10^-199
+    -7415439547505577019, 8438581409832836171, // 10^-198
+    -4657613415954583370, -3286831292991118498, // 10^-197
+    -1210330751515841308, -8720225134666286027, // 10^-196
+    -7673985747338482674, -3144297699952734815, // 10^-195
+    -4980796165745715438, -8542058143368306422, // 10^-194
+    -1614309188754756393, 3157485376071780684, // 10^-193
+    -7926472270612804602, 8890957387685944784, // 10^-192
+    -5296404319838617848, 1890324697752655171, // 10^-191
+    -2008819381370884406, 2362905872190818964, // 10^-190
+    -8173041140997884610, 6088502188546649757, // 10^-189
+    -5604615407819967859, -1612744301171463612, // 10^-188
+    -2394083241347571919, 7207441660390446293, // 10^-187
+    -8413831053483314306, -2412877989897052923, // 10^-186
+    -5905602798426754978, -7627783505798704058, // 10^-185
+    -2770317479606055818, 4300328673033783640, // 10^-184
+    -8648977452394866743, -1923980597781273129, // 10^-183
+    -6199535797066195524, 6818396289628184397, // 10^-182
+    -3137733727905356501, 8522995362035230496, // 10^-181
+    -8878612607581929669, 3021029092058325108, // 10^-180
+    -6486579741050024183, -835399653354481519, // 10^-179
+    -3496538657885142324, 8179122470161673909, // 10^-178
+    -9102865688819295809, -4111420493003729615, // 10^-177
+    -6766896092596731857, -5139275616254662019, // 10^-176
+    -3846934097318526917, -6424094520318327523, // 10^-175
+    -196981603220770742, -8030118150397909404, // 10^-174
+    -7040642529654063570, -7324666853212387329, // 10^-173
+    -4189117143640191558, 4679224488766679550, // 10^-172
+    -624710411122851544, -3374341425896426371, // 10^-171
+    -7307973034592864071, -9026492418826348337, // 10^-170
+    -4523280274813692185, -2059743486678159614, // 10^-169
+    -1042414325089727327, -2574679358347699518, // 10^-168
+    -7569037980822161435, 3002511419460075706, // 10^-167
+    -4849611457600313890, 8364825292752482536, // 10^-166
+    -1450328303573004458, 1232659579085827362, // 10^-165
+    -7823984217374209643, -3841273781498745803, // 10^-164
+    -5168294253290374149, 4421779809981343555, // 10^-163
+    -1848681798185579782, 915538744049291539, // 10^-162
+    -8072955151507069220, 5183897733458195116, // 10^-161
+    -5479507920956448621, 6479872166822743895, // 10^-160
+    -2237698882768172872, 3488154190101041965, // 10^-159
+    -8316090829371189901, 2180096368813151228, // 10^-158
+    -5783427518286599473, -1886565557410948869, // 10^-157
+    -2617598379430861437, -2358206946763686086, // 10^-156
+    -8553528014785370254, 7749492695127472004, // 10^-155
+    -6080224000054324913, 463493832054564197, // 10^-154
+    -2988593981640518238, -4032318728359182658, // 10^-153
+    -8785400266166405755, -4826042214438183113, // 10^-152
+    -6370064314280619289, 3190819268807046917, // 10^-151
+    -3350894374423386208, -623161932418579258, // 10^-150
+    -9011838011655698236, -7307005235402693892, // 10^-149
+    -6653111496142234891, -4522070525825979461, // 10^-148
+    -3704703351750405709, 3570783879572301481, // 10^-147
+    -19193171260619233, -148206168962011053, // 10^-146
+    -6929524759678968877, -92628855601256908, // 10^-145
+    -4050219931171323192, -115786069501571135, // 10^-144
+    -451088895536766085, 4466953431550423985, // 10^-143
+    -7199459587351560659, 486002885505321039, // 10^-142
+    -4387638465762062920, 5219189625309039203, // 10^-141
+    -872862063775190746, 6523987031636299003, // 10^-140
+    -7463067817500576073, -534194123654701027, // 10^-139
+    -4717148753448332187, -667742654568376284, // 10^-138
+    -1284749923383027329, 8388693718644305453, // 10^-137
+    -7720497729755473937, -6286281471915778851, // 10^-136
+    -5038936143766954517, -7857851839894723564, // 10^-135
+    -1686984161281305242, 8624429273841147160, // 10^-134
+    -7971894128441897632, 778582277723329071, // 10^-133
+    -5353181642124984136, 973227847154161339, // 10^-132
+    -2079791034228842266, 1216534808942701674, // 10^-131
+    -8217398424034108273, -3851351762838199358, // 10^-130
+    -5660062011615247437, -4814189703547749197, // 10^-129
+    -2463391496091671392, -6017737129434686497, // 10^-128
+    -8457148712698376476, 7768129340171790700, // 10^-127
+    -5959749872445582691, -8736582398494813241, // 10^-126
+    -2838001322129590460, -1697355961263740744, // 10^-125
+    -8691279853972075893, 1244995533423855987, // 10^-124
+    -6252413799037706963, -3055441601647567920, // 10^-123
+    -3203831230369745799, 5404070034795315908, // 10^-122
+    -8919923546622172981, -3539985255894009413, // 10^-121
+    -6538218414850328322, -4424981569867511767, // 10^-120
+    -3561087000135522498, 8303831092947774003, // 10^-119
+    -9143208402725783417, 578208414664970848, // 10^-118
+    -6817324484979841368, -3888925500096174344, // 10^-117
+    -3909969587797413806, -249470856692830026, // 10^-116
+    -275775966319379353, -4923524589293425437, // 10^-115
+    -7089889006590693952, -3077202868308390898, // 10^-114
+    -4250675239810979535, 765182433041899282, // 10^-113
+    -701658031336336515, 5568164059729762006, // 10^-112
+    -7356065297226292178, 5785945546544795206, // 10^-111
+    -4583395603105477319, -1990940103673781801, // 10^-110
+    -1117558485454458744, 6734696907262548557, // 10^-109
+    -7616003081050118571, 4209185567039092848, // 10^-108
+    -4908317832885260310, -8573576096483297652, // 10^-107
+    -1523711272679187483, 3118087934678041647, // 10^-106
+    -7869848573065574033, 4254647968387469982, // 10^-105
+    -5225624697904579637, 706623942056949573, // 10^-104
+    -1920344853953336643, -3728406090856200938, // 10^-103
+    -8117744561361917258, -6941939825212513490, // 10^-102
+    -5535494683275008668, 5157633273766521850, // 10^-101
+    -2307682335666372931, 6447041592208152312, // 10^-100
+    -8359830487432564938, 6335244004343789147, // 10^-99
+    -5838102090863318269, -1304317031425039374, // 10^-98
+    -2685941595151759932, -1630396289281299218, // 10^-97
+    -8596242524610931813, 1286845328412881941, // 10^-96
+    -6133617137336276863, -3003129357911285478, // 10^-95
+    -3055335403242958174, 5469460339465668960, // 10^-94
+    -8827113654667930715, 8030098730593431004, // 10^-93
+    -6422206049907525490, -3797434642040374957, // 10^-92
+    -3416071543957018958, 9088264752731695016, // 10^-91
+    -9052573742614218705, -8154892584824854327, // 10^-90
+    -6704031159840385477, 8253128342678483707, // 10^-89
+    -3768352931373093942, 5704724409920716730, // 10^-88
+    -98755145788979524, -2092466524453879895, // 10^-87
+    -6979250993759194058, 998051431430019018, // 10^-86
+    -4112377723771604669, -7975807747567252036, // 10^-85
+    -528786136287117932, 8476984389250486571, // 10^-84
+    -7248020362820530564, -3925256793573221701, // 10^-83
+    -4448339435098275301, -294884973539139223, // 10^-82
+    -948738275445456222, -368606216923924028, // 10^-81
+    -7510490449794491995, -2536221894791146469, // 10^-80
+    -4776427043815727089, 6053094668365842721, // 10^-79
+    -1358847786342270957, 2954682317029915497, // 10^-78
+    -7766808894105001205, -459166561069996766, // 10^-77
+    -5096825099203863602, -573958201337495958, // 10^-76
+    -1759345355577441598, -5329133770099257851, // 10^-75
+    -8017119874876982855, -5636551615525730109, // 10^-74
+    -5409713825168840664, 2177682517447613172, // 10^-73
+    -2150456263033662926, 2722103146809516465, // 10^-72
+    -8261564192037121185, 6313000485183335695, // 10^-71
+    -5715269221619013577, 3279564588051781714, // 10^-70
+    -2532400508596379068, -512230283362660762, // 10^-69
+    -8500279345513818773, 1985699082112030976, // 10^-68
+    -6013663163464885563, -2129562165787349184, // 10^-67
+    -2905392935903719049, 6561419329620589328, // 10^-66
+    -8733399612580906262, -7428327965055601430, // 10^-65
+    -6305063497298744923, 4549648098962661925, // 10^-64
+    -3269643353196043250, -8147997931578836306, // 10^-63
+    -8961056123388608887, 1825030320404309165, // 10^-62
+    -6589634135808373205, 6892973918932774360, // 10^-61
+    -3625356651333078602, 4004531380238580046, // 10^-60
+    -9183376934724255983, -2108853905778275375, // 10^-59
+    -6867535149977932074, 6587304654631931589, // 10^-58
+    -3972732919045027189, -989241218564861322, // 10^-57
+    -354230130378896082, -1236551523206076653, // 10^-56
+    -7138922859127891907, 6144684325637283948, // 10^-55
+    -4311967555482476980, -6154202648235558777, // 10^-54
+    -778273425925708321, -3081067291867060567, // 10^-53
+    -7403949918844649557, -1925667057416912854, // 10^-52
+    -4643251380128424042, -2407083821771141068, // 10^-51
+    -1192378206733142148, -7620540795641314239, // 10^-50
+    -7662765406849295699, -2456994988062127447, // 10^-49
+    -4966770740134231719, 6152128301777116499, // 10^-48
+    -1596777406740401745, -6144897678060768089, // 10^-47
+    -7915514906853832947, -3840561048787980055, // 10^-46
+    -5282707615139903279, 4422670725869800739, // 10^-45
+    -1991698500497491195, -8306719647944912789, // 10^-44
+    -8162340590452013853, 8643358275316593219, // 10^-43
+    -5591239719637629412, 6192511825718353620, // 10^-42
+    -2377363631119648861, 7740639782147942025, // 10^-41
+    -8403381297090862394, 2532056854628769814, // 10^-40
+    -5892540602936190089, -6058300968568813541, // 10^-39
+    -2753989735242849707, -7572876210711016926, // 10^-38
+    -8638772612167862923, 9102010423587778133, // 10^-37
+    -6186779746782440750, -2457545025797441046, // 10^-36
+    -3121788665050663033, -7683617300674189211, // 10^-35
+    -8868646943297746252, -4802260812921368257, // 10^-34
+    -6474122660694794911, -1391139997724322417, // 10^-33
+    -3480967307441105734, 7484447039699372787, // 10^-32
+    -9093133594791772940, -9157278655470055720, // 10^-31
+    -6754730975062328271, -6834912300910181746, // 10^-30
+    -3831727700400522434, 679731660717048625, // 10^-29
+    -177973607073265139, -8373707460958465027, // 10^-28
+    -7028762532061872568, 8601490892183123070, // 10^-27
+    -4174267146649952806, -7694880458480647778, // 10^-26
+    -606147914885053103, 4216457482181353989, // 10^-25
+    -7296371474444240046, -4282243101277735613, // 10^-24
+    -4508778324627912153, 8482254178684994196, // 10^-23
+    -1024286887357502287, 5991131704928854841, // 10^-22
+    -7557708332239520786, -3173071712060547580, // 10^-21
+    -4835449396872013078, -8578025658503072379, // 10^-20
+    -1432625727662628443, 3112525982153323238, // 10^-19
+    -7812920107430224633, 4251171748059520976, // 10^-18
+    -5154464115860392887, 702278666647013315, // 10^-17
+    -1831394126398103205, 5489534351736154548, // 10^-16
+    -8062150356639896359, 1125115960621402641, // 10^-15
+    -5466001927372482545, 6018080969204141205, // 10^-14
+    -2220816390788215277, 2910915193077788602, // 10^-13
+    -8305539271883716405, -486521013540076076, // 10^-12
+    -5770238071427257602, -608151266925095095, // 10^-11
+    -2601111570856684098, -5371875102083756772, // 10^-10
+    -8543223759426509417, 3560107088838733873, // 10^-9
+    -6067343680855748868, -161552157378970562, // 10^-8
+    -2972493582642298180, 4409745821703674701, // 10^-7
+    -8775337516792518219, -6467280898289979120, // 10^-6
+    -6357485877563259869, 1139270913992301908, // 10^-5
+    -3335171328526686933, -3187597375937010519, // 10^-4
+    -9002011107970261189, 7231123676894144234, // 10^-3
+    -6640827866535438582, 4427218577690292388, // 10^-2
+    -3689348814741910324, -3689348814741910323, // 10^-1
+    -9223372036854775808, 0, // 10^0
+    -6917529027641081856, 0, // 10^1
+    -4035225266123964416, 0, // 10^2
+    -432345564227567616, 0, // 10^3
+    -7187745005283311616, 0, // 10^4
+    -4372995238176751616, 0, // 10^5
+    -854558029293551616, 0, // 10^6
+    -7451627795949551616, 0, // 10^7
+    -4702848726509551616, 0, // 10^8
+    -1266874889709551616, 0, // 10^9
+    -7709325833709551616, 0, // 10^10
+    -5024971273709551616, 0, // 10^11
+    -1669528073709551616, 0, // 10^12
+    -7960984073709551616, 0, // 10^13
+    -5339544073709551616, 0, // 10^14
+    -2062744073709551616, 0, // 10^15
+    -8206744073709551616, 0, // 10^16
+    -5646744073709551616, 0, // 10^17
+    -2446744073709551616, 0, // 10^18
+    -8446744073709551616, 0, // 10^19
+    -5946744073709551616, 0, // 10^20
+    -2821744073709551616, 0, // 10^21
+    -8681119073709551616, 0, // 10^22
+    -6239712823709551616, 0, // 10^23
+    -3187955011209551616, 0, // 10^24
+    -8910000909647051616, 0, // 10^25
+    -6525815118631426616, 0, // 10^26
+    -3545582879861895366, 0, // 10^27
+    -9133518327554766460, 4611686018427387904, // 10^28
+    -6805211891016070171, 5764607523034234880, // 10^29
+    -3894828845342699810, -6629298651489370112, // 10^30
+    -256850038250986858, 5548434740920451072, // 10^31
+    -7078060301547948643, -1143914305352105984, // 10^32
+    -4235889358507547899, 7793479155164643328, // 10^33
+    -683175679707046970, -4093209111326359552, // 10^34
+    -7344513827457986212, 4359273333062107136, // 10^35
+    -4568956265895094861, 5449091666327633920, // 10^36
+    -1099509313941480672, 2199678564482154496, // 10^37
+    -7604722348854507276, 1374799102801346560, // 10^38
+    -4894216917640746191, 1718498878501683200, // 10^39
+    -1506085128623544835, 6759809616554491904, // 10^40
+    -7858832233030797378, 6530724019560251392, // 10^41
+    -5211854272861108819, -1059967012404461568, // 10^42
+    -1903131822648998119, 7898413271349198848, // 10^43
+    -8106986416796705681, -1981020733047832576, // 10^44
+    -5522047002568494197, -2476275916309790720, // 10^45
+    -2290872734783229842, -3095344895387238400, // 10^46
+    -8349324486880600507, 4982938468024057856, // 10^47
+    -5824969590173362730, -7606384970252091392, // 10^48
+    -2669525969289315508, 4327076842467049472, // 10^49
+    -8585982758446904049, -6518949010312869888, // 10^50
+    -6120792429631242157, -8148686262891087360, // 10^51
+    -3039304518611664792, 8260886245095692416, // 10^52
+    -8817094351773372351, 5163053903184807760, // 10^53
+    -6409681921289327535, -7381240676301154012, // 10^54
+    -3400416383184271515, -3178808521666707, // 10^55
+    -9042789267131251553, -4613672773753429595, // 10^56
+    -6691800565486676537, -5767090967191786994, // 10^57
+    -3753064688430957767, -7208863708989733743, // 10^58
+    -79644842111309304, 212292400617608629, // 10^59
+    -6967307053960650171, 132682750386005393, // 10^60
+    -4097447799023424810, 4777539456409894646, // 10^61
+    -510123730351893109, -3251447716342407501, // 10^62
+    -7236356359111015049, 7191217214140771120, // 10^63
+    -4433759430461380907, 4377335499248575996, // 10^64
+    -930513269649338230, -8363388681221443717, // 10^65
+    -7499099821171918250, -7532960934977096275, // 10^66
+    -4762188758037509908, 4418856886560793368, // 10^67
+    -1341049929119499481, 5523571108200991710, // 10^68
+    -7755685233340769032, -8076983103442849941, // 10^69
+    -5082920523248573386, -5484542860876174523, // 10^70
+    -1741964635633328828, 6979379479186945559, // 10^71
+    -8006256924911912374, -4861259862362934834, // 10^72
+    -5396135137712502563, 7758483227328495170, // 10^73
+    -2133482903713240300, -4136954021121544750, // 10^74
+    -8250955842461857044, -279753253987271517, // 10^75
+    -5702008784649933400, 4261994450943298508, // 10^76
+    -2515824962385028846, 5327493063679123135, // 10^77
+    -8489919629131724885, 7941369183226839864, // 10^78
+    -6000713517987268202, 5315025460606161925, // 10^79
+    -2889205879056697349, -2579590211097073401, // 10^80
+    -8723282702051517699, 7611128154919104932, // 10^81
+    -6292417359137009220, -4321147861633282547, // 10^82
+    -3253835680493873621, -789748808614215279, // 10^83
+    -8951176327949752869, 8729779031470891259, // 10^84
+    -6577284391509803182, 6300537770911226169, // 10^85
+    -3609919470959866074, -1347699823215743097, // 10^86
+    -9173728696990998152, 6075216638131242421, // 10^87
+    -6855474852811359786, 7594020797664053026, // 10^88
+    -3957657547586811828, 269153960225290474, // 10^89
+    -335385916056126881, 336442450281613092, // 10^90
+    -7127145225176161157, 7127805559067090039, // 10^91
+    -4297245513042813542, 4298070930406474645, // 10^92
+    -759870872876129024, -3850783373846682502, // 10^93
+    -7392448323188662496, 9122475437414293196, // 10^94
+    -4628874385558440216, -7043649776941685121, // 10^95
+    -1174406963520662366, -4192876202749718497, // 10^96
+    -7651533379841495835, -4926390635932268013, // 10^97
+    -4952730706374481889, 3065383741939440792, // 10^98
+    -1579227364540714458, -779956341003086914, // 10^99
+    -7904546130479028392, 6430056314514152535, // 10^100
+    -5268996644671397586, 8037570393142690669, // 10^101
+    -1974559787411859078, 823590954573587528, // 10^102
+    -8151628894773493780, 5126430365035880109, // 10^103
+    -5577850100039479321, 6408037956294850136, // 10^104
+    -2360626606621961247, 3398361426941174766, // 10^105
+    -8392920656779807636, -4793553135802847627, // 10^106
+    -5879464802547371641, -1380255401326171630, // 10^107
+    -2737644984756826647, -1725319251657714538, // 10^108
+    -8628557143114098510, 3533361486141316318, // 10^109
+    -6174010410465235234, -4806670179178130410, // 10^110
+    -3105826994654156138, 7826720331309500699, // 10^111
+    -8858670899299929442, 280014188641050033, // 10^112
+    -6461652605697523899, -8873354301053463267, // 10^113
+    -3465379738694516970, -1868320839462053276, // 10^114
+    -9083391364325154962, 5749828502977298559, // 10^115
+    -6742553186979055799, -2036086408133152610, // 10^116
+    -3816505465296431844, 6678264026688335046, // 10^117
+    -158945813193151901, 8347830033360418807, // 10^118
+    -7016870160886801794, 2911550761636567803, // 10^119
+    -4159401682681114339, -5583933584809066055, // 10^120
+    -587566084924005019, 2243455055843443239, // 10^121
+    -7284757830718584993, 3708002419115845977, // 10^122
+    -4494261269970843337, 23317005467419567, // 10^123
+    -1006140569036166268, -4582539761593113445, // 10^124
+    -7546366883288685774, -558244341782001951, // 10^125
+    -4821272585683469313, -5309491445654890343, // 10^126
+    -1414904713676948737, -6636864307068612929, // 10^127
+    -7801844473689174817, -4148040191917883080, // 10^128
+    -5140619573684080617, -5185050239897353851, // 10^129
+    -1814088448677712867, -6481312799871692314, // 10^130
+    -8051334308064652398, -8662506518347195600, // 10^131
+    -5452481866653427593, 3006924907348169212, // 10^132
+    -2203916314889396588, -853029884242176389, // 10^133
+    -8294976724446954723, 1772699331562333709, // 10^134
+    -5757034887131305500, 6827560182880305040, // 10^135
+    -2584607590486743971, 8534450228600381300, // 10^136
+    -8532908771695296838, 7639874402088932265, // 10^137
+    -6054449946191733143, 326470965756389523, // 10^138
+    -2956376414312278525, 5019774725622874807, // 10^139
+    -8765264286586255934, 831516194300602803, // 10^140
+    -6344894339805432014, -8183976793979022305, // 10^141
+    -3319431906329402113, 3605087062808385831, // 10^142
+    -8992173969096958177, 9170708441896323001, // 10^143
+    -6628531442943809817, 6851699533943015847, // 10^144
+    -3673978285252374367, 3952938399001381904, // 10^145
+    -9213765455923815836, -4446942528265218166, // 10^146
+    -6905520801477381891, -946992141904134803, // 10^147
+    -4020214983419339459, 8039631859474607304, // 10^148
+    -413582710846786420, -3785518230938904582, // 10^149
+    -7176018221920323369, -60105885123121412, // 10^150
+    -4358336758973016307, -75132356403901765, // 10^151
+    -836234930288882479, 9129456591349898602, // 10^152
+    -7440175859071633406, -1211618658047395230, // 10^153
+    -4688533805412153853, -6126209340986631941, // 10^154
+    -1248981238337804412, -7657761676233289927, // 10^155
+    -7698142301602209614, -2480258038432112252, // 10^156
+    -5010991858575374113, -7712008566467528219, // 10^157
+    -1652053804791829737, 8806733365625141342, // 10^158
+    -7950062655635975442, -6025006692552756421, // 10^159
+    -5325892301117581398, 6303799689591218186, // 10^160
+    -2045679357969588844, -1343622424865753076, // 10^161
+    -8196078626372074883, 1466078993672598280, // 10^162
+    -5633412264537705700, 6444284760518135753, // 10^163
+    -2430079312244744221, 8055355950647669692, // 10^164
+    -8436328597794046994, 2728754459941099605, // 10^165
+    -5933724728815170839, -5812428961928401301, // 10^166
+    -2805469892591575644, 1957835834444274181, // 10^167
+    -8670947710510816634, -7999724640327104445, // 10^168
+    -6226998619711132888, 3835402254873283156, // 10^169
+    -3172062256211528206, 4794252818591603945, // 10^170
+    -8900067937773286985, 7608094030047140370, // 10^171
+    -6513398903789220827, 4898431519131537558, // 10^172
+    -3530062611309138130, -7712018656367741764, // 10^173
+    -9123818159709293187, 2097517367411243254, // 10^174
+    -6793086681209228580, 7233582727691441971, // 10^175
+    -3879672333084147821, 9041978409614302463, // 10^176
+    -237904397927796872, 6690786993590490175, // 10^177
+    -7066219276345954901, 4181741870994056360, // 10^178
+    -4221088077005055722, 615491320315182545, // 10^179
+    -664674077828931749, -8454007886460797626, // 10^180
+    -7332950326284164199, 3939617107816777292, // 10^181
+    -4554501889427817345, -8910536670511192098, // 10^182
+    -1081441343357383777, 7308573235570561494, // 10^183
+    -7593429867239446717, -6961356773836868826, // 10^184
+    -4880101315621920492, -8701695967296086033, // 10^185
+    -1488440626100012711, -6265433940692719637, // 10^186
+    -7847804418953589800, 695789805494438131, // 10^187
+    -5198069505264599346, 869737256868047664, // 10^188
+    -1885900863153361279, -8136200465769716229, // 10^189
+    -8096217067111932656, -473439272678684739, // 10^190
+    -5508585315462527915, 4019886927579031981, // 10^191
+    -2274045625900771990, -8810199395808373736, // 10^192
+    -8338807543829064350, -7812217631593927537, // 10^193
+    -5811823411358942533, 4069786015789754291, // 10^194
+    -2653093245771290262, 475546501309804959, // 10^195
+    -8575712306248138270, 4908902581746016004, // 10^196
+    -6107954364382784934, -3087243809672255804, // 10^197
+    -3023256937051093263, -8470740780517707659, // 10^198
+    -8807064613298015146, -682526969396179382, // 10^199
+    -6397144748195131028, -5464844730172612132, // 10^200
+    -3384744916816525881, -2219369894288377261, // 10^201
+    -9032994600651410532, -1387106183930235788, // 10^202
+    -6679557232386875260, 2877803288514593169, // 10^203
+    -3737760522056206171, 3597254110643241461, // 10^204
+    -60514634142869810, 9108253656731439730, // 10^205
+    -6955350673980375487, 1080972517029761927, // 10^206
+    -4082502324048081455, 5962901664714590313, // 10^207
+    -491441886632713915, -6381430974388925821, // 10^208
+    -7224680206786528053, -8600080377420466542, // 10^209
+    -4419164240055772162, 7696643601933968438, // 10^210
+    -912269281642327298, 397432465562684740, // 10^211
+    -7487697328667536418, -4363290727450709941, // 10^212
+    -4747935642407032618, 8380944645968776285, // 10^213
+    -1323233534581402868, 1252808770606194548, // 10^214
+    -7744549986754458649, -8440366555225904215, // 10^215
+    -5069001465015685407, 7896285879677171347, // 10^216
+    -1724565812842218855, -3964700705685699528, // 10^217
+    -7995382660667468640, 2133748077373825699, // 10^218
+    -5382542307406947896, 2667185096717282124, // 10^219
+    -2116491865831296966, 3333981370896602654, // 10^220
+    -8240336443785642460, 6695424375237764563, // 10^221
+    -5688734536304665171, 8369280469047205704, // 10^222
+    -2499232151953443560, -3373457468973156582, // 10^223
+    -8479549122611984081, -9025939945749304720, // 10^224
+    -5987750384837592197, 7164319141522920716, // 10^225
+    -2873001962619602342, 4343712908476262991, // 10^226
+    -8713155254278333320, 7326506586225052274, // 10^227
+    -6279758049420528746, 9158133232781315342, // 10^228
+    -3238011543348273028, 2224294504121868369, // 10^229
+    -8941286242233752499, -7833187971778608077, // 10^230
+    -6564921784364802720, -568112927868484288, // 10^231
+    -3594466212028615495, 3901544858591782543, // 10^232
+    -9164070410158966541, -4479063491021217766, // 10^233
+    -6843401994271320272, -5598829363776522208, // 10^234
+    -3942566474411762436, -2386850686293264856, // 10^235
+    -316522074587315140, 1628122660560806834, // 10^236
+    -7115355324258153819, -8205795374004271537, // 10^237
+    -4282508136895304370, -1033872180650563613, // 10^238
+    -741449152691742558, -5904026244240592420, // 10^239
+    -7380934748073420955, -5995859411864064214, // 10^240
+    -4614482416664388289, 1728547772024695540, // 10^241
+    -1156417002403097458, -2451001303396518479, // 10^242
+    -7640289654143017767, 5385653213018257807, // 10^243
+    -4938676049251384305, -7102991539009341454, // 10^244
+    -1561659043136842477, -8878739423761676818, // 10^245
+    -7893565929601608404, 3674159897003727797, // 10^246
+    -5255271393574622601, 4592699871254659746, // 10^247
+    -1957403223540890347, 1129188820640936779, // 10^248
+    -8140906042354138323, 3011586022114279439, // 10^249
+    -5564446534515285000, 8376168546070237203, // 10^250
+    -2343872149716718346, -7976533391121755113, // 10^251
+    -8382449121214030822, 1932195658189984911, // 10^252
+    -5866375383090150624, -6808127464117294670, // 10^253
+    -2721283210435300376, -3898473311719230433, // 10^254
+    -8618331034163144591, 9092669226243950739, // 10^255
+    -6161227774276542835, -2469221522477225288, // 10^256
+    -3089848699418290639, 6136845133758244198, // 10^257
+    -8848684464777513506, -3082000819042179232, // 10^258
+    -6449169562544503978, -8464187042230111944, // 10^259
+    -3449775934753242068, 3254824252494523782, // 10^260
+    -9073638986861858149, -7189106879045698444, // 10^261
+    -6730362715149934782, -8986383598807123056, // 10^262
+    -3801267375510030573, 2602078556773259892, // 10^263
+    -139898200960150313, -1359087822460813039, // 10^264
+    -7004965403241175802, -849429889038008149, // 10^265
+    -4144520735624081848, -5673473379724898090, // 10^266
+    -568964901102714406, -2480155706228734709, // 10^267
+    -7273132090830278360, -3855940325606653145, // 10^268
+    -4479729095110460046, -208239388580928527, // 10^269
+    -987975350460687153, -4871985254153548563, // 10^270
+    -7535013621679011327, -3044990783845967852, // 10^271
+    -4807081008671376254, 5417133557047315993, // 10^272
+    -1397165242411832414, -2451955090545630817, // 10^273
+    -7790757304148477115, -3838314940804713212, // 10^274
+    -5126760611758208489, 4425478360848884292, // 10^275
+    -1796764746270372707, 920161932633717461, // 10^276
+    -8040506994060064798, 2880944217109767366, // 10^277
+    -5438947724147693094, -5622191765467566601, // 10^278
+    -2186998636757228463, 6807318348447705460, // 10^279
+    -8284403175614349646, -2662955059861265943, // 10^280
+    -5743817951090549153, -7940379843253970333, // 10^281
+    -2568086420435798537, 8521269269642088700, // 10^282
+    -8522583040413455942, -6203421752542164322, // 10^283
+    -6041542782089432023, 6080780864604458309, // 10^284
+    -2940242459184402125, -6234081974526590826, // 10^285
+    -8755180564631333184, 5327070802775656542, // 10^286
+    -6332289687361778576, 6658838503469570677, // 10^287
+    -3303676090774835316, 8323548129336963346, // 10^288
+    -8982326584375353929, -4021154456019173716, // 10^289
+    -6616222212041804507, -5026443070023967146, // 10^290
+    -3658591746624867729, 2940318199324816876, // 10^291
+    -9204148869281624187, 8755227902219092404, // 10^292
+    -6893500068174642330, -2891023177508298208, // 10^293
+    -4005189066790915008, -8225464990312760664, // 10^294
+    -394800315061255856, -5670145219463562926, // 10^295
+    -7164279224554366766, 7985374283903742932, // 10^296
+    -4343663012265570553, 758345818024902857, // 10^297
+    -817892746904575288, -3663753745896259333, // 10^298
+    -7428711994456441411, -9207375118826243939, // 10^299
+    -4674203974643163860, -2285846861678029116, // 10^300
+    -1231068949876566920, 1754377441329851509, // 10^301
+    -7686947121313936181, 1096485900831157193, // 10^302
+    -4996997883215032323, -3241078642388441413, // 10^303
+    -1634561335591402499, 5172023733869224042, // 10^304
+    -7939129862385708418, 5538357842881958978, // 10^305
+    -5312226309554747619, -2300424733252327085, // 10^306
+    -2028596868516046619, 6347841120289366951, // 10^307
+    -8185402070463610993, 6273243709394548297, // 10^308
+    -5620066569652125837, 3229868618315797467, // 10^309
+    -2413397193637769393, -574350245532641070, // 10^310
+    -8425902273664687727, -358968903457900669, // 10^311
+    -5920691823653471754, 8774660907532399972, // 10^312
+    -2789178761139451788, 1744954097560724157, // 10^313
+    -8660765753353239224, -8132775725879323210, // 10^314
+    -6214271173264161126, -5554283638921766109, // 10^315
+    -3156152948152813503, 6892203506629956076, // 10^316
+    -8890124620236590296, -2609901835997359308, // 10^317
+    -6500969756868349965, 1349308723430688769, // 10^318
+    -3514526177658049553, -2925050114139026943, // 10^319
+    -9114107888677362827, -1828156321336891839, // 10^320
+    -6780948842419315629, 6938176635183661009, // 10^321
+    -3864500034596756632, 4061034775552188357, // 10^322
+    -218939024818557886, 5076293469440235446, // 10^323
+    -7054365918152680535, 7784369436827535058, // 10^324
+    -4206271379263462765, -4104596259247744890, // 10^325
 }

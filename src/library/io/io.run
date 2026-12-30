@@ -1,9 +1,6 @@
 package io
 
-// --- Type cast helpers ---
-// These wrap `as` casts into function calls for clarity and consistency.
-
-// Optional conversions let each formatting verb try its supported dynamic types.
+// Prefer a direct string write when the writer implements both interfaces.
 fun toStringWriter(val any) StringWriter? { return val }
 
 // Reader is the interface for types that can read bytes.
@@ -94,141 +91,89 @@ pub type IoError = .unexpectedEof
     | .timeout
     | .closed
 
-// BufferedReader wraps a Reader with an internal buffer for efficiency.
-pub BufferedReader struct {
-    implements {
-        Reader
-    }
-
-    reader Reader
-    buf    []byte
-    pos    int
-    end    int
-}
-
-// newBufferedReader creates a BufferedReader wrapping the given Reader.
-pub fun newBufferedReader(reader Reader) BufferedReader {
-    return BufferedReader{
-        reader: reader,
-        buf: alloc([]byte, 4096),
-        pos: 0,
-        end: 0,
-    }
-}
-
-// read reads from the internal buffer, refilling it as needed.
-pub fun (br &BufferedReader) read(buf []byte) !int {
-    // If the internal buffer has unread data, serve from it.
-    if br.pos < br.end {
-        var n = br.end - br.pos
-        if n > len(buf) {
-            n = len(buf)
-        }
-        var i = 0
-        for i < n {
-            buf[i] = br.buf[br.pos + i]
-            i = i + 1
-        }
-        br.pos = br.pos + n
-        return n
-    }
-
-    // Buffer is empty. If the caller wants more than our buffer size,
-    // read directly into their buffer to avoid an extra copy.
-    if len(buf) >= len(br.buf) {
-        return try br.reader.read(buf)
-    }
-
-    // Refill the internal buffer.
-    br.pos = 0
-    br.end = try br.reader.read(br.buf)
-    if br.end == 0 {
-        return 0
-    }
-
-    // Copy from the freshly filled buffer.
-    var n = br.end
-    if n > len(buf) {
-        n = len(buf)
-    }
-    var i = 0
-    for i < n {
-        buf[i] = br.buf[i]
-        i = i + 1
-    }
-    br.pos = n
+// Readers signal EOF with a zero count. Reject counts outside the
+// supplied slice before indexing or shifting a cursor.
+fun checkCount(n int, limit int) !int {
+    if n < 0 or n > limit { return IoError.unexpectedEof }
     return n
 }
 
-// BufferedWriter wraps a Writer with an internal buffer for efficiency.
+fun writeAll(writer &Writer, data []byte) !void {
+    var pos = 0
+    for pos < len(data) {
+        let n = try writer.write(data[pos..])
+        if n <= 0 or n > len(data) - pos { return IoError.brokenPipe }
+        pos = pos + n
+    }
+}
+
+fun buffer() []byte {
+    var bytes = alloc([]byte, 4096)
+    for i in 0..4096 { bytes = append(bytes, 0) }
+    return bytes
+}
+
+// BufferedReader wraps a Reader with a 4 KiB read-ahead buffer.
+pub BufferedReader struct {
+    implements { Reader }
+    reader Reader
+    buf []byte
+    pos int
+    end int
+}
+
+pub fun newBufferedReader(reader Reader) BufferedReader {
+    return BufferedReader{reader: reader, buf: buffer(), pos: 0, end: 0}
+}
+
+pub fun (br &BufferedReader) read(buf []byte) !int {
+    if len(buf) == 0 { return 0 }
+    if br.pos == br.end {
+        if len(buf) >= len(br.buf) { return checkCount(try br.reader.read(buf), len(buf)) }
+        let n = try checkCount(try br.reader.read(br.buf), len(br.buf))
+        br.pos = 0
+        br.end = n
+    }
+    var n = br.end - br.pos
+    if n > len(buf) { n = len(buf) }
+    for i in 0..n { buf[i] = br.buf[br.pos + i] }
+    br.pos = br.pos + n
+    return n
+}
+
+// BufferedWriter batches small writes. Call flush before closing the sink.
 pub BufferedWriter struct {
-    implements {
-        Writer
-    }
-
+    implements { Writer }
     writer Writer
-    buf    []byte
-    pos    int
+    buf []byte
+    pos int
+    start int
 }
 
-// newBufferedWriter creates a BufferedWriter wrapping the given Writer.
 pub fun newBufferedWriter(writer Writer) BufferedWriter {
-    return BufferedWriter{
-        writer: writer,
-        buf: alloc([]byte, 4096),
-        pos: 0,
-    }
+    return BufferedWriter{writer: writer, buf: buffer(), pos: 0, start: 0}
 }
 
-// write writes to the internal buffer, flushing when full.
 pub fun (bw &BufferedWriter) write(buf []byte) !int {
-    var remaining = len(bw.buf) - bw.pos
-    if len(buf) <= remaining {
-        // Data fits in buffer.
-        var i = 0
-        for i < len(buf) {
-            bw.buf[bw.pos + i] = buf[i]
-            i = i + 1
-        }
-        bw.pos = bw.pos + len(buf)
+    if len(buf) > len(bw.buf) - bw.pos { try bw.flush() }
+    if len(buf) >= len(bw.buf) {
+        try writeAll(&bw.writer, buf)
         return len(buf)
     }
-
-    // Flush existing buffered data.
-    try bw.flush()
-
-    // If the incoming data is larger than the buffer, write directly.
-    if len(buf) >= len(bw.buf) {
-        return try bw.writer.write(buf)
-    }
-
-    // Buffer the new data.
-    var i = 0
-    for i < len(buf) {
-        bw.buf[i] = buf[i]
-        i = i + 1
-    }
-    bw.pos = len(buf)
+    for i in 0..len(buf) { bw.buf[bw.pos + i] = buf[i] }
+    bw.pos = bw.pos + len(buf)
     return len(buf)
 }
 
-// flush writes any buffered data to the underlying Writer.
+// flush retains only the unwritten suffix when a write fails.
 pub fun (bw &BufferedWriter) flush() !void {
-    if bw.pos == 0 {
-        return
-    }
-    var written = 0
-    for written < bw.pos {
-        var tmp = alloc([]byte, bw.pos - written)
-        var i = 0
-        for i < len(tmp) {
-            tmp[i] = bw.buf[written + i]
-            i = i + 1
-        }
-        var n = try bw.writer.write(tmp)
-        written = written + n
+    for bw.start < bw.pos {
+        let n = try bw.writer.write(bw.buf[bw.start..bw.pos])
+        if n <= 0 or n > bw.pos - bw.start { return IoError.brokenPipe }
+        bw.start = bw.start + n
     }
     bw.pos = 0
+    bw.start = 0
 }
 
 // Discard is a Writer that discards all data written to it.
@@ -253,29 +198,16 @@ LimitReader struct {
     }
 
     reader Reader
-    remain int
+    remain []int
 }
 
 // read reads up to the remaining byte limit from the underlying reader.
 fun (lr &LimitReader) read(buf []byte) !int {
-    if lr.remain <= 0 {
-        return 0
-    }
-    // Cap the read to the remaining limit.
-    var readBuf = buf
-    if len(buf) > lr.remain {
-        readBuf = alloc([]byte, lr.remain)
-    }
-    var n = try lr.reader.read(readBuf)
-    // Copy back if we used a temporary buffer.
-    if len(buf) > lr.remain {
-        var i = 0
-        for i < n {
-            buf[i] = readBuf[i]
-            i = i + 1
-        }
-    }
-    lr.remain = lr.remain - n
+    if lr.remain[0] <= 0 or len(buf) == 0 { return 0 }
+    var limit = len(buf)
+    if limit > lr.remain[0] { limit = lr.remain[0] }
+    let n = try checkCount(try lr.reader.read(buf[..limit]), len(buf[..limit]))
+    lr.remain[0] = lr.remain[0] - n
     return n
 }
 
@@ -287,17 +219,18 @@ MultiReader struct {
     }
 
     readers []Reader
-    current int
+    current []int
 }
 
 // read reads from the current reader, advancing to the next on EOF.
 fun (mr &MultiReader) read(buf []byte) !int {
-    for mr.current < len(mr.readers) {
-        var n = try mr.readers[mr.current].read(buf)
+    if len(buf) == 0 { return 0 }
+    for mr.current[0] < len(mr.readers) {
+        var n = try checkCount(try mr.readers[mr.current[0]].read(buf), len(buf))
         if n > 0 {
             return n
         }
-        mr.current = mr.current + 1
+        mr.current[0] = mr.current[0] + 1
     }
     return 0
 }
@@ -337,16 +270,9 @@ TeeReader struct {
 
 // read reads from the underlying reader and writes the data to the writer.
 fun (tr &TeeReader) read(buf []byte) !int {
-    var n = try tr.reader.read(buf)
-    if n > 0 {
-        var wbuf = alloc([]byte, n)
-        var i = 0
-        for i < n {
-            wbuf[i] = buf[i]
-            i = i + 1
-        }
-        try tr.writer.write(wbuf)
-    }
+    if len(buf) == 0 { return 0 }
+    let n = try checkCount(try tr.reader.read(buf), len(buf))
+    if n > 0 { try writeAll(&tr.writer, buf[..n]) }
     return n
 }
 
@@ -366,37 +292,28 @@ pub SectionReader struct {
 
 // read reads from the section, respecting the offset and limit.
 pub fun (sr &SectionReader) read(buf []byte) !int {
-    if sr.off >= sr.limit {
-        return 0
-    }
-    var max = sr.limit - sr.off
-    var readBuf = buf
-    if len(buf) > max {
-        readBuf = alloc([]byte, max)
-    }
+    if sr.off >= sr.limit or len(buf) == 0 { return 0 }
+    var size = sr.limit - sr.off
+    if size > len(buf) { size = len(buf) }
+    if sr.base < 0 or sr.base > 0x7fffffffffffffff - sr.off { return IoError.unexpectedEof }
     try sr.reader.seek(sr.base + sr.off, .start)
-    var n = try sr.reader.read(readBuf)
-    if len(buf) > max {
-        var i = 0
-        for i < n {
-            buf[i] = readBuf[i]
-            i = i + 1
-        }
-    }
+    let n = try sr.reader.read(buf[..size])
+    if n < 0 or n > size { return IoError.unexpectedEof }
     sr.off = sr.off + n
     return n
 }
 
-// seek seeks within the section boundaries.
+// seek uses offsets relative to the section. Reject negative and overflowing
+// positions without changing the previous cursor.
 pub fun (sr &SectionReader) seek(offset int, whence SeekWhence) !int {
+    var base = 0
     switch whence {
-        .start :: { sr.off = offset },
-        .current :: { sr.off = sr.off + offset },
-        .end :: { sr.off = sr.limit - sr.base + offset },
+        .start :: {},
+        .current :: { base = sr.off },
+        .end :: { base = sr.limit },
     }
-    if sr.off < 0 {
-        sr.off = 0
-    }
+    if offset < -base or offset > 0x7fffffffffffffff - base { return IoError.unexpectedEof }
+    sr.off = base + offset
     return sr.off
 }
 
@@ -420,163 +337,150 @@ fun (nc &NopCloser) read(buf []byte) !int {
 fun (nc &NopCloser) close() !void {
 }
 
-// PipeReader is the read half of an in-process pipe.
-// Data written to the corresponding PipeWriter becomes available for reading.
-pub PipeReader struct {
-    implements {
-        Reader
-        Closer
-    }
-
-    buf    []byte
-    pos    int
-    end    int
-    closed bool
-    done   bool
+// The state channel holds one record. A caller takes it to change state
+// and puts it back before waiting. Closing changed wakes all waiters,
+// including a reader or writer that has not yet started to receive.
+type PipeState struct {
+    data string
+    offset int
+    readerClosed bool
+    writerClosed bool
+    changed chan bool
+    consumed bool
 }
 
-// read reads data that was written to the pipe by the PipeWriter.
+fun (s &PipeState) notify() {
+    close(s.changed)
+    s.changed = alloc(chan bool)
+}
+
+pub PipeReader struct {
+    implements { Reader, Closer }
+    state chan PipeState
+}
+
 pub fun (pr &PipeReader) read(buf []byte) !int {
-    if pr.closed {
+    var s = <-pr.state
+    for len(buf) > 0 and not s.readerClosed and not s.writerClosed and len(s.data) == 0 {
+        let change = s.changed
+        pr.state <- s
+        let ready = <-change
+        s = <-pr.state
+    }
+    if s.readerClosed {
+        pr.state <- s
         return IoError.closed
     }
-    if pr.pos < pr.end {
-        var n = pr.end - pr.pos
-        if n > len(buf) {
-            n = len(buf)
-        }
-        var i = 0
-        for i < n {
-            buf[i] = pr.buf[pr.pos + i]
-            i = i + 1
-        }
-        pr.pos = pr.pos + n
-        return n
+    var n = len(s.data) - s.offset
+    if n > len(buf) { n = len(buf) }
+    for i in 0..n { buf[i] = s.data[s.offset + i] }
+    s.offset = s.offset + n
+    if n > 0 and s.offset == len(s.data) {
+        s.consumed = true
+        s.data = ""
+        s.offset = 0
+        s.notify()
     }
-    if pr.done {
+    pr.state <- s
+    return n
+}
+
+pub fun (pr &PipeReader) close() !void {
+    var s = <-pr.state
+    if not s.readerClosed {
+        s.readerClosed = true
+        s.data = ""
+        s.offset = 0
+        s.notify()
+    }
+    pr.state <- s
+}
+
+pub PipeWriter struct {
+    implements { Writer, Closer }
+    state chan PipeState
+    writers chan bool
+}
+
+// Serialize writers through the acknowledgement. A write completes only
+// when the entire message was read, or an endpoint was closed.
+pub fun (pw &PipeWriter) write(buf []byte) !int {
+    pw.writers <- true
+    let result = pw.send(buf)
+    let released = <-pw.writers
+    return result
+}
+
+fun (pw &PipeWriter) send(buf []byte) !int {
+    var s = <-pw.state
+    if s.readerClosed or s.writerClosed or len(buf) == 0 {
+        pw.state <- s
+        if s.writerClosed { return IoError.closed }
+        if s.readerClosed { return IoError.brokenPipe }
         return 0
     }
-    return 0
-}
-
-// close closes the PipeReader. Subsequent writes to the PipeWriter
-// will return IoError.brokenPipe.
-pub fun (pr &PipeReader) close() !void {
-    pr.closed = true
-}
-
-// PipeWriter is the write half of an in-process pipe.
-// Data written here becomes available to the corresponding PipeReader.
-pub PipeWriter struct {
-    implements {
-        Writer
-        Closer
-    }
-
-    reader &PipeReader
-    closed bool
-}
-
-// write copies data into the PipeReader's buffer so it can be read.
-pub fun (pw &PipeWriter) write(buf []byte) !int {
-    if pw.closed {
-        return IoError.closed
-    }
-    if pw.reader.closed {
-        return IoError.brokenPipe
-    }
-    // Copy data into the reader's buffer.
-    if len(buf) > len(pw.reader.buf) {
-        pw.reader.buf = alloc([]byte, len(buf))
-    }
-    var i = 0
-    for i < len(buf) {
-        pw.reader.buf[i] = buf[i]
-        i = i + 1
-    }
-    pw.reader.pos = 0
-    pw.reader.end = len(buf)
+    s.consumed = false
+    s.data = string(buf)
+    s.notify()
+    let change = s.changed
+    pw.state <- s
+    let ready = <-change
+    s = <-pw.state
+    let failed = not s.consumed
+    pw.state <- s
+    if failed { return IoError.brokenPipe }
     return len(buf)
 }
 
-// close closes the PipeWriter. The PipeReader will return EOF
-// once all buffered data has been read.
 pub fun (pw &PipeWriter) close() !void {
-    pw.closed = true
-    pw.reader.done = true
+    var s = <-pw.state
+    if not s.writerClosed {
+        s.writerClosed = true
+        s.data = ""
+        s.offset = 0
+        s.notify()
+    }
+    pw.state <- s
 }
 
-// readAll reads all bytes from a Reader until EOF.
+// readAll returns the bytes read up to EOF, propagating reader errors.
 pub fun readAll(reader Reader) ![]byte {
     var result = alloc([]byte, 0)
-    var tmp = alloc([]byte, 4096)
+    let tmp = buffer()
     for {
-        var n = try reader.read(tmp)
-        if n == 0 {
-            break
-        }
-        var i = 0
-        for i < n {
-            result = append(result, tmp[i])
-            i = i + 1
-        }
+        let n = try checkCount(try reader.read(tmp), len(tmp))
+        if n == 0 { break }
+        for i in 0..n { result = append(result, tmp[i]) }
     }
     return result
 }
 
-// copy copies from src to dst until EOF is reached on src.
-// Returns the number of bytes copied.
+// copy retries short writes and rejects writers making no progress.
 pub fun copy(dst Writer, src Reader) !int {
-    var buf = alloc([]byte, 4096)
+    let buf = buffer()
     var total = 0
     for {
-        var n = try src.read(buf)
-        if n == 0 {
-            break
-        }
-        var written = 0
-        for written < n {
-            var tmp = alloc([]byte, n - written)
-            var i = 0
-            for i < len(tmp) {
-                tmp[i] = buf[written + i]
-                i = i + 1
-            }
-            var w = try dst.write(tmp)
-            written = written + w
-        }
+        let n = try checkCount(try src.read(buf), len(buf))
+        if n == 0 { break }
+        try writeAll(&dst, buf[..n])
         total = total + n
     }
     return total
 }
 
-// copyN copies exactly n bytes from src to dst.
-// Returns the number of bytes copied.
+// copyN requires exactly n bytes.
 pub fun copyN(dst Writer, src Reader, n int) !int {
-    var limited = limitReader(src, n)
-    return try copy(dst, limited)
+    if n < 0 { return IoError.unexpectedEof }
+    let copied = try copy(dst, limitReader(src, n))
+    if copied != n { return IoError.unexpectedEof }
+    return copied
 }
 
-// readFull reads exactly len(buf) bytes from reader into buf.
-// Returns IoError.unexpectedEof if EOF is reached before buf is full.
 pub fun readFull(reader Reader, buf []byte) !int {
     var total = 0
     for total < len(buf) {
-        var tmp = alloc([]byte, len(buf) - total)
-        var i = 0
-        for i < len(tmp) {
-            tmp[i] = buf[total + i]
-            i = i + 1
-        }
-        var n = try reader.read(tmp)
-        if n == 0 {
-            return IoError.unexpectedEof
-        }
-        var j = 0
-        for j < n {
-            buf[total + j] = tmp[j]
-            j = j + 1
-        }
+        let n = try checkCount(try reader.read(buf[total..]), len(buf[total..]))
+        if n == 0 { return IoError.unexpectedEof }
         total = total + n
     }
     return total
@@ -584,14 +488,14 @@ pub fun readFull(reader Reader, buf []byte) !int {
 
 // limitReader returns a Reader that reads from reader but stops after n bytes.
 pub fun limitReader(reader Reader, n int) Reader {
-    return LimitReader{ reader: reader, remain: n }
+    return LimitReader{ reader: reader, remain: []int{n} }
 }
 
 // multiReader returns a Reader that is the logical concatenation of the
 // provided readers. They are read sequentially; once all inputs have
 // returned EOF, read will return 0.
 pub fun multiReader(readers ...Reader) Reader {
-    return MultiReader{ readers: readers, current: 0 }
+    return MultiReader{ readers: readers, current: []int{0} }
 }
 
 // multiWriter returns a Writer that duplicates its writes to all the
@@ -611,7 +515,7 @@ pub fun teeReader(r Reader, w Writer) Reader {
 // sectionReader returns a SectionReader that reads from r starting at
 // offset off and stops after n bytes.
 pub fun sectionReader(r ReadSeeker, off int, n int) SectionReader {
-    return SectionReader{ reader: r, base: off, off: 0, limit: off + n }
+    return SectionReader{ reader: r, base: off, off: 0, limit: if n > 0 :: n else 0 }
 }
 
 // nopCloser wraps a Reader as a ReadCloser with a no-op close method.
@@ -631,21 +535,10 @@ pub fun writeString(w Writer, s string) !int {
     return try w.write(buf)
 }
 
-// pipe creates an in-process pipe. Data written to the PipeWriter becomes
-// available for reading from the PipeReader. Closing the PipeWriter sends
-// EOF to the PipeReader. Closing the PipeReader causes subsequent writes
-// to the PipeWriter to return IoError.brokenPipe.
-pub fun pipe() struct { reader PipeReader, writer PipeWriter } {
-    var r = PipeReader{
-        buf: alloc([]byte, 4096),
-        pos: 0,
-        end: 0,
-        closed: false,
-        done: false,
-    }
-    var w = PipeWriter{
-        reader: &r,
-        closed: false,
-    }
-    return .{ reader: r, writer: w }
+// pipe creates a synchronous in-process pipe. Closing either end wakes
+// blocked operations. A closed writer signals EOF to readers.
+pub fun pipe() struct { pub reader PipeReader, pub writer PipeWriter } {
+    let shared = alloc(chan PipeState, 1)
+    shared <- PipeState{data: "", offset: 0, readerClosed: false, writerClosed: false, consumed: false, changed: alloc(chan bool)}
+    return .{reader: PipeReader{state: shared}, writer: PipeWriter{state: shared, writers: alloc(chan bool, 1)}}
 }

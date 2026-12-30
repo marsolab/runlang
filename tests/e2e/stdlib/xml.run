@@ -1,0 +1,187 @@
+package main
+
+use "bytes"
+use "encoding/hex"
+use "encoding/json"
+use "encoding/xml"
+use "fmt"
+use "io"
+use "os"
+use "strings"
+
+Sink struct {
+    implements { io.Writer }
+    data bytes.Buffer
+    limit int
+}
+
+fun (s &Sink) write(data []byte) !int {
+    if s.limit < 0 { return errors.new("sink error") }
+    if s.limit == 2 { return len(data) + 1 }
+    if s.limit == 0 { return 0 }
+    return s.data.write(data[..1])
+}
+
+fun name(local string, space string) xml.Name {
+    return xml.Name{local: local, space: space}
+}
+
+fun start(n xml.Name) xml.Token {
+    return xml.Token.startElement(xml.StartElement{name: n, attr: []xml.Attr{}})
+}
+
+fun end(n xml.Name) xml.Token {
+    return xml.Token.endElement(xml.EndElement{name: n})
+}
+
+fun expectError(v !void) {
+    switch v {
+        .ok :: { panic("expected XML error") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun show(tok xml.Token) {
+    switch tok {
+        .startElement(el) :: {
+            fmt.println("start", el.name.space, el.name.local)
+            for a in el.attr { fmt.println("attr", a.name.space, a.name.local, hex.encode(a.value)) }
+        },
+        .endElement(el) :: { fmt.println("end", el.name.space, el.name.local) },
+        .charData(s) :: { fmt.println("text", hex.encode(s)) },
+        .comment(s) :: { fmt.println("comment", hex.encode(s)) },
+        .directive(s) :: { fmt.println("directive", s) },
+        .procInst(pi) :: { fmt.println("pi", pi.target, pi.inst) },
+    }
+}
+
+fun tokens() !void {
+    var dec = xml.newDecoder("<?xml version='1.0'?><!DOCTYPE a [<!ELEMENT a ANY>]><a xmlns='outer' xmlns:p='u' t='&#10;\r\n'><p:b p:id='42'/> \r\n<![CDATA[<&]]><!--ok--><?go a?><x xmlns='inner'><y/></x><z/></a>")
+    var sink Sink
+    sink.limit = 1
+    var enc = xml.newEncoder(&sink)
+    for {
+        let maybe = try dec.token()
+        if maybe == null { break }
+        let t = __builtin_unwrap(maybe)
+        show(t)
+        try enc.encodeToken(t)
+    }
+    if try dec.token() != null { panic("EOF not sticky") }
+    try enc.flush()
+    fmt.println(hex.encode(sink.data.bytes()))
+    var d = xml.newDecoder("<r><skip><e/>text</skip><empty/>ok</r>")
+    try d.token()
+    try d.token()
+    try d.skip()
+    show(__builtin_unwrap(try d.token()))
+    try d.skip()
+    show(__builtin_unwrap(try d.token()))
+    show(__builtin_unwrap(try d.token()))
+    expectError(d.skip())
+}
+
+fun encoder() !void {
+    var sink Sink
+    sink.limit = 1
+    var enc = xml.newEncoder(&sink)
+    enc.setIndent(">", "  ")
+    let root = name("a", "urn:test")
+    let child = name("b", "")
+    let attr = xml.Attr{name: name("attr", "urn:a"), value: "A<&>\"'\t\n\r"}
+    try enc.encodeToken(xml.Token.startElement(xml.StartElement{name: root, attr: []xml.Attr{attr}}))
+    try enc.encodeToken(start(child))
+    try enc.encodeToken(xml.Token.charData("<&>\r"))
+    expectError(enc.encodeToken(end(root)))
+    try enc.encodeToken(end(child))
+    try enc.encodeToken(end(root))
+    try enc.flush()
+    fmt.println(sink.data.string())
+    expectError(enc.encodeToken(end(root)))
+    expectError(enc.encodeToken(start(name("1bad", ""))))
+    expectError(enc.encodeToken(xml.Token.comment("a--b")))
+    expectError(enc.encodeToken(xml.Token.comment("x-")))
+    expectError(enc.encodeToken(xml.Token.procInst(xml.ProcInst{target: "xml", inst: "version='1.0'"})))
+    expectError(enc.encodeToken(xml.Token.charData(string([]byte{1}))))
+    for limit in []int{-1, 0, 2} {
+        sink.limit = limit
+        var w = xml.newEncoder(&sink)
+        expectError(w.encodeToken(start(child)))
+        expectError(w.flush())
+    }
+}
+
+fun stream() !void {
+    var d = xml.newDecoder("<one>1</one><!-- ok --><two z='a&amp;b'>2</two><bad>")
+    var data any
+    var sink bytes.Buffer
+    var enc = xml.newEncoder(&sink)
+    try d.decode(&data)
+    try enc.encode(data)
+    try d.decode(&data)
+    try enc.encode(data)
+    try enc.flush()
+    fmt.println(sink.string())
+    expectError(d.decode(&data))
+    expectError(xml.unmarshal("<oops/>trailing", &data))
+    fmt.println(try json.marshalString(data))
+    var empty = xml.newDecoder(" <!-- done --> ")
+    expectError(empty.decode(&data))
+    var root = alloc(map[string]any)
+    var element = alloc(map[string]any)
+    element["@id"] = 12
+    element["z"] = true
+    element["a"] = []any{1, 2.5, "hello"}
+    var absent any
+    element["b"] = absent
+    root["root"] = element
+    fmt.println(string(try xml.marshalIndent(root, "", "  ")))
+    expectError(enc.encode(1))
+    root["second"] = 4
+    expectError(enc.encode(root))
+}
+
+fun read(data []byte) !string {
+    var value any
+    try xml.unmarshal(data, &value)
+    let encoded = try xml.marshal(value)
+    let expected = try json.marshalString(value)
+    var second any
+    try xml.unmarshal(encoded, &second)
+    if try json.marshalString(second) != expected { panic("changed tree") }
+    return .ok(expected + "\n" + string(encoded))
+}
+
+fun exercise(args []string) !void {
+    if args[1] == "check" {
+        try tokens()
+        try encoder()
+        try stream()
+        return
+    }
+    if args[1] == "batch" {
+        let data = try os.readFile(args[2])
+        for line in strings.split(string(data), "\n") {
+            let raw = try hex.decode(line)
+            switch read(raw) {
+                .ok(text) :: { fmt.println(hex.encode(text)) },
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+        return
+    }
+    var d = xml.newDecoder(try os.readFile(args[2]))
+    let tok = try d.token()
+    if tok == null { panic("missing root") }
+    switch d.skip() {
+        .ok :: { fmt.println(try d.token() == null) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

@@ -1,0 +1,27 @@
+package keys
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/rsa"
+use "crypto/internal/nistec"
+
+// Common key checks for public certificate and JWK material.
+pub fun rsaPublic(n []byte, e int) !rsa.PublicKey {
+    if len(n) < 64 or len(n) > 2048 or n[0] == 0 or (len(n) == 64 and n[0] < 128) {
+        return crypto.CryptoError.invalidKey
+    }
+    if n[len(n) - 1] % 2 == 0 or e < 3 or e > 2147483647 or e % 2 == 0 {
+        return crypto.CryptoError.invalidKey
+    }
+    return rsa.PublicKey{n: n, e: e}
+}
+
+pub fun ecPublic(x []byte, y []byte) !ecdsa.PublicKey {
+    if len(x) != len(y) or (len(x) != 32 and len(x) != 48 and len(x) != 66) { return crypto.CryptoError.invalidKey }
+    let c = try nistec.newCurve(if len(x) == 66 :: 521 else len(x) * 8)
+    try nistec.fromAffine(@c, x, y)
+    var curve = ecdsa.Curve.p256
+    if len(x) == 48 { curve = ecdsa.Curve.p384 }
+    if len(x) == 66 { curve = ecdsa.Curve.p521 }
+    return ecdsa.PublicKey{curve: curve, x: x, y: y}
+}

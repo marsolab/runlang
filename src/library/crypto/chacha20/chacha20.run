@@ -15,7 +15,7 @@ let stateWords = 16
 pub Cipher struct {
     key     []byte
     nonce   []byte
-    counter u32
+    counter int
     buf     []byte
     bufUsed int
 }
@@ -99,11 +99,14 @@ pub fun newXUnauthenticated(key []byte, nonce []byte) !Cipher {
 // xorKeyStream XORs each byte in src with a byte from the ChaCha20 key stream,
 // writing the result into dst.
 pub fun (c &Cipher) xorKeyStream(dst []byte, src []byte) {
+    if len(dst) < len(src) { panic("chacha20: destination too short") }
+    let remaining = (4294967296 - c.counter) * 64 + 64 - c.bufUsed
+    if len(src) > remaining { panic("chacha20: counter exhausted") }
     var i = 0
     for i < len(src) {
         if c.bufUsed >= 64 {
             // Generate next 64-byte keystream block.
-            chachaBlock(c.buf, c.key, c.nonce, c.counter)
+            chachaBlock(c.buf, c.key, c.nonce, u32(c.counter))
             c.counter = c.counter + 1
             c.bufUsed = 0
         }
@@ -114,9 +117,10 @@ pub fun (c &Cipher) xorKeyStream(dst []byte, src []byte) {
     }
 }
 
-// setCounter sets the block counter for the cipher.
+// setCounter seeks to a block boundary and discards the buffered bytes.
+// Never encrypt different plaintexts with the same key, nonce and block.
 pub fun (c &Cipher) setCounter(counter u32) {
-    c.counter = counter
+    c.counter = int(counter)
     c.bufUsed = 64
 }
 

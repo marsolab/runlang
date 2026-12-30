@@ -243,8 +243,6 @@ pub fun runNativeSysGethostname(buf int, count int) int {
     }
 }
 
-var envMutex CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
-
 pub fun runNativeSysGetenv(key int) int {
     var error i32
     name := copyPath(textView(key), &error)

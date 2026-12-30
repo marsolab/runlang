@@ -1,5 +1,16 @@
 package main
 
+// A reference to exec.command can escape into a callback. Its SDK body and
+// ordinary direct calls both use the same runtime entry and argument checks.
+fun execIntrinsic(b &Backend, id int, name string) string {
+    if len(name) <= 15 or name[..15] != "__builtin_exec_" { return "" }
+    index := backendPackage(b,id)
+    if index == 0 {
+        if b.contracts.rootName != "exec" { return "" }
+    } else if index != b.targets["os/exec"] { return "" }
+    return name[15..]
+}
+
 // Only the installed os and os/exec packages use the runtime calling convention.
 fun checkNativeCli(b &Backend, id int, pkg string, member string, imported int) string {
     if imported == 0 { return "" }
@@ -8,6 +19,10 @@ fun checkNativeCli(b &Backend, id int, pkg string, member string, imported int) 
     } else if pkg == "os" {
         if imported != b.targets["os"] { return "" }
     } else { return "" }
+    return checkCliCall(b,id,pkg,member,imported)
+}
+
+fun checkCliCall(b &Backend, id int, pkg string, member string, imported int) string {
     name := pkg + "." + member
     spec := nativeCliSpec(name)
     if spec.result == "" { return "" }

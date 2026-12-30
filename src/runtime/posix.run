@@ -28,6 +28,7 @@ abi {
     bind(CEntry, record(dirent))
     bind(CStat, record(stat))
     bind(CTime, record(timespec))
+    if not unsafe.defined(__wasi__) { bind(CTm, record(tm)) }
     bind(CClock, clockid_t)
 }
 
@@ -60,6 +61,7 @@ type CFileInfo struct {
     kind i32
 }
 type CClock int
+type CTm struct { tmGmtoff int }
 type CTime struct {
     tvSec int
     tvNsec int
@@ -81,6 +83,7 @@ fun _S_ISCHR(mode u32) bool
 fun _S_ISBLK(mode u32) bool
 fun abiMonotonic() CClock { return unsafe.hostValue(CClock, CLOCK_MONOTONIC) }
 fun clockGettime(id CClock, out &CTime) i32
+fun localtimeR(stamp CConstPtr, decoded &CTm) CPtr
 fun syscall(number int, out CPtr, size CSize, flags i32) int
 fun _arc4random_buf(out CPtr, size CSize)
 fun getentropy(out CPtr, size CSize) i32
@@ -179,6 +182,19 @@ fun clockNanos(clock CClock) int {
     var now CTime
     if clockGettime(clock, &now) != 0 { return 0 }
     return now.tvSec * 1000000000 + now.tvNsec
+}
+
+// tv_sec is the first time_t field of struct timespec. The host handles
+// TZ, the default zone and the DST transition active at startup.
+pub fun runRuntimeLocalOffset() int {
+    if unsafe.defined(__wasi__) { return 0 }
+    else {
+        var stamp CTime
+        var local CTm
+        if clockGettime(unsafe.hostValue(CClock, CLOCK_REALTIME), &stamp) != 0 { return 0 }
+        if int(localtimeR(CConstPtr(unsafe.address(&stamp)), &local)) == 0 { return 0 }
+        return local.tmGmtoff
+    }
 }
 
 pub fun runRuntimeWallNanos() int { return clockNanos(unsafe.hostValue(CClock, CLOCK_REALTIME)) }

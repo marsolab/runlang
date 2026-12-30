@@ -1,0 +1,159 @@
+package main
+
+use "bytes"
+use "compress/flate"
+use "fmt"
+use "io"
+use "os"
+use "strconv"
+
+Source struct {
+    implements { io.Reader }
+    data []byte
+    pos int
+    step int
+}
+
+fun (s &Source) read(buf []byte) !int {
+    var n = len(s.data) - s.pos
+    if n > len(buf) { n = len(buf) }
+    if n > s.step { n = s.step }
+    copy(buf, s.data[s.pos..s.pos + n])
+    s.pos = s.pos + n
+    return n
+}
+
+Sink struct {
+    implements { io.Writer }
+    data bytes.Buffer
+    step int
+    fail bool
+}
+
+fun (s &Sink) write(buf []byte) !int {
+    if s.fail and s.data.len() > 0 { return errors.new("sink failure") }
+    if len(buf) > s.step { return s.data.write(buf[..s.step]) }
+    return s.data.write(buf)
+}
+
+fun inflate(args []string, data []byte, step int, dict []byte) !void {
+    var src = Source{data: data, pos: 0, step: step}
+    var reader = flate.newReader(&src)
+    if len(dict) > 0 { reader = flate.newReaderDict(&src, dict) }
+    if try reader.read([]byte{}) != 0 or src.pos != 0 { panic("empty read advanced") }
+    let buf = bytes.repeat([]byte{0}, step)
+    var result bytes.Buffer
+    for {
+        switch reader.read(buf) {
+            .ok(n) :: {
+                if n == 0 {
+                    if try reader.read(buf) != 0 { panic("non-sticky EOF") }
+                    try reader.close()
+                    try os.writeFile(args[3], result.bytes())
+                    fmt.println(result.len(), len(data) - src.pos)
+                    return
+                }
+                try result.write(buf[..n])
+            },
+            .err(e) :: {
+                switch reader.read(buf) {
+                    .err(again) :: { if e != again { panic("error changed") } },
+                    .ok(_) :: { panic("error cleared") },
+                }
+                try reader.close()
+                fmt.println(e)
+                return
+            },
+        }
+    }
+}
+
+fun deflate(args []string, data []byte, step int, dict []byte) !void {
+    let level = try strconv.atoi(args[5])
+    var dst Sink
+    dst.step = 317
+    var writer = try flate.newWriterLevel(&dst, level)
+    if len(dict) > 0 { writer = try flate.newWriterDict(&dst, level, dict) }
+    if args[1] == "sync" {
+        try writer.flush()
+        fmt.println(0, dst.data.len())
+    }
+    var pos = 0
+    for pos < len(data) {
+        var end = pos + step
+        if end > len(data) { end = len(data) }
+        if try writer.write(data[pos..end]) != end - pos { panic("short write") }
+        pos = end
+        if args[1] == "sync" {
+            try writer.flush()
+            fmt.println(pos, dst.data.len())
+        }
+    }
+    try writer.close()
+    try os.writeFile(args[3], dst.data.bytes())
+    fmt.println(dst.data.len())
+}
+
+fun state() !void {
+    var dst Sink
+    dst.step = 1
+    dst.fail = true
+    var w = flate.newWriter(&dst)
+    try w.write("abc")
+    switch w.close() {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("lost error") },
+    }
+    dst.fail = false
+    switch w.flush() {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("cleared error") },
+    }
+    var sink bytes.Buffer
+    w.reset(&sink)
+    try w.write("fresh")
+    try w.close()
+    switch w.write("x") {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("write after close") },
+    }
+    switch w.close() {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("double close") },
+    }
+    var r = flate.newReader(&sink)
+    fmt.println(string(try io.readAll(&r)))
+    try r.close()
+    switch r.close() {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("double close") },
+    }
+    switch r.read([]byte{0}) {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("read after close") },
+    }
+    dst.step = 0
+    w.reset(&dst)
+    try w.write("stalled")
+    try w.close()
+}
+
+fun check(args []string) !void {
+    if len(args) == 1 {
+        try state()
+        return
+    }
+    let data = try os.readFile(args[2])
+    let step = try strconv.atoi(args[4])
+    var dict = []byte{}
+    if len(args) > 6 { dict = try os.readFile(args[6]) }
+    if args[1] == "read" { try inflate(args, data, step, dict) }
+    else { try deflate(args, data, step, dict) }
+}
+
+pub fun main() {
+    switch check(os.args()) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

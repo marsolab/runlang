@@ -1,0 +1,53 @@
+package main
+
+use "fmt"
+use "os"
+use "strings"
+use "url"
+
+fun sample(text string, base @url.Url) !void {
+    var ref url.Url
+    if text != "" { ref = try url.parse(text) }
+    let result = base.resolveReference(@ref)
+    fmt.printf("%s|%s|%s|%s|%s|%s|%s\n", ref.string(), ref.requestUri(), ref.hostname(), ref.path, ref.rawPath, ref.fragment, result.string())
+}
+
+fun exercise() !void {
+    let args = os.args()
+    let base = try url.parse("http://a/b/c/d;p?q")
+    let data = try os.readFile(args[1])
+    for line in strings.split(string(data), "\n") {
+        if len(args) > 2 {
+            fmt.printf("%s|%s\n", url.queryEscape(line), url.pathEscape(line))
+        } else {
+            switch sample(line, @base) {
+                .ok :: {},
+                .err(_) :: { fmt.println("invalid") },
+            }
+        }
+    }
+    if len(args) > 2 {
+        var query = try url.parseQuery("z=1&a+space=a%2Bb&z=2&empty")
+        query.add("z", "3")
+        query.set("b", "x+y")
+        fmt.println(query.encode(), query.get("a space"))
+        var values url.Values
+        values.add("x", "first")
+        values.add("x", "second")
+        fmt.println(values.encode())
+        values.del("x")
+        fmt.println(values.get("x") == "")
+        let u = try url.parse("http://a%2Fb:p%40ss@[::1]:81/foo%2Fbar")
+        fmt.println(u.user, u.password, u.port, u.path, u.rawPath)
+        var changed = u
+        changed.path = "/a b"
+        fmt.println(changed.string())
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

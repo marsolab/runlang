@@ -128,14 +128,22 @@ pub fun runOwnerContains(base CPtr, slot CConstPtr) bool {
 }
 
 pub fun runOwnerVisitSlice(slice &CSlice, target &CTarget) bool {
+    return visitSliceOwner(slice, target, unsafe.pointer(OwnerWalk, 0))
+}
+
+fun visitSliceOwner(slice &CSlice, target &CTarget, walk &OwnerWalk) bool {
     if unsafe.address(target) == 0 {
-        runSliceDrop(slice)
+        if unsafe.address(walk) == 0 { runSliceDrop(slice) }
+        else if slice.ownsStorage and int(slice.ptr) != 0 and not slice.borrowed {
+            base := runSliceOwner(slice)
+            if runGenGet(base) == slice.generation { queueOwner(walk, base) }
+            slice.ownsStorage = false
+        }
         return false
     }
     base := runSliceOwner(slice)
     if not slice.ownsStorage or int(base) == 0 or runGenGet(base) != slice.generation { return false }
-    if int(target.value) == 0 { return runOwnerContains(base, target.destination) }
-    if target.isSlice {
+    if int(target.value) != 0 and target.isSlice {
         value := unsafe.pointer(CSlice, int(target.value))
         if runSliceCanTake(slice, value) {
             if runOwnerContains(base, target.destination) { return false }
@@ -143,17 +151,24 @@ pub fun runOwnerVisitSlice(slice &CSlice, target &CTarget) bool {
             return true
         }
     }
-    return runGenVisitElements(base, target)
+    return visitOwnerChildren(base, target, walk)
 }
 
 pub fun runOwnerVisitRef(ref &CRef, target &CTarget) bool {
+    return visitRefOwner(ref, target, unsafe.pointer(OwnerWalk, 0))
+}
+
+fun visitRefOwner(ref &CRef, target &CTarget, walk &OwnerWalk) bool {
     if ref.ownership != ownedRef or int(ref.ptr) == 0 or runGenGet(ref.owner) != ref.generation { return false }
     if unsafe.address(target) == 0 {
-        runGenRefDrop(ref)
+        if unsafe.address(walk) == 0 { runGenRefDrop(ref) }
+        else {
+            queueOwner(walk, ref.owner)
+            ref.ownership = rootAlias
+        }
         return false
     }
-    if int(target.value) == 0 { return runOwnerContains(ref.owner, target.destination) }
-    if not target.isSlice {
+    if int(target.value) != 0 and not target.isSlice {
         value := unsafe.pointer(CRef, int(target.value))
         if int(value.ptr) == int(ref.ptr) and value.ownership == rootAlias and value.generation == ref.generation {
             if runOwnerContains(ref.owner, target.destination) { return false }
@@ -161,7 +176,7 @@ pub fun runOwnerVisitRef(ref &CRef, target &CTarget) bool {
             return true
         }
     }
-    return runGenVisitElements(ref.owner, target)
+    return visitOwnerChildren(ref.owner, target, walk)
 }
 
 pub fun runOwnerAppendLeafSlot(slice &CSlice, size CSize, alignment CSize, drop CVisit) CPtr {

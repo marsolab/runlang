@@ -1,0 +1,67 @@
+package main
+
+use "context"
+use "errors"
+use "fmt"
+use "net/grpc"
+use "strings"
+
+fun failed(status errors.Error) !void { return status }
+
+fun check() !void {
+    let good = grpc.ok()
+    fmt.println(good.code.number(), len(good.text))
+    for i in 0..17 {
+        let code = grpc.codeFromNumber(i)
+        let status = grpc.newStatus(code, "table")
+        let decoded = grpc.fromError(status.message())
+        if decoded.code != code or decoded.text != "table" { panic("bad status round trip") }
+        fmt.println(status.code.number(), status.message())
+    }
+    let low = grpc.codeFromNumber(-1)
+    let high = grpc.codeFromNumber(17)
+    fmt.println(low.number(), high.number())
+    let status = grpc.errorf(grpc.Code.invalidArgument, "input %d = %s", 3, "x")
+    var tagged any = good
+    if not errors.as(status, &tagged) { panic("missing error type") }
+    let recovered grpc.Status = tagged
+    fmt.println(recovered.code.number(), recovered.text)
+    switch failed(status) {
+        .err(e) :: {
+            let typed = grpc.fromError(e)
+            fmt.println(typed.code.number(), typed.text)
+        },
+        .ok :: { panic("lost error") },
+    }
+    var md = grpc.newMetadata()
+    try md.set("x-id", "one")
+    try md.add("x-id", "two")
+    try md.set("example-bin", string([]byte{0, 128, 255}))
+    try md.set("a", "")
+    var snapshot = md.values("x-id")
+    snapshot[0] = "other"
+    fmt.println(strings.join(md.keys(), ","), strings.join(md.values("x-id"), ","), md.get("x-id"), len(md.get("example-bin")))
+    try md.set("x-id", "reset")
+    let empty = grpc.incomingMetadata(grpc.withMetadata(context.empty(), md))
+    fmt.println(len(empty.keys()), len(md.values("x-id")), md.get("x-id"), len(md.values("missing")))
+    for key in []string{"", "X-Name", "grpc-status", "te", "a/b", ":status", "a b", "http!", "π"} {
+        switch md.add(key, "x") {
+            .err(e) :: { if e != "GrpcError.invalidMetadata" { panic("wrong metadata error") } },
+            .ok :: { panic("accepted invalid key") },
+        }
+    }
+    for value in []string{"x\ry", "y\n", "π", " leading", "trailing "} {
+        switch md.set("k", value) {
+            .err(e) :: { if e != "GrpcError.invalidMetadata" { panic("wrong value error") } },
+            .ok :: { panic("accepted invalid value") },
+        }
+    }
+    fmt.println("metadata validated")
+}
+
+pub fun main() {
+    switch check() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

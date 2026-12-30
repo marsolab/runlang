@@ -1,0 +1,72 @@
+// expect: 1
+// expect: 3
+// expect: 3
+// expect: 2
+// expect: 2
+package main
+
+use "fmt"
+
+type Cursor interface {
+    next() any?
+    count() int
+}
+type Numbers struct {
+    implements { Cursor }
+    value int
+}
+// Bound a lost-update regression so it cannot hang the corpus runner.
+var calls = 0
+fun (it @Numbers) count() int { return it.value }
+
+fun (it &Numbers) next() any? {
+    calls = calls + 1
+    if calls > 14 { panic("did not advance") }
+    if it.value >= 3 { return null }
+    it.value = it.value + 1
+    return .some(it.value)
+}
+type Odds struct {
+    implements { Cursor }
+    source Cursor
+}
+fun (o @Odds) count() int { return o.source.count() }
+
+fun (o &Odds) next() any? {
+    for {
+        let n = o.source.next()
+        if n == null { return null }
+        switch n {
+            .some(x) :: {
+                let value int? = x
+                switch value {
+                    .some(i) :: { if i % 2 != 0 { return n } },
+                    .null :: { panic("invalid item") },
+                }
+            },
+            .null :: { panic("null") },
+        }
+    }
+}
+
+var global Cursor = Numbers{value: 0}
+
+fun advance(it &Cursor) { it.next() }
+
+pub fun main() {
+    var odd Cursor = Odds{source: Numbers{value: 0}}
+    for {
+        switch odd.next() {
+            .some(v) :: { fmt.println(v) },
+            .null :: { break },
+        }
+    }
+    fmt.println(odd.count())
+    var slice = []Cursor{Numbers{value: 0}}
+    slice[0].next()
+    slice[0].next()
+    fmt.println(slice[0].count())
+    global.next()
+    advance(&global)
+    fmt.println(global.count())
+}

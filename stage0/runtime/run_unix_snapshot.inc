@@ -66,6 +66,7 @@ typedef struct { int32_t elements[2]; } compound__91_2_93_i32;
 #define f_runHostTimerStop run_host_timer_stop
 #define f_runHostSignalNumber run_host_signal_number
 #define f_runHostSignalAction run_host_signal_action
+#define f_runHostSignalBreakpoint run_host_signal_breakpoint
 #define f_runHostSignalStart run_host_signal_start
 #define f_runHostSignalRead run_host_signal_read
 #define f_runHostTimerInit run_host_timer_init
@@ -93,6 +94,8 @@ void run_host_timer_stop(void);
 int32_t run_host_signal_number(int32_t p0);
 static void f_relay(int32_t p0);
 void run_host_signal_action(int32_t p0, int32_t p1);
+static void f_resumeBreakpoint(int32_t p0);
+void run_host_signal_breakpoint(void);
 bool run_host_signal_start(void);
 int32_t run_host_signal_read(void);
 static int32_t f_abiSetClock(s_CCondAttr * p0);
@@ -655,80 +658,136 @@ int32_t t284 = f_sigaction(t281, t282, t283);
 }
 }
 
+static void f_resumeBreakpoint(int32_t p0) {
+{
+}
+}
+
+void run_host_signal_breakpoint(void) {
+{
+int64_t t285 = (int64_t)(SIGTRAP);
+int32_t t286 = (int32_t)(t285);
+int32_t t287 = t286;
+s_CAction t288 = {0};
+int32_t t289 = t287;
+s_CAction * t290 = (s_CAction *)(uintptr_t)(INT64_C(0));
+s_CAction * t291 = &(t288);
+int32_t t292 = f_sigaction(t289, t290, t291);
+bool t293 = t292 != INT64_C(0);
+if (t293)
+{
+return;
+}
+s_CHandler t294 = (t288).sa_handler;
+int64_t t295 = (int64_t)(uintptr_t)(t294);
+s_CHandler t296 = f_abiDefault();
+int64_t t297 = (int64_t)(uintptr_t)(t296);
+bool t298 = t295 != t297;
+if (t298)
+{
+return;
+}
+s_CAction t299 = {0};
+int64_t t300 = (int64_t)(uintptr_t)((stage1_fn)f_resumeBreakpoint);
+s_CHandler t301 = (s_CHandler)(uintptr_t)(t300);
+(t299).sa_handler = t301;
+s_CSet * t302 = &((t299).sa_mask);
+int32_t t303 = f_sigemptyset(t302);
+(void)(t303);
+int32_t t304 = t287;
+s_CAction const * t305 = &(t299);
+s_CAction * t306 = (s_CAction *)(uintptr_t)(INT64_C(0));
+int32_t t307 = f_sigaction(t304, t305, t306);
+bool t308 = t307 != INT64_C(0);
+if (t308)
+{
+return;
+}
+int32_t t309 = t287;
+int32_t t310 = f_raise(t309);
+(void)(t310);
+int32_t t311 = t287;
+s_CAction const * t312 = &(t288);
+s_CAction * t313 = (s_CAction *)(uintptr_t)(INT64_C(0));
+int32_t t314 = f_sigaction(t311, t312, t313);
+(void)(t314);
+}
+}
+
 bool run_host_signal_start(void) {
 {
-s_CThread t285 = {0};
-compound__91_2_93_i32 t286 = {0};
+s_CThread t315 = {0};
+compound__91_2_93_i32 t316 = {0};
 if ((uint64_t)(INT64_C(0)) >= 2) { fputs("run: array index out of bounds\n", stderr); abort(); }
-int32_t * t287 = &((t286).elements[INT64_C(0)]);
-int32_t t288 = f_pipe(t287);
-bool t289 = t288 != INT64_C(0);
-if (t289)
+int32_t * t317 = &((t316).elements[INT64_C(0)]);
+int32_t t318 = f_pipe(t317);
+bool t319 = t318 != INT64_C(0);
+if (t319)
 {
 return false;
 }
 if ((uint64_t)(INT64_C(0)) >= 2) { fputs("run: array index out of bounds\n", stderr); abort(); }
-int32_t t290 = (t286).elements[INT64_C(0)];
-g_reader = t290;
+int32_t t320 = (t316).elements[INT64_C(0)];
+g_reader = t320;
 if ((uint64_t)(INT64_C(1)) >= 2) { fputs("run: array index out of bounds\n", stderr); abort(); }
-int32_t t291 = (t286).elements[INT64_C(1)];
-g_writer = t291;
-int32_t t292 = g_reader;
-int32_t t293 = f_abiPrivate(t292);
-bool t294 = t293 < INT64_C(0);
-bool t295 = t294;
-if (!t295) {
-int32_t t296 = g_writer;
-int32_t t297 = f_abiPrivate(t296);
-bool t298 = t297 < INT64_C(0);
-t295 = t298; }
-bool t299 = t295;
-if (!t299) {
-int32_t t300 = g_writer;
-int32_t t301 = f_abiNonblock(t300);
-bool t302 = t301 < INT64_C(0);
-t299 = t302; }
-bool t303 = t299;
-if (!t303) {
-s_CThread * t304 = &(t285);
-int64_t t305 = (int64_t)(uintptr_t)((stage1_fn)f_runSignalDispatch);
-s_CStart t306 = (s_CStart)(uintptr_t)(t305);
-s_CPtr t307 = (s_CPtr)(uintptr_t)(INT64_C(0));
-int32_t t308 = f_runThreadCreate(t304, t306, t307);
-bool t309 = t308 != INT64_C(0);
-t303 = t309; }
-if (t303)
+int32_t t321 = (t316).elements[INT64_C(1)];
+g_writer = t321;
+int32_t t322 = g_reader;
+int32_t t323 = f_abiPrivate(t322);
+bool t324 = t323 < INT64_C(0);
+bool t325 = t324;
+if (!t325) {
+int32_t t326 = g_writer;
+int32_t t327 = f_abiPrivate(t326);
+bool t328 = t327 < INT64_C(0);
+t325 = t328; }
+bool t329 = t325;
+if (!t329) {
+int32_t t330 = g_writer;
+int32_t t331 = f_abiNonblock(t330);
+bool t332 = t331 < INT64_C(0);
+t329 = t332; }
+bool t333 = t329;
+if (!t333) {
+s_CThread * t334 = &(t315);
+int64_t t335 = (int64_t)(uintptr_t)((stage1_fn)f_runSignalDispatch);
+s_CStart t336 = (s_CStart)(uintptr_t)(t335);
+s_CPtr t337 = (s_CPtr)(uintptr_t)(INT64_C(0));
+int32_t t338 = f_runThreadCreate(t334, t336, t337);
+bool t339 = t338 != INT64_C(0);
+t333 = t339; }
+if (t333)
 {
-int32_t t310 = g_reader;
-int32_t t311 = f_close(t310);
-(void)(t311);
-int32_t t312 = g_writer;
-int32_t t313 = f_close(t312);
-(void)(t313);
+int32_t t340 = g_reader;
+int32_t t341 = f_close(t340);
+(void)(t341);
+int32_t t342 = g_writer;
+int32_t t343 = f_close(t342);
+(void)(t343);
 return false;
 }
-s_CThread t314 = t285;
-f_runThreadDetach(t314);
+s_CThread t344 = t315;
+f_runThreadDetach(t344);
 return true;
 }
 }
 
 int32_t run_host_signal_read(void) {
 {
-uint8_t t315 = {0};
-int32_t t316 = g_reader;
-uint8_t * t317 = &(t315);
-s_CSize t318 = (s_CSize)(uintptr_t)(INT64_C(1));
-int64_t t319 = f_read(t316, t317, t318);
-bool t320 = t319 != INT64_C(1);
-if (t320)
+uint8_t t345 = {0};
+int32_t t346 = g_reader;
+uint8_t * t347 = &(t345);
+s_CSize t348 = (s_CSize)(uintptr_t)(INT64_C(1));
+int64_t t349 = f_read(t346, t347, t348);
+bool t350 = t349 != INT64_C(1);
+if (t350)
 {
-int32_t t321 = (int32_t)(INT64_C(-1));
-return t321;
+int32_t t351 = (int32_t)(INT64_C(-1));
+return t351;
 }
-uint8_t t322 = t315;
-int32_t t323 = (int32_t)(t322);
-return t323;
+uint8_t t352 = t345;
+int32_t t353 = (int32_t)(t352);
+return t353;
 }
 }
 
@@ -736,43 +795,43 @@ static int32_t f_abiSetClock(s_CCondAttr * p0) {
 {
 #if defined(__linux__)
 {
-s_CCondAttr * t324 = p0;
-int64_t t325 = (int64_t)(CLOCK_MONOTONIC);
-int32_t t326 = f__pthread_condattr_setclock(t324, t325);
-return t326;
+s_CCondAttr * t354 = p0;
+int64_t t355 = (int64_t)(CLOCK_MONOTONIC);
+int32_t t356 = f__pthread_condattr_setclock(t354, t355);
+return t356;
 }
 #endif
-int32_t t327 = (int32_t)(INT64_C(0));
-return t327;
+int32_t t357 = (int32_t)(INT64_C(0));
+return t357;
 }
 }
 
 void run_host_timer_init(s_CCond * p0) {
 {
-s_CCondAttr t328 = {0};
-s_CCondAttr * t329 = &(t328);
-int32_t t330 = f_pthreadCondattrInit(t329);
-bool t331 = t330 != INT64_C(0);
-bool t332 = t331;
-if (!t332) {
-s_CCondAttr * t333 = &(t328);
-int32_t t334 = f_abiSetClock(t333);
-bool t335 = t334 != INT64_C(0);
-t332 = t335; }
-bool t336 = t332;
-if (!t336) {
-s_CCond * t337 = p0;
-s_CCondAttr const * t338 = &(t328);
-int32_t t339 = f_pthreadCondInit(t337, t338);
-bool t340 = t339 != INT64_C(0);
-t336 = t340; }
-if (t336)
+s_CCondAttr t358 = {0};
+s_CCondAttr * t359 = &(t358);
+int32_t t360 = f_pthreadCondattrInit(t359);
+bool t361 = t360 != INT64_C(0);
+bool t362 = t361;
+if (!t362) {
+s_CCondAttr * t363 = &(t358);
+int32_t t364 = f_abiSetClock(t363);
+bool t365 = t364 != INT64_C(0);
+t362 = t365; }
+bool t366 = t362;
+if (!t366) {
+s_CCond * t367 = p0;
+s_CCondAttr const * t368 = &(t358);
+int32_t t369 = f_pthreadCondInit(t367, t368);
+bool t370 = t369 != INT64_C(0);
+t366 = t370; }
+if (t366)
 {
 f_abort();
 }
-s_CCondAttr * t341 = &(t328);
-int32_t t342 = f_pthreadCondattrDestroy(t341);
-(void)(t342);
+s_CCondAttr * t371 = &(t358);
+int32_t t372 = f_pthreadCondattrDestroy(t371);
+(void)(t372);
 }
 }
 
@@ -817,6 +876,7 @@ f___Exit((int32_t)(INT64_C(1)));
 #undef f_runHostTimerStop
 #undef f_runHostSignalNumber
 #undef f_runHostSignalAction
+#undef f_runHostSignalBreakpoint
 #undef f_runHostSignalStart
 #undef f_runHostSignalRead
 #undef f_pthreadCondattrInit

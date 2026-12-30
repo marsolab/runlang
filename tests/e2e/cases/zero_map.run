@@ -1,0 +1,21 @@
+// expect: 0 false true 0
+// expect: 0 false 0 1
+package main
+
+use "fmt"
+
+Holder struct { names map[string][]string, values map[int]int }
+
+pub fun main() {
+    var holder Holder
+    var count = 0
+    for key, value in holder.values { count = count + 1 }
+    delete(holder.values, 1)
+    fmt.println(len(holder.values), hasKey(holder.values, 1), holder.values[1] == 0, count)
+    let empty = holder.names["missing"]
+    let size = len(holder.names)
+    let has = hasKey(holder.names, "missing")
+    holder.names = alloc(map[string][]string)
+    holder.names["ok"] = []string{"yes"}
+    fmt.println(size, has, len(empty), len(holder.names))
+}

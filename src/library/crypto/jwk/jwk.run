@@ -1,51 +1,211 @@
 package jwk
 
 use "crypto"
-use "errors"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/internal/keys"
+use "crypto/x25519"
+use "encoding/base64"
+use "encoding/json"
+use "strings"
 
-// KeyType identifies the cryptographic algorithm family of the key.
 pub type KeyType = .rsa
     | .ec
     | .octetSequence
     | .okp
 
-// KeyUse identifies the intended use of the key.
 pub type KeyUse = .signature
     | .encryption
 
-// Key represents a JSON Web Key per RFC 7517.
+// A key is immutable. Keep the compact input so unknown extensions,
+// number spellings and member order survive serialization.
 pub Key struct {
     kty KeyType
     kid string
-    use KeyUse
+    purpose KeyUse?
     alg string
-    raw []byte
+    raw string
 }
 
-// KeySet represents a JWK Set (JWKS) per RFC 7517.
-pub KeySet struct {
-    keys []Key
-}
+pub KeySet struct { keys []Key }
 
-// JwkError represents JWK-related errors.
 pub type JwkError = .malformedKey
     | .malformedKeySet
     | .keyNotFound
     | .unsupportedKeyType
     | .fetchFailed
 
-// parseKey parses a single JWK from JSON bytes.
-pub fun parseKey(data []byte) !Key {
-    return errors.new("jwk: parseKey is not implemented")
+pub fun (k @Key) keyType() KeyType { return k.kty }
+pub fun (k @Key) keyId() string { return k.kid }
+pub fun (k @Key) algorithm() string { return k.alg }
+pub fun (k @Key) keyUse() KeyUse? { return k.purpose }
+
+let maxDocument = 1048576
+
+fun optionalString(fields map[string]json.Value, name string) !string {
+    if not hasKey(fields, name) { return "" }
+    switch fields[name].asString() {
+        .some(text) :: { return text },
+        .null :: { return JwkError.malformedKey },
+    }
 }
 
-// parseKeySet parses a JWKS from JSON bytes.
-pub fun parseKeySet(data []byte) !KeySet {
-    return errors.new("jwk: parseKeySet is not implemented")
+fun purpose(fields map[string]json.Value) !KeyUse? {
+    var value KeyUse?
+    if hasKey(fields, "use") {
+        switch try optionalString(fields, "use") {
+            "sig" :: { value = KeyUse.signature },
+            "enc" :: { value = KeyUse.encryption },
+            _ :: { return JwkError.malformedKey },
+        }
+    }
+    if hasKey(fields, "key_ops") {
+        let ops = fields["key_ops"].asArray()
+        if ops == null { return JwkError.malformedKey }
+        var seen = alloc(map[string]bool)
+        for item in __builtin_unwrap(ops) {
+            let text = item.asString()
+            if text == null { return JwkError.malformedKey }
+            let name = __builtin_unwrap(text)
+            if name == "" or hasKey(seen, name) { return JwkError.malformedKey }
+            seen[name] = true
+            if value != null {
+                let sign = name == "sign" or name == "verify"
+                let encrypt = name == "encrypt" or name == "decrypt" or name == "wrapKey" or name == "unwrapKey" or name == "deriveKey" or name == "deriveBits"
+                if not (if __builtin_unwrap(value) == KeyUse.signature :: sign else encrypt) {
+                    return JwkError.malformedKey
+                }
+            }
+        }
+    }
+    return .ok(value)
 }
 
-// findKey finds a key in the set by key ID (kid).
-// Returns null if no key with the given ID exists.
+// The general decoder accepts line breaks and nonzero pad bits. JWK
+// parameters require unpadded base64url with a canonical final sextet.
+fun binary(fields map[string]json.Value, name string) ![]byte {
+    let s = try optionalString(fields, name)
+    if len(s) == 0 or len(s) % 4 == 1 { return JwkError.malformedKey }
+    var index = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= 'A' and c <= 'Z' { index = c - 'A' }
+        else if c >= 'a' and c <= 'z' { index = c - 'a' + 26 }
+        else if c >= '0' and c <= '9' { index = c - '0' + 52 }
+        else if c == '-' { index = 62 }
+        else if c == '_' { index = 63 }
+        else { return JwkError.malformedKey }
+    }
+    if (len(s) % 4 == 2 and index % 16 != 0) or (len(s) % 4 == 3 and index % 4 != 0) {
+        return JwkError.malformedKey
+    }
+    return try base64.rawUrlEncoding.decode(s)
+}
+
+fun positive(fields map[string]json.Value, name string) ![]byte {
+    let data = try binary(fields, name)
+    if data[0] == 0 { return JwkError.malformedKey }
+    return data
+}
+
+fun sizeFor(curve string) int {
+    if curve == "P-256" { return 32 }
+    if curve == "P-384" { return 48 }
+    if curve == "P-521" { return 66 }
+    return 0
+}
+
+fun ecPoint(fields map[string]json.Value) !ecdsa.PublicKey {
+    let size = sizeFor(try optionalString(fields, "crv"))
+    if size == 0 { return JwkError.unsupportedKeyType }
+    let x = try binary(fields, "x")
+    let y = try binary(fields, "y")
+    if len(x) != size or len(y) != size { return JwkError.malformedKey }
+    return try keys.ecPublic(x, y)
+}
+
+fun readType(name string) !KeyType {
+    switch name {
+        "EC" :: { return KeyType.ec },
+        "RSA" :: { return KeyType.rsa },
+        "OKP" :: { return KeyType.okp },
+        "oct" :: { return KeyType.octetSequence },
+        "" :: { return JwkError.malformedKey },
+        _ :: { return JwkError.unsupportedKeyType },
+    }
+}
+
+fun validate(fields map[string]json.Value, kind KeyType) !void {
+    switch kind {
+        .rsa :: {
+            try positive(fields, "n")
+            try positive(fields, "e")
+            if hasKey(fields, "oth") { return JwkError.unsupportedKeyType }
+            if hasKey(fields, "d") { try positive(fields, "d") }
+            var parts = 0
+            for name in []string{"p", "q", "dp", "dq", "qi"} {
+                if hasKey(fields, name) {
+                    try positive(fields, name)
+                    parts = parts + 1
+                }
+            }
+            if parts > 0 and (parts != 5 or not hasKey(fields, "d")) { return JwkError.malformedKey }
+        },
+        .ec :: {
+            let point = try ecPoint(fields)
+            if hasKey(fields, "d") and len(try binary(fields, "d")) != len(point.x) { return JwkError.malformedKey }
+        },
+        .okp :: {
+            let curve = try optionalString(fields, "crv")
+            if curve == "" { return JwkError.malformedKey }
+            if curve != "Ed25519" and curve != "X25519" { return JwkError.unsupportedKeyType }
+            if len(try binary(fields, "x")) != 32 { return JwkError.malformedKey }
+            if hasKey(fields, "d") and len(try binary(fields, "d")) != 32 { return JwkError.malformedKey }
+        },
+        .octetSequence :: { try binary(fields, "k") },
+    }
+}
+
+fun decoded(fields map[string]json.Value, kind KeyType, text string) !Key {
+    try validate(fields, kind)
+    return Key{kty: kind, kid: try optionalString(fields, "kid"), purpose: try purpose(fields),
+        alg: try optionalString(fields, "alg"), raw: text}
+}
+
+// The public part of an asymmetric key can be exported even when the
+// original document contains private parameters. Enforce a 512-bit RSA
+// floor for import. Applications should require at least 2048 bits.
+pub fun (k @Key) toPublicKey() !crypto.PublicKey {
+    if k.raw == "" { return JwkError.malformedKey }
+    let obj = try json.parseStrict(k.raw)
+    let fields = __builtin_unwrap(obj.asObject())
+    switch k.kty {
+        .rsa :: {
+            let e = try positive(fields, "e")
+            if len(e) > 4 { return crypto.CryptoError.invalidKey }
+            var exponent = 0
+            for b in e { exponent = exponent * 256 + int(b) }
+            let public = try keys.rsaPublic(try positive(fields, "n"), exponent)
+            return public
+        },
+        .ec :: {
+            let public = try ecPoint(fields)
+            return public
+        },
+        .okp :: {
+            let data = try binary(fields, "x")
+            if (try optionalString(fields, "crv")) == "Ed25519" {
+                let public = try ed25519.newPublicKey(data)
+                return public
+            }
+            let public = try x25519.newPublicKey(data)
+            return public
+        },
+        .octetSequence :: { return JwkError.unsupportedKeyType },
+    }
+}
+
+// Return the first key in document order, including for an empty kid.
 pub fun (ks @KeySet) findKey(kid string) Key? {
     for key in ks.keys {
         if key.kid == kid { return key }
@@ -53,33 +213,21 @@ pub fun (ks @KeySet) findKey(kid string) Key? {
     return null
 }
 
-// fetchKeySet fetches a JWKS from the given URL (e.g., an OAuth provider's
-// /.well-known/jwks.json endpoint).
-pub fun fetchKeySet(url string) !KeySet {
-    return errors.new("jwk: fetchKeySet is not implemented")
-}
-
-// toPublicKey converts a JWK to a crypto.PublicKey.
-pub fun (k @Key) toPublicKey() !crypto.PublicKey {
-    return errors.new("jwk: toPublicKey is not implemented")
-}
-
-// fromPublicKey creates a JWK from a crypto.PublicKey.
-pub fun fromPublicKey(key crypto.PublicKey, kid string) !Key {
-    return errors.new("jwk: fromPublicKey is not implemented")
-}
-
-// fromPrivateKey creates a JWK from a crypto.PrivateKey (includes private material).
-pub fun fromPrivateKey(key crypto.PrivateKey, kid string) !Key {
-    return errors.new("jwk: fromPrivateKey is not implemented")
-}
-
-// toJSON serializes a Key to JSON bytes.
+// Private parameters are included. Never write this material to a log.
 pub fun (k @Key) toJSON() ![]byte {
-    return errors.new("jwk: toJSON is not implemented")
+    if k.raw == "" { return JwkError.malformedKey }
+    let data []byte = k.raw
+    return data
 }
 
-// toJSON serializes a KeySet to JSON bytes.
 pub fun (ks @KeySet) toJSON() ![]byte {
-    return errors.new("jwk: toJSON is not implemented")
+    var output strings.Builder
+    output.writeString("{\"keys\":[")
+    for i in 0..len(ks.keys) {
+        if i != 0 { output.writeByte(',') }
+        output.writeString(ks.keys[i].raw)
+    }
+    output.writeString("]}")
+    let data []byte = output.string()
+    return data
 }

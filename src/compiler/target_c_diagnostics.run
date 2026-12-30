@@ -52,9 +52,6 @@ fun tokenDisplayName(tag string) string {
 
 fun parseFileDiagnostic(path string, source string, offset int, issue ParseError) string {
     message := parseDiagnostic(source, offset, issue)
-    if issue.tag == "unsupported_test_block" {
-        return checkLocation(path, source, 0, offset) + ": " + message
-    }
     return fmt.sprintf("%s: parse error at byte %d: %s", path, offset, message)
 }
 
@@ -78,7 +75,6 @@ fun parseDiagnostic(source string, offset int, issue ParseError) string {
         }
     }
     switch issue.tag {
-        "unsupported_test_block" :: { return "named test blocks are not supported. Use `fun test_name() { ... }` for compile-only checks." }
         "invalid_separator" :: { return "invalid separator in integer literal" }
         "array_length_overflow" :: { return "array length outside uint32 range" }
         "expected_token" :: { return "expected " + tokenDisplayName(issue.expected) + ", found " + found }

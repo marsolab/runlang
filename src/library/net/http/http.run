@@ -1,14 +1,9 @@
 package http
 
+use "net/internal/httpwire"
 use "io"
-use "net"
-use "url"
-use "fmt"
+use "sort"
 use "strings"
-use "time"
-use "context"
-use "log"
-use "metrics"
 
 // Method represents an HTTP request method.
 pub type Method = .get
@@ -21,14 +16,33 @@ pub type Method = .get
     | .trace
     | .connect
 
-// string returns the wire-format string for the method (e.g. "GET").
 pub fun (m @Method) string() string {
-    return ""
+    switch m.* {
+        .get :: { return "GET" },
+        .head :: { return "HEAD" },
+        .post :: { return "POST" },
+        .put :: { return "PUT" },
+        .delete :: { return "DELETE" },
+        .patch :: { return "PATCH" },
+        .options :: { return "OPTIONS" },
+        .trace :: { return "TRACE" },
+        .connect :: { return "CONNECT" },
+    }
 }
 
-// parseMethod parses a method string into a Method.
 pub fun parseMethod(s string) !Method {
-    return .get
+    switch s {
+        "GET" :: { return Method.get },
+        "HEAD" :: { return Method.head },
+        "POST" :: { return Method.post },
+        "PUT" :: { return Method.put },
+        "DELETE" :: { return Method.delete },
+        "PATCH" :: { return Method.patch },
+        "OPTIONS" :: { return Method.options },
+        "TRACE" :: { return Method.trace },
+        "CONNECT" :: { return Method.connect },
+        _ :: { return HttpError.protocolError },
+    }
 }
 
 // Status represents an HTTP response status code.
@@ -85,45 +99,109 @@ pub type Status = .continue
     | .insufficientStorage
     | .loopDetected
     | .networkAuthenticationRequired
+    | .earlyHints
+    | .alreadyReported
+    | .imUsed
+    | .useProxy
+    | .proxyAuthenticationRequired
+    | .locked
+    | .failedDependency
+    | .variantAlsoNegotiates
+    | .notExtended
 
-// code returns the numeric HTTP status code (e.g. 200).
+StatusEntry struct {
+    status Status
+    number int
+    reason string
+}
+
+let statuses = []StatusEntry{
+    StatusEntry{status: Status.continue, number: 100, reason: "Continue"},
+    StatusEntry{status: Status.switchingProtocols, number: 101, reason: "Switching Protocols"},
+    StatusEntry{status: Status.processing, number: 102, reason: "Processing"},
+    StatusEntry{status: Status.earlyHints, number: 103, reason: "Early Hints"},
+    StatusEntry{status: Status.ok, number: 200, reason: "OK"},
+    StatusEntry{status: Status.created, number: 201, reason: "Created"},
+    StatusEntry{status: Status.accepted, number: 202, reason: "Accepted"},
+    StatusEntry{status: Status.nonAuthoritativeInfo, number: 203, reason: "Non-Authoritative Information"},
+    StatusEntry{status: Status.noContent, number: 204, reason: "No Content"},
+    StatusEntry{status: Status.resetContent, number: 205, reason: "Reset Content"},
+    StatusEntry{status: Status.partialContent, number: 206, reason: "Partial Content"},
+    StatusEntry{status: Status.multiStatus, number: 207, reason: "Multi-Status"},
+    StatusEntry{status: Status.alreadyReported, number: 208, reason: "Already Reported"},
+    StatusEntry{status: Status.imUsed, number: 226, reason: "IM Used"},
+    StatusEntry{status: Status.multipleChoices, number: 300, reason: "Multiple Choices"},
+    StatusEntry{status: Status.movedPermanently, number: 301, reason: "Moved Permanently"},
+    StatusEntry{status: Status.found, number: 302, reason: "Found"},
+    StatusEntry{status: Status.seeOther, number: 303, reason: "See Other"},
+    StatusEntry{status: Status.notModified, number: 304, reason: "Not Modified"},
+    StatusEntry{status: Status.useProxy, number: 305, reason: "Use Proxy"},
+    StatusEntry{status: Status.temporaryRedirect, number: 307, reason: "Temporary Redirect"},
+    StatusEntry{status: Status.permanentRedirect, number: 308, reason: "Permanent Redirect"},
+    StatusEntry{status: Status.badRequest, number: 400, reason: "Bad Request"},
+    StatusEntry{status: Status.unauthorized, number: 401, reason: "Unauthorized"},
+    StatusEntry{status: Status.paymentRequired, number: 402, reason: "Payment Required"},
+    StatusEntry{status: Status.forbidden, number: 403, reason: "Forbidden"},
+    StatusEntry{status: Status.notFound, number: 404, reason: "Not Found"},
+    StatusEntry{status: Status.methodNotAllowed, number: 405, reason: "Method Not Allowed"},
+    StatusEntry{status: Status.notAcceptable, number: 406, reason: "Not Acceptable"},
+    StatusEntry{status: Status.proxyAuthenticationRequired, number: 407, reason: "Proxy Authentication Required"},
+    StatusEntry{status: Status.requestTimeout, number: 408, reason: "Request Timeout"},
+    StatusEntry{status: Status.conflict, number: 409, reason: "Conflict"},
+    StatusEntry{status: Status.gone, number: 410, reason: "Gone"},
+    StatusEntry{status: Status.lengthRequired, number: 411, reason: "Length Required"},
+    StatusEntry{status: Status.preconditionFailed, number: 412, reason: "Precondition Failed"},
+    StatusEntry{status: Status.requestEntityTooLarge, number: 413, reason: "Request Entity Too Large"},
+    StatusEntry{status: Status.requestUriTooLong, number: 414, reason: "Request URI Too Long"},
+    StatusEntry{status: Status.unsupportedMediaType, number: 415, reason: "Unsupported Media Type"},
+    StatusEntry{status: Status.rangeNotSatisfiable, number: 416, reason: "Requested Range Not Satisfiable"},
+    StatusEntry{status: Status.expectationFailed, number: 417, reason: "Expectation Failed"},
+    StatusEntry{status: Status.imATeapot, number: 418, reason: "I'm a teapot"},
+    StatusEntry{status: Status.misdirectedRequest, number: 421, reason: "Misdirected Request"},
+    StatusEntry{status: Status.unprocessableEntity, number: 422, reason: "Unprocessable Entity"},
+    StatusEntry{status: Status.locked, number: 423, reason: "Locked"},
+    StatusEntry{status: Status.failedDependency, number: 424, reason: "Failed Dependency"},
+    StatusEntry{status: Status.tooEarly, number: 425, reason: "Too Early"},
+    StatusEntry{status: Status.upgradeRequired, number: 426, reason: "Upgrade Required"},
+    StatusEntry{status: Status.preconditionRequired, number: 428, reason: "Precondition Required"},
+    StatusEntry{status: Status.tooManyRequests, number: 429, reason: "Too Many Requests"},
+    StatusEntry{status: Status.requestHeaderFieldsTooLarge, number: 431, reason: "Request Header Fields Too Large"},
+    StatusEntry{status: Status.unavailableForLegalReasons, number: 451, reason: "Unavailable For Legal Reasons"},
+    StatusEntry{status: Status.internalServerError, number: 500, reason: "Internal Server Error"},
+    StatusEntry{status: Status.notImplemented, number: 501, reason: "Not Implemented"},
+    StatusEntry{status: Status.badGateway, number: 502, reason: "Bad Gateway"},
+    StatusEntry{status: Status.serviceUnavailable, number: 503, reason: "Service Unavailable"},
+    StatusEntry{status: Status.gatewayTimeout, number: 504, reason: "Gateway Timeout"},
+    StatusEntry{status: Status.httpVersionNotSupported, number: 505, reason: "HTTP Version Not Supported"},
+    StatusEntry{status: Status.variantAlsoNegotiates, number: 506, reason: "Variant Also Negotiates"},
+    StatusEntry{status: Status.insufficientStorage, number: 507, reason: "Insufficient Storage"},
+    StatusEntry{status: Status.loopDetected, number: 508, reason: "Loop Detected"},
+    StatusEntry{status: Status.notExtended, number: 510, reason: "Not Extended"},
+    StatusEntry{status: Status.networkAuthenticationRequired, number: 511, reason: "Network Authentication Required"},
+}
+
 pub fun (s @Status) code() int {
+    for item in statuses { if item.status == s.* { return item.number } }
+    panic("http: invalid status")
     return 0
 }
 
-// text returns the reason phrase for the status (e.g. "OK").
 pub fun (s @Status) text() string {
+    for item in statuses { if item.status == s.* { return item.reason } }
+    panic("http: invalid status")
     return ""
 }
 
-// isInformational reports whether the status is in the 1xx range.
-pub fun (s @Status) isInformational() bool {
-    return false
-}
+pub fun (s @Status) isInformational() bool { return s.code() / 100 == 1 }
+pub fun (s @Status) isSuccess() bool { return s.code() / 100 == 2 }
+pub fun (s @Status) isRedirect() bool { return s.code() / 100 == 3 }
+pub fun (s @Status) isClientError() bool { return s.code() / 100 == 4 }
+pub fun (s @Status) isServerError() bool { return s.code() / 100 == 5 }
 
-// isSuccess reports whether the status is in the 2xx range.
-pub fun (s @Status) isSuccess() bool {
-    return false
-}
-
-// isRedirect reports whether the status is in the 3xx range.
-pub fun (s @Status) isRedirect() bool {
-    return false
-}
-
-// isClientError reports whether the status is in the 4xx range.
-pub fun (s @Status) isClientError() bool {
-    return false
-}
-
-// isServerError reports whether the status is in the 5xx range.
-pub fun (s @Status) isServerError() bool {
-    return false
-}
-
-// parseStatus returns the Status for the given numeric code.
+// Unknown status codes cannot be represented by Status.
 pub fun parseStatus(code int) !Status {
-    return .ok
+    for item in statuses { if item.number == code { return item.status } }
+    return HttpError.protocolError
 }
 
 // Content-type constants for common MIME types.
@@ -148,6 +226,10 @@ pub type HttpError = .timeout
     | .bodyReadError
     | .unexpectedEof
     | .writeFailed
+    | .unknownMethod
+    | .unsupportedVersion
+    | .uriTooLong
+    | .expectationFailed
 
 // SameSite controls whether a cookie is sent with cross-site requests.
 pub type SameSite = .defaultMode
@@ -181,777 +263,132 @@ pub type CookieJar interface {
 // All key lookups are case-insensitive via canonical key folding.
 pub Header struct {
     data map[string][]string
+    ready bool
 }
 
-// get returns the first value associated with the given key.
-// Key lookup is case-insensitive.
+// Both a zero Header and a newHeader are ready for use.
+pub fun newHeader() Header { return Header{data: alloc(map[string][]string), ready: true} }
+
+fun digit(c byte) bool { return c >= '0' and c <= '9' }
+fun alpha(c byte) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+}
+
+fun token(s string) bool { return httpwire.token(s) }
+
+fun index(s string, b byte) int {
+    for i in 0..len(s) { if s[i] == b { return i } }
+    return -1
+}
+
+fun ows(s string) string { return httpwire.ows(s) }
+
+fun validValue(s string) bool { return httpwire.validValue(s) }
+
+fun canonical(s string) string {
+    if not token(s) { return s }
+    var b []byte = s
+    var first = true
+    for i in 0..len(b) {
+        let c = b[i]
+        if first and c >= 'a' and c <= 'z' { b[i] = c - 32 }
+        if not first and c >= 'A' and c <= 'Z' { b[i] = c + 32 }
+        first = c == '-'
+    }
+    return string(b)
+}
+
 pub fun (h @Header) get(key string) string {
-    return ""
+    let k = canonical(key)
+    if not hasKey(h.data, k) { return "" }
+    let values = h.data[k]
+    return if len(values) > 0 :: values[0] else ""
 }
 
-// set sets the header entries associated with key to the single value.
-// Key lookup is case-insensitive.
 pub fun (h &Header) set(key string, value string) {
+    if not h.ready { h.* = newHeader() }
+    h.data[canonical(key)] = []string{value}
 }
 
-// add adds the key-value pair to the header. It appends to any existing values.
-// Key lookup is case-insensitive.
 pub fun (h &Header) add(key string, value string) {
+    let k = canonical(key)
+    if not hasKey(h.data, k) { h.set(k, value) }
+    else { h.data[k] = append(h.data[k], value) }
 }
 
-// del deletes the values associated with key.
-// Key lookup is case-insensitive.
-pub fun (h &Header) del(key string) {
+pub fun (h &Header) del(key string) { delete(h.data, canonical(key)) }
+
+pub fun (h @Header) has(key string) bool { return hasKey(h.data, canonical(key)) }
+
+fun copyStrings(values []string) []string {
+    var result = alloc([]string, len(values))
+    for v in values { result = append(result, v) }
+    return result
 }
 
-// has reports whether the header contains the given key.
-// Key lookup is case-insensitive.
-pub fun (h @Header) has(key string) bool {
+pub fun (h @Header) values(key string) []string {
+    let k = canonical(key)
+    if not hasKey(h.data, k) { return alloc([]string, 0) }
+    return copyStrings(h.data[k])
+}
+
+// keys returns a snapshot sorted by canonical field name.
+pub fun (h @Header) keys() []string {
+    var keys = alloc([]string, len(h.data))
+    for k, v in h.data { keys = append(keys, k) }
+    sort.stringsSort(keys)
+    return keys
+}
+
+pub fun (h @Header) clone() Header {
+    var result = newHeader()
+    for k, values in h.data { result.data[k] = copyStrings(values) }
+    return result
+}
+
+fun (h @Header) contains(key string, item string) bool {
+    for v in h.values(key) {
+        for p in strings.split(v, ",") {
+            if equalASCII(ows(p), item) { return true }
+        }
+    }
     return false
 }
 
-// values returns all values associated with the given key.
-// Key lookup is case-insensitive.
-pub fun (h @Header) values(key string) []string {
-    return alloc([]string, 0)
+// Direct callers get single-line values. The wire codec rejects invalid
+// outgoing fields before writing any part of the message.
+fun (h @Header) lines(strict bool) !string {
+    var out strings.Builder
+    for k in h.keys() {
+        if not token(k) { return HttpError.protocolError }
+        for v in h.data[k] {
+            var text = v
+            if not strict and (index(v, '\r') >= 0 or index(v, '\n') >= 0) {
+                text = strings.replace(strings.replace(v, "\r", " "), "\n", " ")
+            }
+            if not validValue(text) { return HttpError.protocolError }
+            out.writeString(k)
+            out.writeString(": ")
+            out.writeString(ows(text))
+            out.writeString("\r\n")
+        }
+    }
+    return out.string()
 }
 
-// keys returns all header keys.
-pub fun (h @Header) keys() []string {
-    return alloc([]string, 0)
-}
-
-// clone returns a deep copy of the header.
-pub fun (h @Header) clone() Header {
-    return Header{ data: alloc(map[string][]string) }
-}
-
-// write writes the headers in HTTP wire format to w.
 pub fun (h @Header) write(w io.Writer) !void {
-}
-
-// Cookie represents an HTTP cookie.
-pub Cookie struct {
-    name      string
-    value     string
-    path      string
-    domain    string
-    expires   time.Time
-    maxAge   int
-    secure    bool
-    httpOnly bool
-    sameSite SameSite
-}
-
-// string returns the serialized Set-Cookie header value for the cookie.
-pub fun (c @Cookie) string() string {
-    return ""
-}
-
-// valid reports whether the cookie is well-formed.
-pub fun (c @Cookie) valid() !void {
-}
-
-// parseCookie parses a Cookie header value into a Cookie.
-pub fun parseCookie(line string) !Cookie {
-    return Cookie{
-        name: "",
-        value: "",
-        path: "",
-        domain: "",
-        expires: time.Time{},
-        maxAge: 0,
-        secure: false,
-        httpOnly: false,
-        sameSite: .defaultMode,
+    let fields = try h.lines(false)
+    if len(fields) == 0 { return }
+    let data []byte = fields
+    switch w.write(data) {
+        .ok(n) :: { if n == len(data) { return } },
+        .err(_) :: {},
     }
+    return HttpError.writeFailed
 }
 
-// parseSetCookie parses a Set-Cookie header value into a Cookie.
-pub fun parseSetCookie(line string) !Cookie {
-    return Cookie{
-        name: "",
-        value: "",
-        path: "",
-        domain: "",
-        expires: time.Time{},
-        maxAge: 0,
-        secure: false,
-        httpOnly: false,
-        sameSite: .defaultMode,
-    }
-}
-
-// FormFile represents a file part in a multipart form.
-pub FormFile struct {
-    filename string
-    header   Header
-    size     int
-    content  io.Reader?
-}
-
-// MultipartForm represents a parsed multipart form.
-pub MultipartForm struct {
-    values map[string][]string
-    files  map[string][]FormFile
-}
-
-// Request represents an HTTP request.
-pub Request struct {
-    method            Method
-    url               url.Url
-    header            Header
-    body              io.ReadCloser?
-    host              string
-    proto             string
-    contentLength    int
-    transferEncoding []string
-    close             bool
-    form              url.Values?
-    remoteAddr       string
-    requestUri       string
-    ctx               context.Context?
-}
-
-// cookie returns the named cookie from the request, or an error if not found.
-pub fun (r @Request) cookie(name string) !Cookie {
-    return Cookie{
-        name: "",
-        value: "",
-        path: "",
-        domain: "",
-        expires: time.Time{},
-        maxAge: 0,
-        secure: false,
-        httpOnly: false,
-        sameSite: .defaultMode,
-    }
-}
-
-// cookies parses and returns all cookies sent with the request.
-pub fun (r @Request) cookies() []Cookie {
-    return alloc([]Cookie, 0)
-}
-
-// addCookie adds a cookie to the request.
-pub fun (r &Request) addCookie(c @Cookie) {
-}
-
-// withContext returns a shallow copy of the request with its context changed to ctx.
-pub fun (r @Request) withContext(ctx context.Context) Request {
-    return Request{
-        method: r.method,
-        url: r.url,
-        header: r.header,
-        body: r.body,
-        host: r.host,
-        proto: r.proto,
-        contentLength: r.contentLength,
-        transferEncoding: r.transferEncoding,
-        close: r.close,
-        form: r.form,
-        remoteAddr: r.remoteAddr,
-        requestUri: r.requestUri,
-        ctx: ctx,
-    }
-}
-
-// context returns the request's context.
-pub fun (r @Request) context() context.Context? {
-    return r.ctx
-}
-
-// parseForm populates r.form with query parameters and POST body form data.
-pub fun (r &Request) parseForm() !void {
-}
-
-// formValue returns the first value for the named form field.
-pub fun (r @Request) formValue(key string) string {
-    return ""
-}
-
-// formFile returns the first file for the named form field in a multipart form.
-pub fun (r @Request) formFile(key string) !FormFile {
-    return FormFile{
-        filename: "",
-        header: Header{ data: alloc(map[string][]string) },
-        size: 0,
-        content: null,
-    }
-}
-
-// userAgent returns the client's User-Agent header value.
-pub fun (r @Request) userAgent() string {
-    return ""
-}
-
-// referer returns the referring URL, if sent in the request.
-pub fun (r @Request) referer() string {
-    return ""
-}
-
-// basicAuth returns the username and password provided in the request's
-// Authorization header, if the request uses HTTP Basic Authentication.
-pub fun (r @Request) basicAuth() struct { username string, password string, ok bool } {
-    return .{ username: "", password: "", ok: false }
-}
-
-// setBasicAuth sets the request's Authorization header for HTTP Basic Authentication.
-pub fun (r &Request) setBasicAuth(username string, password string) {
-}
-
-// clone returns a deep copy of the request.
-pub fun (r @Request) clone() Request {
-    return Request{
-        method: r.method,
-        url: r.url,
-        header: r.header.clone(),
-        body: r.body,
-        host: r.host,
-        proto: r.proto,
-        contentLength: r.contentLength,
-        transferEncoding: r.transferEncoding,
-        close: r.close,
-        form: r.form,
-        remoteAddr: r.remoteAddr,
-        requestUri: r.requestUri,
-        ctx: r.ctx,
-    }
-}
-
-// Response represents an HTTP response.
-pub Response struct {
-    status         Status
-    header         Header
-    body           io.ReadCloser?
-    proto          string
-    contentLength int
-    request        (@Request)?
-    uncompressed   bool
-}
-
-// cookies parses and returns the cookies set in the Set-Cookie headers.
-pub fun (r @Response) cookies() []Cookie {
-    return alloc([]Cookie, 0)
-}
-
-// location returns the URL of the response's Location header.
-pub fun (r @Response) location() !string {
-    return ""
-}
-
-// close closes the response body.
-pub fun (r &Response) close() !void {
-}
-
-// ResponseWriter is used by an HTTP handler to construct a response.
-// Implements io.Writer.
-pub ResponseWriter struct {
-    implements {
-        io.Writer
-    }
-
-    header  Header
-    status  Status
-    written bool
-}
-
-// header returns the header map that will be sent by writeHeader.
-pub fun (w &ResponseWriter) header() &Header {
-    return &w.header
-}
-
-// write writes the data to the connection as part of an HTTP reply.
-pub fun (w &ResponseWriter) write(data []byte) !int {
-    return 0
-}
-
-// writeHeader sends an HTTP response header with the provided status.
-pub fun (w &ResponseWriter) writeHeader(status Status) {
-}
-
-// writeString writes a string to the response body.
-pub fun (w &ResponseWriter) writeString(s string) !int {
-    return 0
-}
-
-// setHeader sets a header key to a single value. Convenience for header().set(key, value).
-pub fun (w &ResponseWriter) setHeader(key string, value string) {
-}
-
-// writeJson sets the Content-Type to application/json, writes the status,
-// and writes the JSON-encoded value to the response.
-pub fun (w &ResponseWriter) writeJson(status Status, v any) !void {
-}
-
-// redirect sends an HTTP redirect to the client with the given URL and status.
-pub fun (w &ResponseWriter) redirect(u string, status Status) {
-}
-
-// flush sends any buffered data to the client.
-pub fun (w &ResponseWriter) flush() !void {
-}
-
-// setCookie adds a Set-Cookie header to the response.
-pub fun (w &ResponseWriter) setCookie(c @Cookie) {
-}
-
-// Router is a Patricia trie (radix tree) HTTP request router.
-// Implements the Handler interface. Supports path parameters ({name})
-// and wildcard catch-all ({name...}) segments.
-pub Router struct {
-    implements {
-        Handler
-    }
-
-    middlewares         []Middleware
-    notFound           HandlerFunc?
-    methodNotAllowed  HandlerFunc?
-}
-
-// newRouter returns a new Router.
-pub fun newRouter() Router {
-    return Router{
-        middlewares: alloc([]Middleware, 0),
-        notFound: null,
-        methodNotAllowed: null,
-    }
-}
-
-// serveHttp dispatches the request to the matching route handler.
-pub fun (r @Router) serveHttp(w &ResponseWriter, req @Request) {
-}
-
-// get registers a handler for GET requests at the given pattern.
-pub fun (r &Router) get(pattern string, handler Handler) {
-}
-
-// head registers a handler for HEAD requests at the given pattern.
-pub fun (r &Router) head(pattern string, handler Handler) {
-}
-
-// post registers a handler for POST requests at the given pattern.
-pub fun (r &Router) post(pattern string, handler Handler) {
-}
-
-// put registers a handler for PUT requests at the given pattern.
-pub fun (r &Router) put(pattern string, handler Handler) {
-}
-
-// delete registers a handler for DELETE requests at the given pattern.
-pub fun (r &Router) delete(pattern string, handler Handler) {
-}
-
-// patch registers a handler for PATCH requests at the given pattern.
-pub fun (r &Router) patch(pattern string, handler Handler) {
-}
-
-// options registers a handler for OPTIONS requests at the given pattern.
-pub fun (r &Router) options(pattern string, handler Handler) {
-}
-
-// handle registers a handler for requests matching any method at the given pattern.
-pub fun (r &Router) handle(pattern string, handler Handler) {
-}
-
-// handleFunc registers a function as a handler at the given pattern for any method.
-pub fun (r &Router) handleFunc(pattern string, handler HandlerFunc) {
-}
-
-// method registers a handler for requests matching the given method at the pattern.
-pub fun (r &Router) method(method Method, pattern string, handler Handler) {
-}
-
-// use appends middleware to the router's middleware stack.
-pub fun (r &Router) use(mw ...Middleware) {
-}
-
-// with returns a new Router that applies the given middleware to all routes.
-pub fun (r @Router) with(mw ...Middleware) Router {
-    return Router{
-        middlewares: alloc([]Middleware, 0),
-        notFound: null,
-        methodNotAllowed: null,
-    }
-}
-
-// group creates an inline route group. The provided function receives a
-// sub-router that inherits the parent's middleware stack.
-pub fun (r &Router) group(fn fun(sub &Router)) {
-}
-
-// route mounts a sub-handler at the given prefix pattern.
-pub fun (r &Router) route(prefix string, sub Handler) {
-}
-
-// notFoundHandler sets a custom handler for requests that match no route.
-pub fun (r &Router) notFoundHandler(handler HandlerFunc) {
-}
-
-// methodNotAllowedHandler sets a custom handler for method-not-allowed responses.
-pub fun (r &Router) methodNotAllowedHandler(handler HandlerFunc) {
-}
-
-// Server represents an HTTP server.
-pub Server struct {
-    addr             string
-    handler          Handler
-    readTimeout     time.Duration
-    writeTimeout    time.Duration
-    idleTimeout     time.Duration
-    maxHeaderBytes int
-    baseContext     context.Context?
-}
-
-// newServer creates a new Server with the given address and handler.
-pub fun newServer(addr string, handler Handler) Server {
-    return Server{
-        addr: addr,
-        handler: handler,
-        readTimeout: time.Duration(0),
-        writeTimeout: time.Duration(0),
-        idleTimeout: time.Duration(0),
-        maxHeaderBytes: 0,
-        baseContext: null,
-    }
-}
-
-// listenAndServe listens on the server's address and serves HTTP requests.
-pub fun (s &Server) listenAndServe() !void {
-}
-
-// listenAndServeTls listens and serves HTTPS using the provided certificate and key files.
-pub fun (s &Server) listenAndServeTls(certFile string, keyFile string) !void {
-}
-
-// serve accepts incoming connections on the listener and serves HTTP for each.
-pub fun (s &Server) serve(listener net.Listener) !void {
-}
-
-// shutdown gracefully shuts down the server without interrupting active connections.
-pub fun (s &Server) shutdown(ctx context.Context) !void {
-}
-
-// close immediately closes all active connections and the listener.
-pub fun (s &Server) close() !void {
-}
-
-// registerOnShutdown registers a function to call on server shutdown.
-pub fun (s &Server) registerOnShutdown(f fun()) {
-}
-
-// Transport controls HTTP client connection pooling, timeouts, and TLS behavior.
-pub Transport struct {
-    implements {
-        RoundTripper
-    }
-
-    maxIdleConns           int
-    maxIdleConnsPerHost  int
-    maxConnsPerHost       int
-    idleConnTimeout        time.Duration
-    tlsHandshakeTimeout    time.Duration
-    dialTimeout             time.Duration
-    responseHeaderTimeout  time.Duration
-    disableKeepAlives      bool
-    forceAttemptHttp2      bool
-}
-
-// roundTrip executes a single HTTP transaction and returns a Response.
-pub fun (t &Transport) roundTrip(req @Request) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// closeIdleConnections closes any idle connections in the transport's pool.
-pub fun (t &Transport) closeIdleConnections() {
-}
-
-// Client is an HTTP client with timeout, redirect, and cookie support.
-pub Client struct {
-    timeout        time.Duration
-    transport      Transport?
-    jar            CookieJar?
-    checkRedirect (fun(req @Request, via []@Request) !void)?
-    maxRedirects  int
-}
-
-// defaultClient is the default HTTP client used by package-level functions.
-pub var defaultClient = Client{
-    timeout: time.Duration(0),
-    transport: null,
-    jar: null,
-    checkRedirect: null,
-    maxRedirects: 10,
-}
-
-// newClient creates a new Client with sensible defaults.
-pub fun newClient() Client {
-    return Client{
-        timeout: time.Duration(0),
-        transport: null,
-        jar: null,
-        checkRedirect: null,
-        maxRedirects: 10,
-    }
-}
-
-// do sends an HTTP request and returns an HTTP response.
-pub fun (c &Client) do(req @Request) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// get issues a GET request to the specified URL.
-pub fun (c &Client) get(u string) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// post issues a POST request to the specified URL with the given content type and body.
-pub fun (c &Client) post(u string, contentType string, body io.Reader) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// head issues a HEAD request to the specified URL.
-pub fun (c &Client) head(u string) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// postForm issues a POST request with the data's keys and values URL-encoded
-// as the request body with content type application/x-www-form-urlencoded.
-pub fun (c &Client) postForm(u string, data url.Values) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// closeIdleConnections closes any idle connections in the client's transport.
-pub fun (c &Client) closeIdleConnections() {
-}
-
-// CorsOptions configures Cross-Origin Resource Sharing (CORS) behavior.
-pub CorsOptions struct {
-    allowedOrigins   []string
-    allowedMethods   []string
-    allowedHeaders   []string
-    exposedHeaders   []string
-    allowCredentials bool
-    maxAge           int
-}
-
-// MetricsOptions configures HTTP metrics collection.
-// Labels (method, path, status) are added automatically per route.
-pub MetricsOptions struct {
-    set                &metrics.Set?
-    requestCounter    string
-    durationHistogram string
-    inFlightGauge    string
-    responseSize      string
-}
-
-// logMiddleware returns middleware that logs each request.
-pub fun logMiddleware() Middleware {
-    return fun(next Handler) Handler { return next }
-}
-
-// recoverMiddleware returns middleware that recovers from panics
-// and responds with 500 Internal Server Error.
-pub fun recoverMiddleware() Middleware {
-    return fun(next Handler) Handler { return next }
-}
-
-// timeoutMiddleware returns middleware that cancels the request context
-// after the given duration and responds with 503 Service Unavailable.
-pub fun timeoutMiddleware(d time.Duration) Middleware {
-    return fun(next Handler) Handler { return next }
-}
-
-// corsMiddleware returns middleware that handles CORS preflight and headers.
-pub fun corsMiddleware(opts CorsOptions) Middleware {
-    return fun(next Handler) Handler { return next }
-}
-
-// metricsMiddleware returns middleware that records Prometheus-style HTTP
-// metrics (request count, duration, in-flight, response size) per route.
-pub fun metricsMiddleware(opts MetricsOptions) Middleware {
-    return fun(next Handler) Handler { return next }
-}
-
-// get issues a GET request to the specified URL using the default client.
-pub fun get(u string) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// post issues a POST request to the specified URL with the given body
-// using the default client.
-pub fun post(u string, contentType string, body io.Reader) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// head issues a HEAD request to the specified URL using the default client.
-pub fun head(u string) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// postForm issues a POST request with URL-encoded form data using the default client.
-pub fun postForm(u string, data url.Values) !Response {
-    return Response{
-        status: .ok,
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        proto: "",
-        contentLength: 0,
-        request: null,
-        uncompressed: false,
-    }
-}
-
-// listenAndServe creates a new Server and listens on the given address.
-pub fun listenAndServe(addr string, handler Handler) !void {
-}
-
-// listenAndServeTls creates a new Server and listens for HTTPS on the given address.
-pub fun listenAndServeTls(addr string, certFile string, keyFile string, handler Handler) !void {
-}
-
-// newRequest creates a new Request with the given method, URL, and optional body.
-pub fun newRequest(method Method, rawUrl string, body io.Reader?) !Request {
-    return Request{
-        method: method,
-        url: try url.parse(rawUrl),
-        header: Header{ data: alloc(map[string][]string) },
-        body: null,
-        host: "",
-        proto: "HTTP/1.1",
-        contentLength: 0,
-        transferEncoding: alloc([]string, 0),
-        close: false,
-        form: null,
-        remoteAddr: "",
-        requestUri: "",
-        ctx: null,
-    }
-}
-
-// newRequestWithContext creates a new Request with the given context.
-pub fun newRequestWithContext(ctx context.Context, method Method, rawUrl string, body io.Reader?) !Request {
-    return newRequest(method, rawUrl, body)
-}
-
-// urlParam extracts a URL parameter by name from the request, as set by the router.
-// Returns "" if the parameter is not present.
-pub fun urlParam(r @Request, name string) string {
-    return ""
-}
-
-// detectContentType implements the MIME sniffing algorithm to determine
-// the Content-Type of the given data. It considers at most the first
-// 512 bytes. Returns "application/octet-stream" if the type cannot be determined.
-pub fun detectContentType(data []byte) string {
-    return "application/octet-stream"
-}
-
-// redirectHandler returns a Handler that redirects each request to the
-// given URL using the given status.
-pub fun redirectHandler(u string, status Status) Handler? {
-    return null
-}
-
-// notFoundHandler returns a HandlerFunc that replies with a 404 Not Found.
-pub fun notFoundHandler() HandlerFunc {
-    return fun(w &ResponseWriter, r @Request) {}
-}
-
-// fileServer returns a Handler that serves HTTP requests with the
-// contents of the file system rooted at root.
-pub fun fileServer(root string) Handler? {
-    return null
-}
-
-// stripPrefix returns a Handler that serves HTTP requests by stripping
-// the given prefix from the request URL path and invoking the handler.
-pub fun stripPrefix(prefix string, handler Handler) Handler? {
-    return null
-}
-
-// serveFile replies to the request with the contents of the named file.
-pub fun serveFile(w &ResponseWriter, r @Request, path string) {
-}
-
-// errorResponse replies to the request with the given error message and status.
-pub fun errorResponse(w &ResponseWriter, message string, status Status) {
-}
-
-// maxBytesReader returns a Reader that reads from r but stops with an
-// error after n bytes. This is useful for limiting the size of incoming request bodies.
-pub fun maxBytesReader(w &ResponseWriter, r io.ReadCloser, n int) io.ReadCloser {
-    return r
+// Protocol tokens use ASCII case only. Unicode fold equivalences
+// must not create additional spellings of a wire value.
+fun equalASCII(a string, b string) bool {
+    return len(a) == len(b) and strings.toLower(a) == strings.toLower(b)
 }

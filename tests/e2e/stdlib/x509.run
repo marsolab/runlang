@@ -1,0 +1,104 @@
+package main
+
+use "crypto/x509"
+use "encoding/base64"
+use "fmt"
+use "os"
+use "strings"
+use "time"
+
+fun load(path string) !x509.Certificate {
+    let data = try os.readFile(path)
+    return try x509.parseCertificate(data)
+}
+
+fun pool(paths string) !x509.CertPool {
+    var result = x509.newCertPool()
+    if paths != "-" {
+        for filename in strings.split(paths, ",") {
+            let cert = try load(filename)
+            let n = result.len()
+            result.addCert(cert)
+            result.addCert(cert)
+            if result.len() != n + 1 or not result.contains(cert.commonName()) { panic("pool") }
+        }
+    }
+    return .ok(result)
+}
+
+fun details(path string) !void {
+    let pem = try os.readFile(path + ".pem")
+    let cert = try x509.parseCertificatePEM(pem)
+    let source = try os.readFile(path)
+    if string(cert.raw) != string(source) { panic("different encoding") }
+    let batch []byte = string(source) + string(source)
+    let parsed = try x509.parseCertificates(batch)
+    if len(parsed) != 2 or parsed[1].commonName() != cert.commonName() { panic("certificate list") }
+    if len(try x509.parseCertificates([]byte{})) != 0 { panic("empty list") }
+    switch x509.parseCertificates(batch[..len(batch) - 1]) {
+        .ok(_) :: { panic("truncated list") },
+        .err(_) :: {},
+    }
+    fmt.println(cert.subject.toString())
+    fmt.println(cert.issuer.toString())
+    fmt.println(cert.notBefore.year(), cert.notAfter.year(), cert.isCA, len(cert.publicKey.bytes()))
+    fmt.println(cert.isValidAt(cert.notBefore), cert.isValidAt(cert.notAfter), cert.isExpired(cert.notAfter))
+    fmt.println(cert.isExpired(cert.notAfter.add(1)), cert.isValidAt(cert.notBefore.add(-1)))
+    fmt.println(strings.join(cert.dnsNames, ","), strings.join(cert.emailAddresses, ","), len(cert.ipAddresses))
+    fmt.println(strings.join(cert.uris, ","), strings.join(cert.policies, ","))
+    fmt.println(strings.join(cert.ocspServers, ","), strings.join(cert.issuingCertificateUrls, ","), strings.join(cert.crlDistributionPoints, ","))
+    fmt.println(len(cert.keyUsage), len(cert.extKeyUsage), len(cert.subjectKeyId), len(cert.authorityKeyId))
+}
+
+fun batch(file string, pem bool) !void {
+    let source string = try os.readFile(file)
+    for line in strings.split(source, "\n") {
+        if line == "-" { break }
+        let data = try base64.stdEncoding.decode(line)
+        if pem {
+            switch x509.parseCertificatePEM(data) {
+                .ok(c) :: { fmt.println(c.commonName()) },
+                .err(e) :: { fmt.println(e) },
+            }
+        } else {
+            switch x509.parseCertificate(data) {
+                .ok(c) :: { fmt.println(c.commonName()) },
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+    }
+}
+
+fun verify(args []string) !void {
+    if args[1] == "--fields" { return try details(args[2]) }
+    if args[1] == "--parse" or args[1] == "--pem" { return try batch(args[2], args[1] == "--pem") }
+    if args[1] == "--system" {
+        var first = try x509.systemCertPool()
+        first.addCert(try load("leaf"))
+        let next = try x509.systemCertPool()
+        fmt.println(first.len(), next.len(), next.contains("root"))
+        return
+    }
+    var cert = try load(args[1])
+    let others = try pool(args[3])
+    var roots = x509.newCertPool()
+    var opts = x509.verifyOptions(null, args[4])
+    if args[2] != "system" {
+        roots = try pool(args[2])
+        opts.roots = @roots
+    }
+    opts.intermediates = @others
+    opts.currentTime = time.unix(1893456000, 0)
+    if len(args) > 5 {
+        if args[5] == "client" { opts.keyUsages = []x509.ExtKeyUsage{x509.ExtKeyUsage.clientAuth} }
+        if args[5] == "modified" {
+            cert.dnsNames = []string{"changed.example"}
+            cert.raw[0] = 0
+        }
+    }
+    fmt.println(try cert.verify(opts))
+}
+
+pub fun main() {
+    switch verify(os.args()) { .ok :: {}, .err(e) :: { fmt.println(e) } }
+}

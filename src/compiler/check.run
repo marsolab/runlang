@@ -25,7 +25,9 @@ fun checkCommand(args []string) int {
     prefix = driverRuntimePrefix(prefix, &issue)
     if issue.diagnostic != "" { fmt.eprintln(issue.diagnostic)
         return 1 }
-    graph := loadGraphForMode(input, prefix, true)
+    loading := profileStart()
+    graph := readPackageGraph(input,prefix,true,true)
+    profileEnd(loading,"load",graph.fileCount,"files")
     if graph.diagnostic != "" { fmt.eprintln(graph.diagnostic)
         return 1 }
     assembly := cliAssembly(graph.root,"",&issue)
@@ -35,7 +37,8 @@ fun checkCommand(args []string) int {
     graph.checkStyle = CheckStyle{rich: true, color: color}
     paths := alloc([]string, graph.fileCount)
     for i in 0..graph.fileCount { paths = append(paths, graph.files[i].path) }
-    result := analyzePackage(paths, &graph, false, false, true)
+    if len(assembly) != 0 { graph.reuse.path = "" }
+    result := checkPackageCached(paths,&graph)
     if result.diagnostic != "" { fmt.eprintln(result.diagnostic)
         return 1 }
     return 0
@@ -96,7 +99,13 @@ fun checkUnit(b &Backend, graph &PackageGraph) {
         b.scopeStart = 0
         b.globals.current = id
         switch n.tag {
-            "fn_decl" :: { checkFunction(b,id) }
+            "fn_decl" :: {
+                if n.rhs != 0 {
+                    if graph.reuse.selective and graph.reuse.skip[b.tokens[b.nodes[n.rhs].mainToken].start] != 0 { continue }
+                    graph.reuse.checked = graph.reuse.checked + 1
+                }
+                checkFunction(b,id)
+            }
             "let_decl","var_decl" :: { checkGlobal(b,id) }
             "type_decl","struct_decl","type_alias" :: {
                 if n.tag != "type_alias" { validateImplements(b,id) }
@@ -144,7 +153,9 @@ fun checkGlobal(b &Backend, id int) string {
     b.scopeStart = count
     var ty = ""
     if n.lhs != 0 { ty = backendType(b,n.lhs) }
-    if n.rhs != 0 {
+    if n.rhs != 0 and b.nodes[n.rhs].tag == "embed_literal" {
+        resolveEmbed(b,n.rhs,ty)
+    } else if n.rhs != 0 {
         got := checkExpr(b,n.rhs,ty)
         if got == "void" { backendError(b,id,"global requires a value type") }
         else if ty == "" { ty = got }

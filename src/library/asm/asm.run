@@ -85,18 +85,10 @@ pub fun prefetch(addr &byte) {
     __builtin_prefetch(addr)
 }
 
-// cacheLineSize returns the L1 data cache line size in bytes.
+// cacheLineSize returns the host's reported data cache line size in bytes.
+// When the host does not expose this value the portable estimate is 64.
 pub fun cacheLineSize() int {
-    if isX8664 {
-        return 64
-    }
-    if isAarch64 {
-        return 64
-    }
-    if isRiscv64 {
-        return 64
-    }
-    return 64
+    return __builtin_runtime_cache_line_size()
 }
 
 // flushCacheLine flushes the cache line containing the given address.

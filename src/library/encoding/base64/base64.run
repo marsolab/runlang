@@ -1,5 +1,8 @@
 package base64
 
+use "strings"
+use "unsafe"
+
 // Encoding defines the encoding/decoding scheme using a 64-character alphabet.
 pub Encoding struct {
     alphabet string
@@ -35,34 +38,123 @@ pub type Base64Error = .invalidCharacter
     | .invalidPadding
     | .invalidLength
 
-// encode returns the base64 encoding of src using the given encoding.
+// encode returns the base64 encoding of src.
 pub fun (enc @Encoding) encode(src []byte) string {
-    return ""
+    return string(enc.encodeToBytes(src))
 }
 
-// decode decodes the base64 encoded string src using the given encoding.
+// decode ignores CR and LF, but rejects other non-alphabet characters.
+// Like decodeBytes, it accepts nonzero unused bits in the last quantum.
 pub fun (enc @Encoding) decode(src string) ![]byte {
-    return alloc([]byte, 0)
+    return enc.decodeBytes(src)
 }
 
-// encodeToBytes encodes src and returns the result as a byte slice.
+// encodeToBytes emits one four-character group per three input bytes.
 pub fun (enc @Encoding) encodeToBytes(src []byte) []byte {
-    return alloc([]byte, 0)
+    if len(enc.alphabet) != 64 { panic("base64: uninitialized encoding") }
+    let abc []byte = enc.alphabet
+    let out []byte = strings.repeat(" ", enc.encodedLen(len(src)))
+    let alphabet = unsafe.sliceData(abc)
+    let output = unsafe.sliceData(out)
+    // Only take writable pointers to local storage. An input can be a
+    // read-only field, even when passed by value as a byte slice.
+    // Each group reads three bytes, addresses only the 64 alphabet entries
+    // and writes four of the bytes reserved by encodedLen.
+    var i = 0
+    var j = 0
+    for i + 2 < len(src) {
+        let a = int(src[i])
+        let b = int(src[i + 1])
+        let c = int(src[i + 2])
+        unsafe.storeByte(output + j, unsafe.loadByte(alphabet + a / 4))
+        unsafe.storeByte(output + j + 1, unsafe.loadByte(alphabet + a % 4 * 16 + b / 16))
+        unsafe.storeByte(output + j + 2, unsafe.loadByte(alphabet + b % 16 * 4 + c / 64))
+        unsafe.storeByte(output + j + 3, unsafe.loadByte(alphabet + c % 64))
+        i = i + 3
+        j = j + 4
+    }
+    if i < len(src) {
+        let a = src[i]
+        out[j] = abc[a / 4]
+        if i + 1 < len(src) {
+            let b = src[i + 1]
+            out[j + 1] = abc[a % 4 * 16 + b / 16]
+            out[j + 2] = abc[b % 16 * 4]
+        } else {
+            out[j + 1] = abc[a % 4 * 16]
+            if enc.padding != 0 { out[j + 2] = enc.padding }
+        }
+        if enc.padding != 0 { out[j + 3] = enc.padding }
+    }
+    return out
 }
 
-// decodeBytes decodes the base64 encoded byte slice src.
+// decodeBytes checks padding even across line breaks. Discard the unused
+// low bits of a partial group, matching non-strict RFC 4648 decoding.
 pub fun (enc @Encoding) decodeBytes(src []byte) ![]byte {
-    return alloc([]byte, 0)
+    if len(enc.alphabet) != 64 { return Base64Error.invalidCharacter }
+    let table []byte = strings.repeat(string([]byte{255}), 256)
+    for i in 0..64 { table[enc.alphabet[i]] = byte(i) }
+    let out []byte = strings.repeat(" ", enc.decodedLen(len(src)))
+    let output = unsafe.sliceData(out)
+    let reverse = unsafe.sliceData(table)
+    let padding = int(enc.padding)
+    var written = 0
+    var digits = 0
+    var pads = 0
+    var acc = 0
+    for i in 0..len(src) {
+        let c = int(src[i])
+        if c == 13 or c == 10 { continue }
+        if padding != 0 and c == padding {
+            if digits < 2 or digits + pads >= 4 { return Base64Error.invalidPadding }
+            pads = pads + 1
+            continue
+        }
+        let value = unsafe.loadByte(reverse + c)
+        if value == 255 { return Base64Error.invalidCharacter }
+        if pads != 0 { return Base64Error.invalidPadding }
+        acc = acc * 64 + value
+        digits = digits + 1
+        // Each four digits contribute three bytes to decodedLen. No raw
+        // writes are made for padding, whitespace or incomplete groups.
+        if digits == 4 {
+            unsafe.storeByte(output + written, acc / 65536)
+            unsafe.storeByte(output + written + 1, acc / 256 % 256)
+            unsafe.storeByte(output + written + 2, acc % 256)
+            written = written + 3
+            acc = 0
+            digits = 0
+        }
+    }
+    if pads != 0 and digits + pads != 4 { return Base64Error.invalidPadding }
+    if digits == 1 or (padding != 0 and digits != 0 and pads == 0) {
+        return Base64Error.invalidLength
+    }
+    if digits == 2 {
+        out[written] = byte(acc / 16)
+        written = written + 1
+    }
+    if digits == 3 {
+        out[written] = byte(acc / 1024)
+        out[written + 1] = byte(acc / 4 % 256)
+        written = written + 2
+    }
+    return .ok(out[..written])
 }
 
-// encodedLen returns the length in bytes of the base64 encoding of
-// an input buffer of length n.
+// encodedLen returns the encoded length, or zero for non-positive input.
 pub fun (enc @Encoding) encodedLen(n int) int {
-    return 0
+    if n <= 0 { return 0 }
+    var tail = 0
+    if n % 3 != 0 { tail = if enc.padding == 0 :: n % 3 + 1 else 4 }
+    if n / 3 > (0x7fffffffffffffff - tail) / 4 { panic("base64: input too large") }
+    return n / 3 * 4 + tail
 }
 
-// decodedLen returns the maximum length in bytes of the decoded data
-// corresponding to n bytes of base64-encoded data.
+// decodedLen returns the maximum decoded size before removing padding.
 pub fun (enc @Encoding) decodedLen(n int) int {
-    return 0
+    if n <= 0 { return 0 }
+    if enc.padding != 0 { return n / 4 * 3 }
+    return n / 4 * 3 + n % 4 * 3 / 4
 }

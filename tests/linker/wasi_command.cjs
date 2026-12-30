@@ -8,4 +8,8 @@ assert(WebAssembly.validate(bytes));
 const moduleObject = new WebAssembly.Module(bytes);
 assert(WebAssembly.Module.imports(moduleObject).every(x => x.module === 'wasi_snapshot_preview1'));
 const wasi = new WASI({ version: 'preview1', args: ['hello', ...process.argv.slice(3)], returnOnExit: true });
-process.exitCode = wasi.start(new WebAssembly.Instance(moduleObject, wasi.getImportObject()));
+// Node 18 exposes the same Preview 1 imports directly on the instance.
+const imports = typeof wasi.getImportObject === 'function'
+  ? wasi.getImportObject()
+  : { wasi_snapshot_preview1: wasi.wasiImport };
+process.exitCode = wasi.start(new WebAssembly.Instance(moduleObject, imports));

@@ -1,0 +1,117 @@
+package tls
+
+use "net"
+use "crypto/ecdh"
+
+fun (h &Flight) serverHandshake() !void {
+    h.first = true
+    let first = try h.expect(1)
+    try h.boundary()
+    let hello = try parseHello(first)
+    let selection = try h.negotiate(@hello)
+    if h.info.version == versionTLS12 {
+        try h.server12(@hello, selection)
+        return
+    }
+    h.compatibility = true
+    if hasKey(hello.shares, selection.group) {
+        try h.server13(@hello, selection)
+        return
+    }
+    h.retryTranscript(selection.suite)
+    try h.serverHello(@hello, selection, retryRandom, []byte{}, true)
+    let second = try h.expect(1)
+    try h.boundary()
+    let retry = try parseHello(second)
+    if not retryMatches(@hello, @retry, selection.group) { return TlsError.illegalParameter }
+    try h.server13(@retry, selection)
+}
+
+fun (h &Flight) server13(hello @Request, chosen Choice) !void {
+    let key = try ecdh.generateKey(try groupCurve(chosen.group))
+    let shared = try sharedKey(@key, chosen.group, hello.shares[chosen.group])
+    defer erase(shared)
+    let random = try serverRandom(false)
+    try h.serverHello(hello, chosen, random, key.publicKey().bytes(), false)
+    let master = try h.protect13(chosen.suite, shared, true)
+    defer erase(master)
+    var ext Packet
+    ext.negotiated(h.info.negotiatedProtocol)
+    var body Packet
+    try body.recordExtensions(@ext)
+    try h.send(8, body.data())
+    let cert = h.cfg.certificates[chosen.pair]
+    try h.send(11, try sendChain(@cert, true))
+    let proof = try signed(@cert, chosen.scheme, h.verifyContext())
+    try h.send(15, proof)
+    let finished = try h.finishedValue(h.tx.secret)
+    try h.send(20, finished)
+    let inbound = try h.applicationKey(master, "c ap traffic")
+    let outbound = try h.applicationKey(master, "s ap traffic")
+    let expected = try h.finishedValue(h.rx.secret)
+    // After server Finished all outgoing alerts use application keys.
+    erase(h.tx.secret)
+    h.tx = outbound
+    try h.verifyFinished(expected)
+    erase(h.rx.secret)
+    h.rx = inbound
+}
+
+fun (h &Flight) server12(hello @Request, chosen Choice) !void {
+    let random = try serverRandom(h.cfg.modern())
+    try h.serverHello(hello, chosen, random, []byte{}, false)
+    let cert = h.cfg.certificates[chosen.pair]
+    try h.send(11, try sendChain(@cert, false))
+    let key = try ecdh.generateKey(try groupCurve(chosen.group))
+    var params Packet
+    params.u8(3)
+    params.u16(chosen.group)
+    params.vector(1, key.publicKey().bytes())
+    let proof = concat([][]byte{hello.random, random, params.data()})
+    params.put(try signed(@cert, chosen.scheme, proof))
+    try h.send(12, params.data())
+    try h.send(14, []byte{})
+    var r = cursor(try h.expect(16))
+    let point = try r.vector(1)
+    try r.end()
+    let shared = try sharedKey(@key, chosen.group, point)
+    defer erase(shared)
+    let keys = try session12(chosen.suite, shared, h.transcript.bytes(), random, hello.random)
+    defer erase(keys.master)
+    try h.change12(keys.client)
+    let expected = h.verifyData(keys.master, "client finished")
+    try h.verifyFinished(expected)
+    try h.sendChange12(keys.server)
+    let finished = h.verifyData(keys.master, "server finished")
+    try h.send(20, finished)
+}
+
+pub fun (l &Listener) accept() !Conn {
+    var h Flight
+    h.cfg = l.config
+    try h.cfg.validate()
+    h.conn = try l.inner.accept()
+    return try h.completeServer()
+}
+
+// server performs a handshake on an accepted stream. It does not accept
+// another connection and respects deadlines already set on the stream.
+pub fun server(conn net.Conn, config @Config) !Conn {
+    var h Flight
+    h.cfg = config.*
+    h.conn = conn
+    try h.cfg.validate()
+    return try h.completeServer()
+}
+
+fun (h &Flight) completeServer() !Conn {
+    switch h.serverHandshake() {
+        .err(e) :: {
+            h.tx.fatal(h.conn, e)
+            h.conn.close()
+            return .err(e)
+        },
+        .ok :: {},
+    }
+    return connected(h.conn, h.info, h.rx, h.tx)
+}

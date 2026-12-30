@@ -1,0 +1,226 @@
+package grpc
+
+use "context"
+use "crypto/rand"
+use "crypto/tls"
+use "net"
+use "net/internal/h2"
+use "strings"
+use "sync"
+use "time"
+
+// Each option changes one setting. Later security choices replace earlier
+// choices, without resetting the connection timeout.
+pub DialOption struct {
+    security bool
+    insecure bool
+    tlsConfig tls.Config?
+    timed bool
+    timeout time.Duration
+}
+
+pub fun withInsecure() DialOption {
+    var option DialOption
+    option.security = true
+    option.insecure = true
+    return option
+}
+
+pub fun withTimeout(d time.Duration) DialOption {
+    var option DialOption
+    option.timed = true
+    option.timeout = d
+    return option
+}
+
+pub fun withTlsConfig(cfg tls.Config) DialOption {
+    var option DialOption
+    option.security = true
+    option.tlsConfig = cfg
+    return option
+}
+
+Channel struct {
+    mu sync.Mutex
+    closed bool
+    connecting context.CancelResult?
+    current h2.Session?
+    backoff int
+    retry int
+}
+
+pub ClientConn struct {
+    target string
+    options DialOption
+    state []Channel
+}
+
+// dial validates the address now and connects lazily on the first RPC.
+// Copies share a connection and reconnect only before a new RPC.
+pub fun dial(target string, opts ...DialOption) !ClientConn {
+    let address = strings.trimPrefix(target, "dns:///")
+    let parts = try net.splitHostPort(address)
+    if parts.host == "" or strings.contains(parts.host, "/") { return GrpcError.connectionFailed }
+    var options DialOption
+    options.timeout = time.Duration(30 * time.second)
+    for o in opts {
+        if o.security {
+            options.insecure = o.insecure
+            options.tlsConfig = o.tlsConfig
+        }
+        if o.timed { options.timeout = o.timeout }
+    }
+    if int(options.timeout) < 0 { return GrpcError.connectionFailed }
+    var channel Channel
+    return ClientConn{target: address, options: options, state: []Channel{channel}}
+}
+
+pub fun (cc &ClientConn) close() !void {
+    if len(cc.state) == 0 { return }
+    cc.state[0].mu.lock()
+    cc.state[0].closed = true
+    if cc.state[0].connecting != null {
+        var pending = __builtin_unwrap(cc.state[0].connecting)
+        pending.cancel()
+    }
+    let session = cc.state[0].current
+    cc.state[0].current = null
+    cc.state[0].mu.unlock()
+    if session != null {
+        let active = __builtin_unwrap(session)
+        active.close()
+    }
+}
+
+fun (ch &Channel) delay() {
+    let cap = 120 * time.second
+    if ch.backoff == 0 { ch.backoff = time.second }
+    else { ch.backoff = ch.backoff * 8 / 5 }
+    if ch.backoff > cap { ch.backoff = cap }
+    var delay = ch.backoff
+    switch rand.intn(401) {
+        .ok(n) :: { delay = delay * (800 + n) / 1000 },
+        .err(_) :: {},
+    }
+    if delay > cap { delay = cap }
+    ch.retry = time.monotonicNanos() + delay
+}
+
+fun unavailable() string { return newStatus(Code.unavailable, "connection closed").message() }
+
+fun (cc &ClientConn) connect(ctx context.Context) !h2.Session {
+    if len(cc.state) == 0 { return .err(unavailable()) }
+    // Context methods can be supplied by the caller. Invoke them outside
+    // the channel lock, including when a pending dial is cancelled.
+    var pending = context.withCancel(ctx)
+    defer pending.cancel()
+    for {
+        let stopped = cause(ctx)
+        if stopped.code != Code.ok { return .err(stopped.message()) }
+        cc.state[0].mu.lock()
+        if cc.state[0].closed {
+            cc.state[0].mu.unlock()
+            return .err(unavailable())
+        }
+        if cc.state[0].current != null {
+            let existing = __builtin_unwrap(cc.state[0].current)
+            if existing.available() {
+                cc.state[0].mu.unlock()
+                return existing
+            }
+            cc.state[0].current = null
+        }
+        if cc.state[0].connecting == null and cc.state[0].retry <= time.monotonicNanos() {
+            cc.state[0].connecting = pending
+            cc.state[0].mu.unlock()
+            break
+        }
+        cc.state[0].mu.unlock()
+        time.sleep(time.millisecond)
+    }
+    var wait = int(cc.options.timeout)
+    if wait == 0 { wait = 30 * time.second }
+    // Only the pending dial is bounded by the first RPC. The SETTINGS
+    // acknowledgement belongs to the shared connection and may arrive
+    // after the first call has already timed out.
+    var settings h2.Options
+    settings.grpc = true
+    settings.maxList = 16384
+    settings.settingsTimeout = wait
+    switch ctx.deadline() {
+        .some(deadline) :: {
+            let remaining = int(time.until(deadline))
+            if remaining < wait { wait = if remaining > 0 :: remaining else 1 }
+        },
+        .null :: {},
+    }
+    let dialed = h2.dial(cc.target, cc.options.insecure, cc.options.tlsConfig, wait, settings, pending.ctx)
+    let err = cause(ctx)
+    cc.state[0].mu.lock()
+    cc.state[0].connecting = null
+    switch dialed {
+        .ok(session) :: {
+            if cc.state[0].closed {
+                cc.state[0].mu.unlock()
+                session.close()
+                return .err(unavailable())
+            }
+            cc.state[0].current = session
+            cc.state[0].retry = 0
+            cc.state[0].backoff = 0
+            cc.state[0].mu.unlock()
+            return session
+        },
+        .err(e) :: {
+            let closed = cc.state[0].closed
+            if not closed and err.code == Code.ok { cc.state[0].delay() }
+            cc.state[0].mu.unlock()
+            if closed { return .err(unavailable()) }
+            if err.code != Code.ok { return .err(err.message()) }
+            return .err(newStatus(Code.unavailable, e).message())
+        },
+    }
+}
+
+fun (cc &ClientConn) open(ctx context.Context, method string) !h2.Stream {
+    if not validMethod(method) { return .err(newStatus(Code.invalidArgument, "invalid RPC method").message()) }
+    let session = try cc.connect(ctx)
+    let fields = try requestHeaders(ctx, cc.target, cc.options.insecure, method)
+    switch session.open(ctx, fields, false) {
+        .ok(stream) :: { return stream },
+        .err(e) :: { return .err(failed(ctx, e).message()) },
+    }
+}
+
+pub fun (cc &ClientConn) invoke(ctx context.Context, method string, req []byte) ![]byte {
+    let stream = try cc.open(ctx, method)
+    defer stream.release()
+    switch sendMessage(stream, req, true) {
+        .ok :: {},
+        .err(e) :: { return .err(failed(ctx, e).message()) },
+    }
+    var rx Receiver
+    var response = []byte{}
+    switch rx.next(stream, ctx) {
+        .ok(data) :: { response = data },
+        .err(e) :: {
+            if e == "GrpcError.endOfStream" { return .err(newStatus(Code.internal, "missing unary response").message()) }
+            return .err(e)
+        },
+    }
+    switch rx.next(stream, ctx) {
+        .ok(_) :: { return .err(newStatus(Code.internal, "multiple unary responses").message()) },
+        .err(e) :: {
+            if e != "GrpcError.endOfStream" { return .err(e) }
+        },
+    }
+    return .ok(response)
+}
+
+pub fun (cc &ClientConn) newStream(ctx context.Context, method string) !ClientStream {
+    let stream = try cc.open(ctx, method)
+    var rx Receiver
+    var tx Sender
+    let call ClientStream = ClientCall{stream: stream, ctx: ctx, input: []Receiver{rx}, output: []Sender{tx}}
+    return call
+}

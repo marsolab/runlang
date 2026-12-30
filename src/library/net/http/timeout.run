@@ -1,0 +1,118 @@
+package http
+
+use "context"
+use "sync"
+use "time"
+
+// A timeout response is atomic. Buffer at most 32 MiB per handler and
+// reject further writes after the deadline. Nonpositive durations disable
+// the layer, preserving the underlying writer's streaming behavior.
+pub fun timeoutMiddleware(d time.Duration) Middleware {
+    return fun(next Handler) Handler {
+        if int(d) <= 0 { return next }
+        return Timed{duration: d, next: next}
+    }
+}
+
+Timed struct {
+    implements { Handler }
+    duration time.Duration
+    next Handler
+}
+
+TimedRequest struct {
+    request Request
+    handler Handler
+    output []ResponseWriter
+    wake context.CancelResult
+    protected bool
+}
+
+var timerLock sync.Mutex
+var timerId int
+var timedRequests = alloc(map[int]TimedRequest)
+
+fun schedule(job TimedRequest) int {
+    timerLock.lock()
+    defer timerLock.unlock()
+    timerId = timerId + 1
+    timedRequests[timerId] = job
+    return timerId
+}
+
+// The owner and the worker exchange only a scalar ID and a rendezvous.
+// The worker keeps its result alive until the owner has copied it.
+fun timedWorker(id int, release chan bool, finished chan bool) {
+    timerLock.lock()
+    var job = timedRequests[id]
+    delete(timedRequests, id)
+    timerLock.unlock()
+    var ok = true
+    if job.protected { ok = protectedHandler(job.handler, &job.output[0], @job.request) }
+    else { job.handler.serveHttp(&job.output[0], @job.request) }
+    job.wake.cancel()
+    finished <- ok
+    <-release
+    finished <- true
+}
+
+fun publish(w &ResponseWriter, reply @ResponseWriter) {
+    if len(reply.bodyOverflow) > 0 and reply.bodyOverflow[0] { w.closing = true }
+    if reply.failed {
+        errorResponse(w, "Internal Server Error", Status.internalServerError)
+        return
+    }
+    w.pending = reply.pending.clone()
+    if not reply.written { return }
+    w.pending = reply.fields.clone()
+    w.writeHeader(reply.status)
+    if w.method == Method.head { w.count = reply.count }
+    else if reply.count != 0 { w.write(reply.buffered.bytes()) }
+}
+
+fun timedOut(w &ResponseWriter) {
+    w.closing = true
+    w.pending.del("Content-Length")
+    w.setHeader("Content-Type", "text/plain; charset=utf-8")
+    w.writeHeader(Status.serviceUnavailable)
+    w.writeString("http: Handler timeout")
+    w.finish()
+    switch w.conn {
+        .some(conn) :: { conn.close() },
+        .null :: {},
+    }
+}
+
+fun (t Timed) serveHttp(w &ResponseWriter, r @Request) {
+    var parent = context.empty()
+    switch r.ctx {
+        .some(ctx) :: { parent = ctx },
+        .null :: {},
+    }
+    var timer = context.withTimeout(parent, t.duration)
+    defer timer.cancel()
+    let wake = context.withCancel(timer.ctx)
+    let signal = wake.ctx.done()
+    var request = r.clone()
+    request.ctx = timer.ctx
+    var reply = writerFor(@request, null)
+    reply.pending = w.pending.clone()
+    reply.limit = 32 * 1024 * 1024
+    reply.deadline = timer.ctx
+    var output = []ResponseWriter{reply}
+    let release = alloc(chan bool)
+    let finished = alloc(chan bool)
+    let id = schedule(TimedRequest{request: request, handler: t.next, output: output, wake: wake,
+        protected: __builtin_runtime_protected() > 0})
+    run timedWorker(id, release, finished)
+    <-signal
+    let expired = timer.ctx.err() != null
+    if expired { timedOut(w) }
+    let ok = <-finished
+    if ok and not expired { publish(w, @output[0]) }
+    // The 503 is already on the wire. Keep borrowed handlers and request
+    // data live until even an uncooperative callback has stopped using them.
+    release <- true
+    <-finished
+    if not ok and not expired { panic("http: panic in timed handler") }
+}

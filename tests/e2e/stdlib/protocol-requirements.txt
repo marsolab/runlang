@@ -1,0 +1,6 @@
+# Independent HTTP/2, HPACK and gRPC peers. Only used by tests.
+grpcio==1.86.1
+h2==4.4.1
+hpack==4.2.0
+hyperframe==6.2.1
+typing-extensions==4.16.0

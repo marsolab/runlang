@@ -29,6 +29,7 @@ int64_t run_native_dynamic_equal(int64_t p_a, int64_t p_b);
 void run_native_dynamic_require(int64_t p_ok, int64_t p_name, int64_t p_primitive);
 int64_t run_native_dispatch_prepare(int64_t p_value, int64_t p_index);
 int64_t run_native_dispatch_receiver(int64_t p_frame, int64_t p_slot, int64_t p_packet, int64_t p_depth);
+int64_t run_native_dynamic_info(int64_t p_value, int64_t p_op, int64_t p_index);
 void run_native_cell_take(run_native_cell_t * p_from, run_native_cell_t * p_to, void const * p_dest);
 void run_native_cell_claim(int64_t p_frame, run_native_cell_t * p_value, int64_t p_depth, void const * p_dest);
 void run_native_cell_store(int64_t p_frame, run_native_cell_t * p_dst, run_native_cell_t p_src, int64_t p_depth);

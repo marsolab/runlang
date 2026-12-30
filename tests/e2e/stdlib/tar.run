@@ -1,0 +1,178 @@
+package main
+
+use "archive/tar"
+use "bytes"
+use "fmt"
+use "hash/crc32"
+use "io"
+use "os"
+use "strings"
+use "time"
+
+Source struct {
+    implements { io.Reader }
+    data []byte
+    pos int
+}
+
+fun (s &Source) read(buf []byte) !int {
+    var n = len(s.data) - s.pos
+    if n > len(buf) { n = len(buf) }
+    if n > 113 { n = 113 }
+    copy(buf, s.data[s.pos..s.pos + n])
+    s.pos = s.pos + n
+    return n
+}
+
+Sink struct {
+    implements { io.Writer }
+    buf bytes.Buffer
+    stop bool
+}
+
+fun (s &Sink) write(data []byte) !int {
+    if s.stop { return errors.new("disk full") }
+    if len(data) > 31 { return s.buf.write(data[..31]) }
+    return s.buf.write(data)
+}
+
+fun kind(flag tar.TypeFlag) string {
+    switch flag {
+        .regular :: { return "0" },
+        .link :: { return "1" },
+        .symlink :: { return "2" },
+        .character :: { return "3" },
+        .block :: { return "4" },
+        .directory :: { return "5" },
+        .fifo :: { return "6" },
+    }
+    return "?"
+}
+
+fun inspect(input []byte, mode string) !void {
+    var src = Source{data: input, pos: 0}
+    var reader = tar.newReader(&src)
+    let scratch = bytes.repeat([]byte{0}, 257)
+    for {
+        let next = try reader.next()
+        if next == null { break }
+        let h = __builtin_unwrap(next)
+        if mode == "skip" {
+            fmt.println(h.name, try reader.read(scratch[..1]))
+            continue
+        }
+        if mode == "first" {
+            fmt.println(h.name, h.size, h.uid, h.gid, h.modTime.unixSeconds())
+            return
+        }
+        var size = 0
+        var sum = 0
+        for {
+            let n = try reader.read(scratch)
+            if n == 0 { break }
+            size = size + n
+            sum = crc32.update(sum, @crc32.ieeeTable, scratch[..n])
+        }
+        if size != h.size { panic("size mismatch") }
+        fmt.printf("%s|%s|%s|%d|%d|%d|%d|%s|%s|%d|%d|%d|%d|%x\n",
+            h.name, h.linkName, kind(h.typeFlag), h.size, h.mode, h.uid, h.gid, h.uname, h.gname,
+            h.modTime.unixSeconds(), int(h.modTime.sub(time.unix(h.modTime.unixSeconds(), 0))),
+            h.devMajor, h.devMinor, sum)
+    }
+    let again = try reader.next()
+    if again != null { panic("non-sticky EOF") }
+    fmt.println("end")
+}
+
+fun example(dst string) !void {
+    var sink Sink
+    var writer = tar.newWriter(&sink)
+    var h tar.Header
+    h.name = "sample"
+    h.mode = 420
+    h.uid = 1000
+    h.gid = 100
+    h.uname = "user"
+    h.gname = "group"
+    h.size = 513
+    h.modTime = time.unix(1709251199, 0)
+    try writer.writeHeader(@h)
+    try writer.write(bytes.repeat([]byte{97}, 512))
+    try writer.write("Z")
+    try writer.flush()
+    try writer.flush()
+    h.name = strings.repeat("x", 120) + "/part"
+    h.size = 0
+    try writer.writeHeader(@h)
+    h.name = "dir"
+    h.typeFlag = tar.TypeFlag.directory
+    try writer.writeHeader(@h)
+    h.name = "dir/é" + strings.repeat("p", 300)
+    h.typeFlag = tar.TypeFlag.regular
+    h.size = 1
+    h.uid = 2500000
+    h.gid = 9000000
+    h.uname = strings.repeat("owner", 9)
+    h.gname = strings.repeat("group", 9)
+    h.modTime = time.unix(-1, 750000000)
+    try writer.writeHeader(@h)
+    try writer.write("X")
+    h.typeFlag = tar.TypeFlag.symlink
+    h.linkName = h.name
+    h.name = "link"
+    h.modTime = time.unix(2026, 123456789)
+    try writer.writeHeader(@h)
+    try writer.close()
+    try writer.close()
+    try os.writeFile(dst, sink.buf.bytes())
+}
+
+fun error(v !void) {
+    switch v {
+        .ok :: { panic("missing error") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun invalid() !void {
+    var sink Sink
+    var writer = tar.newWriter(&sink)
+    var h tar.Header
+    error(writer.writeHeader(@h))
+    h.name = string([]byte{97, 0, 98})
+    error(writer.writeHeader(@h))
+    h.name = "valid"
+    h.size = -1
+    error(writer.writeHeader(@h))
+    h.size = 2
+    try writer.writeHeader(@h)
+    try writer.write("a")
+    error(writer.flush())
+    error(writer.writeHeader(@h))
+    switch writer.write("bc") {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("long write") },
+    }
+    try writer.close()
+    error(writer.writeHeader(@h))
+    let data = sink.buf.bytes()
+    fmt.println(len(data), string(data[512..514]), int(data[514]))
+    sink.stop = true
+    var stopped = tar.newWriter(&sink)
+    error(stopped.writeHeader(@h))
+    sink.stop = false
+    error(stopped.close())
+}
+
+fun check(args []string) !void {
+    if len(args) == 1 { try invalid() }
+    else if args[1] == "write" { try example(args[2]) }
+    else { try inspect(try os.readFile(args[2]), args[1]) }
+}
+
+pub fun main() {
+    switch check(os.args()) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

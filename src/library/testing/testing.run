@@ -1,15 +1,26 @@
 package testing
 
+use "encoding/hex"
+use "errors"
 use "fmt"
+use "hash/crc32"
+use "math/rand"
+use "os"
+use "regex"
+use "runtime"
+use "strconv"
+use "strings"
+use "time"
+use "unsafe"
 
 // Operator represents a test comparison operator used with the `expect` keyword.
 // Operators are created via methods on T (t.eq, t.gt, t.contains, etc.)
 // and describe how to compare a value against an expectation.
 pub Operator struct {
     kind    OperatorKind
-    want    any = null
-    extra   any = null
-    inner   []Operator = []Operator{}
+    want    any
+    extra   any
+    inner   []Operator
 }
 
 // OperatorKind enumerates the built-in comparison operators.
@@ -23,185 +34,671 @@ pub type OperatorKind = .eq | .ne | .gt | .gte | .lt | .lte | .between
 
 // --- Test Context ---
 
-// T is the test context passed explicitly to test blocks via (t).
-// Provides logging, failure control, subtests, and operator methods.
-pub T struct {
-    name      string
-    failed    bool
-    skipped   bool
-    logBuf    []string
-    parent    (&T)?
-    isParallel bool
-    deadlineMs int
-    tempDirVal string?
+type Child struct {
+    name string
+    body fun(t &T)
 }
 
-// log records a message in the test log.
-// Messages are only printed on failure or when running with -v.
+// Each top-level case owns its context. The rendezvous with the package
+// runner in parallel happens before the body continues on its green thread.
+pub T struct {
+    name string
+    failed bool
+    skipped bool
+    stopped bool
+    active bool
+    isParallel bool
+    subtest bool
+    verbose bool
+    logBuf []string
+    reports []string
+    postponed []Child
+    deadlineNs int
+    tempDirVal string
+    events chan string
+    resume chan bool
+}
+
 pub fun (t &T) log(msg string) {
+    t.active = true
     t.logBuf = append(t.logBuf, msg)
 }
 
-// logf records a formatted message in the test log.
 pub fun (t &T) logf(format string, args ...any) {
     t.log(fmt.sprintf(format, args))
 }
 
-// fail marks the test as failed but continues execution.
 pub fun (t &T) fail() {
+    t.active = true
     t.failed = true
 }
 
-// failNow marks the test as failed and stops execution immediately.
 pub fun (t &T) failNow() {
-    t.failed = true
+    t.fail()
+    t.stopped = true
 }
 
-// error logs a message and marks the test as failed.
 pub fun (t &T) error(msg string) {
     t.log(msg)
     t.fail()
 }
 
-// errorf logs a formatted message and marks the test as failed.
 pub fun (t &T) errorf(format string, args ...any) {
     t.error(fmt.sprintf(format, args))
 }
 
-// fatal logs a message, marks the test as failed, and stops immediately.
 pub fun (t &T) fatal(msg string) {
     t.log(msg)
     t.failNow()
 }
 
-// fatalf logs a formatted message, marks the test as failed, and stops immediately.
 pub fun (t &T) fatalf(format string, args ...any) {
     t.fatal(fmt.sprintf(format, args))
 }
 
-// skip marks the test as skipped and stops execution.
 pub fun (t &T) skip(reason string) {
     t.skipped = true
+    t.stopped = true
     t.log("skipped: " + reason)
 }
 
-// run launches a subtest with the given name and body.
-// Subtests run as independent test units with their own T context.
-pub fun (t &T) run(name string, body fun(t &T)) {
-    var child = T{
-        name: name,
-        failed: false,
-        skipped: false,
-        logBuf: alloc([]string, 0),
-        parent: t,
-        isParallel: false,
-        deadlineMs: t.deadlineMs,
-        tempDirVal: null,
+fun cleanName(name string) string {
+    var buf = alloc([]byte, len(name))
+    for c in name {
+        if c <= 32 or c == 127 { buf = append(buf, '_') }
+        else { buf = append(buf, c) }
     }
+    return string(buf)
+}
+
+fun elapsed(ns int) string {
+    return strconv.formatFloat(f64(ns) / 1000000000.0, 'f', 2) + "s"
+}
+
+fun (t &T) report(label string, ns int) string {
+    var status = "PASS"
+    if t.failed { status = "FAIL" }
+    else if t.skipped { status = "SKIP" }
+    else if not t.verbose { return strings.join(t.reports, "") }
+    var out strings.Builder
+    out.writeString("--- " + status + ": " + label + " (" + elapsed(ns) + ")\n")
+    if t.failed or t.verbose {
+        for line in t.logBuf { out.writeString("    " + strings.replace(line, "\n", "\n    ") + "\n") }
+    }
+    for report in t.reports { out.writeString(report) }
+    return out.string()
+}
+
+fun (t &T) finish() {
+    for pending in t.postponed { t.runChild(pending, true) }
+    if t.tempDirVal != "" {
+        switch os.removeAll(t.tempDirVal) {
+            .ok :: {},
+            .err(e) :: { t.error("removing " + t.tempDirVal + ": " + e) },
+        }
+        t.tempDirVal = ""
+    }
+}
+
+fun (t &T) runChild(item Child, resume bool) {
+    var child T
+    child.name = item.name
+    child.deadlineNs = t.deadlineNs
+    child.verbose = t.verbose
+    child.subtest = true
+    child.isParallel = resume
+    let started = time.monotonicNanos()
+    let body = item.body
     body(&child)
-    if child.failed {
-        t.failed = true
+    if child.isParallel and not resume and not child.failed {
+        t.postponed = append(t.postponed, item)
+        return
+    }
+    child.finish()
+    let report = child.report(child.name, time.monotonicNanos() - started)
+    if report != "" { t.reports = append(t.reports, report) }
+    if child.failed { t.fail() }
+}
+
+// A subtest's failure belongs to the parent as well. Its skip is local.
+pub fun (t &T) run(name string, body fun(t &T)) {
+    t.active = true
+    let qualified = if t.name == "" :: cleanName(name) else t.name + "/" + cleanName(name)
+    t.runChild(Child{name: qualified, body: body}, false)
+}
+
+// Dynamic primitive tags match nativeFormatKind + 1. The compiler emits
+// typed element loads only for shapes that enter a dynamic box in this
+// program. No field names or addresses are exported from this package.
+let sequenceKind = 20
+let dictionaryKind = 21
+let channelKind = 22
+let resultKind = 23
+let fixedKind = 24
+let sumKind = 25
+let recordKind = 26
+let functionKind = 27
+let aliasKind = 28
+let pointerKind = 29
+
+fun kind(v any) int { return __builtin_test_kind(v) }
+fun length(v any) int { return __builtin_test_info(v, 0, 0) }
+fun capacity(v any) int { return __builtin_test_info(v, 1, 0) }
+fun nilValue(v any) bool { return __builtin_test_info(v, 2, 0) != 0 }
+fun nextEntry(v any, cursor int) int { return __builtin_test_info(v, 3, cursor) }
+fun tag(v any) int { return __builtin_test_info(v, 4, 0) }
+fun item(v any, index int) any { return __builtin_test_item(v, index, 0) }
+fun entry(v any, cursor int) any { return __builtin_test_item(v, cursor, 1) }
+
+fun integer(k int) bool { return k == 1 or (k >= 4 and k <= 9) or k == 14 }
+fun floating(k int) bool { return k == 10 or k == 11 }
+fun numeric(k int) bool { return integer(k) or floating(k) }
+fun list(k int) bool { return k == sequenceKind or k == fixedKind }
+
+type Number struct {
+    negative bool
+    decimal bool
+    bits u64
+    fraction f64
+}
+
+fun number(v any) Number {
+    var n Number
+    var signed = 0
+    switch kind(v) {
+        1 :: { signed = v },
+        4 :: {
+            let x byte = v
+            signed = int(x)
+        },
+        5 :: {
+            let x i8 = v
+            signed = int(x)
+        },
+        6 :: {
+            let x i16 = v
+            signed = int(x)
+        },
+        7 :: {
+            let x i32 = v
+            signed = int(x)
+        },
+        8 :: {
+            let x u32 = v
+            signed = int(x)
+        },
+        9 :: {
+            n.bits = v
+            return n
+        },
+        10, 11 :: {
+            if kind(v) == 10 { n.fraction = v }
+            else {
+                let x f32 = v
+                n.fraction = f64(x)
+            }
+            n.decimal = true
+            n.negative = n.fraction < 0.0
+            if n.negative { n.fraction = -n.fraction }
+            return n
+        },
+        14 :: {
+            let x u16 = v
+            signed = int(x)
+        },
+    }
+    n.negative = signed < 0
+    n.bits = u64(signed)
+    if n.negative { n.bits = u64(0) - n.bits }
+    return n
+}
+
+fun asFloat(n Number) f64 {
+    let f = if n.decimal :: n.fraction else f64(n.bits)
+    return if n.negative :: -f else f
+}
+
+// Compare the integer part first. Casting both values to f64 loses
+// ordering for adjacent integers beyond the 53-bit significand.
+fun floatToUint(f f64, n u64) int {
+    if f >= 18446744073709551616.0 { return 1 }
+    let whole = u64(f)
+    if whole < n { return -1 }
+    if whole > n or f > f64(whole) { return 1 }
+    return 0
+}
+
+fun unsignedOrder(a Number, b Number) int {
+    if a.decimal and b.decimal {
+        if a.fraction < b.fraction { return -1 }
+        if a.fraction > b.fraction { return 1 }
+    } else if a.decimal { return floatToUint(a.fraction, b.bits) }
+    else if b.decimal { return -floatToUint(b.fraction, a.bits) }
+    else if a.bits < b.bits { return -1 }
+    else if a.bits > b.bits { return 1 }
+    return 0
+}
+
+// 2 denotes unordered inputs, including NaN.
+fun order(a any, b any) int {
+    if kind(a) == 3 and kind(b) == 3 {
+        let x string = a
+        let y string = b
+        var i = 0
+        for i < len(x) and i < len(y) {
+            if x[i] < y[i] { return -1 }
+            if x[i] > y[i] { return 1 }
+            i = i + 1
+        }
+        if len(x) < len(y) { return -1 }
+        if len(x) > len(y) { return 1 }
+        return 0
+    }
+    if not numeric(kind(a)) or not numeric(kind(b)) { return 2 }
+    let x = number(a)
+    let y = number(b)
+    if x.fraction != x.fraction or y.fraction != y.fraction { return 2 }
+    if x.negative != y.negative { return if x.negative :: -1 else 1 }
+    let cmp = unsignedOrder(x, y)
+    return if x.negative :: -cmp else cmp
+}
+
+fun sameMap(a any, b any, depth int) !bool {
+    var i = nextEntry(a, 0)
+    for i > 0 {
+        let key = item(a, i)
+        var j = nextEntry(b, 0)
+        for j > 0 {
+            if try equal(key, item(b, j), depth) { break }
+            j = nextEntry(b, j)
+        }
+        if j == 0 { return false }
+        if not (try equal(entry(a, i), entry(b, j), depth)) { return false }
+        i = nextEntry(a, i)
+    }
+    return true
+}
+
+fun equal(a any, b any, depth int) !bool {
+    if depth > 100 { return errors.new("comparison exceeded depth 100") }
+    let k = kind(a)
+    let other = kind(b)
+    if integer(k) and integer(other) { return order(a, b) == 0 }
+    if floating(k) and floating(other) { return order(a, b) == 0 }
+    if k != other or not unsafe.sameType(a, b) { return false }
+    if nilValue(a) or nilValue(b) { return nilValue(a) and nilValue(b) }
+    if k == resultKind or k == sumKind {
+        if tag(a) != tag(b) { return false }
+        return equal(item(a, 0), item(b, 0), depth + 1)
+    }
+    if k == aliasKind { return equal(item(a, 0), item(b, 0), depth + 1) }
+    if k == dictionaryKind or list(k) or k == recordKind {
+        let n = length(a)
+        if n != length(b) { return false }
+        if k == dictionaryKind { return sameMap(a, b, depth + 1) }
+        for i in 0..n {
+            if not (try equal(item(a, i), item(b, i), depth + 1)) { return false }
+        }
+        return true
+    }
+    if k == functionKind { return errors.new("cannot compare non-null functions") }
+    if k == 2 or k == 3 or k == channelKind or k == pointerKind { return a == b }
+    return errors.new("unsupported comparison")
+}
+
+fun asText(value any) string? {
+    let text string? = value
+    if text != null { return text }
+    let data ([]byte)? = value
+    switch data {
+        .some(b) :: { return .some(string(b)) },
+        .null :: { return null },
     }
 }
 
-// expect asserts that got matches the given operator.
-// On failure, reports source location, got vs want, and operator description.
+fun contains(haystack any, needle any) !bool {
+    let text = asText(haystack)
+    let part = asText(needle)
+    if text != null and part != null { return strings.contains(__builtin_unwrap(text), __builtin_unwrap(part)) }
+    let k = kind(haystack)
+    if list(k) {
+        for i in 0..length(haystack) {
+            if try equal(item(haystack, i), needle, 0) { return true }
+        }
+        return false
+    }
+    if k == dictionaryKind {
+        var pos = nextEntry(haystack, 0)
+        for pos > 0 {
+            if try equal(item(haystack, pos), needle, 0) { return true }
+            pos = nextEntry(haystack, pos)
+        }
+        return false
+    }
+    return .err("operator contains not applicable to type " + fmt.sprintf("%T", haystack))
+}
+
+fun label(k OperatorKind) string {
+    switch k {
+        .eq :: { return "eq" },
+        .ne :: { return "ne" },
+        .gt :: { return "gt" },
+        .gte :: { return "gte" },
+        .lt :: { return "lt" },
+        .lte :: { return "lte" },
+        .between :: { return "between" },
+        .isTrue :: { return "isTrue" },
+        .isFalse :: { return "isFalse" },
+        .isNil :: { return "isNil" },
+        .notNil :: { return "notNil" },
+        .isErr :: { return "isErr" },
+        .isOk :: { return "isOk" },
+        .hasPrefix :: { return "hasPrefix" },
+        .hasSuffix :: { return "hasSuffix" },
+        .contains :: { return "contains" },
+        .matches :: { return "matches" },
+        .hasLen :: { return "hasLen" },
+        .hasCap :: { return "hasCap" },
+        .isEmpty :: { return "isEmpty" },
+        .notEmpty :: { return "notEmpty" },
+        .containsAll :: { return "containsAll" },
+        .containsAny :: { return "containsAny" },
+        .all :: { return "all" },
+        .any :: { return "any" },
+        .none :: { return "none" },
+        .not :: { return "not" },
+        .approx :: { return "approx" },
+        .typeOf :: { return "typeOf" },
+    }
+}
+
+fun invalid(got any, op Operator) string {
+    return "operator " + label(op.kind) + " not applicable to type " + fmt.sprintf("%T", got)
+}
+
+// An inapplicable operator is an error. Negation must never turn a
+// malformed expression or a bad regular expression into a success.
+fun evaluate(got any, op Operator, depth int) !bool {
+    if depth > 100 { return errors.new("operator nesting exceeded depth 100") }
+    let k = kind(got)
+    switch op.kind {
+        .eq :: { return equal(got, op.want, 0) },
+        .ne :: { return not (try equal(got, op.want, 0)) },
+        .gt :: { return compareOrder(got, op) },
+        .gte :: { return compareOrder(got, op) },
+        .lt :: { return compareOrder(got, op) },
+        .lte :: { return compareOrder(got, op) },
+        .between :: {
+            let bounds = order(op.want, op.extra)
+            let lo = order(got, op.want)
+            let hi = order(got, op.extra)
+            if bounds == 2 or lo == 2 or hi == 2 { return .err(invalid(got, op)) }
+            if bounds > 0 { return errors.new("between lower bound exceeds upper bound") }
+            return lo >= 0 and hi <= 0
+        },
+        .isTrue :: { return booleanCheck(got, op) },
+        .isFalse :: { return booleanCheck(got, op) },
+        .isNil :: { return nilValue(got) },
+        .notNil :: { return not nilValue(got) },
+        .isErr :: { return resultCheck(got, op) },
+        .isOk :: { return resultCheck(got, op) },
+        .hasPrefix :: { return prefixOrSuffix(got, op) },
+        .hasSuffix :: { return prefixOrSuffix(got, op) },
+        .contains :: { return contains(got, op.want) },
+        .matches :: {
+            if k != 3 { return .err(invalid(got, op)) }
+            let pattern string = op.want
+            let text string = got
+            return regex.matchString(pattern, text)
+        },
+        .hasLen :: { return lengthCheck(got, op) },
+        .isEmpty :: { return lengthCheck(got, op) },
+        .notEmpty :: { return lengthCheck(got, op) },
+        .hasCap :: {
+            if k != sequenceKind and k != channelKind { return .err(invalid(got, op)) }
+            let want int = op.want
+            return capacity(got) == want
+        },
+        .containsAll :: { return groupContains(got, op) },
+        .containsAny :: { return groupContains(got, op) },
+        .all :: { return combine(got, op, depth) },
+        .any :: { return combine(got, op, depth) },
+        .none :: { return combine(got, op, depth) },
+        .not :: { return combine(got, op, depth) },
+        .approx :: {
+            if not numeric(k) { return .err(invalid(got, op)) }
+            let want f64 = op.want
+            let tolerance f64 = op.extra
+            if not (tolerance >= 0.0) { return errors.new("invalid approximation tolerance") }
+            let x = asFloat(number(got))
+            if x == want { return true }
+            if x != x or want != want or x - x != 0.0 or want - want != 0.0 { return false }
+            let diff = x - want
+            return diff >= -tolerance and diff <= tolerance
+        },
+        .typeOf :: {
+            let want string = op.want
+            return fmt.sprintf("%T", got) == want
+        },
+    }
+}
+
+fun compareOrder(got any, op Operator) !bool {
+    let c = order(got, op.want)
+    if c == 2 { return .err(invalid(got, op)) }
+    if op.kind == .gt { return c > 0 }
+    if op.kind == .gte { return c >= 0 }
+    if op.kind == .lt { return c < 0 }
+    return c <= 0
+}
+
+fun booleanCheck(got any, op Operator) !bool {
+    let k = kind(got)
+    if k != 2 { return .err(invalid(got, op)) }
+    let flag bool = got
+    return flag == (op.kind == .isTrue)
+}
+
+fun resultCheck(got any, op Operator) !bool {
+    let k = kind(got)
+    if k != resultKind { return .err(invalid(got, op)) }
+    return (tag(got) == 1) == (op.kind == .isErr)
+}
+
+fun prefixOrSuffix(got any, op Operator) !bool {
+    let text = asText(got)
+    if text == null { return .err(invalid(got, op)) }
+    let piece string = op.want
+    if op.kind == .hasPrefix { return strings.hasPrefix(__builtin_unwrap(text), piece) }
+    return strings.hasSuffix(__builtin_unwrap(text), piece)
+}
+
+fun lengthCheck(got any, op Operator) !bool {
+    let k = kind(got)
+    if k != 3 and not list(k) and k != dictionaryKind and k != channelKind { return .err(invalid(got, op)) }
+    let n = length(got)
+    if op.kind == .isEmpty { return n == 0 }
+    if op.kind == .notEmpty { return n > 0 }
+    let want int = op.want
+    return n == want
+}
+
+fun groupContains(got any, op Operator) !bool {
+    let k = kind(got)
+    if k != 3 and not list(k) and k != dictionaryKind { return .err(invalid(got, op)) }
+    let wants []any = op.want
+    let all = op.kind == .containsAll
+    for v in wants {
+        if (try contains(got, v)) != all { return not all }
+    }
+    return all
+}
+
+fun combine(got any, op Operator, depth int) !bool {
+    if op.kind == .not and len(op.inner) != 1 { return .err(invalid(got, op)) }
+    for inner in op.inner {
+        let hit = try evaluate(got, inner, depth + 1)
+        if op.kind == .all and not hit { return false }
+        if op.kind == .any and hit { return true }
+        if (op.kind == .none or op.kind == .not) and hit { return false }
+    }
+    return op.kind != .any
+}
+
+fun display(v any, depth int) string {
+    if depth > 8 { return "..." }
+    let k = kind(v)
+    if k == 3 {
+        let s string = v
+        return strconv.quote(s)
+    }
+    if k == resultKind or k == sumKind {
+        let prefix = if k == resultKind :: (if tag(v) == 0 :: "ok" else "err") else fmt.sprintf("%T.%d", v, tag(v))
+        return prefix + "(" + display(item(v, 0), depth + 1) + ")"
+    }
+    if list(k) or k == recordKind or k == dictionaryKind {
+        var text strings.Builder
+        let n = length(v)
+        let isList = list(k)
+        if k == recordKind { text.writeString(fmt.sprintf("%T", v)) }
+        text.writeString(if isList :: "[" else "{")
+        var cursor = 0
+        for i in 0..n {
+            if i > 0 { text.writeString(", ") }
+            if i == 32 {
+                text.writeString("...")
+                break
+            }
+            if k == dictionaryKind {
+                cursor = nextEntry(v, cursor)
+                text.writeString(display(item(v, cursor), depth + 1))
+                text.writeString(": ")
+                text.writeString(display(entry(v, cursor), depth + 1))
+            } else { text.writeString(display(item(v, i), depth + 1)) }
+        }
+        text.writeString(if isList :: "]" else "}")
+        return text.string()
+    }
+    return fmt.sprintf("%v", v)
+}
+
+fun describe(op Operator, depth int) string {
+    if depth > 16 { return "..." }
+    let name = label(op.kind)
+    if op.kind == .not or op.kind == .all or op.kind == .none or op.kind == .any {
+        var parts = alloc([]string, len(op.inner))
+        for inner in op.inner { parts = append(parts, describe(inner, depth + 1)) }
+        return name + "(" + strings.join(parts, ", ") + ")"
+    }
+    if op.kind == .between { return name + " " + display(op.want, 0) + " and " + display(op.extra, 0) }
+    if op.kind == .approx { return name + " " + display(op.want, 0) + " +/- " + display(op.extra, 0) }
+    if op.kind == .eq or op.kind == .ne or nilValue(op.want) { return name }
+    return name + " " + display(op.want, 0)
+}
+
+// expect marks the test failed and continues so independent checks run.
 pub fun (t &T) expect(got any, op Operator) {
-    if op.kind == .eq and got != op.want {
-        t.error("expect eq failed")
-        return
+    t.active = true
+    var why = ""
+    switch evaluate(got, op, 0) {
+        .ok(ok) :: { if ok { return } },
+        .err(e) :: { why = "\n  " + e },
     }
-    if op.kind == .ne and got == op.want {
-        t.error("expect ne failed")
-        return
-    }
-    if op.kind == .isTrue and got == false {
-        t.error("expect isTrue failed")
-        return
-    }
-    if op.kind == .isFalse and got == true {
-        t.error("expect isFalse failed")
-        return
-    }
-    if op.kind == .isNil and got != null {
-        t.error("expect isNil failed")
-        return
-    }
-    if op.kind == .notNil and got == null {
-        t.error("expect notNil failed")
-        return
-    }
+    let message = "expect failed: " + describe(op, 0) + "\n  got:  " + display(got, 0) + "\n  want: " + display(op.want, 0)
+    t.error(message + why)
 }
 
-// assert fails the test when condition is false.
 pub fun (t &T) assert(condition bool) {
-    if !condition {
-        t.fatal("assert failed")
-    }
+    t.active = true
+    if not condition { t.fatal("assert failed") }
 }
 
-// assert_eq asserts deep equality between got and want.
-pub fun (t &T) assert_eq(got any, want any) {
-    if got != want {
-        t.fatalf("assert_eq failed: got=%v want=%v", got, want)
+fun (t &T) assertValues(got any, want any, same bool) {
+    t.active = true
+    switch equal(got, want, 0) {
+        .ok(ok) :: { if ok == same { return } },
+        .err(e) :: {
+            t.fatal(e)
+            return
+        },
     }
+    let action = if same :: "assert_eq" else "assert_ne"
+    t.fatal(action + " failed: got=" + display(got, 0) + " want=" + display(want, 0))
 }
 
-// assert_ne asserts that got and want are different.
-pub fun (t &T) assert_ne(got any, want any) {
-    if got == want {
-        t.fatalf("assert_ne failed: value=%v", got)
-    }
-}
+pub fun (t &T) assert_eq(got any, want any) { t.assertValues(got, want, true) }
+pub fun (t &T) assert_ne(got any, want any) { t.assertValues(got, want, false) }
+pub fun (t &T) assertEqual(got any, want any) { t.assertValues(got, want, true) }
+pub fun (t &T) assertNotEqual(got any, want any) { t.assertValues(got, want, false) }
 
-// assert_err asserts that err is a non-null error value.
 pub fun (t &T) assert_err(err any) {
-    if err == null {
-        t.fatal("assert_err failed: expected an error")
+    t.active = true
+    if kind(err) == resultKind and tag(err) == 1 { return }
+    let e errors.Error? = err
+    if e == null { t.fatal("assert_err failed: expected an error") }
+}
+
+pub fun (t &T) parallel() {
+    if t.active {
+        t.fatal(if t.isParallel :: "testing: t.parallel called twice" else "testing: t.parallel must be called first")
+        return
+    }
+    t.active = true
+    if t.subtest {
+        // Callback closures can hold borrows, so they stay on the owning
+        // thread. Defer the callback until the parent body has returned.
+        if not t.isParallel {
+            t.isParallel = true
+            t.stopped = true
+        }
+        return
+    }
+    t.isParallel = true
+    if not nilValue(t.events) {
+        t.events <- "wait"
+        if not (<-t.resume) { t.skip("cancelled") }
     }
 }
 
-// assertEqual is a camelCase alias for assert_eq.
-pub fun (t &T) assertEqual(got any, want any) {
-    t.assert_eq(got, want)
+pub fun (t @T) name() string { return t.name }
+
+// Absolute wall-clock time in nanoseconds, or zero for an unlimited run.
+pub fun (t @T) deadline() int { return t.deadlineNs }
+
+fun createDirectory(name string) !string {
+    var safe = alloc([]byte, 40)
+    for c in name {
+        if len(safe) >= 40 { break }
+        if (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') {
+            safe = append(safe, c)
+        } else { safe = append(safe, '_') }
+    }
+    let marker = try os.writeTempFile("")
+    let path = marker + "-" + string(safe)
+    switch os.mkdir(path) {
+        .ok :: {},
+        .err(e) :: {
+            switch os.remove(marker) { .ok :: {}, .err(_) :: {} }
+            return .err(e)
+        },
+    }
+    try os.remove(marker)
+    return path
 }
 
-// assertNotEqual is a camelCase alias for assert_ne.
-pub fun (t &T) assertNotEqual(got any, want any) {
-    t.assert_ne(got, want)
-}
-
-// parallel marks this test as safe to run in parallel with other
-// parallel-marked tests. Must be called before any test logic.
-pub fun (t &T) parallel() {
-}
-
-// name returns the fully-qualified name of the current test/subtest.
-pub fun (t @T) name() string {
-    return t.name
-}
-
-// deadline returns the test timeout deadline as a unix timestamp in nanoseconds.
-// Returns 0 if no deadline is set.
-pub fun (t @T) deadline() int {
-    return t.deadlineMs
-}
-
-// tempDir returns a temporary directory that is automatically cleaned up
-// after the test completes. Each call returns the same directory.
 pub fun (t &T) tempDir() string {
-    return ""
+    t.active = true
+    if t.tempDirVal == "" {
+        switch createDirectory(t.name) {
+            .ok(path) :: { t.tempDirVal = path },
+            .err(e) :: { t.fatal("testing: tempDir: " + e) },
+        }
+    }
+    return t.tempDirVal
 }
 
-// failed returns whether the test has been marked as failed.
-pub fun (t @T) failed() bool {
-    return t.failed
-}
-
-// skipped returns whether the test has been marked as skipped.
-pub fun (t @T) skipped() bool {
-    return t.skipped
-}
+pub fun (t @T) failed() bool { return t.failed }
+pub fun (t @T) skipped() bool { return t.skipped }
 
 // --- Operators ---
 // Methods on T that return Operator values for use with the `expect` keyword.
@@ -209,199 +706,264 @@ pub fun (t @T) skipped() bool {
 
 // eq returns an operator that asserts deep equality (==).
 pub fun (t @T) eq(want any) Operator {
-    return Operator{ kind: .eq, want: want }
+    return Operator{kind:.eq, want:want, extra:null, inner:[]Operator{}}
 }
 
 // ne returns an operator that asserts inequality (!=).
 pub fun (t @T) ne(want any) Operator {
-    return Operator{ kind: .ne, want: want }
+    return Operator{kind:.ne, want:want, extra:null, inner:[]Operator{}}
 }
 
 // gt returns an operator that asserts got > bound.
 pub fun (t @T) gt(bound any) Operator {
-    return Operator{ kind: .gt, want: bound }
+    return Operator{kind:.gt, want:bound, extra:null, inner:[]Operator{}}
 }
 
 // gte returns an operator that asserts got >= bound.
 pub fun (t @T) gte(bound any) Operator {
-    return Operator{ kind: .gte, want: bound }
+    return Operator{kind:.gte, want:bound, extra:null, inner:[]Operator{}}
 }
 
 // lt returns an operator that asserts got < bound.
 pub fun (t @T) lt(bound any) Operator {
-    return Operator{ kind: .lt, want: bound }
+    return Operator{kind:.lt, want:bound, extra:null, inner:[]Operator{}}
 }
 
 // lte returns an operator that asserts got <= bound.
 pub fun (t @T) lte(bound any) Operator {
-    return Operator{ kind: .lte, want: bound }
+    return Operator{kind:.lte, want:bound, extra:null, inner:[]Operator{}}
 }
 
 // between returns an operator that asserts lo <= got <= hi.
 pub fun (t @T) between(lo any, hi any) Operator {
-    return Operator{ kind: .between, want: lo, extra: hi }
+    return Operator{kind:.between, want:lo, extra:hi, inner:[]Operator{}}
 }
 
 // isTrue returns an operator that asserts got is true.
 pub fun (t @T) isTrue() Operator {
-    return Operator{ kind: .isTrue }
+    return Operator{kind:.isTrue, want:null, extra:null, inner:[]Operator{}}
 }
 
 // isFalse returns an operator that asserts got is false.
 pub fun (t @T) isFalse() Operator {
-    return Operator{ kind: .isFalse }
+    return Operator{kind:.isFalse, want:null, extra:null, inner:[]Operator{}}
 }
 
 // isNil returns an operator that asserts got is null.
 pub fun (t @T) isNil() Operator {
-    return Operator{ kind: .isNil }
+    return Operator{kind:.isNil, want:null, extra:null, inner:[]Operator{}}
 }
 
 // notNil returns an operator that asserts got is not null.
 pub fun (t @T) notNil() Operator {
-    return Operator{ kind: .notNil }
+    return Operator{kind:.notNil, want:null, extra:null, inner:[]Operator{}}
 }
 
 // isErr returns an operator that asserts an error union holds an error.
 pub fun (t @T) isErr() Operator {
-    return Operator{ kind: .isErr }
+    return Operator{kind:.isErr, want:null, extra:null, inner:[]Operator{}}
 }
 
 // isOk returns an operator that asserts an error union holds a success value.
 pub fun (t @T) isOk() Operator {
-    return Operator{ kind: .isOk }
+    return Operator{kind:.isOk, want:null, extra:null, inner:[]Operator{}}
 }
 
 // hasPrefix returns an operator that asserts the string starts with prefix.
 pub fun (t @T) hasPrefix(prefix string) Operator {
-    return Operator{ kind: .hasPrefix, want: prefix }
+    return Operator{kind:.hasPrefix, want:prefix, extra:null, inner:[]Operator{}}
 }
 
 // hasSuffix returns an operator that asserts the string ends with suffix.
 pub fun (t @T) hasSuffix(suffix string) Operator {
-    return Operator{ kind: .hasSuffix, want: suffix }
+    return Operator{kind:.hasSuffix, want:suffix, extra:null, inner:[]Operator{}}
 }
 
 // contains returns an operator that asserts substring or element containment.
 pub fun (t @T) contains(needle any) Operator {
-    return Operator{ kind: .contains, want: needle }
+    return Operator{kind:.contains, want:needle, extra:null, inner:[]Operator{}}
 }
 
 // matches returns an operator that asserts a regex match.
 pub fun (t @T) matches(pattern string) Operator {
-    return Operator{ kind: .matches, want: pattern }
+    return Operator{kind:.matches, want:pattern, extra:null, inner:[]Operator{}}
 }
 
 // hasLen returns an operator that asserts length equals n.
 pub fun (t @T) hasLen(n int) Operator {
-    return Operator{ kind: .hasLen, want: n }
+    return Operator{kind:.hasLen, want:n, extra:null, inner:[]Operator{}}
 }
 
 // hasCap returns an operator that asserts capacity equals n.
 pub fun (t @T) hasCap(n int) Operator {
-    return Operator{ kind: .hasCap, want: n }
+    return Operator{kind:.hasCap, want:n, extra:null, inner:[]Operator{}}
 }
 
 // isEmpty returns an operator that asserts length is 0.
 pub fun (t @T) isEmpty() Operator {
-    return Operator{ kind: .isEmpty }
+    return Operator{kind:.isEmpty, want:null, extra:null, inner:[]Operator{}}
 }
 
 // notEmpty returns an operator that asserts length is > 0.
 pub fun (t @T) notEmpty() Operator {
-    return Operator{ kind: .notEmpty }
+    return Operator{kind:.notEmpty, want:null, extra:null, inner:[]Operator{}}
 }
 
 // containsAll returns an operator that asserts all items are present.
 pub fun (t @T) containsAll(items ...any) Operator {
-    return Operator{ kind: .containsAll, want: items }
+    return Operator{kind:.containsAll, want:items, extra:null, inner:[]Operator{}}
 }
 
 // containsAny returns an operator that asserts at least one item is present.
 pub fun (t @T) containsAny(items ...any) Operator {
-    return Operator{ kind: .containsAny, want: items }
+    return Operator{kind:.containsAny, want:items, extra:null, inner:[]Operator{}}
 }
 
 // all returns an operator that asserts all inner operators match (AND).
 pub fun (t @T) all(ops ...Operator) Operator {
-    return Operator{ kind: .all, inner: ops }
+    return Operator{kind:.all, want:null, extra:null, inner:ops}
 }
 
 // any returns an operator that asserts at least one inner operator matches (OR).
 pub fun (t @T) any(ops ...Operator) Operator {
-    return Operator{ kind: .any, inner: ops }
+    return Operator{kind:.any, want:null, extra:null, inner:ops}
 }
 
 // none returns an operator that asserts no inner operator matches (NOR).
 pub fun (t @T) none(ops ...Operator) Operator {
-    return Operator{ kind: .none, inner: ops }
+    return Operator{kind:.none, want:null, extra:null, inner:ops}
 }
 
 // not returns an operator that negates another operator.
 pub fun (t @T) not(op Operator) Operator {
-    return Operator{ kind: .not, inner: []Operator{op} }
+    return Operator{kind:.not, want:null, extra:null, inner:[]Operator{op}}
 }
 
 // approx returns an operator that asserts numeric approximate equality.
 pub fun (t @T) approx(want f64, tolerance f64) Operator {
-    return Operator{ kind: .approx, want: want, extra: tolerance }
+    return Operator{kind:.approx, want:want, extra:tolerance, inner:[]Operator{}}
 }
 
 // typeOf returns an operator that asserts the value's type.
 pub fun (t @T) typeOf(typeName string) Operator {
-    return Operator{ kind: .typeOf, want: typeName }
+    return Operator{kind:.typeOf, want:typeName, extra:null, inner:[]Operator{}}
 }
 
 // --- Benchmark Context ---
 
-// B is the benchmark context passed explicitly to bench blocks via (b).
-pub B struct {
-    name     string
-    n        int
-    duration int
-    running  bool
-    bytes    int
+type Metric struct {
+    name string
+    value f64
+    unit string
 }
 
-// resetTimer resets the benchmark timer and counters.
-// Call this after expensive setup that should not be measured.
+pub B struct {
+    pub n int
+    name string
+    duration int
+    start int
+    running bool
+    bytes int
+    metrics []Metric
+    target int
+    problem string
+    children int
+}
+
 pub fun (b &B) resetTimer() {
     b.duration = 0
+    if b.running { b.start = time.monotonicNanos() }
 }
 
-// startTimer starts or resumes timing.
-// Called automatically before the benchmark body executes.
 pub fun (b &B) startTimer() {
+    if b.running { return }
+    b.start = time.monotonicNanos()
     b.running = true
 }
 
-// stopTimer pauses timing. Use with startTimer to exclude
-// sections from measurement.
 pub fun (b &B) stopTimer() {
+    if not b.running { return }
+    b.duration = b.duration + time.monotonicNanos() - b.start
     b.running = false
 }
 
-// reportMetric adds a custom metric to the benchmark results.
 pub fun (b &B) reportMetric(name string, value f64, unit string) {
+    let tokens = strings.fields(unit)
+    if len(tokens) != 1 or tokens[0] != unit {
+        b.problem = "testing: invalid metric unit " + strconv.quote(unit)
+        return
+    }
+    let metric = Metric{name: name, value: value, unit: unit}
+    for i in 0..len(b.metrics) {
+        if b.metrics[i].unit == unit {
+            b.metrics[i] = metric
+            return
+        }
+    }
+    b.metrics = append(b.metrics, metric)
 }
 
-// bytesPerOp sets the number of bytes processed per benchmark iteration.
-// Used to compute throughput (MB/s) in results.
 pub fun (b &B) bytesPerOp(n int) {
+    if n < 0 { b.problem = "testing: negative bytes per operation"
+        return }
     b.bytes = n
 }
 
-// run launches a sub-benchmark.
-pub fun (b &B) run(name string, body fun(b &B)) {
-    var sub = B{
-        name: name,
-        n: b.n,
-        duration: 0,
-        running: false,
-        bytes: 0,
+fun nextIterations(b &B) int {
+    let limit = 1000000000
+    var goal = b.n * 100
+    if b.duration > 0 {
+        let predicted = 1.2 * f64(b.n) * f64(b.target) / f64(b.duration)
+        if predicted < f64(goal) { goal = int(predicted) }
     }
-    body(&sub)
+    if goal <= b.n { goal = b.n + 1 }
+    if goal >= limit { return limit }
+    var scale = 1
+    for scale < limit {
+        for step in []int{1, 2, 3, 5} {
+            if step * scale >= goal { return step * scale }
+        }
+        scale = scale * 10
+    }
+    return limit
 }
+
+fun measure(name string, target int, body fun(b &B)) string {
+    var b B
+    b.name = name
+    b.target = target
+    b.n = if target < 0 :: -target else 1
+    for true {
+        b.metrics = alloc([]Metric, 0)
+        b.resetTimer()
+        b.startTimer()
+        body(&b)
+        b.stopTimer()
+        if b.problem != "" or b.children > 0 { return b.problem }
+        if b.duration >= target or b.n >= 1000000000 { break }
+        b.n = nextIterations(&b)
+    }
+    let cost = f64(b.duration) / f64(b.n)
+    var line = "Benchmark" + name + "  " + strconv.itoa(b.n) + "  " + strconv.formatFloat(cost, 'f', 2) + " ns/op"
+    if b.bytes != 0 and cost > 0.0 {
+        line = line + "  " + strconv.formatFloat(f64(b.bytes) * 1000.0 / cost, 'f', 2) + " MB/s"
+    }
+    for metric in b.metrics {
+        line = line + "  " + strconv.formatFloat(metric.value, 'g', -1) + " " + metric.unit
+    }
+    fmt.println(line)
+    return ""
+}
+
+pub fun (b &B) run(name string, body fun(b &B)) {
+    let timing = b.running
+    b.stopTimer()
+    b.children = b.children + 1
+    let problem = measure(b.name + "/" + cleanName(name), b.target, body)
+    if problem != "" { b.problem = problem }
+    if timing { b.startTimer() }
+}
+
 
 // --- Test Results ---
 
@@ -428,15 +990,434 @@ pub fun (r @TestResult) ok() bool {
 
 // --- Fuzz Context ---
 
-// F is the fuzz context, available inside fuzz test blocks for
-// adding seed corpus entries programmatically.
 pub F struct {
-    name     string
-    corpus   [][]byte
-    fuzzFunc fun(data []byte)
+    name string
+    shape string
+    corpus []string
+    problem string
 }
 
-// add adds a seed corpus entry. Each argument is one entry.
-// The types must match the fuzz function parameters.
+// Keep one input per file. Hex preserves arbitrary bytes (including NUL
+// and invalid UTF-8), and floats round-trip through their exact bit pattern.
+fun encodeInput(args []any, shape string) !string {
+    if len(shape) != len(args) { return errors.new("testing: wrong fuzz argument count") }
+    var result strings.Builder
+    result.writeString("run fuzz 1")
+    for i in 0..len(args) {
+        let x = args[i]
+        let k = kind(x)
+        var text = ""
+        if shape[i] == 'i' and k == 1 {
+            let v int = x
+            text = strconv.itoa(v)
+        } else if shape[i] == 'f' and k == 10 {
+            let v f64 = x
+            text = strconv.itoa(unsafe.float64Bits(v))
+        } else if shape[i] == 'b' and k == 2 {
+            let v bool = x
+            text = if v :: "1" else "0"
+        } else if shape[i] == 's' and k == 3 {
+            let v string = x
+            text = hex.encode(v)
+        } else if shape[i] == 'd' and unsafe.sameType(x, []byte{}) {
+            let v []byte = x
+            text = hex.encode(v)
+        } else { return errors.new("testing: wrong type at fuzz argument " + strconv.itoa(i + 1)) }
+        result.writeString("\n" + shape[i..i+1] + text)
+    }
+    return result.string()
+}
+
+fun decodeInput(entry string, shape string) ![]any {
+    let lines = strings.split(entry, "\n")
+    if len(lines) != len(shape) + 1 or lines[0] != "run fuzz 1" { return errors.new("invalid fuzz input") }
+    var args = alloc([]any, len(shape))
+    for i in 0..len(shape) {
+        let line = lines[i + 1]
+        if len(line) == 0 or line[0] != shape[i] { return errors.new("unexpected fuzz input type") }
+        let text = line[1..]
+        if shape[i] == 'i' { args = append(args, try strconv.atoi(text)) }
+        else if shape[i] == 'f' { args = append(args, unsafe.float64FromBits(try strconv.atoi(text))) }
+        else if shape[i] == 'b' and (text == "0" or text == "1") { args = append(args, text == "1") }
+        else if shape[i] == 's' { args = append(args, string(try hex.decode(text))) }
+        else if shape[i] == 'd' { args = append(args, try hex.decode(text)) }
+        else { return errors.new("invalid fuzz input type") }
+    }
+    return args
+}
+
+fun emptyInput(shape string) []any {
+    var args = alloc([]any, len(shape))
+    for c in shape {
+        if c == 'i' { args = append(args, 0) }
+        if c == 'f' { args = append(args, 0.0) }
+        if c == 'b' { args = append(args, false) }
+        if c == 's' { args = append(args, "") }
+        if c == 'd' { args = append(args, []byte{}) }
+    }
+    return args
+}
+
+fun (f &F) insert(input string) {
+    for candidate in f.corpus { if candidate == input { return } }
+    f.corpus = append(f.corpus, input)
+}
+
+// add registers a single typed tuple for deterministic replay.
 pub fun (f &F) add(args ...any) {
+    switch encodeInput(args, f.shape) {
+        .ok(entry) :: { f.insert(entry) },
+        .err(e) :: { f.problem = e },
+    }
+}
+
+fun mutateBytes(buf []byte, r &rand.Rand) []byte {
+    let n = len(buf)
+    let op = if n == 0 :: 0 else r.intN(3)
+    let pos = r.intN(if op == 0 :: n + 1 else n)
+    var out = alloc([]byte, n + 1)
+    for i in 0..n + 1 {
+        if i == pos and op == 0 { out = append(out, byte(r.intN(256))) }
+        if i == n or (i == pos and op == 1) { continue }
+        if i == pos and op == 2 { out = append(out, byte(unsafe.bitXor(int(buf[i]), unsafe.shiftLeft(1, r.intN(8))))) }
+        else { out = append(out, buf[i]) }
+    }
+    return out
+}
+
+fun mutate(args []any, shape string, r &rand.Rand) {
+    let i = r.intN(len(args))
+    let x = args[i]
+    if shape[i] == 'i' {
+        let v int = x
+        args[i] = if r.bool() :: v + 1 else v - 1
+    } else if shape[i] == 'f' {
+        let v f64 = x
+        args[i] = unsafe.float64FromBits(unsafe.bitXor(unsafe.float64Bits(v), unsafe.shiftLeft(1, r.intN(64))))
+    } else if shape[i] == 'b' {
+        let v bool = x
+        args[i] = not v
+    } else if shape[i] == 's' {
+        let v string = x
+        args[i] = string(mutateBytes(v, r))
+    } else {
+        let v []byte = x
+        args[i] = mutateBytes(v, r)
+    }
+}
+
+fun (f &F) load(dir string) !void {
+    switch os.stat(dir) {
+        .err(_) :: { return },
+        .ok(_) :: {},
+    }
+    let files = try os.readDirFileNames(dir)
+    for name in files {
+        let text = string(try os.readFile(dir + "/" + name))
+        try decodeInput(text, f.shape)
+        f.insert(text)
+    }
+}
+
+fun saveInput(dir string, input string) !string {
+    try os.mkdirAll(dir)
+    let base = dir + "/" + strconv.formatInt(crc32.checksumIeee(input), 16)
+    var path = base
+    var index = 0
+    for os.isFile(path) {
+        if string(try os.readFile(path)) == input { return path }
+        index = index + 1
+        path = base + "-" + strconv.itoa(index)
+    }
+    try os.writeFile(path, input)
+    return path
+}
+
+fun runFuzz(s &Suite, i int, t &T) !void {
+    var f F
+    f.name = t.name
+    f.shape = s.shapes[i]
+    let invoke = s.invoke
+    var b B
+    try invoke(i, 5, t, &b, &f, []any{})
+    if f.problem != "" { return .err(f.problem) }
+    let safe = strings.replace(strings.replace(cleanName(t.name), "/", "_"), "\\", "_")
+    if safe == "" or safe == "." or safe == ".." or strings.contains(safe, ":") { return errors.new("invalid fuzz test name") }
+    let dir = os.dir(s.paths[i]) + "/testdata/fuzz/" + safe
+    try f.load(dir)
+    if len(f.corpus) == 0 { f.insert(try encodeInput(emptyInput(f.shape), f.shape)) }
+    let limit = len(f.corpus) + 4096
+    var n = 0
+    for n < len(f.corpus) {
+        if n >= limit { return errors.new("testing: too many generated seeds") }
+        let input = try decodeInput(f.corpus[n], f.shape)
+        try invoke(i, 0, t, &b, &f, input)
+        if f.problem != "" { return .err(f.problem) }
+        if t.failed or t.stopped {
+            if t.failed { t.log("fuzz seed " + strconv.itoa(n) + ": " + f.corpus[n]) }
+            return
+        }
+        n = n + 1
+    }
+    if s.fuzz == "" or not (try regex.matchString(s.fuzz, t.name)) { return }
+    let start = time.monotonicNanos()
+    var r = rand.new(start)
+    var iterations = 0
+    for (s.fuzzTime < 0 and iterations < -s.fuzzTime) or time.monotonicNanos() - start < s.fuzzTime {
+        let input = try decodeInput(f.corpus[r.intN(len(f.corpus))], f.shape)
+        mutate(input, f.shape, &r)
+        let original = try encodeInput(input, f.shape)
+        switch invoke(i, 0, t, &b, &f, input) {
+            .ok :: {},
+            .err(e) :: { t.error(e) },
+        }
+        if f.problem != "" { return .err(f.problem) }
+        if t.failed {
+            let path = try saveInput(dir, original)
+            t.log("failing input saved to " + path)
+            return
+        }
+        if t.stopped { return }
+        iterations = iterations + 1
+    }
+    t.log("fuzz iterations: " + strconv.itoa(iterations))
+}
+
+
+// The compiler generates two short adapters in this package for test
+// binaries only. Test callbacks never cross a green thread boundary.
+// The generated worker recreates the dispatch function on its own stack.
+type Invoke = fun(i int, phase int, t &T, b &B, f &F, input []any) !void
+type Launch = fun(i int, name string, deadline int, verbose bool, events chan string, resume chan bool)
+
+fun hook(invoke Invoke, i int, phase int, t &T) {
+    var b B
+    var f F
+    switch invoke(i, phase, t, &b, &f, []any{}) {
+        .ok :: {},
+        .err(e) :: { t.fatal(e) },
+    }
+}
+
+fun caseStatus(t &T) byte {
+    if t.failed { return 'f' }
+    if t.skipped { return 's' }
+    return 'p'
+}
+
+fun testWorker(i int, name string, deadline int, verbose bool, events chan string, resume chan bool, invoke Invoke) {
+    var t T
+    t.name = name
+    t.deadlineNs = deadline
+    t.verbose = verbose
+    t.events = events
+    t.resume = resume
+    let start = time.monotonicNanos()
+    hook(invoke, i, 3, &t)
+    if not t.stopped { hook(invoke, i, 0, &t) }
+    t.stopped = false
+    hook(invoke, i, 4, &t)
+    t.finish()
+    let report = t.report(name, time.monotonicNanos() - start)
+    if report != "" { fmt.print(report) }
+    events <- string([]byte{caseStatus(&t)}) + strconv.itoa(i)
+}
+
+fun watchdog(duration int) {
+    time.sleep(duration)
+    fmt.eprintln("testing: package timed out")
+    os.exit(124)
+}
+
+type Suite struct {
+    names []string
+    paths []string
+    modes []int
+    shapes []string
+    status []byte
+    progress string
+    verbose bool
+    parallel int
+    deadline int
+    bench string
+    benchTime int
+    fuzz string
+    fuzzTime int
+    events chan string
+    gates []chan bool
+    invoke Invoke
+    launch Launch
+}
+
+// Only the coordinator writes progress. A process that dies during a case
+// leaves its 'r' marker behind, so the parent can isolate the failed case.
+fun (s &Suite) mark(i int, state byte) {
+    s.status[i] = state
+    switch os.writeFile(s.progress, s.status) {
+        .ok :: {},
+        .err(e) :: {
+            fmt.eprintln("testing: cannot record result: " + e)
+            os.exit(2)
+        },
+    }
+}
+
+fun (s &Suite) receive() bool {
+    let event = <-s.events
+    if event == "wait" { return false }
+    switch strconv.atoi(event[1..]) {
+        .ok(index) :: { s.mark(index, event[0]) },
+        .err(e) :: { panic(e) },
+    }
+    return true
+}
+
+fun (s &Suite) barrier() {
+    var active = 0
+    for i in 0..len(s.names) {
+        if s.status[i] != 'w' { continue }
+        if active == s.parallel {
+            s.receive()
+            active = active - 1
+        }
+        s.mark(i, 'r')
+        let gate = s.gates[i]
+        gate <- true
+        active = active + 1
+    }
+    for active > 0 {
+        s.receive()
+        active = active - 1
+    }
+}
+
+fun (s &Suite) runHook(i int, phase int) bool {
+    var t T
+    t.name = s.paths[i] + (if phase == 1 :: "::beforeAll" else "::afterAll")
+    t.deadlineNs = s.deadline
+    t.verbose = s.verbose
+    let start = time.monotonicNanos()
+    hook(s.invoke, i, phase, &t)
+    t.finish()
+    if t.failed or (t.verbose and len(t.logBuf) != 0) { fmt.print(t.report(t.name, time.monotonicNanos() - start)) }
+    return not t.failed
+}
+
+fun (s &Suite) runSpecial(i int) {
+    let invoke = s.invoke
+    var t T
+    t.name = s.names[i]
+    t.verbose = s.verbose
+    t.deadlineNs = s.deadline
+    let start = time.monotonicNanos()
+    hook(invoke, i, 3, &t)
+    if not t.stopped {
+        if s.modes[i] == 1 {
+            let problem = measure(t.name, s.benchTime, fun(b &B) {
+                var f F
+                var context T
+                switch invoke(i, 0, &context, b, &f, []any{}) {
+                    .ok :: {},
+                    .err(e) :: { b.problem = e },
+                }
+            })
+            if problem != "" { t.error(problem) }
+        } else {
+            switch runFuzz(s, i, &t) { .ok :: {}, .err(e) :: { t.error(e) } }
+        }
+    }
+    t.stopped = false
+    hook(invoke, i, 4, &t)
+    t.finish()
+    if t.failed or t.verbose { fmt.print(t.report(t.name, time.monotonicNanos() - start)) }
+    s.mark(i, caseStatus(&t))
+}
+
+fun (s &Suite) selected(i int) !bool {
+    if s.modes[i] == 1 {
+        if s.bench == "" { return false }
+        return try regex.matchString(s.bench, s.names[i])
+    }
+    return true
+}
+
+fun (s &Suite) execute() !TestResult {
+    let started = time.monotonicNanos()
+    let count = len(s.names)
+    var first = alloc(map[string]int)
+    var blocked = alloc(map[string]bool)
+    s.events = alloc(chan string, count + 1)
+    for i in 0..count {
+        s.gates = append(s.gates, alloc(chan bool, 1))
+        if s.status[i] != '-' { continue }
+        if not (try s.selected(i)) { s.mark(i, '_')
+            continue }
+        s.mark(i, 'r')
+        let file = s.paths[i]
+        if first[file] == 0 {
+            first[file] = i + 1
+            blocked[file] = not s.runHook(i, 1)
+        }
+        if blocked[file] { s.mark(i, 'f')
+            continue }
+        if s.modes[i] != 0 { s.runSpecial(i)
+            continue }
+        let launch = s.launch
+        launch(i, s.names[i], s.deadline, s.verbose, s.events, s.gates[i])
+        if not s.receive() { s.mark(i, 'w') }
+    }
+    s.barrier()
+    for i in 0..count {
+        if first[s.paths[i]] == i + 1 {
+            let previous = s.status[i]
+            s.mark(i, 'r')
+            let ok = s.runHook(i, 2)
+            s.mark(i, if ok :: previous else 'f')
+        }
+    }
+    var result TestResult
+    for i in 0..count {
+        if s.status[i] == '_' { continue }
+        if s.modes[i] == 1 { result.benched = result.benched + 1 }
+        if s.modes[i] == 2 { result.fuzzed = result.fuzzed + 1 }
+        if s.status[i] == 'p' { result.passed = result.passed + 1 }
+        else if s.status[i] == 's' { result.skipped = result.skipped + 1 }
+        else {
+            result.failed = result.failed + 1
+            result.failures = append(result.failures, s.names[i])
+        }
+    }
+    result.duration = time.monotonicNanos() - started
+    s.mark(count, '!')
+    return result
+}
+
+fun runSuite(names []string, paths []string, modes []int, shapes []string, invoke Invoke, launch Launch) !void {
+    let args = os.args()
+    if len(args) != 10 { return errors.new("testing: expected compiler arguments") }
+    var s Suite
+    s.names = names
+    s.paths = paths
+    s.modes = modes
+    s.shapes = shapes
+    s.invoke = invoke
+    s.launch = launch
+    s.progress = args[1]
+    s.verbose = args[2] == "1"
+    s.parallel = try strconv.atoi(args[3])
+    if s.parallel < 1 { s.parallel = runtime.numCpu() }
+    if s.parallel < 1 { s.parallel = 1 }
+    let timeout = try strconv.atoi(args[4])
+    s.bench = args[5]
+    s.benchTime = try strconv.atoi(args[6])
+    s.fuzz = args[7]
+    s.fuzzTime = try strconv.atoi(args[8])
+    s.status = args[9]
+    if len(s.status) != len(names) + 1 { return errors.new("testing: invalid progress record") }
+    if timeout > 0 {
+        s.deadline = time.now().unixNano() + timeout
+        run watchdog(timeout)
+    }
+    let result = try s.execute()
+    os.exit(if result.ok() :: 0 else 1)
 }

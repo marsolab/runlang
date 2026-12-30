@@ -13,13 +13,27 @@ COMPILER = Path(os.environ.get("RUN_COMPILER", PREFIX / "bin/run"))
 
 class AggregateOwnership(unittest.TestCase):
     def test_balance(self):
+        self.check_balance("cases/aggregate_ownership.run")
+
+    def test_signal_action(self):
+        # The subscription survives return and copying. Repeated cancellation
+        # must release exactly one subscription and close the shared channel.
+        outputs = self.check_balance("stdlib/signal_action.run")
+        self.assertEqual(outputs, (b"plain\nyes\n", b"plain\nyes\n" * 3))
+
+    def test_pointer_layout_and_borrowed_storage(self):
+        native, translated = self.check_balance("stdlib/unsafe_public.run")
+        self.assertEqual(translated, native * 3)
+
+    def check_balance(self, name):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             program = work / "fixture"
             generated = work / "fixture.c"
-            fixture = ROOT / "tests/e2e/cases/aggregate_ownership.run"
+            fixture = ROOT / "tests/e2e" / name
             subprocess.run([COMPILER, "build", "--emit-c", generated,
                             "-o", program, fixture], check=True)
+            native = subprocess.check_output([program], timeout=30)
             probe = work / "probe.c"
             probe.write_text('''#include "run_alloc.h"
 #include <inttypes.h>
@@ -58,7 +72,7 @@ int main(void) {
                                 "-o", obj], check=True)
                 objects.append(obj)
             subprocess.run(["zig", "cc", *objects, *libs, "-lpthread", "-o", program], check=True)
-            subprocess.run([program], check=True)
+            return native, subprocess.check_output([program], timeout=30)
 
 
 if __name__ == "__main__":

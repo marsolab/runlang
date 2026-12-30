@@ -1,0 +1,84 @@
+package main
+use "fmt"
+use "sort"
+use "slices"
+use "strconv"
+use "unsafe"
+
+type Entry struct {
+    key int
+    order []int
+}
+
+fun compare(a any, b any) int {
+    let x Entry = a
+    let y Entry = b
+    return x.key - y.key
+}
+
+fun less(a any, b any) bool { return compare(a, b) < 0 }
+
+fun lower(a any) bool {
+    let x Entry = a
+    return x.key >= 6
+}
+
+fun record(i int) Entry {
+    return Entry{key:(7 * i) % 11, order:[]int{i}}
+}
+
+fun check(mode int) {
+    var items = alloc([]any, 0)
+    for i in 0..159 { items = append(items, record(i)) }
+    if mode == 0 { sort.stable(items, less) }
+    if mode == 1 { sort.sort(items, less) }
+    if mode == 2 { slices.sortFunc(items, compare) }
+    if not sort.isSorted(items, less) or not slices.isSortedFunc(items, compare) { panic("sort") }
+    fmt.println(sort.search(items, lower))
+    var last = -1
+    var key = -1
+    var total = 0
+    for item in items {
+        let e Entry = item
+        let id = e.order[0]
+        if mode == 0 and key == e.key and id <= last { panic("unstable") }
+        last = id
+        key = e.key
+        total = total + id
+    }
+    fmt.println(total)
+    sort.reverse(items)
+    let first Entry = items[0]
+    if first.order[0] != last { panic("reverse") }
+    slices.reverse(items)
+    let final Entry = items[len(items) - 1]
+    if final.order[0] != last { panic("reverse") }
+}
+
+pub fun main() {
+    for i in 0..3 { check(i) }
+    let nan = unsafe.float64FromBits(0x7ff8000000000001)
+    let inf = unsafe.float64FromBits(0x7ff0000000000000)
+    var values = []f64{inf, 1.0, -inf, nan, 2.5, -3.5, nan}
+    if sort.isSortedFloats(values) { panic("sorted") }
+    sort.floats(values)
+    if not sort.isSortedFloats(values) or values[0] == values[0] or values[1] == values[1] { panic("NaN") }
+    fmt.println(sort.searchFloats(values, nan), sort.searchFloats(values, -inf), sort.searchFloats(values, 2.0))
+    var ints = alloc([]int, 0)
+    var floats = alloc([]f64, 0)
+    var words = alloc([]string, 0)
+    for i in 0..4096 {
+        let n = ((4096 - i) * 293) % 997
+        ints = append(ints, n)
+        floats = append(floats, f64(n))
+        words = append(words, strconv.itoa(n))
+    }
+    sort.ints(ints)
+    sort.floats(floats)
+    sort.stringsSort(words)
+    if not sort.isSortedInts(ints) or not sort.isSortedStrings(words) or not sort.isSortedFloats(floats) {
+        panic("large order")
+    }
+    fmt.println(sort.searchStrings(words, "4"), sort.searchInts(ints, 400), sort.searchFloats(floats, 400.0))
+    fmt.println(words[333], ints[333], int(floats[333]))
+}

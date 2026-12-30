@@ -1,0 +1,105 @@
+package main
+
+use "fmt"
+use "io"
+use "net/http"
+use "os"
+use "strings"
+use "time"
+
+Sink struct {
+    implements { io.Writer }
+    short bool
+}
+
+fun (w Sink) write(data []byte) !int {
+    if w.short { return len(data) - 1 }
+    fmt.print(string(data))
+    return len(data)
+}
+
+fun test() !void {
+    if len(os.args()) > 1 {
+        for i in 0..601 {
+            switch http.parseStatus(i) {
+                .ok(s) :: {
+                    if s.code() != i { panic("status roundtrip") }
+                    if s.isInformational() != (i / 100 == 1) or s.isSuccess() != (i / 100 == 2) or s.isRedirect() != (i / 100 == 3) or s.isClientError() != (i / 100 == 4) or s.isServerError() != (i / 100 == 5) { panic("status class") }
+                    fmt.println(i, s.text())
+                },
+                .err(_) :: {},
+            }
+        }
+        return
+    }
+    for m in []string{"GET","HEAD","POST","PUT","DELETE","PATCH","OPTIONS","TRACE","CONNECT","get","","OTHER"} {
+        switch http.parseMethod(m) {
+            .ok(v) :: { fmt.println(v.string()) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    var h http.Header
+    h.add("X-TesT", "first")
+    h.add("x-test", "second")
+    h.set("a-b-c", "")
+    h.set("CooKie", "c=1")
+    h.set("Bad Name", "test")
+    fmt.println(h.get("X-TEST"), h.has("A-B-C"), h.get("Bad Name"), h.has("bad name"))
+    h.del("Bad Name")
+    let values = h.values("X-Test")
+    values[0] = "changed"
+    var copy = h.clone()
+    copy.add("X-Test", "third")
+    copy.del("Cookie")
+    copy.set("a-b-c", "x\r\ny")
+    fmt.println(strings.join(h.keys(), ","), strings.join(h.values("x-test"), ","))
+    try copy.write(Sink{short:false})
+    let short = Sink{short:true}
+    switch copy.write(short) {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("short write accepted") },
+    }
+    let c = try http.parseSetCookie("abc=\"h, i\"; pAth=/; domain=.example.test; expires=Sun, 06 Nov 1994 08:49:37 GMT; HttpOnly; secure; Max-Age=120; SameSite=Strict; other")
+    try c.valid()
+    fmt.println(c.string())
+    for date in []string{"Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"} {
+        let d = try http.parseSetCookie("a=; Expires=" + date + "; Max-age=-1; SameSite=none")
+        fmt.println(d.string())
+    }
+    var req http.Request
+    req.header.add("cookie", "a=1; bad name=b; a=2")
+    req.header.add("COOKIE", "b=3")
+    req.addCookie(@c)
+    let first = try req.cookie("a")
+    fmt.println(first.value, len(req.cookies()), req.header.get("Cookie"))
+    var resp http.Response
+    resp.header.add("set-cookie", "malformed")
+    resp.header.add("Set-Cookie", "id=first")
+    resp.header.add("SET-COOKIE", c.string())
+    fmt.println(len(resp.cookies()), resp.cookies()[1].value)
+    var bad = c
+    bad.expires = time.date(1600, 12, 31, 0, 0, 0, 0, @time.utc)
+    if bad.string() != "" { panic("invalid date") }
+    bad = c
+    for name in []string{"", "a,b", "a b", "x\ny", "ab:", "x;y"} {
+        bad.name = name
+        if bad.string() != "" { panic("invalid name") }
+    }
+    bad = c
+    for v in []string{"a;b", "a\nb", "a\\b", "a\"b", "ø"} {
+        bad.value = v
+        if bad.string() != "" { panic("invalid value") }
+    }
+    bad = c
+    for v in []string{".", "..local", "a-.org", "-local", "a b"} {
+        bad.domain = v
+        if bad.string() != "" { panic("invalid domain") }
+    }
+}
+
+pub fun main() {
+    switch test() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

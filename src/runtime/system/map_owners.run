@@ -38,21 +38,25 @@ pub fun runOwnerMapNew(keySize CSize, valueSize CSize, kind i32, key CVisit, val
 }
 
 pub fun runOwnerMapPtr(handle CRef) &Table {
+    if int(handle.ptr) == 0 { return unsafe.pointer(Table, 0) }
     return unsafe.pointer(COwnerMap, int(runGenRefDeref(handle))).map
 }
 
 pub fun runOwnerMapNext(handle CRef, iter &CIterator, key &CConstPtr, value &CConstPtr) bool {
+    if int(handle.ptr) == 0 { return false }
     runGenRefDeref(handle)
     return runMapIterNext(iter, key, value)
 }
 
 pub fun runOwnerMapMut(handle CRef) &Table {
+    if int(handle.ptr) == 0 { failRuntime(CString("null pointer dereference")) }
     table := runOwnerMapPtr(handle)
     if handle.readOnly { failRuntime(CString("cannot mutate a read-only map")) }
     return table
 }
 
 pub fun runOwnerMapDelete(handle CRef, key CConstPtr) bool {
+    if int(handle.ptr) == 0 { return false }
     table := runOwnerMapMut(handle)
     owner := unsafe.pointer(COwnerMap, int(handle.ptr))
     return runMapDeleteOwned(table, key, owner.keyVisit, owner.valueVisit)

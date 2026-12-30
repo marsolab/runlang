@@ -1,0 +1,187 @@
+package zstd
+
+use "unsafe"
+use "unsafe/memory"
+
+Entropy struct {
+    ll Fse
+    of Fse
+    ml Fse
+    huff Huffman
+    recent int
+    second int
+    third int
+}
+
+Dictionary struct {
+    id int
+    content []byte
+    initial Entropy
+}
+
+fun dictionary(data []byte) !Dictionary {
+    var d Dictionary
+    d.initial.recent = 1
+    d.initial.second = 4
+    d.initial.third = 8
+    var s = Section{data: data, pos: 0}
+    if len(data) >= 4 and little(data[..4]) == 0xec30a437 {
+        s.pos = 4
+        d.id = try s.number(4)
+        if d.id == 0 { return ZstdError.corruptInput }
+        d.initial.huff = try s.tree()
+        d.initial.of = try s.distribution(31, 8)
+        d.initial.ml = try s.distribution(52, 9)
+        d.initial.ll = try s.distribution(35, 9)
+        d.initial.recent = try s.number(4)
+        d.initial.second = try s.number(4)
+        d.initial.third = try s.number(4)
+        for n in []int{d.initial.recent, d.initial.second, d.initial.third} {
+            if n == 0 or n > s.remaining() { return ZstdError.corruptInput }
+        }
+    }
+    d.content = buffer(s.remaining())
+    copy(d.content, data[s.pos..])
+    return .ok(d)
+}
+
+fun (ctx &Entropy) distance(value int, literals int) !int {
+    var dist = value - 3
+    if value <= 3 {
+        let slot = if literals == 0 :: value + 1 else value
+        if slot == 1 { return ctx.recent }
+        if slot == 2 { dist = ctx.second }
+        if slot == 3 { dist = ctx.third }
+        if slot == 4 { dist = ctx.recent - 1 }
+        if dist == 0 { return ZstdError.corruptInput }
+        if slot != 2 { ctx.third = ctx.second }
+    } else { ctx.third = ctx.second }
+    ctx.second = ctx.recent
+    ctx.recent = dist
+    return dist
+}
+
+// History is a ring of complete preceding blocks. Grow it only as real
+// output arrives, never from the length advertised by a frame header.
+History struct {
+    data []byte
+    pos int
+    size int
+}
+
+fun (h &History) retain(data []byte, window int) {
+    var capacity = len(h.data)
+    if capacity > window { capacity = window }
+    if capacity < window and h.size + len(data) > capacity {
+        var next = capacity * 2
+        if next < h.size + len(data) { next = h.size + len(data) }
+        if next > window { next = window }
+        var expanded = buffer(next)
+        // Before the first wrap pos is either size or zero.
+        copy(expanded, h.data[..h.size])
+        h.data = expanded
+        h.pos = h.size
+        capacity = next
+    }
+    if capacity == 0 { return }
+    let n = copy(h.data[h.pos..capacity], data)
+    if n < len(data) { copy(h.data[..capacity], data[n..]) }
+    h.size = h.size + len(data)
+    if h.size > capacity { h.size = capacity }
+    h.pos = (h.pos + len(data)) % capacity
+}
+
+Block struct {
+    dest []byte
+    used int
+    limit int
+    window int
+    history History
+    dictionary []byte
+    before int
+}
+
+fun (b &Block) literal(data []byte) !void {
+    if len(data) > b.limit - b.used { return ZstdError.corruptInput }
+    copy(b.dest[b.used..], data)
+    b.used = b.used + len(data)
+}
+
+// A match may start in a dictionary, cross the ring boundary, and end
+// by repeating bytes produced by this very match. Double the available
+// period at each step without reading beyond the initialized prefix.
+fun (b &Block) matchBytes(distance int, length int) !void {
+    if distance <= 0 or length > b.limit - b.used { return ZstdError.corruptInput }
+    let end = b.used + length
+    var missing = distance - b.used
+    if missing > b.before {
+        let fromDict = missing - b.before
+        if b.before + b.used >= b.window or fromDict > len(b.dictionary) { return ZstdError.corruptInput }
+        b.used = b.used + copy(b.dest[b.used..end], b.dictionary[len(b.dictionary) - fromDict..])
+        missing = distance - b.used
+    } else if distance > b.window { return ZstdError.corruptInput }
+    if b.used < end and missing > 0 {
+        let available = b.history.size
+        if missing > available { return ZstdError.corruptInput }
+        let start = (b.history.pos + available - missing) % available
+        var n = available - start
+        if n > missing { n = missing }
+        b.used = b.used + copy(b.dest[b.used..end], b.history.data[start..start + n])
+        if b.used < end and n < missing {
+            b.used = b.used + copy(b.dest[b.used..end], b.history.data[..missing - n])
+        }
+    }
+    if b.used == end { return }
+    let start = b.used - distance
+    if start < 0 { return ZstdError.corruptInput }
+    if distance == 1 {
+        memory.memset(unsafe.sliceData(b.dest) + b.used, b.dest[start], end - b.used)
+        b.used = end
+        return
+    }
+    for b.used < end {
+        b.used = b.used + copy(b.dest[b.used..end], b.dest[start..b.used])
+    }
+}
+
+fun (s &Section) sequences(ctx &Entropy, block &Block, literals []byte) !void {
+    var count = try s.number(1)
+    if count == 0 {
+        if s.remaining() != 0 { return ZstdError.corruptInput }
+        try block.literal(literals)
+        return
+    }
+    if count == 255 { count = 0x7f00 + try s.number(2) }
+    else if count >= 128 { count = (count - 128) * 256 + try s.number(1) }
+    if count > (block.limit - len(literals)) / 3 { return ZstdError.corruptInput }
+    let modes = try s.number(1)
+    if modes % 4 != 0 { return ZstdError.corruptInput }
+    ctx.ll = try s.sequenceTable(modes / 64, standardLL, 6, 35, ctx.ll)
+    ctx.of = try s.sequenceTable(modes / 16 % 4, standardOF, 5, 31, ctx.of)
+    ctx.ml = try s.sequenceTable(modes / 4 % 4, standardML, 6, 52, ctx.ml)
+    var bits = try reverseStream(s.data[s.pos..])
+    var litState = try bits.back(ctx.ll.log)
+    var offState = try bits.back(ctx.of.log)
+    var lenState = try bits.back(ctx.ml.log)
+    var used = 0
+    for i in 0..count {
+        let ll = ctx.ll.states[litState]
+        let of = ctx.of.states[offState]
+        let ml = ctx.ml.states[lenState]
+        let value = power(of.symbol) + try bits.back(of.symbol)
+        let matchLength = matchBase[ml.symbol] + try bits.back(matchExtra[ml.symbol])
+        let n = literalBase[ll.symbol] + try bits.back(literalExtra[ll.symbol])
+        if n > len(literals) - used { return ZstdError.corruptInput }
+        let dist = try ctx.distance(value, n)
+        try block.literal(literals[used..used + n])
+        used = used + n
+        try block.matchBytes(dist, matchLength)
+        if i + 1 < count {
+            litState = ll.base + try bits.back(ll.width)
+            lenState = ml.base + try bits.back(ml.width)
+            offState = of.base + try bits.back(of.width)
+        }
+    }
+    if bits.pos != 0 { return ZstdError.corruptInput }
+    try block.literal(literals[used..])
+}

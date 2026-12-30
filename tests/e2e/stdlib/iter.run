@@ -1,0 +1,58 @@
+package main
+
+use "fmt"
+use "iter"
+
+var calls = 0
+
+fun number(v any) int {
+    let n int = v
+    return n
+}
+
+fun even(v any) bool {
+    calls = calls + 1
+    if calls > 100 { panic("predicate did not terminate") }
+    return number(v) % 2 == 0
+}
+
+fun small(v any) bool { return number(v) < 3 }
+fun square(v any) any { return number(v) * number(v) }
+fun digit(acc any, v any) any { return number(acc) * 10 + number(v) }
+fun inner(v any) iter.Iterator { return iter.range(0, number(v)) }
+fun show(v any) { fmt.print(v, " ") }
+
+fun line(it iter.Iterator) {
+    iter.forEach(it, show)
+    fmt.println(".")
+}
+
+fun pairs(it iter.Iterator) {
+    for item in iter.collect(it) {
+        let p iter.Pair = item
+        fmt.println(p.first, p.second)
+    }
+}
+
+pub fun main() {
+    let src = iter.range(0, 8)
+    let lazy = iter.filter(src, even)
+    fmt.println(calls)
+    line(iter.map(iter.take(lazy, 3), square))
+    fmt.println(calls)
+    line(iter.filter(iter.range(0, 8), even))
+    line(iter.filter(iter.range(1, 2), even))
+    fmt.println(iter.count(iter.range(1, -3)), iter.count(iter.skip(iter.range(0, 4), 100)))
+    fmt.println(iter.count(iter.take(iter.range(1, 9), 0)), iter.count(iter.take(iter.range(1, 9), -5)))
+    fmt.println(iter.reduce(iter.range(1, 5), 0, digit))
+    fmt.println(iter.reduce(iter.range(1, 1), 7, digit))
+    fmt.println(iter.anyMatch(iter.range(2, 10), small), iter.allMatch(iter.range(0, 4), small))
+    fmt.println(iter.anyMatch(iter.range(0, 0), even), iter.allMatch(iter.range(0, 0), even))
+    line(iter.chain(iter.skip(iter.range(1, 5), 2), iter.fromSlice([]any{"a", "b"})))
+    line(iter.takeWhile(iter.range(1, 9), small))
+    line(iter.skipWhile(iter.range(1, 6), small))
+    line(iter.flatMap(iter.range(0, 5), inner))
+    pairs(iter.enumerate(iter.fromSlice([]any{"z", "y"})))
+    pairs(iter.zip(iter.range(1, 3), iter.fromSlice([]any{true, false, false})))
+    pairs(iter.zip(iter.range(0, 5), iter.fromSlice([]any{"x"})))
+}

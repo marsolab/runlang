@@ -1,0 +1,176 @@
+package main
+
+use "context"
+use "crypto/tls"
+use "encoding/hex"
+use "errors"
+use "fmt"
+use "net"
+use "net/grpc"
+use "os"
+use "strconv"
+use "strings"
+use "time"
+
+var server = grpc.newServer()
+let ending = alloc(chan bool, 1)
+
+fun echo(ctx context.Context, data []byte) ![]byte { return .ok(data) }
+
+fun statusError(err errors.Error) ![]byte { return err }
+
+fun status(ctx context.Context, data []byte) ![]byte {
+    let i = try strconv.atoi(string(data))
+    if i == 0 { return .ok("success") }
+    let code = grpc.codeFromNumber(i)
+    return try statusError(grpc.errorf(code, " code=%d%%\nλ! ", i))
+}
+
+fun broken(ctx context.Context, data []byte) ![]byte {
+    panic("server failure")
+    return .ok(data)
+}
+
+fun stopping(graceful bool) {
+    if graceful {
+        server.gracefulStop()
+        server.gracefulStop()
+    } else {
+        server.stop()
+        server.stop()
+    }
+    ending <- true
+}
+
+fun stop(ctx context.Context, data []byte) ![]byte {
+    if string(data) == "graceful" {
+        run stopping(true)
+        time.sleep(200 * time.millisecond)
+        return .ok("drained")
+    }
+    run stopping(false)
+    let done = ctx.done()
+    <-done
+    return .ok("aborted")
+}
+
+fun slow(ctx context.Context, data []byte) ![]byte {
+    if string(data) == "deadline" and ctx.deadline() == null { panic("no deadline") }
+    let signal = ctx.done()
+    <-signal
+    return .ok(data)
+}
+
+fun deadline(ctx context.Context, data []byte) ![]byte {
+    let limit = __builtin_unwrap(ctx.deadline())
+    let n = int(time.until(limit))
+    if n <= 0 or n > 5 * time.second { panic("inaccurate deadline") }
+    return .ok("bounded")
+}
+
+fun bytes(s string) []byte { return s }
+
+fun expand(ctx context.Context, stream @grpc.ServerStream) !void {
+    let n = try strconv.atoi(string(try stream.recv()))
+    for i in 0..n { try stream.send(bytes(strconv.itoa(i))) }
+}
+
+fun collect(ctx context.Context, stream @grpc.ServerStream) !void {
+    var b strings.Builder
+    for {
+        switch stream.recv() {
+            .ok(data) :: { b.writeString(string(data)) },
+            .err(e) :: {
+                if e != "GrpcError.endOfStream" { return .err(e) }
+                break
+            },
+        }
+    }
+    try stream.send(bytes(b.string()))
+}
+
+fun both(ctx context.Context, stream @grpc.ServerStream) !void {
+    for {
+        switch stream.recv() {
+            .ok(data) :: {
+                if string(data) == "early" { return }
+                try stream.send(data)
+            },
+            .err(e) :: {
+                if e != "GrpcError.endOfStream" { return .err(e) }
+                return
+            },
+        }
+    }
+}
+
+fun metadata(ctx context.Context, stream @grpc.ServerStream) !void {
+    let md = grpc.incomingMetadata(ctx)
+    let value = md.get("test-bin")
+    if strings.join(md.values("test-id"), ",") != "start,next" or hex.encode(bytes(value)) != "007f80ff" {
+        panic("wrong request metadata")
+    }
+    let data = try stream.recv()
+    var response = grpc.newMetadata()
+    try response.add("x-test", "a")
+    try response.add("x-test", "b")
+    try response.set("x-bin", string([]byte{1, 255, 0}))
+    try stream.sendHeader(response)
+    try stream.send(data)
+    var tail = grpc.newMetadata()
+    try tail.set("done", "ok")
+    try tail.set("done-bin", string([]byte{127, 0, 128}))
+    stream.setTrailer(tail)
+}
+
+fun register(mode string) {
+    var desc grpc.ServiceDesc
+    desc.serviceName = "test.Echo"
+    desc.methods = []grpc.MethodDesc{
+        grpc.MethodDesc{methodName: "Unary", handler: echo},
+        grpc.MethodDesc{methodName: "Status", handler: status},
+        grpc.MethodDesc{methodName: "Panic", handler: broken},
+        grpc.MethodDesc{methodName: "Slow", handler: slow},
+        grpc.MethodDesc{methodName: "Deadline", handler: deadline},
+        grpc.MethodDesc{methodName: "Stop", handler: stop},
+    }
+    desc.streams = []grpc.StreamDesc{
+        grpc.StreamDesc{streamName: "Expand", handler: expand, serverStreams: true, clientStreams: false},
+        grpc.StreamDesc{streamName: "Collect", handler: collect, serverStreams: false, clientStreams: true},
+        grpc.StreamDesc{streamName: "Both", handler: both, serverStreams: true, clientStreams: true},
+        grpc.StreamDesc{streamName: "Metadata", handler: metadata, serverStreams: true, clientStreams: false},
+    }
+    if mode == "bad" { desc.streams[0].serverStreams = false }
+    if mode == "missingUnary" { desc.methods[0].handler = null }
+    if mode == "missingStream" { desc.streams[0].handler = null }
+    if mode == "empty" { desc.methods[0].methodName = "" }
+    if mode == "collision" { desc.streams[0].streamName = "Unary" }
+    server.registerService(@desc)
+    if mode == "duplicate" { server.registerService(@desc) }
+    desc.methods[0].methodName = "Replaced"
+    desc.streams[2].streamName = "Replaced"
+}
+
+fun serve() !void {
+    let args = os.args()
+    register(args[1])
+    if args[1] == "tls" {
+        var cfg = tls.defaultConfig()
+        cfg.certificates = []tls.Certificate{try tls.loadX509KeyPair(args[2], args[3])}
+        server.tlsConfig = cfg
+    }
+    let listener = try net.listen("tcp", "127.0.0.1:0")
+    let addr = listener.addr()
+    let line []byte = addr.string() + "\n"
+    try os.writeFd(1, line)
+    try server.serve(listener)
+    let stopped = <-ending
+    fmt.println("stopped", stopped)
+}
+
+pub fun main() {
+    switch serve() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

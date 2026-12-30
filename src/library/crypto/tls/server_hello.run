@@ -1,0 +1,172 @@
+package tls
+
+use "bytes"
+use "crypto/rand"
+
+Request struct {
+    random []byte
+    session []byte
+    suites []int
+    groups []int
+    schemes []int
+    modern bool
+    legacy bool
+    secure bool
+    ext Extensions
+    shares map[int][]byte
+}
+
+fun (req &Request) parseVersions() !void {
+    if not req.ext.has(43) {
+        req.legacy = true
+        return
+    }
+    var r = try req.ext.require(43)
+    var versions = try r.nested(1)
+    try r.end()
+    if versions.left() == 0 or versions.left() % 2 != 0 { return TlsError.decodeError }
+    for versions.left() > 0 {
+        let version = try versions.number(2)
+        if version == versionTLS13 { req.modern = true }
+        if version == versionTLS12 { req.legacy = true }
+    }
+}
+
+fun (req &Request) parseShares() !void {
+    var r = try req.ext.require(51)
+    var list = try r.nested(2)
+    try r.end()
+    req.shares = alloc(map[int][]byte)
+    var pos = 0
+    for list.left() > 0 {
+        let group = try list.number(2)
+        let value = try list.vector(2)
+        if len(value) == 0 or hasKey(req.shares, group) { return TlsError.illegalParameter }
+        for pos < len(req.groups) and req.groups[pos] != group { pos = pos + 1 }
+        if pos == len(req.groups) { return TlsError.illegalParameter }
+        pos = pos + 1
+        req.shares[group] = value
+    }
+}
+
+fun parseHello(data []byte) !Request {
+    var r = cursor(data)
+    if (try r.number(2)) != versionTLS12 { return TlsError.protocolVersionMismatch }
+    var req Request
+    req.random = try r.take(32)
+    req.session = try r.vector(1)
+    if len(req.session) > 32 { return TlsError.illegalParameter }
+    req.suites = try r.codes()
+    if not bytes.equal(try r.vector(1), []byte{0}) { return TlsError.illegalParameter }
+    req.ext = try r.extensions()
+    try r.end()
+    try req.parseVersions()
+    req.groups = try req.ext.list(10)
+    req.schemes = try req.ext.list(13)
+    req.secure = req.ext.has(65281) or listed(req.suites, 255)
+    if req.modern {
+        if req.ext.has(42) or req.ext.has(44) { return TlsError.unsupportedExtension }
+        if req.ext.has(41) and (req.ext.ids[len(req.ext.ids) - 1] != 41 or not req.ext.has(45)) {
+            return TlsError.illegalParameter
+        }
+        try req.parseShares()
+    }
+    return req
+}
+
+// HRR may change a key share and padding. This server offers neither
+// tickets nor early data. Other negotiated inputs must remain identical.
+fun retryMatches(first @Request, next @Request, group int) bool {
+    if not next.modern or not bytes.equal(first.random, next.random) or not bytes.equal(first.session, next.session) { return false }
+    if len(first.suites) != len(next.suites) or len(next.shares) != 1 or not hasKey(next.shares, group) { return false }
+    for i in 0..len(first.suites) { if first.suites[i] != next.suites[i] { return false } }
+    for id in first.ext.ids {
+        if id != 51 and id != 21 and id != 41 {
+            if not next.ext.has(id) or not bytes.equal(first.ext.values[id], next.ext.values[id]) { return false }
+        }
+    }
+    for id in next.ext.ids { if id != 21 and not first.ext.has(id) { return false } }
+    return true
+}
+
+Choice struct {
+    suite int
+    scheme int
+    group int
+    pair int
+}
+
+fun (h &Flight) negotiate(req @Request) !Choice {
+    let modern = h.cfg.modern() and req.modern
+    if not modern and not (h.cfg.legacy() and req.legacy) { return TlsError.protocolVersionMismatch }
+    if not modern {
+        try req.ext.checkLegacy()
+        if h.cfg.modern() and listed(req.suites, 0x5600) { return TlsError.protocolVersionMismatch }
+    }
+    h.info.version = if modern :: versionTLS13 else versionTLS12
+    h.info.serverName = try req.ext.serverName()
+    h.info.negotiatedProtocol = try chooseProtocol(h.cfg.nextProtos, try req.ext.protocols())
+    if len(h.cfg.certificates) == 0 { return TlsError.certificateRequired }
+    var group = 0
+    for id in []int{29, 23} {
+        if listed(req.groups, id) {
+            if group == 0 { group = id }
+            if not modern or hasKey(req.shares, id) {
+                group = id
+                break
+            }
+        }
+    }
+    if group == 0 { return TlsError.handshakeFailed }
+    let schemes = algorithms(not modern)
+    for suite in h.cfg.suites() {
+        if modern != (suite >= 0x1301 and suite <= 0x1303) or not listed(req.suites, suite) { continue }
+        for index in 0..len(h.cfg.certificates) {
+            let pair = h.cfg.certificates[index]
+            if len(pair.cert) == 0 { continue }
+            let key = pair.cert[0].publicKey
+            for scheme in schemes {
+                if not listed(req.schemes, scheme) { continue }
+                if not modern and rsaSuite(suite) != (rsaPSS(scheme) or rsaPKCS(scheme)) { continue }
+                if not compatible(key, scheme, modern) { continue }
+                h.info.cipherSuite = suite
+                return Choice{suite: suite, scheme: scheme, group: group, pair: index}
+            }
+        }
+    }
+    return TlsError.handshakeFailed
+}
+
+fun serverRandom(sentinel bool) ![]byte {
+    let value = try rand.bytes(32)
+    if sentinel {
+        let suffix = "DOWNGRD"
+        for i in 0..7 { value[i + 24] = suffix[i] }
+        value[31] = 1
+    }
+    return .ok(value)
+}
+
+fun (h &Flight) serverHello(req @Request, choice Choice, random []byte, share []byte, retry bool) !void {
+    var body Packet
+    var ext Packet
+    body.u16(versionTLS12)
+    body.put(random)
+    let modern = h.info.version == versionTLS13
+    if modern { body.vector(1, req.session) }
+    else { body.u8(0) }
+    body.u16(choice.suite)
+    body.u8(0)
+    if modern {
+        ext.extension(43, pair(versionTLS13))
+        var point Packet
+        point.u16(choice.group)
+        if not retry { point.vector(2, share) }
+        ext.extension(51, point.data())
+    } else {
+        ext.legacyExtensions(req.secure, req.ext.has(11))
+        ext.negotiated(h.info.negotiatedProtocol)
+    }
+    try body.recordExtensions(@ext)
+    try h.send(2, body.data())
+}

@@ -1,0 +1,96 @@
+package main
+
+use "bytes"
+use "fmt"
+use "io"
+use "metrics"
+
+var registry = metrics.newSet()
+var calls = 0
+
+fun current() f64 {
+    calls = calls + 1
+    registry.newCounter("registered").inc()
+    return calls * 1.25
+}
+
+type Sink struct {
+    implements { io.Writer }
+    buf bytes.Buffer
+    step int
+}
+
+fun (s &Sink) write(data []byte) !int {
+    let n = if s.step < len(data) :: s.step else len(data)
+    return s.buf.write(data[..n])
+}
+
+fun check() !void {
+    let g = registry.newGauge("worker", current)
+    g.set(100.0)
+    g.inc()
+    g.dec()
+    g.add(9.0)
+    g.sub(8.0)
+    if g.get() != 1.25 { panic("callback") }
+    let q = registry.newGauge("queue", null)
+    q.set(1.0)
+    q.add(3.5)
+    q.inc()
+    q.dec()
+    q.sub(0.25)
+    if q.get() != 4.25 { panic("mutable gauge") }
+    let counter = registry.newCounter("requests")
+    counter.add(100)
+    counter.reset()
+    registry.newCounter("requests").inc()
+    counter.add(4)
+    if counter.get() != 5 { panic("counter") }
+    let c = registry.newFloatCounter("traffic")
+    c.inc()
+    c.reset()
+    c.add(2.75)
+    if c.get() != 2.75 { panic("float counter") }
+    let h = registry.newHistogram("latency")
+    for n in []f64{-1.0, 0.005, 0.01, 2.0, 11.0} { h.observe(n) }
+    if h.getCount() != 5 or h.getMin() != -1.0 or h.getMax() != 11.0 { panic("histogram") }
+    let s = registry.newSummary("samples")
+    if s.quantile(0.5) != 0.0 { panic("empty") }
+    for i in 0..1001 { s.observe(i * 1.0) }
+    if s.quantile(-1.0) != 1.0 or s.quantile(1.5) != 1000.0 { panic("window") }
+    fmt.println(h.getSum(), s.getSum(), s.getCount())
+    var sink Sink
+    sink.step = 3
+    for i in 0..2 {
+        try registry.writePrometheus(&sink)
+        fmt.print(sink.buf.string())
+        fmt.println("--")
+        sink.buf.reset()
+    }
+    sink.step = 0
+    switch registry.writePrometheus(&sink) {
+        .err(e) :: { fmt.println(e) },
+        .ok :: { panic("short write") },
+    }
+    sink.step = 7
+    var invalid = metrics.newSet()
+    invalid.newCounter("bad\nname").inc()
+    switch invalid.writePrometheus(&sink) {
+        .err(e) :: { fmt.println(e, sink.buf.len()) },
+        .ok :: { panic("invalid name") },
+    }
+    metrics.newGauge("x").inc()
+    metrics.newCounter("y").inc()
+    metrics.newFloatCounter("z").add(0.25)
+    metrics.newHistogram("a").observe(1.0)
+    metrics.newSummary("b").observe(0.5)
+    try metrics.writePrometheus(&sink)
+    fmt.print(sink.buf.string())
+}
+
+pub fun main() {
+    switch check() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

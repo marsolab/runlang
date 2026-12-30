@@ -1,0 +1,80 @@
+package main
+
+use "fmt"
+
+// Embed the bytes exactly once as a static literal. Initializing a native
+// module attaches descriptors to these bytes, without copying file data or
+// running an embed package constructor.
+fun nativeEmbed(b &Backend,m &NativeLower,id int,ty string) int {
+    entry := b.globals.assets.values[id]
+    literal := nativeStaticString(b,m,0,entry.data)
+    if ty == "string" { return literal }
+    view := nativeSliceAdopt(b,m,nativeInvoke(b,m,"run_native_str_embedded_bytes",true,[]int{literal}))
+    if ty == "[]byte" { return view }
+    if ty == packageSymbol(b.targets["embed"],"Dir") {
+        result := nativeObjectNew(b,m,1)
+        nativeObjectStore(b,m,result,0,"[]byte",view)
+        return result
+    }
+    result := nativeObjectNew(b,m,2)
+    nativeObjectStore(b,m,result,0,"string",nativeStringBytes(b,m,entry.filename))
+    nativeObjectStore(b,m,result,1,"[]byte",view)
+    return result
+}
+
+fun irEmbed(b &Backend,m &IrModule,id int,ty string) int {
+    entry := b.globals.assets.values[id]
+    literal := irValue(m,"const_string",irString(m,entry.data,false),0)
+    if ty == "string" { return literal }
+    view := irCall(m,"call","run_native_str_embedded_bytes","run_slice_t",irArg(literal),false,0,0)
+    if ty == "[]byte" { return view }
+    result := irTempSlot(m,"_embedded",irType(b,ty))
+    if ty == packageSymbol(b.targets["embed"],"Dir") {
+        irWriteField(m,result,"archive","run_slice_t",view)
+    } else {
+        name := irValue(m,"const_string",irString(m,entry.filename,false),0)
+        irWriteField(m,result,"filename","run_string_t",name)
+        irWriteField(m,result,"data","run_slice_t",view)
+    }
+    return irGet(m,result)
+}
+
+// Fixed-width octal escapes preserve all 256 values and cannot absorb a
+// following digit. Bound line length for portable generated source.
+fun cEmbedLiteral(text string) string {
+    var bytes = alloc([]byte,len(text)+2)
+    bytes = append(bytes,'"')
+    for i in 0..len(text) {
+        if i > 0 and i % 800 == 0 {
+            bytes = append(bytes,'"')
+            bytes = append(bytes,10)
+            bytes = append(bytes,'"')
+        }
+        let c = int(text[i])
+        if c >= 32 and c < 127 and c != '"' and c != '\\' and c != '?' {
+            bytes = append(bytes,c)
+        } else {
+            bytes = append(bytes,'\\')
+            bytes = append(bytes,48+c/64)
+            bytes = append(bytes,48+(c/8)%8)
+            bytes = append(bytes,48+c%8)
+        }
+    }
+    bytes = append(bytes,'"')
+    return bytes
+}
+
+fun cEmbeddedGlobal(b &Backend,gid int,id int,ty string) string {
+    entry := b.globals.assets.values[id]
+    name := "g_" + globalName(b,gid)
+    raw := name + "_bytes"
+    count := fmt.sprint(len(entry.data))
+    text := "static const char " + raw + "[] = " + cEmbedLiteral(entry.data) + ";\n"
+    text = text + "static " + backendCType(ty) + " " + name + " = "
+    if ty == "string" { return text + "{.ptr=" + raw + ",.len=" + count + "};" }
+    view := "{.ptr=(void*)" + raw + ",.len=" + count + ",.cap=" + count + ",.elem_size=1,.elem_alignment=1,.borrowed=true,.read_only=true}"
+    if ty == "[]byte" { return text + view + ";" }
+    if ty == packageSymbol(b.targets["embed"],"Dir") { return text + "{.m_archive=" + view + "};" }
+    filename := "{.ptr=" + cEmbedLiteral(entry.filename) + ",.len=" + fmt.sprint(len(entry.filename)) + "}"
+    return text + "{.m_filename=" + filename + ",.m_data=" + view + "};"
+}

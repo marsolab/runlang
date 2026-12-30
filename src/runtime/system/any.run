@@ -92,6 +92,17 @@ pub fun runAnyNull() CAny {
 
 pub fun runAnyHasValue(value CAny) bool { return value.tag != nullTag }
 
+/// Compare concrete types across interface views, independently of the
+/// address or value of the receiver.
+pub fun runAnySameType(a CAny, b CAny) bool {
+    if a.tag != b.tag or a.bits != b.bits { return false }
+    if a.tag != interfaceTag { return true }
+    x := a.val.object.methods
+    y := b.val.object.methods
+    if unsafe.address(x) == unsafe.address(y) { return true }
+    return unsafe.address(x) != 0 and unsafe.address(y) != 0 and unsafe.address(x.typeId) == unsafe.address(y.typeId)
+}
+
 pub fun runAnyEq(a CAny, b CAny) bool {
     if a.tag != b.tag or a.bits != b.bits { return false }
     switch a.tag {

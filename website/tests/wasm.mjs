@@ -78,7 +78,15 @@ for (const [line, token, message] of [
   assert.match(issue.message, message);
 }
 assert.equal(call("check", program("m := alloc(map[string]int)")).ok, true);
-assert.match(call("check", 'package main\ntest "named" (t) {}').errors[0].message, /named test blocks/);
+for (const declaration of ['test "named" (t) {}', 'bench "named" (b) {}']) {
+  const text = "package main\n  " + declaration;
+  const issue = call("check", text).errors[0];
+  assert.match(issue.message, /named test blocks/);
+  assert.deepEqual([issue.line, issue.col], [2, 3]);
+  assert.deepEqual(call("run", text), {ok: false, output: "", error: issue.message});
+  assert.ok(call("parse", text).some(node => node.tag === "test_decl"));
+}
+assert.equal(call("check", program('println("test")')).ok, true);
 assert.deepEqual(call("run", program('print("a", 2)')), {ok: true, output: "a 2"});
 for (const op of ["/", "%"]) {
   const constant = program('println("before")\n    println(1 ' + op + ' 0)');

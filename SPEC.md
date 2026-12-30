@@ -441,9 +441,17 @@ var off int = unsafe.offsetof(MyStruct, "field")  // field byte offset
 - `unsafe.ptr(p)` — convert a typed pointer to `unsafe.Pointer`
 - `unsafe.cast(&T, p)` — convert `unsafe.Pointer` back to a typed pointer
 - `unsafe.sizeof(T)` — size of type `T` in bytes
-- `unsafe.alignof(T)` — alignment of a SIMD vector or mask type `T`
+- `unsafe.alignof(T)` — target alignment of a scalar, reference, SIMD vector, mask or record
 - `unsafe.offsetof(T, field)` — byte offset of a field within a struct
 - `unsafe.slice(p, len)` — create a slice from a raw pointer and length
+
+The current native implementation exposes byte slices and mutable scalar
+storage, including individual scalar fields. Managed aggregate references
+cannot be reinterpreted as contiguous ABI records. Use `cast(@T, p)` for a
+read-only scalar view. The original forms `cast(p)` (boxed byte reference or
+null) and `slice(p, len, cap)` (borrowed byte view) remain available.
+Layout operations take type expressions and use the target ABI. The field
+argument to `offsetof` must be a string literal.
 
 No special keyword or block syntax — `use "unsafe"` is a regular use statement and
 `grep "unsafe"` finds every file that uses low-level operations.
@@ -782,6 +790,36 @@ SDK function and method calls in the application and its local imports
 against the native implementations. Standalone libraries can be checked
 against SDK declarations alone. See the [type-checking tests](docs/design/type-checking.md).
 
+### Embedding files
+
+Place `#embed` immediately above a package-level `var` with an explicit
+type and no initializer. The directive takes quoted, slash-separated
+patterns relative to the declaring source file.
+
+```run
+use "embed"
+
+#embed "assets/index.html"
+var index string
+
+#embed "templates" "assets/*.css"
+var content embed.Dir
+```
+
+For `string`, `[]byte` and `embed.File`, one pattern must match one
+regular file. An `embed.Dir` can select several disjoint sets of files.
+Each pattern component uses `path.match`. Matching a directory selects
+its descendants, skipping names starting with `.` or `_` during recursive
+descent unless the pattern starts with `all:`. An explicit pattern
+component such as `*` can match such names directly.
+
+Empty components, `.`, `..`, absolute paths, unmatched patterns, duplicate
+files, selected symlinks and other non-regular inputs are compile errors.
+The combined file payload limit per compilation is 256 MiB. Embedded bytes
+are read-only, including byte views returned from `embed.File`. Copy them
+into a new allocation before modifying them. Virtual projects resolve
+patterns using only the files supplied to the project.
+
 ## No Generics
 
 Deliberate choice for simplicity. Built-in types (slices, channels, maps) have
@@ -801,10 +839,11 @@ language-level support without requiring user-facing generics.
 
 ## Testing
 
-The current `run test` command discovers and type-checks functions named
-`test_*`, such as `fun test_addition() { ... }`. It does not execute them.
-The following sections describe the proposed block syntax. The compiler
-reports a named `test` block as unsupported and points to the declaration.
+`run test [path]` builds a native test executable per package. It runs
+named blocks and functions named `test_*` with zero parameters or one
+`&testing.T` parameter. `--filter` matches a substring of the case name.
+`--verbose` includes passing tests and their logs. A failing test, syntax
+error, compilation error, crash or timeout gives a nonzero exit status.
 
 ### Test Blocks
 
@@ -820,7 +859,8 @@ test "addition works" (t) {
 - `test` blocks are top-level declarations
 - String description is human-readable (not an identifier)
 - `(t)` receives the test context `&T` explicitly (like Go)
-- `t.expect(got, operator)` is the single assertion method
+- `t.expect(got, operator)` records a failure and continues
+- Failed `t.assert*`, `t.fatal`, `t.failNow` and `t.skip` end the current body
 - Operators (`t.eq`, `t.gt`, `t.contains`, etc.) are methods on `T`
 - Tests are stripped from production builds
 
@@ -845,16 +885,17 @@ for test "parseInt" in [
 
 ```
 test "json roundtrip" fuzz(data []byte) (t) {
-    parsed := parseJson(data) or return
-    output := toJson(parsed)
-    reparsed := try parseJson(output)
-    t.expect(reparsed, t.eq(parsed))
+    switch parseJson(data) {
+        .ok(parsed) :: { t.expect(try parseJson(toJson(parsed)), t.eq(parsed)) },
+        .err(_) :: { return },
+    }
 }
 ```
 
 - `fuzz(params)` declares fuzz inputs (`[]byte`, `string`, `int`, `f64`, `bool`)
 - Optional `seed [...]` provides a seed corpus
-- `or return` skips inputs that don't meet preconditions
+- Return early to skip inputs that do not meet preconditions
+- `--fuzz regex` enables mutation. A normal run replays seeds and saved inputs
 
 ### Benchmarks
 
@@ -862,7 +903,7 @@ test "json roundtrip" fuzz(data []byte) (t) {
 bench "sort 1000" (b) {
     data := generateRandomSlice(1000)
     b.resetTimer()
-    for _ in 0..b.n {
+    for i in 0..b.n {
         sort(data)
     }
 }

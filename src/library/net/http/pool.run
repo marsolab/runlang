@@ -1,0 +1,230 @@
+package http
+
+use "context"
+use "net"
+use "net/internal/h2"
+use "net/internal/httpwire"
+use "sync"
+use "time"
+
+Stream struct {
+    id int
+    socket net.TcpConn
+    conn net.Conn
+    session h2.Session?
+}
+
+Idle struct {
+    key string
+    stream Stream
+    since int
+    timer httpwire.Watch?
+}
+
+Pool struct {
+    mu sync.Mutex
+    active map[string]int
+    // The pool owns TLS traffic state continuously, including while
+    // a response is active. A lease borrows one stable slot.
+    sequence int
+    streams map[int][]Stream
+    idle []Idle
+    sessions map[string]h2.Session
+    probing map[string]bool
+}
+
+var initLock sync.Mutex
+
+fun (t &Transport) init() {
+    if len(t.pool) == 0 {
+        var pool Pool
+        pool.active = alloc(map[string]int)
+        pool.streams = alloc(map[int][]Stream)
+        pool.sessions = alloc(map[string]h2.Session)
+        pool.probing = alloc(map[string]bool)
+        t.pool = []Pool{pool}
+    }
+}
+
+fun (t &Transport) shared() Transport {
+    initLock.lock()
+    defer initLock.unlock()
+    t.init()
+    return t.*
+}
+
+fun (t Transport) anchor(s Stream) []Stream {
+    var pools = t.pool
+    pools[0].mu.lock()
+    defer pools[0].mu.unlock()
+    pools[0].sequence = pools[0].sequence + 1
+    let id = pools[0].sequence
+    var stream = s
+    stream.id = id
+    pools[0].streams[id] = []Stream{stream}
+    return pools[0].streams[id]
+}
+
+// Serialize the first ALPN negotiation per origin. Other origins and
+// streams on existing connections are independent of the handshake.
+fun (t Transport) probe(key string, ctx context.Context?) !h2.Session? {
+    var pools = t.pool
+    for {
+        try checkContext(ctx)
+        pools[0].mu.lock()
+        if hasKey(pools[0].sessions, key) {
+            let session = pools[0].sessions[key]
+            if session.available() {
+                pools[0].mu.unlock()
+                return session
+            }
+            delete(pools[0].sessions, key)
+        }
+        if not hasKey(pools[0].probing, key) {
+            pools[0].probing[key] = true
+            pools[0].mu.unlock()
+            return null
+        }
+        pools[0].mu.unlock()
+        time.sleep(time.millisecond)
+    }
+    return null
+}
+
+fun (t Transport) probed(key string, session h2.Session?, anchor int) {
+    var pools = t.pool
+    pools[0].mu.lock()
+    defer pools[0].mu.unlock()
+    if anchor != 0 { delete(pools[0].streams, anchor) }
+    if not t.disableKeepAlives and session != null {
+        pools[0].sessions[key] = __builtin_unwrap(session)
+    }
+    delete(pools[0].probing, key)
+}
+
+fun (p &Pool) discard(stream Stream) {
+    stream.conn.close()
+    if stream.id != 0 { delete(p.streams, stream.id) }
+}
+
+fun (p &Pool) remove(i int) Stream {
+    let entry = p.idle[i]
+    var empty Idle
+    p.idle[i] = empty
+    httpwire.disarm(entry.timer)
+    return entry.stream
+}
+
+fun (p &Pool) expire(now int, timeout int) {
+    if timeout <= 0 { return }
+    for i in 0..len(p.idle) {
+        if p.idle[i].key != "" and now - p.idle[i].since >= timeout {
+            let stream = p.remove(i)
+            p.discard(stream)
+        }
+    }
+}
+
+pub fun (t &Transport) closeIdleConnections() {
+    let shared = t.shared()
+    var pools = shared.pool
+    pools[0].mu.lock()
+    var sessions = alloc([]h2.Session, 0)
+    var keys = alloc([]string, 0)
+    for key, session in pools[0].sessions {
+        if session.idle() {
+            sessions = append(sessions, session)
+            keys = append(keys, key)
+        }
+    }
+    for key in keys { delete(pools[0].sessions, key) }
+    for i in 0..len(pools[0].idle) {
+        if pools[0].idle[i].key != "" {
+            let stream = pools[0].remove(i)
+            pools[0].discard(stream)
+        }
+    }
+    pools[0].mu.unlock()
+    for session in sessions { session.close() }
+}
+
+fun (p &Pool) claim(key string, limit int) bool {
+    if not hasKey(p.active, key) { p.active[key] = 0 }
+    if limit > 0 and p.active[key] >= limit { return false }
+    p.active[key] = p.active[key] + 1
+    return true
+}
+
+fun (p &Pool) take(key string, timeout int) Stream? {
+    p.expire(time.monotonicNanos(), timeout)
+    var newest = -1
+    for i in 0..len(p.idle) {
+        if p.idle[i].key == key and (newest < 0 or p.idle[i].since > p.idle[newest].since) { newest = i }
+    }
+    if newest < 0 { return null }
+    return p.remove(newest)
+}
+
+fun (t Transport) acquire(key string, ctx context.Context?, fresh bool) !Stream? {
+    var pools = t.pool
+    for {
+        try checkContext(ctx)
+        pools[0].mu.lock()
+        if pools[0].claim(key, t.maxConnsPerHost) {
+            defer pools[0].mu.unlock()
+            if fresh or t.disableKeepAlives { return null }
+            return pools[0].take(key, int(t.idleConnTimeout))
+        }
+        pools[0].mu.unlock()
+        time.sleep(time.millisecond)
+    }
+}
+
+fun (p &Pool) store(key string, stream Stream, t Transport) bool {
+    let now = time.monotonicNanos()
+    let timeout = int(t.idleConnTimeout)
+    p.expire(now, timeout)
+    var count = 0
+    var hosts = 0
+    var oldest = -1
+    var spare = -1
+    for i in 0..len(p.idle) {
+        if p.idle[i].key == "" { spare = i
+            continue }
+        count = count + 1
+        if p.idle[i].key == key { hosts = hosts + 1 }
+        if oldest < 0 or p.idle[i].since < p.idle[oldest].since { oldest = i }
+    }
+    let limit = if t.maxIdleConnsPerHost == 0 :: 2 else t.maxIdleConnsPerHost
+    if hosts >= limit { return false }
+    if t.maxIdleConns > 0 and count >= t.maxIdleConns {
+        let evicted = p.remove(oldest)
+        p.discard(evicted)
+        spare = oldest
+    }
+    var entry Idle
+    entry.key = key
+    entry.stream = stream
+    entry.since = now
+    if timeout > 0 {
+        entry.timer = httpwire.watch(stream.socket, context.withTimeout(context.empty(), t.idleConnTimeout))
+    }
+    if spare < 0 { p.idle = append(p.idle, entry) }
+    else { p.idle[spare] = entry }
+    return true
+}
+
+fun (t Transport) release(key string, conn Stream?, reuse bool) {
+    var pools = t.pool
+    pools[0].mu.lock()
+    defer pools[0].mu.unlock()
+    let n = pools[0].active[key] - 1
+    if n == 0 { delete(pools[0].active, key) }
+    else { pools[0].active[key] = n }
+    switch conn {
+        .some(stream) :: {
+            if not reuse or not pools[0].store(key, stream, t) { pools[0].discard(stream) }
+        },
+        .null :: {},
+    }
+}

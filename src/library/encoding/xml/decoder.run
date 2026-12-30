@@ -1,0 +1,311 @@
+package xml
+
+use "strings"
+use "unicode/utf8"
+
+pub Decoder struct {
+    data []byte
+    pos int
+    scope Scope
+    pendingEnd bool
+    failure string
+}
+
+// XML line endings are normalized before any lexical processing. Character
+// references are decoded later so &#13; remains a carriage return.
+pub fun newDecoder(data []byte) Decoder {
+    var d = Decoder{data: []byte{}, pos: 0, scope: newScope(), pendingEnd: false, failure: ""}
+    var i = 0
+    if len(data) >= 3 and data[0] == 239 and data[1] == 187 and data[2] == 191 { i = 3 }
+    if not validText(data) {
+        d.failure = "XmlError.invalidCharacter"
+        return d
+    }
+    var normalized = alloc([]byte, len(data) - i)
+    for i < len(data) {
+        let c = data[i]
+        i = i + 1
+        if c == 13 {
+            if i < len(data) and data[i] == 10 { i = i + 1 }
+            normalized = append(normalized, 10)
+        } else { normalized = append(normalized, c) }
+    }
+    d.data = normalized
+    return d
+}
+
+fun (d @Decoder) peek() byte {
+    if d.pos == len(d.data) { return 0 }
+    return d.data[d.pos]
+}
+
+fun (d &Decoder) take(c byte) bool {
+    if d.peek() != c { return false }
+    d.pos = d.pos + 1
+    return true
+}
+
+fun (d &Decoder) accept(text string) bool {
+    if d.pos + len(text) > len(d.data) { return false }
+    for i in 0..len(text) { if d.data[d.pos + i] != text[i] { return false } }
+    d.pos = d.pos + len(text)
+    return true
+}
+
+fun (d &Decoder) spaces() bool {
+    let before = d.pos
+    for ws(d.peek()) { d.pos = d.pos + 1 }
+    return d.pos != before
+}
+
+fun (d @Decoder) expected() !void {
+    if d.pos == len(d.data) { return XmlError.unexpectedEof }
+    return XmlError.syntaxError
+}
+
+fun (d &Decoder) name() !Name {
+    let start = d.pos
+    d.pos = partEnd(d.data, start)
+    if start == d.pos { try d.expected() }
+    let first = string(d.data[start..d.pos])
+    if not d.take(':') { return .ok(Name{space: "", local: first}) }
+    let local = d.pos
+    d.pos = partEnd(d.data, local)
+    if local == d.pos or d.peek() == ':' { return XmlError.syntaxError }
+    return .ok(Name{space: first, local: string(d.data[local..d.pos])})
+}
+
+fun (d &Decoder) until(end string) !string {
+    let start = d.pos
+    for d.pos < len(d.data) {
+        let pos = d.pos
+        if d.peek() == end[0] and d.accept(end) { return .ok(string(d.data[start..pos])) }
+        d.pos = d.pos + 1
+    }
+    return XmlError.unexpectedEof
+}
+
+fun refDigit(c byte) int {
+    if c >= 48 and c <= 57 { return int(c) - 48 }
+    if c >= 65 and c <= 70 { return int(c) - 55 }
+    if c >= 97 and c <= 102 { return int(c) - 87 }
+    return 16
+}
+
+fun (d &Decoder) reference(out &strings.Builder) !void {
+    if d.accept("amp;") { out.writeByte('&') }
+    else if d.accept("lt;") { out.writeByte('<') }
+    else if d.accept("gt;") { out.writeByte('>') }
+    else if d.accept("quot;") { out.writeByte(34) }
+    else if d.accept("apos;") { out.writeByte(39) }
+    else if d.take('#') {
+        let radix = if d.take('x') :: 16 else 10
+        let begin = d.pos
+        var r = 0
+        for d.pos < len(d.data) and d.peek() != ';' {
+            let digit = refDigit(d.peek())
+            if digit >= radix { return XmlError.syntaxError }
+            r = r * radix + digit
+            if r > 0x10ffff { return XmlError.invalidCharacter }
+            d.pos = d.pos + 1
+        }
+        if d.pos == begin or not d.take(';') { return XmlError.syntaxError }
+        if not character(r) { return XmlError.invalidCharacter }
+        var buf = []byte{0, 0, 0, 0}
+        let n = utf8.encode(buf, r)
+        for i in 0..n { out.writeByte(buf[i]) }
+    } else { return XmlError.syntaxError }
+}
+
+// With no quote delimiter, consume exactly one character-data token.
+fun (d &Decoder) text(quote byte) !string {
+    var out strings.Builder
+    var start = d.pos
+    var i = start
+    for i < len(d.data) {
+        let c = d.data[i]
+        if c == '<' {
+            if quote != 0 { return XmlError.syntaxError }
+            break
+        }
+        if c == quote { break }
+        if quote == 0 and c == ']' and i + 2 < len(d.data) and d.data[i + 1] == ']' and d.data[i + 2] == '>' {
+            return XmlError.syntaxError
+        }
+        if c == '&' or (quote != 0 and (c == 9 or c == 10)) {
+            out.writeString(string(d.data[start..i]))
+            if c == '&' {
+                d.pos = i + 1
+                try d.reference(&out)
+                i = d.pos
+            } else {
+                out.writeByte(32)
+                i = i + 1
+            }
+            start = i
+        } else { i = i + 1 }
+    }
+    d.pos = i
+    if quote != 0 and not d.take(quote) { return XmlError.unexpectedEof }
+    let tail = string(d.data[start..i])
+    if out.len() == 0 { return .ok(tail) }
+    out.writeString(tail)
+    return .ok(out.string())
+}
+
+fun (d &Decoder) attributes() ![]Attr {
+    var attrs = alloc([]Attr, 0)
+    for {
+        let spaced = d.spaces()
+        if d.peek() == '>' or d.peek() == '/' or d.peek() == 0 { break }
+        if not spaced or len(attrs) >= maxAttrs { return XmlError.syntaxError }
+        let name = try d.name()
+        d.spaces()
+        if not d.take('=') { try d.expected() }
+        d.spaces()
+        let quote = d.peek()
+        if quote != 34 and quote != 39 { try d.expected() }
+        d.pos = d.pos + 1
+        let value = try d.text(quote)
+        attrs = append(attrs, Attr{name: name, value: value})
+    }
+    return .ok(attrs)
+}
+
+fun (d &Decoder) start() !Token {
+    let raw = try d.name()
+    let attributes = try d.attributes()
+    d.pendingEnd = d.take('/')
+    if not d.take('>') { try d.expected() }
+    let mark = d.scope.count
+    try d.scope.declarations(attributes, mark)
+    let name = try d.scope.resolve(raw, false)
+    var attrs = alloc([]Attr, len(attributes))
+    var seen = alloc(map[string]bool)
+    for attr in attributes {
+        let field = try d.scope.resolve(attr.name, true)
+        try unique(seen, field)
+        attrs = append(attrs, Attr{name: field, value: attr.value})
+    }
+    try d.scope.push(raw, name, mark)
+    return .ok(Token.startElement(StartElement{name: name, attr: attrs}))
+}
+
+fun (d &Decoder) end() !Token {
+    if d.scope.depth == 0 { return XmlError.mismatchedTag }
+    let element = d.scope.elements[d.scope.depth - 1]
+    if not d.pendingEnd {
+        let raw = try d.name()
+        if not same(raw, element.raw) { return XmlError.mismatchedTag }
+        d.spaces()
+        if not d.take('>') { try d.expected() }
+    }
+    d.pendingEnd = false
+    d.scope.pop()
+    return .ok(Token.endElement(EndElement{name: element.name}))
+}
+
+fun checkPI(pi ProcInst, first bool) !void {
+    if not validPart(pi.target) or not validText(pi.inst) { return XmlError.invalidCharacter }
+    if strings.contains(pi.inst, "?>") { return XmlError.syntaxError }
+    if strings.toLower(pi.target) != "xml" { return }
+    if not first or pi.target != "xml" or strings.contains(pi.inst, "&") { return XmlError.syntaxError }
+    var d = newDecoder(" " + pi.inst)
+    let attrs = try d.attributes()
+    if d.pos != len(d.data) or len(attrs) == 0 or len(attrs) > 3 { return XmlError.syntaxError }
+    if spelling(attrs[0].name) != "version" or attrs[0].value != "1.0" { return XmlError.syntaxError }
+    var i = 1
+    if i < len(attrs) and spelling(attrs[i].name) == "encoding" {
+        if strings.toLower(attrs[i].value) != "utf-8" { return XmlError.syntaxError }
+        i = i + 1
+    }
+    if i < len(attrs) and spelling(attrs[i].name) == "standalone" {
+        if attrs[i].value != "yes" and attrs[i].value != "no" { return XmlError.syntaxError }
+        i = i + 1
+    }
+    if i != len(attrs) { return XmlError.syntaxError }
+}
+
+fun (d &Decoder) instruction(first bool) !Token {
+    let name = try d.name()
+    let gap = d.spaces()
+    let body = try d.until("?>")
+    if not gap and len(body) > 0 { return XmlError.syntaxError }
+    let pi = ProcInst{target: spelling(name), inst: body}
+    try checkPI(pi, first)
+    return .ok(Token.procInst(pi))
+}
+
+fun validComment(s string) bool {
+    return not strings.contains(s, "--") and not strings.hasSuffix(s, "-")
+}
+
+// Directives are opaque. Balance the internal subset and skip quoted
+// literals and comments. Never resolve DTD entities or load resources.
+fun (d &Decoder) directive() !string {
+    let start = d.pos
+    if not nameStart(d.peek()) { return XmlError.syntaxError }
+    var brackets = 0
+    var quote byte = 0
+    for d.pos < len(d.data) {
+        let c = d.peek()
+        if quote == 0 and c == '<' and d.accept("<!--") {
+            let text = try d.until("-->")
+            if not validComment(text) { return XmlError.syntaxError }
+            continue
+        }
+        d.pos = d.pos + 1
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == 34 or c == 39 { quote = c }
+        else if c == '[' { brackets = brackets + 1 }
+        else if c == ']' {
+            if brackets == 0 { return XmlError.syntaxError }
+            brackets = brackets - 1
+        } else if c == '>' and brackets == 0 {
+            return .ok(string(d.data[start..d.pos - 1]))
+        }
+    }
+    return XmlError.unexpectedEof
+}
+
+fun (d &Decoder) next() !Token {
+    if d.pendingEnd { return d.end() }
+    let first = d.pos == 0
+    if not d.take('<') { return .ok(Token.charData(try d.text(0))) }
+    if d.take('/') { return d.end() }
+    if d.take('?') { return d.instruction(first) }
+    if not d.take('!') { return d.start() }
+    if d.accept("--") {
+        let comment = try d.until("-->")
+        if not validComment(comment) { return XmlError.syntaxError }
+        return .ok(Token.comment(comment))
+    }
+    if d.accept("[CDATA[") { return .ok(Token.charData(try d.until("]]>"))) }
+    return .ok(Token.directive(try d.directive()))
+}
+
+// Empty elements yield a start followed by an end. End of input yields
+// null only after all elements have closed. Lexical errors are sticky.
+pub fun (dec &Decoder) token() !Token? {
+    if dec.failure != "" { return .err(dec.failure) }
+    if dec.pos == len(dec.data) and not dec.pendingEnd {
+        if dec.scope.depth != 0 { return XmlError.unclosedTag }
+        return null
+    }
+    switch dec.next() {
+        .ok(value) :: { return value },
+        .err(e) :: {
+            dec.failure = e
+            return .err(e)
+        },
+    }
+}
+
+pub fun (dec &Decoder) skip() !void {
+    let depth = dec.scope.depth
+    if depth == 0 { return XmlError.unclosedTag }
+    for dec.scope.depth >= depth {
+        if try dec.token() == null { return XmlError.unclosedTag }
+    }
+}

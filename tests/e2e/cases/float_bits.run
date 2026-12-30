@@ -1,0 +1,21 @@
+// expect: 4607182418800017408 1
+// expect: true true true true
+package main
+
+use "fmt"
+use "unsafe"
+
+var calls = 0
+fun once() f64 {
+    calls = calls + 1
+    return 1.0
+}
+
+pub fun main() {
+    let bits = unsafe.float64Bits(once())
+    fmt.println(bits, calls)
+    let sign = unsafe.shiftLeft(1, 63)
+    let payload = 0x7ff8000000001234
+    fmt.println(unsafe.float64FromBits(bits) == 1.0, unsafe.float64Bits(unsafe.float64FromBits(sign)) == sign,
+        unsafe.float64Bits(unsafe.float64FromBits(1)) == 1, unsafe.float64Bits(unsafe.float64FromBits(payload)) == payload)
+}

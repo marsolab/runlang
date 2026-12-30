@@ -1,0 +1,182 @@
+package template
+
+use "fmt"
+use "html"
+use "strconv"
+use "strings"
+use "url"
+
+// Results -1, 0, 1 encode ordering, 2 denotes an unordered comparison.
+fun compareNum(a f64, b f64) int {
+    if a < b { return -1 }
+    if a > b { return 1 }
+    if a == b { return 0 }
+    return 2
+}
+
+// A conversion of both operands to f64 would lose low bits above 2^53.
+fun compareMixed(a int, b f64) int {
+    if b != b { return 2 }
+    if b >= 9223372036854775808.0 { return -1 }
+    if b < -9223372036854775808.0 { return 1 }
+    if a < int(b) { return -1 }
+    if a > int(b) { return 1 }
+    return compareNum(f64(a), b)
+}
+
+fun order(a any, b any, eq bool) !int {
+    let existsA any? = a
+    let existsB any? = b
+    if eq and (existsA == null or existsB == null) {
+        if existsA == null and existsB == null { return 0 }
+        return 1
+    }
+    switch datum(a) {
+        .flag(x) :: {
+            let y bool? = b
+            if not eq or y == null { return TemplateError.exec_error }
+            if x == __builtin_unwrap(y) { return 0 }
+            return 1
+        },
+        .integer(x) :: {
+            switch datum(b) {
+                .integer(y) :: {
+                    if x < y { return -1 }
+                    if x > y { return 1 }
+                    return 0
+                },
+                .real(y) :: { return compareMixed(x, y) },
+                _ :: { return TemplateError.exec_error },
+            }
+        },
+        .real(x) :: {
+            switch datum(b) {
+                .integer(y) :: {
+                    let cmp = compareMixed(y, x)
+                    if cmp == 2 { return 2 }
+                    return -cmp
+                },
+                .real(y) :: { return compareNum(x, y) },
+                _ :: { return TemplateError.exec_error },
+            }
+        },
+        .text(x) :: {
+            let y = try textValue(b)
+            for i in 0..len(x) {
+                if i == len(y) or x[i] > y[i] { return 1 }
+                if x[i] < y[i] { return -1 }
+            }
+            if len(x) < len(y) { return -1 }
+            return 0
+        },
+        _ :: { return TemplateError.exec_error },
+    }
+}
+
+fun compare(op string, args []any) !bool {
+    if len(args) < 2 or (op != "eq" and len(args) > 2) { return TemplateError.wrong_arg_count }
+    for i in 1..len(args) {
+        let result = try order(args[0], args[i], op == "eq" or op == "ne")
+        if op == "eq" {
+            if result == 0 { return true }
+            continue
+        }
+        if op == "ne" { return result != 0 }
+        if result == 2 { return false }
+        if op == "lt" { return result < 0 }
+        if op == "gt" { return result > 0 }
+        if op == "le" { return result <= 0 }
+        return result >= 0
+    }
+    return false
+}
+
+// Delegate numeric width and precision to fmt, and render composite
+// values and quoted strings here so no dynamic type name leaks into %v.
+fun formatted(args []any) !string {
+    if len(args) == 0 { return TemplateError.wrong_arg_count }
+    let pattern = try textValue(args[0])
+    var out strings.Builder
+    var i = 0
+    var index = 1
+    for i < len(pattern) {
+        if pattern[i] != '%' {
+            out.writeByte(pattern[i])
+            i = i + 1
+            continue
+        }
+        let start = i
+        i = i + 1
+        var number = 0
+        for i < len(pattern) {
+            let ch = pattern[i]
+            if ch >= '0' and ch <= '9' {
+                number = number * 10 + int(ch) - 48
+                if number > 1000000 { return TemplateError.exec_error }
+            } else if ch == '.' { number = 0 }
+            else if ch != '-' and ch != '#' and ch != '+' and ch != ' ' { break }
+            i = i + 1
+        }
+        if i == len(pattern) { return TemplateError.exec_error }
+        let verb = pattern[i]
+        i = i + 1
+        if verb == '%' {
+            out.writeByte('%')
+            continue
+        }
+        if index >= len(args) { return TemplateError.wrong_arg_count }
+        let v = args[index]
+        index = index + 1
+        if verb == 'v' or verb == 'q' {
+            var value strings.Builder
+            if verb == 'v' { try display(&value, v, 1) }
+            else { value.writeString(strconv.quote(try textValue(v))) }
+            out.writeString(fmt.sprintf(pattern[start..i - 1] + "s", value.string()))
+        } else if (verb == 'g' or verb == 'G') and i - start == 2 {
+            let f f64? = v
+            if f == null { return TemplateError.exec_error }
+            out.writeString(strconv.formatFloat(__builtin_unwrap(f), verb, -1))
+        } else {
+            out.writeString(fmt.sprintf(pattern[start..i], v))
+        }
+    }
+    if index != len(args) { return TemplateError.wrong_arg_count }
+    return .ok(out.string())
+}
+
+fun invoke(v any, args []any) !any {
+    let callback (fun(args ...any) any)? = v
+    if callback == null { return TemplateError.exec_error }
+    let f = __builtin_unwrap(callback)
+    let result any = f(args)
+    return .ok(result)
+}
+
+fun builtin(op string, args []any) !any {
+    var result any
+    if op == "call" {
+        if len(args) == 0 { return TemplateError.wrong_arg_count }
+        return try invoke(args[0], args[1..])
+    } else if op == "not" or op == "len" or op == "upper" or op == "lower" {
+        if len(args) != 1 { return TemplateError.wrong_arg_count }
+        if op == "not" { result = not (try truth(args[0])) }
+        if op == "len" { result = try length(args[0]) }
+        if op == "upper" { result = strings.toUpper(try textValue(args[0])) }
+        if op == "lower" { result = strings.toLower(try textValue(args[0])) }
+    } else if op == "index" {
+        if len(args) == 0 { return TemplateError.wrong_arg_count }
+        result = args[0]
+        for i in 1..len(args) { result = try item(result, args[i]) }
+    } else if op == "slice" { return try subsection(args) }
+    else if op == "eq" or op == "ne" or op == "lt" or op == "le" or op == "gt" or op == "ge" {
+        result = try compare(op, args)
+    } else if op == "printf" { result = try formatted(args) }
+    else if op == "print" or op == "println" or op == "html" or op == "urlquery" or op == "js" {
+        let text = try printed(args, op == "println")
+        if op == "html" { result = html.escapeString(text) }
+        else if op == "urlquery" { result = url.queryEscape(text) }
+        else if op == "js" { result = escapeJS(text) }
+        else { result = text }
+    } else { return TemplateError.undefined_function }
+    return .ok(result)
+}

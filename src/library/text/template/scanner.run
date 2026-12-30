@@ -1,0 +1,109 @@
+package template
+
+// Keep text byte-for-byte. An action is a sequence of lexemes, with
+// quoted strings and comments scanned before looking for a closing }}.
+Segment struct {
+    text string
+    tokens []string
+}
+
+fun space(c byte) bool { return c == 32 or c == 9 or c == 10 or c == 13 }
+
+fun quoted(c byte) bool { return c == 34 or c == 39 or c == 96 }
+
+fun delimiter(c byte) bool {
+    return c == '(' or c == ')' or c == '|' or c == ',' or c == '=' or c == ':'
+}
+
+Scanner struct {
+    source string
+    pos int
+}
+
+fun (s @Scanner) starts(a byte, b byte) bool {
+    return s.pos + 1 < len(s.source) and s.source[s.pos] == a and s.source[s.pos + 1] == b
+}
+
+fun (s &Scanner) spaces() {
+    for s.pos < len(s.source) and space(s.source[s.pos]) { s.pos = s.pos + 1 }
+}
+
+fun (s &Scanner) stringEnd() !void {
+    let quote = s.source[s.pos]
+    s.pos = s.pos + 1
+    for s.pos < len(s.source) {
+        let c = s.source[s.pos]
+        s.pos = s.pos + 1
+        if c == quote { return }
+        if quote != 96 and c == 92 { s.pos = s.pos + 1 }
+    }
+    return TemplateError.parse_error
+}
+
+fun (s &Scanner) action() ![]string {
+    var tokens = alloc([]string, 0)
+    var comment = false
+    for {
+        let before = s.pos
+        s.spaces()
+        var trim = false
+        if s.pos > before and s.starts('-', '}') {
+            s.pos = s.pos + 1
+            trim = true
+        }
+        if s.starts('}', '}') {
+            if not comment and len(tokens) == 0 { return TemplateError.parse_error }
+            s.pos = s.pos + 2
+            if trim { s.spaces() }
+            return .ok(tokens)
+        }
+        if comment or trim or s.pos == len(s.source) { return TemplateError.parse_error }
+        if s.starts('/', '*') {
+            if len(tokens) != 0 { return TemplateError.parse_error }
+            s.pos = s.pos + 2
+            for s.pos < len(s.source) and not s.starts('*', '/') { s.pos = s.pos + 1 }
+            if s.pos == len(s.source) { return TemplateError.parse_error }
+            s.pos = s.pos + 2
+            comment = true
+            continue
+        }
+        let start = s.pos
+        let c = s.source[start]
+        if quoted(c) { try s.stringEnd() }
+        else if s.starts(':', '=') { s.pos = s.pos + 2 }
+        else if delimiter(c) { s.pos = s.pos + 1 }
+        else {
+            for s.pos < len(s.source) {
+                let ch = s.source[s.pos]
+                if space(ch) or delimiter(ch) or quoted(ch) or s.starts('}', '}') { break }
+                s.pos = s.pos + 1
+            }
+        }
+        if s.pos == start { return TemplateError.parse_error }
+        if c == '.' and start > 0 and s.source[start - 1] == ')' {
+            tokens = append(tokens, ")" + s.source[start..s.pos])
+        } else { tokens = append(tokens, s.source[start..s.pos]) }
+    }
+}
+
+fun scan(text string) ![]Segment {
+    var s = Scanner{source: text, pos: 0}
+    var result = alloc([]Segment, 0)
+    for s.pos < len(text) {
+        let start = s.pos
+        for s.pos < len(text) and not s.starts('{', '{') { s.pos = s.pos + 1 }
+        var end = s.pos
+        if end + 3 < len(text) and text[end + 2] == '-' and space(text[end + 3]) {
+            for end > start and space(text[end - 1]) { end = end - 1 }
+            s.pos = s.pos + 1
+        }
+        if end > start {
+            result = append(result, Segment{text: text[start..end], tokens: []string{}})
+        }
+        if s.pos == len(text) { break }
+        s.pos = s.pos + 2
+        let tokens = try s.action()
+        if len(tokens) != 0 { result = append(result, Segment{text: "", tokens: tokens}) }
+    }
+    return .ok(result)
+}

@@ -1,0 +1,184 @@
+package h2
+
+use "context"
+use "time"
+
+pub fun (session Session) open(ctx context.Context, fields []Field, end bool) !Stream {
+    let request = try parse(fields, true, false)
+    if end and request.length > 0 { return Http2Error.protocolError }
+    var states = pin(session.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(session.id)
+    return try states[0].open(ctx, fields, request.method, end)
+}
+
+fun (s &State) open(ctx context.Context, fields []Field, method string, end bool) !Stream {
+    // Allocate IDs in wire order. Do not hold the writer while waiting
+    // for the peer's MAX_CONCURRENT_STREAMS to allow another request.
+    for {
+        if ctx.err() != null { return Http2Error.cancel }
+        s.opening.lock()
+        s.mu.lock()
+        if s.server or s.closed or s.draining or s.last >= maxWindow {
+            s.mu.unlock()
+            s.opening.unlock()
+            return Http2Error.refusedStream
+        }
+        if s.ready and len(s.pipes) < s.maxStreams and len(s.pipes) < s.options.maxStreams { break }
+        s.mu.unlock()
+        s.opening.unlock()
+        time.sleep(time.millisecond)
+    }
+    defer s.opening.unlock()
+    let sid = if s.last == 0 :: 1 else s.last + 2
+    s.last = sid
+    var slot = s.attach(sid, ctx)
+    slot[0].method = method
+    let done = slot[0].child.ctx.done()
+    s.mu.unlock()
+    switch s.headers(sid, fields, end) {
+        .ok :: {
+            // A reset is valid only after HEADERS has opened the stream.
+            run cancelled(s.id, sid, done, CancelScope.stream)
+            return Stream{id: s.id, sid: sid}
+        },
+        .err(e) :: {
+            s.mu.lock()
+            if hasKey(s.pipes, sid) { slot[0].fail(e) }
+            s.mu.unlock()
+            s.detach(sid)
+            return .err(e)
+        },
+    }
+}
+
+pub fun (stream Stream) sendHeaders(fields []Field, end bool, trailer bool) !void {
+    if trailer and not end { return Http2Error.protocolError }
+    try parse(fields, false, trailer)
+    var states = pin(stream.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(stream.id)
+    try states[0].headers(stream.sid, fields, end)
+}
+
+fun (s &State) beginWrite(sid int) ![]Pipe {
+    if not hasKey(s.pipes, sid) { return Http2Error.streamClosed }
+    var slot = s.pipes[sid]
+    if slot[0].fault != "" { return .err(slot[0].fault) }
+    if s.closed or slot[0].localEnd { return Http2Error.streamClosed }
+    return .ok(slot)
+}
+
+fun (s &State) beginData(sid int) ![]Pipe {
+    let slot = try s.beginWrite(sid)
+    if slot[0].dataStopped { return Http2Error.cancel }
+    return .ok(slot)
+}
+
+fun (s &State) prepareHead(sid int, size int, end bool) !int {
+    s.mu.lock()
+    defer s.mu.unlock()
+    s.priority = s.priority - 1
+    var slot = try s.beginWrite(sid)
+    if size > s.maxList { return Http2Error.enhanceYourCalm }
+    if end { slot[0].localEnd = true }
+    return s.maxFrame
+}
+
+fun (s &State) headers(sid int, fields []Field, end bool) !void {
+    var size = 0
+    for f in fields { size = size + cost(f) }
+    s.mu.lock()
+    s.priority = s.priority + 1
+    s.mu.unlock()
+    s.writer.lock()
+    defer s.writer.unlock()
+    let maximum = try s.prepareHead(sid, size, end)
+    let block = s.encoder.encode(fields)
+    try s.transmit(headerFrames(sid, block, end, maximum))
+}
+
+fun (s &State) transmit(data []byte) !void {
+    switch s.output(data) {
+        .ok :: {},
+        .err(e) :: {
+            s.shutdown(2, false)
+            return .err(e)
+        },
+    }
+}
+
+pub fun (stream Stream) send(data []byte, end bool) !void {
+    var states = pin(stream.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(stream.id)
+    var pos = 0
+    for {
+        let n = try states[0].sendPart(stream.sid, data[pos..], end)
+        pos = pos + n
+        if pos == len(data) { return }
+    }
+}
+
+fun (s &State) sendPart(sid int, data []byte, end bool) !int {
+    for {
+        s.mu.lock()
+        switch s.beginData(sid) {
+            .err(e) :: {
+                s.mu.unlock()
+                return .err(e)
+            },
+            .ok(p) :: {
+                if len(data) > 0 and (s.outWindow <= 0 or p[0].outWindow <= 0) {
+                    var slot = p
+                    let signal = slot[0].changed.signal()
+                    s.mu.unlock()
+                    <-signal
+                    continue
+                }
+            },
+        }
+        s.mu.unlock()
+        s.writer.lock()
+        s.mu.lock()
+        // A reset, a SETTINGS delta or another stream may have taken
+        // effect while we were queued behind a writer. Recheck the lease.
+        if s.priority > 0 {
+            s.mu.unlock()
+            s.writer.unlock()
+            time.sleep(time.microsecond)
+            continue
+        }
+        var count = len(data)
+        switch s.beginData(sid) {
+            .err(e) :: {
+                s.mu.unlock()
+                s.writer.unlock()
+                return .err(e)
+            },
+            .ok(p) :: {
+                var slot = p
+                if count > normalFrame { count = normalFrame }
+                if count > 0 {
+                    if count > s.outWindow { count = s.outWindow }
+                    if count > slot[0].outWindow { count = slot[0].outWindow }
+                    if count <= 0 {
+                        s.mu.unlock()
+                        s.writer.unlock()
+                        continue
+                    }
+                }
+                slot[0].outWindow = slot[0].outWindow - count
+                s.outWindow = s.outWindow - count
+                if end and count == len(data) { slot[0].localEnd = true }
+            },
+        }
+        s.mu.unlock()
+        let flags = if end and count == len(data) :: 1 else 0
+        let result = s.transmit(frame(0, flags, sid, data[..count]))
+        s.writer.unlock()
+        try result
+        return count
+    }
+    return Http2Error.internalError
+}

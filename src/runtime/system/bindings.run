@@ -5,7 +5,11 @@ use "unsafe"
 // Bind only the ABI visible to this package. Layout, alignment and callback
 // prototypes come from the target SDK, including the 32-bit pointer models.
 abi {
-    if unsafe.defined(__APPLE__) { header("TargetConditionals.h") }
+    if unsafe.defined(RUN_ASAN) { header("sanitizer/asan_interface.h") }
+    if unsafe.defined(__APPLE__) {
+        header("TargetConditionals.h")
+        header("sys/sysctl.h")
+    }
     header("run_owner.h")
     header("run_core.h")
     header("run_scalar.h")

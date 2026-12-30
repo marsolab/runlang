@@ -1,0 +1,224 @@
+package main
+
+use "bytes"
+use "compress/gzip"
+use "compress/zlib"
+use "encoding/hex"
+use "fmt"
+use "io"
+use "os"
+use "strconv"
+use "strings"
+use "time"
+
+Source struct {
+    implements { io.Reader }
+    input []byte
+    pos int
+    step int
+}
+
+fun (s &Source) read(buf []byte) !int {
+    var n = len(s.input) - s.pos
+    if n > len(buf) { n = len(buf) }
+    if n > s.step { n = s.step }
+    copy(buf, s.input[s.pos..s.pos + n])
+    s.pos = s.pos + n
+    return n
+}
+
+Sink struct {
+    implements { io.Writer }
+    buffer bytes.Buffer
+    stop bool
+}
+
+fun (s &Sink) write(buf []byte) !int {
+    if s.stop { return errors.new("sink failed") }
+    if len(buf) > 29 { return s.buffer.write(buf[..29]) }
+    return s.buffer.write(buf)
+}
+
+fun readAll(r io.Reader, save string) !void {
+    if try r.read([]byte{}) != 0 { panic("non-empty read") }
+    let buf = bytes.repeat([]byte{0}, 4096)
+    var out bytes.Buffer
+    var size = 0
+    for {
+        switch r.read(buf) {
+            .ok(n) :: {
+                if n == 0 {
+                    if try r.read(buf) != 0 { panic("expected EOF") }
+                    if save != "-" { try os.writeFile(save, out.bytes()) }
+                    fmt.println(size)
+                    return
+                }
+                if save != "-" { try out.write(buf[..n]) }
+                size = size + n
+            },
+            .err(e) :: {
+                switch r.read(buf) {
+                    .err(e2) :: { if e != e2 { panic("error changed") } },
+                    .ok(_) :: { panic("error cleared") },
+                }
+                return .err(e)
+            },
+        }
+    }
+}
+
+fun show(h gzip.Header) {
+    fmt.println(h.name, h.comment, h.modTime.unixSeconds(), hex.encode(h.extra))
+}
+
+fun readGzip(source io.Reader, save string, multi bool) !void {
+    var r gzip.Reader
+    if multi { r = try gzip.multiReader(source) }
+    else { r = try gzip.newReader(source) }
+    show(r.header())
+    switch readAll(&r, save) {
+        .ok :: { show(r.header()) },
+        .err(e) :: {
+            try r.close()
+            return .err(e)
+        },
+    }
+    try r.close()
+    switch r.read([]byte{0}) {
+        .err(e) :: { if e != "GzipError.corruptData" { panic("wrong close error") } },
+        .ok(_) :: { panic("read after close") },
+    }
+}
+
+fun zeroMember(source io.Reader) !void {
+    var reader = try gzip.newReader(source)
+    defer reader.close()
+    let zeros = strings.repeat(string([]byte{0}), 4096)
+    let buf []byte = strings.repeat("x", 4096)
+    var count = 0
+    for {
+        let n = try reader.read(buf)
+        if n == 0 { break }
+        if string(buf[..n]) != zeros[..n] { panic("nonzero gzip output") }
+        count = count + n
+    }
+    if (try reader.read(buf)) != 0 { panic("missing gzip EOF") }
+    fmt.println(count)
+}
+
+fun readZlib(source io.Reader, save string, dict []byte) !void {
+    var r zlib.Reader
+    if len(dict) > 0 { r = try zlib.newReaderDict(source, dict) }
+    else { r = try zlib.newReader(source) }
+    switch readAll(&r, save) {
+        .ok :: {},
+        .err(e) :: {
+            switch r.close() {
+                .err(e2) :: { if e != e2 { panic("wrong close error") } },
+                .ok :: { panic("lost error") },
+            }
+            return .err(e)
+        },
+    }
+    try r.close()
+    switch r.close() {
+        .err(e) :: { if e != "ZlibError.corruptData" { panic("wrong close error") } },
+        .ok :: { panic("closed twice") },
+    }
+}
+
+fun writeGzip(mode string, level int, data []byte, path string) !void {
+    var first Sink
+    var w = try gzip.newWriterLevel(&first, level)
+    if mode != "gzip" {
+        var hdr = gzip.Header{name: "café", comment: "résumé", extra: []byte{1, 2, 0, 255}, modTime: time.unix(3456789012, 0)}
+        if mode == "nul" { hdr.name = string([]byte{97, 0, 98}) }
+        if mode == "rune" { hdr.comment = "書" }
+        if mode == "long" { hdr.extra = bytes.repeat([]byte{0}, 65536) }
+        w.setHeader(hdr)
+        hdr.extra[0] = 9
+        try w.write(data[..len(data) / 2])
+        try w.flush()
+        fmt.println(first.buffer.len())
+        hdr.name = "ignored"
+        w.setHeader(hdr)
+        try w.write(data[len(data) / 2..])
+    } else { try w.write(data) }
+    try w.close()
+    try os.writeFile(path, first.buffer.bytes())
+    var second Sink
+    w.reset(&second)
+    try w.write("fresh")
+    try w.close()
+    fmt.println(hex.encode(second.buffer.bytes()))
+    switch w.close() {
+        .err(e) :: { if e != "GzipError.corruptData" { panic("unexpected error") } },
+        .ok :: { panic("double close") },
+    }
+}
+
+fun writeZlib(mode string, level int, data []byte, dict []byte, path string) !void {
+    var first Sink
+    var w zlib.Writer
+    if len(dict) > 0 { w = try zlib.newWriterLevelDict(&first, level, dict) }
+    else { w = try zlib.newWriterLevel(&first, level) }
+    if mode == "zsync" {
+        try w.write(data[..len(data) / 2])
+        try w.flush()
+        fmt.println(first.buffer.len())
+        try w.write(data[len(data) / 2..])
+    } else { try w.write(data) }
+    try w.close()
+    try os.writeFile(path, first.buffer.bytes())
+    var second Sink
+    w.reset(&second)
+    try w.write("fresh")
+    try w.close()
+    fmt.println(hex.encode(second.buffer.bytes()))
+    switch w.flush() {
+        .err(e) :: { if e != "ZlibError.corruptData" { panic("unexpected error") } },
+        .ok :: { panic("flush after close") },
+    }
+}
+
+fun fail(v !void) {
+    switch v {
+        .ok :: { panic("lost write error") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun check(args []string) !void {
+    if len(args) == 1 {
+        var dst Sink
+        dst.stop = true
+        var z = zlib.newWriter(&dst)
+        var g = gzip.newWriter(&dst)
+        try z.write("initial")
+        try g.write("initial")
+        fail(z.flush())
+        fail(g.flush())
+        dst.stop = false
+        fail(z.close())
+        fail(g.close())
+        return
+    }
+    let mode = args[1]
+    let data = try os.readFile(args[2])
+    let value = try strconv.atoi(args[4])
+    var dict = []byte{}
+    if len(args) > 5 { dict = try os.readFile(args[5]) }
+    var source = Source{input: data, pos: 0, step: value}
+    if mode == "zero" { try zeroMember(&source) }
+    else if mode == "gunzip" or mode == "multi" { try readGzip(&source, args[3], mode == "multi") }
+    else if mode == "unzlib" { try readZlib(&source, args[3], dict) }
+    else if mode == "zlib" or mode == "zsync" { try writeZlib(mode, value, data, dict, args[3]) }
+    else { try writeGzip(mode, value, data, args[3]) }
+}
+
+pub fun main() {
+    switch check(os.args()) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

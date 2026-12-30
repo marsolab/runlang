@@ -367,6 +367,42 @@ fun driverTranslation(opts &CliBuild,code string,prefix string,assembly []string
     return 0
 }
 
+// The reference Zig object encoder accepts scalar IR. Packed blocks start
+// with a vector load (including mask and word loads). Use the same encoder
+// as -c for these modules, still linking against the comparison runtime.
+fun driverPackedModule(module string) bool {
+    for i in 0..len(module) {
+        if module[i] != '\n' { continue }
+        if i+6 <= len(module) and module[i+1..i+6] == "vload" { return true }
+        if i+13 <= len(module) and module[i+1..i+13] == "wload_words " { return true }
+    }
+    return false
+}
+
+fun driverEncodeObject(opts &CliBuild, module string, prefix string, triple string, object string) int {
+    if driverPackedModule(module) {
+        var packed = opts.*
+        packed.objectOnly = true
+        packed.output = object
+        packed.generated = ""
+        return machineBuild(&packed,module,prefix,triple)
+    }
+    var source = ""
+    switch os.writeTempFile(module) {
+        .ok(p) :: { source = p },
+        .err(e) :: { fmt.eprintln(e)
+            return 1 },
+    }
+    cmd := exec.command(driverHelper(prefix,opts.target))
+    target := if opts.target == "" :: "native" else opts.target
+    exec.addArgsCmd(cmd,"run","native-object",target,source,object)
+    status := cliRunChild(cmd)
+    exec.freeCmd(cmd)
+    switch os.remove(source) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
+        return 1 } }
+    return status
+}
+
 fun nativeBuildObject(opts &CliBuild, module string, prefix string) int {
     problem := ""
     if opts.runLinker and not opts.objectOnly and opts.runtimeSource == "" {
@@ -389,36 +425,21 @@ fun nativeBuildObject(opts &CliBuild, module string, prefix string) int {
     }
     if __builtin_is_wasm32() { fmt.eprintln("a source runtime is required on WASI")
         return 1 }
-    var source = ""
-    switch os.writeTempFile(module) {
-        .ok(p) :: { source = p },
-        .err(e) :: { fmt.eprintln(e)
-            return 1 },
-    }
     var object = opts.output
-    var status = 0
     if not opts.objectOnly {
         switch os.writeTempFile("") {
             .ok(p) :: { object = p },
             .err(e) :: { fmt.eprintln(e)
-                status = 1 },
+                return 1 },
         }
     }
-    if status == 0 {
-        cmd := exec.command(driverHelper(prefix,opts.target))
-        target := if opts.target == "" :: "native" else opts.target
-        exec.addArgsCmd(cmd,"run","native-object",target,source,object)
-        status = cliRunChild(cmd)
-        exec.freeCmd(cmd)
-        if not opts.objectOnly {
-            if status == 0 {
-                status = driverLinkObjects(prefix,opts.target,opts.shared,opts.output,driverLinkRuntime(prefix,opts.target),[]string{object})
-            }
-            switch os.remove(object) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
-                status = 1 } }
+    var status = driverEncodeObject(opts,module,prefix,triple,object)
+    if not opts.objectOnly {
+        if status == 0 {
+            status = driverLinkObjects(prefix,opts.target,opts.shared,opts.output,driverLinkRuntime(prefix,opts.target),[]string{object})
         }
+        switch os.remove(object) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
+            status = 1 } }
     }
-    switch os.remove(source) { .ok :: {}, .err(e) :: { fmt.eprintln(e)
-        status = 1 } }
     return status
 }

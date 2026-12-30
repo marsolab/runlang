@@ -33,6 +33,7 @@ int64_t run_native_slice_kind(int64_t p_value);
 int64_t run_native_slice_copy(int64_t p_value, bool p_readOnly);
 void run_native_slice_drop(int64_t p_value);
 int64_t run_native_slice_new(int64_t p_kind, int64_t p_capacity);
+int64_t run_native_slice_zero(int64_t p_kind);
 int64_t run_native_slice_range(int64_t p_src, int64_t p_lo, int64_t p_hi);
 
 /// Conversions copy bytes. Adopt the result in its corresponding frame.
@@ -54,6 +55,10 @@ void run_native_slice_append_owned(int64_t p_src, int64_t p_owned);
 int64_t run_native_slice_append_value(int64_t p_frame, int64_t p_src, int64_t p_elem);
 int64_t run_native_slice_append(int64_t p_src, int64_t p_elem);
 int64_t run_native_slice_args(void);
+
+/// Borrow a read-only contiguous byte span until the next safepoint. Both
+/// zero-length and nonempty windows check the original owner's generation.
+int64_t run_native_slice_byte_window(int64_t p_src, int64_t p_start, int64_t p_count);
 
 /// Unlike a descriptor copy, this replaces elements in an existing slice.
 int64_t run_native_slice_copy_into(int64_t p_frame, int64_t p_dst, int64_t p_src);

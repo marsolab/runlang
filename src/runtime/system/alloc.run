@@ -271,6 +271,10 @@ pub fun runGenFree(ptr CPtr) {
     block := header(ptr)
     if readGeneration(&block.generation) == freedGeneration { failRuntime(CString("double free detected")) }
     runGenVisitElements(ptr, unsafe.pointer(CTarget, 0))
+    recycleBlock(ptr, block)
+}
+
+fun recycleBlock(ptr CPtr, block &Header) {
     slot := int(block.poolIndex)
     recordStat(slot, 2, 1)
     recordStat(slot, 3, block.size)

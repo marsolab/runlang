@@ -61,6 +61,10 @@ void run_interface_check(run_interface_t p_value, bool p_mutates);
 run_interface_t run_interface_require(run_interface_t p_value, char const * p_expected);
 run_any_t run_any_null(void);
 bool run_any_has_value(run_any_t p_value);
+
+/// Compare concrete types across interface views, independently of the
+/// address or value of the receiver.
+bool run_any_same_type(run_any_t p_a, run_any_t p_b);
 bool run_any_eq(run_any_t p_a, run_any_t p_b);
 run_any_t run_any_int(int64_t p_value);
 bool run_any_is_int(run_any_t p_value);

@@ -40,7 +40,7 @@ The [`src/library/` tree](https://github.com/marsolab/runlang/tree/main/src/libr
 identifies packages that the compiler loads directly from source.
 An installation keeps these sources under `share/run/stdlib/`.
 Other packages supply declarations for compiler-recognized functions.
-Some declarations describe APIs still under development.
+The [function and method reference](/stdlib/api/) lists the public declarations.
 
 ## Example
 
@@ -75,20 +75,14 @@ generations, applications and the runtime from Run sources. Generated C
 headers and translations in `stage0/runtime/` support interoperability, snapshot updates and
 comparisons. See the [runtime architecture](/runtime/architecture/).
 
-## Implementation Priority
-
-Matches the stdlib-designer agent priorities and M4 milestone:
-
-| Priority | Packages | Notes |
-|----------|----------|-------|
-| **P0** | `fmt`, `io`, `os` | Exercise builtins, error unions, interfaces |
-| **P1** | `strings`, `bytes`, `math`, `testing`, `time`, `log` | Mostly pure Run, minimal builtins needed |
-| **P2** | `net`, `http`, `json`, `crypto`, `sync`, `unsafe` | Build on P0/P1 foundations |
-
 ## Verification
 
-From the repository root, run `zig build` to install the compiler
-under `zig-out/`, then run `python3 tests/e2e/test_stdlib_checks.py`.
-The script checks each shipped source and tests package builds
-both natively and with an explicit C export. The [compiler status](/reference/compiler-status/)
-describes the separate checks for execution and diagnostics.
+From the repository root, use `zig build` to install the compiler under
+`zig-out/`. Run `zig-out/bin/run test src/library` for the package tests.
+Use `python3 ecosystem/tools/stdlib_audit.py --require-callable` to compile
+calls through the installed SDK. Run
+`python3 ecosystem/tools/stdlib_contracts.py --require-complete` for
+behavior checks, package builds and interoperability tests. Follow the
+[prerequisites](https://github.com/marsolab/runlang/blob/main/docs/stdlib/GOAL.md)
+for the independent peers. See the [compiler status](/reference/compiler-status/)
+for target restrictions.

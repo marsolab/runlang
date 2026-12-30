@@ -1,7 +1,8 @@
 package http2
 
-use "io"
-use "net"
+use "net/internal/h2"
+use "strings"
+use "time"
 use "net/http"
 use "sync"
 use "crypto/tls"
@@ -34,52 +35,105 @@ pub type FrameType = .data
 
 // Frame represents a raw HTTP/2 frame.
 pub Frame struct {
-    frameType FrameType
-    flags      byte
-    streamId  u32
-    payload    []byte
+    pub frameType FrameType
+    pub flags byte
+    pub streamId u32
+    pub payload []byte
 }
 
-// Transport is an HTTP/2 client transport.
-// It manages HTTP/2 connections and provides an interface compatible
-// with the HTTP/1.1 transport.
+// Configure a Transport before its first round trip. Connections are
+// pooled by origin. Cleartext always uses HTTP/2 prior knowledge.
 pub Transport struct {
-    allowHttp          bool
-    tlsConfig          tls.Config?
-    dialTimeout        int
-    maxHeaderListSize u32
+    implements { http.RoundTripper }
+    pub allowHttp bool
+    pub tlsConfig tls.Config?
+    pub dialTimeout int
+    pub maxHeaderListSize u32
+    transport http.Transport
+    initialized bool
 }
 
-// newTransport creates a new HTTP/2 Transport.
+var initLock sync.Mutex
+
 pub fun newTransport() Transport {
-    return Transport{
-        allowHttp: false,
-        tlsConfig: null,
-        dialTimeout: 0,
-        maxHeaderListSize: 0,
+    var t Transport
+    t.transport.forceAttemptHttp2 = true
+    return t
+}
+
+fun (t &Transport) init() {
+    initLock.lock()
+    defer initLock.unlock()
+    if t.initialized { return }
+    t.transport.forceAttemptHttp2 = true
+    t.transport.tlsConfig = t.tlsConfig
+    let timeout = if t.dialTimeout == 0 :: 30 * time.second else t.dialTimeout
+    t.transport.dialTimeout = time.Duration(timeout)
+    t.transport.tlsHandshakeTimeout = time.Duration(timeout)
+    t.transport.maxHeaderListSize = t.maxHeaderListSize
+    t.initialized = true
+}
+
+pub fun (t &Transport) roundTrip(req @http.Request) !http.Response {
+    if t.dialTimeout < 0 or (req.url.scheme != "https" and (req.url.scheme != "http" or not t.allowHttp)) {
+        switch req.body {
+            .some(body) :: { body.close() },
+            .null :: {},
+        }
+        return Http2Error.connectError
     }
+    t.init()
+    return try t.transport.roundTrip(req)
 }
 
-// Server configures HTTP/2 for an existing http.Server.
+pub fun (t &Transport) closeIdleConnections() {
+    t.init()
+    t.transport.closeIdleConnections()
+}
+
 pub Server struct {
-    maxConcurrentStreams u32
-    maxReadFrameSize    u32
-    idleTimeout           int
+    pub maxConcurrentStreams u32
+    pub maxReadFrameSize u32
+    pub idleTimeout int
 }
 
-// configureServer adds HTTP/2 support to the given HTTP server.
 pub fun configureServer(srv &http.Server) !void {
+    var defaults Server
+    try configureServerWith(srv, defaults)
 }
 
-// ClientConn represents a client HTTP/2 connection.
+pub fun configureServerWith(srv &http.Server, cfg Server) !void {
+    let n = int(cfg.maxReadFrameSize)
+    if srv.http2Enabled or cfg.idleTimeout < 0 or (n != 0 and (n < 16384 or n > 16777215)) {
+        return Http2Error.protocolError
+    }
+    srv.http2Enabled = true
+    srv.maxConcurrentStreams = cfg.maxConcurrentStreams
+    srv.maxReadFrameSize = cfg.maxReadFrameSize
+    if cfg.idleTimeout > 0 { srv.idleTimeout = time.Duration(cfg.idleTimeout) }
+}
+
 pub ClientConn struct {
-    closed bool
+    session h2.Session
 }
 
-// close closes the HTTP/2 client connection.
-pub fun (cc &ClientConn) close() !void {
+// Open a dedicated connection for liveness checks. A bare host:port
+// uses TLS. An explicit http:// prefix also requires allowHttp.
+pub fun (t @Transport) newClientConn(addr string) !ClientConn {
+    var target = addr
+    let clear = strings.hasPrefix(addr, "http://")
+    if clear {
+        if not t.allowHttp { return Http2Error.connectError }
+        target = addr[7..]
+    } else if strings.hasPrefix(addr, "https://") { target = addr[8..] }
+    var options h2.Options
+    options.maxList = int(t.maxHeaderListSize)
+    let session = try h2.dial(target, clear, t.tlsConfig, t.dialTimeout, options, null)
+    return ClientConn{session: session}
 }
 
-// ping sends a PING frame and waits for a response.
-pub fun (cc &ClientConn) ping() !void {
-}
+// close is idempotent. Pending transactions are cancelled.
+pub fun (cc &ClientConn) close() !void { cc.session.close() }
+
+// ping succeeds only after the peer echoes the random eight-byte token.
+pub fun (cc &ClientConn) ping() !void { try cc.session.ping() }

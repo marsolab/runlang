@@ -1,6 +1,8 @@
 package yaml
 
+use "bytes"
 use "io"
+use "strings"
 
 // Value represents a YAML value.
 pub type Value = .null
@@ -20,171 +22,359 @@ pub type YamlError = .syntax_error
     | .unsupported_tag
     | .unexpected_eof
 
-// --------------------------------------------------------------------------
-// Value accessor methods
-// --------------------------------------------------------------------------
-
-// get retrieves a nested value by key from a mapping Value.
+// get looks up one key. A missing key is distinct from a YAML null.
 pub fun (v Value) get(key string) Value? {
-    return null
+    switch v {
+        .mapping(m) :: {
+            if not hasKey(m, key) { return null }
+            return .some(m[key])
+        },
+        _ :: { return null },
+    }
 }
 
 // index retrieves an element by index from a sequence Value.
 pub fun (v Value) index(i int) Value? {
-    return null
+    switch v {
+        .sequence(arr) :: {
+            if i < 0 {
+                return null
+            }
+            if i >= len(arr) {
+                return null
+            }
+            return .some(arr[i])
+        },
+        _ :: { return null },
+    }
 }
 
 // asString returns the string if the Value is a string, or null.
 pub fun (v Value) asString() string? {
-    return null
+    switch v {
+        .string(s) :: { return .some(s) },
+        _ :: { return null },
+    }
 }
 
 // asInt returns the int if the Value is an int, or null.
 pub fun (v Value) asInt() int? {
-    return null
+    switch v {
+        .int(n) :: { return .some(n) },
+        _ :: { return null },
+    }
 }
 
 // asFloat returns the float if the Value is a float, or null.
 pub fun (v Value) asFloat() f64? {
-    return null
+    switch v {
+        .float(f) :: { return .some(f) },
+        _ :: { return null },
+    }
 }
 
 // asBool returns the bool if the Value is a bool, or null.
 pub fun (v Value) asBool() bool? {
-    return null
+    switch v {
+        .bool(b) :: { return .some(b) },
+        _ :: { return null },
+    }
 }
 
 // asSequence returns the sequence if the Value is a sequence, or null.
 pub fun (v Value) asSequence() ([]Value)? {
-    return null
+    switch v {
+        .sequence(arr) :: { return .some(arr) },
+        _ :: { return null },
+    }
 }
 
 // asMapping returns the mapping if the Value is a mapping, or null.
 pub fun (v Value) asMapping() (map[string]Value)? {
-    return null
+    switch v {
+        .mapping(m) :: { return .some(m) },
+        _ :: { return null },
+    }
 }
 
 // isNull reports whether the Value is null.
 pub fun (v @Value) isNull() bool {
-    return false
+    switch v {
+        .null :: { return true },
+        _ :: { return false },
+    }
 }
 
 // isBool reports whether the Value is a boolean.
 pub fun (v @Value) isBool() bool {
-    return false
+    switch v {
+        .bool(_) :: { return true },
+        _ :: { return false },
+    }
 }
 
 // isInt reports whether the Value is an integer.
 pub fun (v @Value) isInt() bool {
-    return false
+    switch v {
+        .int(_) :: { return true },
+        _ :: { return false },
+    }
 }
 
 // isFloat reports whether the Value is a float.
 pub fun (v @Value) isFloat() bool {
-    return false
+    switch v {
+        .float(_) :: { return true },
+        _ :: { return false },
+    }
 }
 
 // isString reports whether the Value is a string.
 pub fun (v @Value) isString() bool {
-    return false
+    switch v {
+        .string(_) :: { return true },
+        _ :: { return false },
+    }
 }
 
 // isSequence reports whether the Value is a sequence.
 pub fun (v @Value) isSequence() bool {
-    return false
+    switch v {
+        .sequence(_) :: { return true },
+        _ :: { return false },
+    }
 }
 
 // isMapping reports whether the Value is a mapping.
 pub fun (v @Value) isMapping() bool {
-    return false
+    switch v {
+        .mapping(_) :: { return true },
+        _ :: { return false },
+    }
 }
 
-// --------------------------------------------------------------------------
-// Marshal: Value tree -> YAML
-// --------------------------------------------------------------------------
 
-// marshal encodes a value as YAML bytes.
-pub fun marshal(v any) ![]byte {
-    return alloc([]byte, 0)
+fun dynamic(v Value) any {
+    switch v {
+        .int(x) :: { return x },
+        .string(x) :: { return x },
+        .float(x) :: { return x },
+        .bool(x) :: { return x },
+        .null :: { var empty any
+            return empty },
+        .sequence(items) :: {
+            var list = alloc([]any, len(items))
+            for item in items { list = append(list, dynamic(item)) }
+            return list
+        },
+        .mapping(entries) :: {
+            var result = alloc(map[string]any)
+            for k, child in entries { result[k] = dynamic(child) }
+            return result
+        },
+    }
 }
 
-// marshalString encodes a value as a YAML string.
-pub fun marshalString(v any) !string {
-    return ""
+
+// An existing Value requests a typed tree. An empty interface or a dynamic
+// container receives scalars, []any and map[string]any. Convert before commit.
+fun assigned(old any, doc Value) !any {
+    let tree Value? = old
+    if tree != null {
+        let result any = doc
+        return .ok(result)
+    }
+    let present any? = old
+    let array ([]any)? = old
+    let fields (map[string]any)? = old
+    let n int? = old
+    let x f64? = old
+    let b bool? = old
+    let s string? = old
+    if present != null and array == null and fields == null and n == null and x == null and b == null and s == null {
+        return YamlError.type_mismatch
+    }
+    return .ok(dynamic(doc))
 }
 
-// --------------------------------------------------------------------------
-// Parse: YAML bytes/string -> Value tree
-// --------------------------------------------------------------------------
-
-// parse parses YAML bytes into a dynamic Value tree.
-pub fun parse(data []byte) !Value {
-    return .null
-}
-
-// parseString parses a YAML string into a dynamic Value tree.
-pub fun parseString(s string) !Value {
-    return .null
-}
-
-// --------------------------------------------------------------------------
-// unmarshal: YAML bytes -> target value
-// --------------------------------------------------------------------------
-
-// unmarshal decodes YAML bytes into the value pointed to by target.
 pub fun unmarshal(data []byte, target &any) !void {
+    let root = try parse(data)
+    target.* = try assigned(target.*, root)
 }
 
-// --------------------------------------------------------------------------
-// Encoder: streaming YAML writer
-// --------------------------------------------------------------------------
-
-// Encoder writes YAML values to an output stream.
-// Supports multi-document YAML streaming with document separators.
 pub Encoder struct {
-    writer   io.Writer
+    writer io.Writer
     docCount int
+    closed bool
 }
 
-// newEncoder returns a new Encoder that writes to w.
 pub fun newEncoder(w io.Writer) Encoder {
-    return Encoder{ writer: w, docCount: 0 }
+    return Encoder{writer: w, docCount: 0, closed: false}
 }
 
-// encode writes the YAML encoding of v to the stream.
-// Writes a document separator (---) before each document after the first.
+fun (enc &Encoder) send(data []byte) !void {
+    var offset = 0
+    for offset < len(data) {
+        let n = try enc.writer.write(data[offset..])
+        if n <= 0 or n > len(data) - offset { return .err("IoError.brokenPipe") }
+        offset = offset + n
+    }
+}
+
 pub fun (enc &Encoder) encode(v any) !void {
+    if enc.closed { return YamlError.unexpected_eof }
+    let doc = try marshalString(v)
+    if enc.docCount > 0 { try enc.send("---\n") }
+    try enc.send(doc)
+    enc.docCount = enc.docCount + 1
 }
 
-// close flushes any remaining data and finalizes the YAML stream.
-// Writes the document end marker (...).
+// A closed encoder rejects further documents. Repeated closes are harmless.
 pub fun (enc &Encoder) close() !void {
+    if enc.closed { return }
+    enc.closed = true
+    if enc.docCount > 0 { try enc.send("...\n") }
 }
 
-// --------------------------------------------------------------------------
-// Decoder: streaming YAML reader
-// --------------------------------------------------------------------------
-
-// Decoder reads and decodes YAML from an input stream.
-// Supports multi-document YAML files.
+// A line at column zero can end one document and start another. Retain that
+// line independently of the unread bytes in the current input chunk.
 pub Decoder struct {
     reader io.Reader
-    buf    []byte
-    done   bool
+    buf []byte
+    pos int
+    done bool
+    chunk []byte
+    afterCR bool
+    first bool
+    pending string
+    ready bool
+    doc string
+    problem string
 }
 
-// newDecoder returns a new Decoder that reads from r.
 pub fun newDecoder(r io.Reader) Decoder {
-    return Decoder{ reader: r, buf: alloc([]byte, 0), done: false }
+    return Decoder{reader: r, buf: []byte{}, chunk: []byte{}, pos: 0, done: false, afterCR: false,
+        first: true, pending: "", ready: false, doc: "", problem: ""}
 }
 
-// decode reads the next YAML document from the stream and stores it
-// in the value pointed to by target.
-pub fun (dec &Decoder) decode(target &any) !void {
+fun (dec &Decoder) line() !string {
+    var line = alloc([]byte, 64)
+    for {
+        if dec.pos == len(dec.buf) {
+            if dec.done { break }
+            if len(dec.chunk) == 0 { dec.chunk = bytes.repeat(" ", 4096) }
+            let n = try dec.reader.read(dec.chunk)
+            if n < 0 or n > len(dec.chunk) { return .err("IoError.invalidArgument") }
+            if n == 0 {
+                dec.done = true
+                break
+            }
+            dec.buf = dec.chunk[..n]
+            dec.pos = 0
+        }
+        let c = dec.buf[dec.pos]
+        dec.pos = dec.pos + 1
+        if dec.afterCR {
+            dec.afterCR = false
+            if c == 10 { continue }
+        }
+        if c == 13 { dec.afterCR = true }
+        if c == 10 or c == 13 {
+            line = append(line, 10)
+            break
+        }
+        line = append(line, c)
+    }
+    let text = string(line)
+    if dec.first {
+        dec.first = false
+        if len(text) >= 3 and text[0] == 239 and text[1] == 187 and text[2] == 191 {
+            return .ok(text[3..])
+        }
+    }
+    return .ok(text)
 }
 
-// more reports whether there is another element in the current document
-// being parsed.
+fun marker(line string, prefix string) bool {
+    return strings.hasPrefix(line, prefix) and (len(line) == 3 or separated(line[3]))
+}
+
+fun blankLine(line string, start int) bool {
+    var pos = start
+    for pos < len(line) and space(line[pos]) { pos = pos + 1 }
+    return pos == len(line) or line[pos] == '#' or line[pos] == 10
+}
+
+fun (dec &Decoder) fill() !bool {
+    if dec.ready { return true }
+    if dec.problem != "" { return .err(dec.problem) }
+    var body strings.Builder
+    var directives = false
+    var started = false
+    for {
+        var line = dec.pending
+        dec.pending = ""
+        if line == "" { line = try dec.line() }
+        if line == "" {
+            if directives and not started { return YamlError.syntax_error }
+            if not started { return false }
+            break
+        }
+        if not printable(line) { return YamlError.syntax_error }
+        if marker(line, "---") {
+            if started {
+                dec.pending = line
+                break
+            }
+            started = true
+        } else if marker(line, "...") {
+            if not blankLine(line, 3) or (directives and not started) { return YamlError.syntax_error }
+            if started { break }
+            continue
+        } else if not started {
+            if blankLine(line, 0) { continue }
+            if line[0] == '%' { directives = true }
+            else {
+                if directives { return YamlError.syntax_error }
+                started = true
+            }
+        }
+        body.writeString(line)
+    }
+    dec.doc = body.string()
+    dec.ready = true
+    return true
+}
+
+// Lookahead preserves the next document and any I/O error for decode.
 pub fun (dec &Decoder) more() bool {
-    return false
+    switch dec.fill() {
+        .ok(ready) :: { return ready },
+        .err(e) :: {
+            dec.problem = e
+            return false
+        },
+    }
 }
+
+pub fun (dec &Decoder) decode(target &any) !void {
+    if not try dec.fill() { return YamlError.unexpected_eof }
+    dec.ready = false
+    let value = try document(dec.doc)
+    target.* = try assigned(target.*, value)
+}
+
+// parse accepts exactly one UTF-8 document. Use Decoder for a stream.
+pub fun parse(data []byte) !Value {
+    var empty bytes.Buffer
+    var dec = newDecoder(&empty)
+    dec.buf = data
+    dec.done = true
+    if not try dec.fill() { return .ok(Value.null) }
+    let value = try document(dec.doc)
+    dec.ready = false
+    if try dec.fill() { return YamlError.syntax_error }
+    return .ok(value)
+}
+
+pub fun parseString(s string) !Value { return parse(s) }

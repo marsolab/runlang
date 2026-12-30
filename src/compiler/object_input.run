@@ -356,19 +356,23 @@ fun objectDefined(image &MachineImage, name string) bool {
     return index >= 0 and image.symbols[index].section != 0
 }
 
-fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared bool) string {
-    image := &rt.image
+fun objectInit(image &MachineImage, count int) {
     if wasmTarget(image.target) {
         woInit(&image.objects.wasm)
     }
     image.objects.tls.parts = alloc([]CoffTlsPart, 4)
     image.objects.tls.sizes = alloc(map[int]int)
-    image.objects.files = alloc([]string, len(paths))
-    image.objects.members = alloc([]ObjectMember, len(paths))
+    image.objects.files = alloc([]string, count)
+    image.objects.members = alloc([]ObjectMember, count)
     image.objects.providers = alloc(map[string]int)
     image.objects.weak = alloc(map[string]bool)
     image.objects.patches = alloc([]ObjectPatch, 256)
     image.objects.pointers = alloc([]ObjectPatch, 16)
+}
+
+fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared bool) string {
+    image := &rt.image
+    objectInit(image,len(paths))
     for path in paths {
         switch os.readFile(path) {
             .ok(bytes) :: {
@@ -430,7 +434,7 @@ fun objectLoad(rt &RawTarget, paths []string, root string, prefix string, shared
         need = true
     }
     if need and image.target != "wasm32-freestanding" and not objectDefined(image, "run_native_boot") and not objectDefined(image, "_start") {
-        problem := rawRuntime(rt, root, prefix)
+        problem := loadRuntime(rt, root, prefix, true)
         if problem != "" {
             return problem
         }

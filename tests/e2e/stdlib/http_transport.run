@@ -1,0 +1,89 @@
+package main
+
+use "context"
+use "fmt"
+use "net/http"
+use "os"
+use "io"
+use "time"
+
+var transport http.Transport
+
+fun ask(target string) !http.Response {
+    let req = try http.newRequest(http.Method.get, target, null)
+    return try transport.roundTrip(@req)
+}
+
+fun request(target string) !void {
+    var response = try ask(target)
+    let original = __builtin_unwrap(response.request)
+    let body = __builtin_unwrap(response.body)
+    if response.status != http.Status.ok or original.url.path == "" { panic("response") }
+    fmt.println(string(try io.readAll(body)))
+    try response.close()
+}
+
+fun other(target string, done chan string) {
+    switch request(target) {
+        .ok :: { done <- "released" },
+        .err(e) :: { done <- e },
+    }
+}
+
+fun exercise() !void {
+    let args = os.args()
+    let u = args[1]
+    let op = args[2]
+    transport.responseHeaderTimeout = time.Duration(2 * time.second)
+    transport.idleConnTimeout = time.Duration(2 * time.second)
+    defer transport.closeIdleConnections()
+    if op == "expire" { transport.idleConnTimeout = time.Duration(50 * time.millisecond) }
+    if op == "disable" { transport.disableKeepAlives = true }
+    if op == "limit" or op == "wait" { transport.maxConnsPerHost = 1 }
+    if op == "evict" { transport.maxIdleConns = 1 }
+    if op == "per-host" { transport.maxIdleConnsPerHost = 1 }
+    if op == "wait" or op == "limit" {
+        var held = try ask(u)
+        transport.closeIdleConnections()
+        if op == "limit" {
+            defer held.close()
+            var ctx = context.withTimeout(context.empty(), time.Duration(100 * time.millisecond))
+            defer ctx.cancel()
+            let req = try http.newRequestWithContext(ctx.ctx, http.Method.get, u, null)
+            try transport.roundTrip(@req)
+            panic("connection limit")
+        }
+        let done = alloc(chan string, 1)
+        run other(u, done)
+        time.sleep(50 * time.millisecond)
+        try held.close()
+        fmt.println(<-done)
+        return
+    }
+    if op == "per-host" {
+        var a = try ask(u)
+        var b = try ask(u)
+        try a.close()
+        try b.close()
+        try request(u)
+        return
+    }
+    if op == "drain" {
+        var response = try ask(u)
+        try response.close()
+        try request(u)
+        return
+    }
+    try request(u)
+    if op == "expire" { time.sleep(150 * time.millisecond) }
+    if op == "close" { transport.closeIdleConnections() }
+    if op == "evict" { try request(args[3]) }
+    try request(u)
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

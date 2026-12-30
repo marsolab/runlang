@@ -1,0 +1,42 @@
+package main
+
+use "fmt"
+use "mime"
+use "strings"
+use "strconv"
+
+fun register(i int, done chan bool) {
+    let ext = ".parallel-" + strconv.itoa(i)
+    for j in 0..32 {
+        mime.addExtensionType(ext, "example/alpha")
+        mime.addExtensionType(ext, "example/beta")
+        if mime.typeByExtension(ext) != "example/beta" { panic("lost extension") }
+    }
+    done <- true
+}
+
+pub fun main() {
+    fmt.println(mime.typeByExtension(".HtML"), mime.extensionByType("IMAGE/jpeg; quality=0.5"))
+    mime.addExtensionType(".Runx", "text/x-run")
+    mime.addExtensionType(".runz", "Text/X-Run")
+    fmt.println(mime.typeByExtension(".RUNX"), mime.extensionByType("TEXT/x-Run"))
+    let original = mime.extensionsByType("text/x-run")
+    original[0] = ".other"
+    fmt.println(strings.join(mime.extensionsByType("text/x-run"), ","))
+    mime.addExtensionType(".runX", "application/x-run; charset=UTF-8")
+    fmt.println(mime.typeByExtension(".runx"), mime.extensionByType("application/x-run"), mime.extensionByType("text/x-run"))
+    mime.addExtensionType(".runx", "invalid")
+    mime.addExtensionType("bad", "image/jpeg")
+    mime.addExtensionType(".JPG", "application/x-run")
+    fmt.println(strings.join(mime.extensionsByType("image/jpeg"), ","), strings.join(mime.extensionsByType("application/x-run"), ","))
+    for v in []string{"TEXT/Plain; Charset=utf-8; a=\"x;y\\\"z\"; b=\"\"", "wrong", "x/y; a", "x/y; a=", "x/y; a=\"unterminated", "x/y; a=1; A=2", "x/y; a=\"bad\nline\""} {
+        switch mime.parseMediaType(v) {
+            .ok(t) :: { fmt.println(mime.formatMediaType(@t)) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    let done = alloc(chan bool, 16)
+    for i in 0..16 { run register(i, done) }
+    for i in 0..16 { <-done }
+    fmt.println(len(mime.extensionsByType("example/alpha")), len(mime.extensionsByType("example/beta")))
+}

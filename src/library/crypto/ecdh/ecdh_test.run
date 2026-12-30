@@ -13,7 +13,7 @@ test "generateKey produces valid P256 key" (t &testing.T) {
 
     t.assert(len(priv.data) == p256KeySize)
     t.assert(priv.curve == Curve.p256)
-    t.assert(len(priv.publicKey.data) == p256KeySize)
+    t.assert(len(priv.publicKey.data) == 1 + 2 * p256KeySize)
     t.assert(priv.publicKey.curve == Curve.p256)
 }
 
@@ -22,7 +22,7 @@ test "generateKey produces valid P384 key" (t &testing.T) {
 
     t.assert(len(priv.data) == p384KeySize)
     t.assert(priv.curve == Curve.p384)
-    t.assert(len(priv.publicKey.data) == p384KeySize)
+    t.assert(len(priv.publicKey.data) == 1 + 2 * p384KeySize)
 }
 
 test "generateKey produces valid X25519 key" (t &testing.T) {
@@ -38,10 +38,10 @@ test "generateKey produces valid X25519 key" (t &testing.T) {
 
 test "publicKey returns matching public key" (t &testing.T) {
     var priv = try generateKey(Curve.p256)
-    var pub = priv.publicKey()
+    var publicKey = priv.publicKey()
 
-    t.assert(pub.curve == Curve.p256)
-    t.assert(len(pub.data) == p256KeySize)
+    t.assert(publicKey.curve == Curve.p256)
+    t.assert(len(publicKey.data) == 1 + 2 * p256KeySize)
 }
 
 test "ecdh produces shared secret" (t &testing.T) {
@@ -53,23 +53,21 @@ test "ecdh produces shared secret" (t &testing.T) {
 
     var secretB = try bob.ecdh(@alice.publicKey)
     t.assert(len(secretB) == p256KeySize)
+    t.assert_eq(secretA, secretB)
 }
 
 test "ecdh rejects mismatched curves" (t &testing.T) {
     var alice = try generateKey(Curve.p256)
     var bob = try generateKey(Curve.p384)
 
-    var secret = try alice.ecdh(@bob.publicKey)
-    // Mismatched curves return empty result.
-    t.assert(len(secret) == 0)
+    t.assert_err(alice.ecdh(@bob.publicKey))
 }
 
 test "ecdh rejects empty public key" (t &testing.T) {
     var priv = try generateKey(Curve.p256)
     var emptyPub = PublicKey{ curve: Curve.p256, data: alloc([]byte, 0) }
 
-    var secret = try priv.ecdh(@emptyPub)
-    t.assert(len(secret) == 0)
+    t.assert_err(priv.ecdh(@emptyPub))
 }
 
 test "ecdh rejects all-zero public key" (t &testing.T) {
@@ -81,18 +79,17 @@ test "ecdh rejects all-zero public key" (t &testing.T) {
         zeroPub = append(zeroPub, 0)
         i = i + 1
     }
-    var pub = PublicKey{ curve: Curve.p256, data: zeroPub }
+    var publicKey = PublicKey{ curve: Curve.p256, data: zeroPub }
 
-    var secret = try priv.ecdh(@pub)
-    t.assert(len(secret) == 0)
+    t.assert_err(priv.ecdh(@publicKey))
 }
 
 test "public key bytes returns raw data" (t &testing.T) {
     var priv = try generateKey(Curve.p256)
-    var pub = priv.publicKey()
+    var publicKey = priv.publicKey()
 
-    var pubBytes = pub.bytes()
-    t.assert(len(pubBytes) == p256KeySize)
+    var pubBytes = publicKey.bytes()
+    t.assert(len(pubBytes) == 1 + 2 * p256KeySize)
 }
 
 test "private key bytes returns raw data" (t &testing.T) {
@@ -112,5 +109,5 @@ test "isZero detects zero slice" (t &testing.T) {
     t.assert(isZero(zeros))
 
     zeros[2] = 1
-    t.assert(!isZero(zeros))
+    t.assert(not isZero(zeros))
 }

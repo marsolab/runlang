@@ -1,0 +1,265 @@
+package toml
+
+use "math"
+use "sort"
+use "strconv"
+use "strings"
+use "unicode/utf8"
+
+// Convert dynamic containers without guessing a schema for user records.
+// An unsupported child rejects the document before the first byte is sent.
+fun toValue(v any, depth int) !Value {
+    if depth > maxDepth { return TomlError.syntax_error }
+    let tree Value? = v
+    switch tree { .some(x) :: { return .ok(x) }, .null :: {} }
+    let number int? = v
+    switch number { .some(x) :: { return .ok(Value.int(x)) }, .null :: {} }
+    let text string? = v
+    switch text { .some(x) :: { return .ok(Value.string(x)) }, .null :: {} }
+    let real f64? = v
+    switch real { .some(x) :: { return .ok(Value.float(x)) }, .null :: {} }
+    let flag bool? = v
+    switch flag { .some(x) :: { return .ok(Value.bool(x)) }, .null :: {} }
+    let entries (map[string]Value)? = v
+    switch entries { .some(x) :: { return .ok(Value.table(x)) }, .null :: {} }
+    let items ([]Value)? = v
+    switch items { .some(x) :: { return .ok(Value.array(x)) }, .null :: {} }
+    let fields (map[string]any)? = v
+    switch fields {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = try toValue(child, depth + 1) }
+            return .ok(Value.table(result))
+        },
+        .null :: {},
+    }
+    let list ([]any)? = v
+    switch list {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, try toValue(child, depth + 1)) }
+            return .ok(Value.array(result))
+        },
+        .null :: {},
+    }
+    let listint ([]int)? = v
+    switch listint {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.int(child)) }
+            return .ok(Value.array(result))
+        },
+        .null :: {},
+    }
+    let mapint (map[string]int)? = v
+    switch mapint {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.int(child) }
+            return .ok(Value.table(result))
+        },
+        .null :: {},
+    }
+    let listfloat ([]f64)? = v
+    switch listfloat {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.float(child)) }
+            return .ok(Value.array(result))
+        },
+        .null :: {},
+    }
+    let mapfloat (map[string]f64)? = v
+    switch mapfloat {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.float(child) }
+            return .ok(Value.table(result))
+        },
+        .null :: {},
+    }
+    let liststring ([]string)? = v
+    switch liststring {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.string(child)) }
+            return .ok(Value.array(result))
+        },
+        .null :: {},
+    }
+    let mapstring (map[string]string)? = v
+    switch mapstring {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.string(child) }
+            return .ok(Value.table(result))
+        },
+        .null :: {},
+    }
+    let listbool ([]bool)? = v
+    switch listbool {
+        .some(a) :: {
+            var result = alloc([]Value, len(a))
+            for child in a { result = append(result, Value.bool(child)) }
+            return .ok(Value.array(result))
+        },
+        .null :: {},
+    }
+    let mapbool (map[string]bool)? = v
+    switch mapbool {
+        .some(m) :: {
+            var result = alloc(map[string]Value)
+            for k, child in m { result[k] = Value.bool(child) }
+            return .ok(Value.table(result))
+        },
+        .null :: {},
+    }
+    return TomlError.type_mismatch
+}
+
+fun keysOf(entries map[string]Value) []string {
+    var keys = alloc([]string, len(entries))
+    for k, _ in entries { keys = append(keys, k) }
+    sort.stringsSort(keys)
+    return keys
+}
+
+fun quotedText(text string) !string {
+    if not utf8.validString(text) { return TomlError.syntax_error }
+    let hex = "0123456789abcdef"
+    var out = alloc([]byte, len(text) + 2)
+    out = append(out, 34)
+    for i in 0..len(text) {
+        let c = text[i]
+        if c == 34 or c == 92 {
+            out = append(out, 92)
+            out = append(out, c)
+        } else if c < 32 or c == 127 {
+            out = append(out, 92)
+            out = append(out, 'u')
+            out = append(out, '0')
+            out = append(out, '0')
+            out = append(out, hex[int(c) / 16])
+            out = append(out, hex[int(c) % 16])
+        } else {
+            out = append(out, c)
+        }
+    }
+    out = append(out, 34)
+    return .ok(string(out))
+}
+
+fun keyText(key string) !string {
+    if len(key) == 0 { return .ok("\"\"") }
+    for i in 0..len(key) {
+        if not bare(key[i]) { return quotedText(key) }
+    }
+    return .ok(key)
+}
+
+fun floatText(x f64) string {
+    if math.isNan(x) { return "nan" }
+    if math.isInf(x) { return if x < 0.0 :: "-inf" else "inf" }
+    let text = strconv.formatFloat(x, 'g', -1)
+    if strings.contains(text, ".") or strings.contains(text, "e") { return text }
+    return text + ".0"
+}
+
+fun writeInline(w &strings.Builder, v Value, depth int) !void {
+    if depth > maxDepth { return TomlError.syntax_error }
+    switch v {
+        .string(s) :: { w.writeString(try quotedText(s)) },
+        .bool(flag) :: { w.writeString(strconv.formatBool(flag)) },
+        .int(i) :: { w.writeString(strconv.itoa(i)) },
+        .float(x) :: { w.writeString(floatText(x)) },
+        .datetime(s) :: {
+            if not validDateTime(s) { return TomlError.invalid_datetime }
+            w.writeString(s)
+        },
+        .array(items) :: {
+            w.writeByte('[')
+            for i in 0..len(items) {
+                if i != 0 { w.writeString(", ") }
+                try writeInline(w, items[i], depth + 1)
+            }
+            w.writeByte(']')
+        },
+        .table(entries) :: {
+            w.writeByte('{')
+            let keys = keysOf(entries)
+            for i in 0..len(keys) {
+                if i != 0 { w.writeString(", ") }
+                let name = keys[i]
+                w.writeString(try keyText(name))
+                w.writeString(" = ")
+                try writeInline(w, entries[name], depth + 1)
+            }
+            w.writeByte('}')
+        },
+    }
+}
+
+fun section(v Value) bool {
+    switch v {
+        .table(_) :: { return true },
+        .array(items) :: {
+            for item in items {
+                switch item { .table(_) :: {}, _ :: { return false } }
+            }
+            return len(items) > 0
+        },
+        _ :: { return false },
+    }
+}
+
+// Emit all scalar entries before the first header. An array of tables
+// is written in insertion order, each with its own child sections.
+fun writeTable(w &strings.Builder, entries map[string]Value, path string, depth int) !void {
+    if depth > maxDepth { return TomlError.syntax_error }
+    let keys = keysOf(entries)
+    for key in keys {
+        let value = entries[key]
+        if section(value) { continue }
+        w.writeString(try keyText(key))
+        w.writeString(" = ")
+        try writeInline(w, value, depth)
+        w.writeByte(10)
+    }
+    for key in keys {
+        let value = entries[key]
+        if not section(value) { continue }
+        let name = try keyText(key)
+        let next = if depth == 0 :: name else path + "." + name
+        switch value {
+            .table(m) :: {
+                w.writeString("[" + next + "]\n")
+                try writeTable(w, m, next, depth + 1)
+            },
+            .array(items) :: {
+                for item in items {
+                    switch item {
+                        .table(m) :: {
+                            w.writeString("[[" + next + "]]\n")
+                            try writeTable(w, m, next, depth + 1)
+                        },
+                        _ :: { return TomlError.type_mismatch },
+                    }
+                }
+            },
+            _ :: { return TomlError.type_mismatch },
+        }
+    }
+}
+
+// marshal writes a deterministic document with a table at its root.
+pub fun marshal(value any) !string {
+    let root = try toValue(value, 0)
+    switch root {
+        .table(entries) :: {
+            var w strings.Builder
+            try writeTable(&w, entries, "", 0)
+            return .ok(w.string())
+        },
+        _ :: { return TomlError.type_mismatch },
+    }
+}

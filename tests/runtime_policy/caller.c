@@ -84,6 +84,8 @@ static int check_search(void) {
     int values[] = {0, 1, 127, 128, -1, 0x1fe};
     if (run_rtcore__indexByte(0, 0, INT64_MIN) != -1 || run_rtcore__indexByte(0, 0, 0) != -1)
         return 29;
+    if (run_rtcore__countByte(0, 0, INT64_MIN) != 0 || run_rtcore__countByte(0, 0, 0) != 0)
+        return 32;
     for (size_t v = 0; v < sizeof(values) / sizeof(*values); ++v) {
         int value = values[v];
         // The adjacent xor-1 bytes exercise the borrow from a matching lane.
@@ -99,6 +101,8 @@ static int check_search(void) {
                     unsigned char *hit = memchr(p, value, n);
                     if (!hit || run_rtcore__indexByte(run_address(p), value, n) != hit - p)
                         return 31;
+                    if (run_rtcore__countByte(run_address(p), value, n) != 1)
+                        return 33;
                     p[i - 1] ^= 1;
                 }
                 p[n] ^= 1;

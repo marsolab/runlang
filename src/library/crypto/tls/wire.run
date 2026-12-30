@@ -1,0 +1,132 @@
+package tls
+
+use "bytes"
+
+let changeCipherSpec = 20
+let alertRecord = 21
+let handshakeRecord = 22
+let applicationRecord = 23
+let maxPlain = 16384
+let maxHandshake = 4194304
+
+// Unsigned length fields are in network byte order. Validate a whole
+// sub-vector before handing out a reader bounded to its payload.
+Cursor struct {
+    data []byte
+    pos int
+}
+
+fun cursor(data []byte) Cursor { return Cursor{data: data, pos: 0} }
+
+fun (r @Cursor) left() int { return len(r.data) - r.pos }
+
+fun (r @Cursor) end() !void {
+    if r.left() != 0 { return TlsError.decodeError }
+}
+
+fun (r &Cursor) take(n int) ![]byte {
+    if n < 0 or n > r.left() { return TlsError.decodeError }
+    let i = r.pos
+    r.pos = i + n
+    return .ok(r.data[i..i + n])
+}
+
+fun (r &Cursor) number(width int) !int {
+    if r.left() < width { return TlsError.decodeError }
+    var n = 0
+    for i in 0..width { n = n * 256 + int(r.data[r.pos + i]) }
+    r.pos = r.pos + width
+    return n
+}
+
+fun (r &Cursor) vector(width int) ![]byte {
+    let n = try r.number(width)
+    return try r.take(n)
+}
+
+fun (r &Cursor) nested(width int) !Cursor { return cursor(try r.vector(width)) }
+
+fun (r &Cursor) codes() ![]int {
+    var block = try r.nested(2)
+    if block.left() == 0 or block.left() % 2 != 0 { return TlsError.decodeError }
+    var out = alloc([]int, block.left() / 2)
+    for block.left() > 0 { out = append(out, try block.number(2)) }
+    return .ok(out)
+}
+
+fun listed(items []int, n int) bool {
+    for v in items { if v == n { return true } }
+    return false
+}
+
+fun concat(items [][]byte) []byte { return bytes.join(items, []byte{}) }
+
+fun pair(n int) []byte { return []byte{byte(n / 256), byte(n % 256)} }
+
+fun frame(kind int, body []byte) []byte {
+    let n = len(body)
+    return concat([][]byte{[]byte{byte(kind), byte(n / 65536), byte(n / 256 % 256), byte(n % 256)}, body})
+}
+
+Packet struct { out bytes.Buffer }
+
+fun (w &Packet) put(data []byte) { w.out.write(data) }
+fun (w &Packet) u8(n int) { w.out.writeByte(byte(n)) }
+fun (w &Packet) u16(n int) { w.put(pair(n)) }
+fun (w @Packet) data() []byte { return w.out.bytes() }
+
+fun (w &Packet) vector(n int, data []byte) {
+    let size = len(data)
+    if n == 3 { w.u8(size / 65536) }
+    if n >= 2 { w.u8(size / 256 % 256) }
+    w.u8(size % 256)
+    w.put(data)
+}
+
+fun (w &Packet) codes(values []int) {
+    w.u16(2 * len(values))
+    for v in values { w.u16(v) }
+}
+
+fun (w &Packet) extension(id int, data []byte) {
+    w.u16(id)
+    w.vector(2, data)
+}
+
+Extensions struct {
+    ids []int
+    values map[int][]byte
+}
+
+fun (r &Cursor) extensions() !Extensions {
+    var list = try r.nested(2)
+    var result Extensions
+    result.values = alloc(map[int][]byte)
+    for list.left() != 0 {
+        let id = try list.number(2)
+        if hasKey(result.values, id) { return TlsError.illegalParameter }
+        result.ids = append(result.ids, id)
+        result.values[id] = try list.vector(2)
+    }
+    return .ok(result)
+}
+
+fun (ext @Extensions) has(id int) bool { return hasKey(ext.values, id) }
+
+fun (ext @Extensions) require(id int) !Cursor {
+    if not ext.has(id) { return TlsError.missingExtension }
+    return cursor(ext.values[id])
+}
+
+fun (ext @Extensions) list(id int) ![]int {
+    var r = try ext.require(id)
+    let values = try r.codes()
+    try r.end()
+    return .ok(values)
+}
+
+fun (ext @Extensions) restrict(ids []int) !void {
+    for n in ext.ids {
+        if not listed(ids, n) { return TlsError.unsupportedExtension }
+    }
+}

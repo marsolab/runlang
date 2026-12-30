@@ -30,7 +30,7 @@ fun atomicAddress(ref CRef, write bool) int {
 
 fun nativeAtomicWord(ref int, write bool) &int {
     location := resolve(referenceAt(ref), write)
-    if location.kind != wordKind or location.narrow { failRuntime(CString("invalid atomic storage")) }
+    if location.kind != wordKind or location.width != 8 { failRuntime(CString("invalid atomic storage")) }
     return unsafe.pointer(int, location.ptr)
 }
 

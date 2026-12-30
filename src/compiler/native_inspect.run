@@ -1,0 +1,149 @@
+package main
+
+use "fmt"
+
+// Only the testing implementation may project private fields. The native
+// driver also checks and builds the library as a standalone object.
+fun inspectionSignature(b &Backend,id int,name string) string {
+    if len(name) < 15 or name[..15] != "__builtin_test_" { return "" }
+    pkg := backendPackage(b,id)
+    if pkg != b.targets["testing"] { return "" }
+    if pkg == 0 and (b.contracts.program or cliBase(b.paths[backendFile(b,b.tokens[b.nodes[id].mainToken].start)]) != "testing.run") { return "" }
+    switch name {
+        "__builtin_test_kind" :: { return "any int" }
+        "__builtin_test_info" :: { return "any int int int" }
+        "__builtin_test_item" :: { return "any int int any" }
+    }
+    return ""
+}
+
+fun nativeInspectCall(b &Backend,m &NativeLower,id int,name string) int {
+    m.inspect = true
+    call := b.nodes[id]
+    args := []int{nativeExpectedValue(b,m,b.extra[call.rhs],"any")}
+    for i in 1..listCount(b,call.rhs) {
+        args = append(args,nativeExpectedValue(b,m,b.extra[call.rhs+i],"int"))
+    }
+    symbol := if name == "__builtin_test_info" :: "run_native_dynamic_info" else name
+    return nativeResult(b,m,b.irTypes[id],nativeInvoke(b,m,symbol,true,args))
+}
+
+// Aggregate kinds are outside the primitive range in nativeFormatKind.
+// A reference is identified by the access mode in the dynamic header.
+fun inspectionKind(b &Backend,ty string) int {
+    if isSlice(ty) { return 20 }
+    if isMap(ty) { return 21 }
+    if isChannel(ty) { return 22 }
+    if isResult(ty) { return 23 }
+    if isFixedArray(ty) { return 24 }
+    if sumCount(b,ty) > 0 { return 25 }
+    if b.records[ty] != 0 { return 26 }
+    if checkSignature(b,ty) != 0 { return 27 }
+    if b.calls.aliases[ty] != 0 { return 28 }
+    return -1
+}
+
+fun inspectReturn(b &Backend,m &NativeLower,ty string,slot int) {
+    if ty == "void" { nativeReturn(b,m,nativeZero(b,m,"any"))
+        return }
+    nativeReturn(b,m,nativeBoxValue(b,m,0,ty,slot,"any"))
+}
+
+fun inspectMatch(b &Backend,m &NativeLower,slot int,constant int) int {
+    return nativeJump(b,nativeBinary(b,m,"eq",slot,nativeConst(b,m,constant)))
+}
+
+// Indexes for maps are one-based live bucket cursors. For a variant,
+// project only the active arm even if another arm has the same layout.
+fun inspectMember(b &Backend,m &NativeLower,ty string,data int,index int,part int) {
+    kind := inspectionKind(b,ty)
+    if kind == 20 {
+        child := ty[2..]
+        value := nativeInvoke(b,m,"run_native_slice_get",true,[]int{data,index})
+        inspectReturn(b,m,child,nativeResult(b,m,child,value))
+    } else if kind == 21 {
+        for i in 0..2 {
+            miss := inspectMatch(b,m,part,i)
+            child := if i == 0 :: ty[4..mapSplit(ty)] else checkElement(ty)
+            value := nativeInvoke(b,m,"run_native_map_entry",true,[]int{data,index,part})
+            inspectReturn(b,m,child,nativeResult(b,m,child,value))
+            nativeTarget(b,miss,nativeHere(b,m))
+        }
+    } else if kind == 24 {
+        child := arrayElementType(ty)
+        word := nativeInvoke(b,m,"run_native_object_get",true,[]int{data,index})
+        inspectReturn(b,m,child,nativeSnapshot(b,m,child,word,false))
+    } else if kind == 23 or kind == 25 {
+        tag := nativeObjectGet(b,m,data,0)
+        count := if kind == 23 :: 2 else sumCount(b,ty)
+        for i in 0..count {
+            miss := inspectMatch(b,m,tag,i)
+            var child = ""
+            if kind == 23 { child = if i == 0 :: ty[1..] else "string" }
+            else { child = variantPayload(b,ty,i).ty }
+            if child == "void" { inspectReturn(b,m,child,-1) }
+            else { inspectReturn(b,m,child,nativeObjectLoad(b,m,data,1,child)) }
+            nativeTarget(b,miss,nativeHere(b,m))
+        }
+    } else if kind == 26 {
+        fields := recordFields(b,ty)
+        for i in 0..fields.rhs {
+            miss := inspectMatch(b,m,index,i)
+            child := fieldTypeAt(b,fields,i)
+            inspectReturn(b,m,child,nativeObjectLoad(b,m,data,i,child))
+            nativeTarget(b,miss,nativeHere(b,m))
+        }
+    } else if kind == 28 {
+        base := nativeScalarBase(b,ty)
+        inspectReturn(b,m,base,nativeSnapshot(b,m,base,data,false))
+    }
+}
+
+// Emit only for a binary using the test operators. The projection code
+// uses the same checked loads, copies and type identities as user code.
+// Walking newly discovered member types builds the transitive closure
+// once, including for recursive types. No descriptor data goes into the
+// production object layout.
+fun nativeInspectors(b &Backend,m &NativeLower) {
+    nativeFunctionReset(b,m,"any")
+    header := b.lineCount
+    backendLine(b,"")
+    obj := nativeSlot(m)
+    index := nativeSlot(m)
+    part := nativeSlot(m)
+    m.first = b.lineCount
+    nativeSliceFrame(b,m)
+    m.returnKind = nativeSlot(m)
+    tag := nativeObjectGet(b,m,obj,0)
+    data := nativeObjectGet(b,m,obj,1)
+    var i = 0
+    for i < len(m.inspectTypes) and b.diagnostic == "" {
+        ty := m.inspectTypes[i]
+        miss := inspectMatch(b,m,tag,nativeBoxTag(b,m,ty))
+        inspectMember(b,m,ty,data,index,part)
+        nativeTarget(b,miss,nativeHere(b,m))
+        i = i + 1
+    }
+    nativeReturn(b,m,nativeZero(b,m,"any"))
+    b.lines[header] = fmt.sprintf("fn __builtin_test_item 0 3 1 %d",m.slots)
+    nativeFinishFrames(b,m,header)
+    backendLine(b,"end")
+
+    nativeFunctionReset(b,m,"int")
+    kindHeader := b.lineCount
+    backendLine(b,"")
+    source := nativeSlot(m)
+    m.first = b.lineCount
+    direct := nativeJump(b,nativeObjectGet(b,m,source,2))
+    nativeReturn(b,m,nativeConst(b,m,29))
+    nativeTarget(b,direct,nativeHere(b,m))
+    actual := nativeObjectGet(b,m,source,0)
+    for ty in m.inspectTypes {
+        miss := inspectMatch(b,m,actual,nativeBoxTag(b,m,ty))
+        nativeReturn(b,m,nativeConst(b,m,inspectionKind(b,ty)))
+        nativeTarget(b,miss,nativeHere(b,m))
+    }
+    nativeReturn(b,m,actual)
+    b.lines[kindHeader] = fmt.sprintf("fn __builtin_test_kind 0 1 1 %d",m.slots)
+    backendLine(b,"end")
+}

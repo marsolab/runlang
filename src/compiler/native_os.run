@@ -64,7 +64,10 @@ fun nativeOsCall(b &Backend,m &NativeLower,id int,path string,member string) int
     for i in 0..count {
         arg := b.extra[n.rhs+i]
         var ty = nativeExpectedType(&spec,i)
-        if ty == "exec.Cmd" { ty = packageSymbol(b.targets[path],"Cmd") }
+        if ty == "exec.Cmd" {
+            index := if b.nodes[n.lhs].tag == "ident" :: backendPackage(b,id) else b.targets[path]
+            ty = packageSymbol(index,"Cmd")
+        }
         if name == "os.writeFile" and i == 1 and nativeValueType(b,arg) == "string" {
             ty = "string"
             symbol = "run_native_os_write_string"

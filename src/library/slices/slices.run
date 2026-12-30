@@ -1,5 +1,7 @@
 package slices
 
+use "sort"
+
 // contains reports whether v is present in s.
 pub fun contains(s []any, v any) bool {
     for item in s {
@@ -56,22 +58,41 @@ pub fun compact(s []any) []any {
 // sortFunc sorts s in-place using the provided comparison function.
 // cmp(a, b) should return a negative number when a < b, zero when a == b,
 // and a positive number when a > b.
-// Uses insertion sort for simplicity and correctness.
 pub fun sortFunc(s []any, cmp fun(a any, b any) int) {
-    var i = 1
-    for i < len(s) {
-        var key = s[i]
-        var j = i - 1
-        for j >= 0 {
-            if cmp(s[j], key) <= 0 {
-                break
+    if len(s) < 2 or isSortedFunc(s, cmp) { return }
+    // Keep both merge buffers independent of the storage owning the
+    // payloads. Commit the final order in a single managed copy.
+    let first = clone(s)
+    let second = clone(s)
+    var src = first
+    var dst = second
+    var width = 1
+    for width < len(s) {
+        var lo = 0
+        for lo < len(s) {
+            var mid = lo + width
+            if mid > len(s) { mid = len(s) }
+            var hi = mid + width
+            if hi > len(s) { hi = len(s) }
+            var a = lo
+            var b = mid
+            for i in lo..hi {
+                if a == mid or (b < hi and cmp(src[b], src[a]) < 0) {
+                    dst[i] = src[b]
+                    b = b + 1
+                } else {
+                    dst[i] = src[a]
+                    a = a + 1
+                }
             }
-            s[j + 1] = s[j]
-            j = j - 1
+            lo = hi
         }
-        s[j + 1] = key
-        i = i + 1
+        let tmp = src
+        src = dst
+        dst = tmp
+        width = width * 2
     }
+    copy(s, src)
 }
 
 // isSortedFunc reports whether s is sorted according to the comparison function.
@@ -87,17 +108,7 @@ pub fun isSortedFunc(s []any, cmp fun(a any, b any) int) bool {
 }
 
 // reverse reverses the elements of s in place.
-pub fun reverse(s []any) {
-    var lo = 0
-    var hi = len(s) - 1
-    for lo < hi {
-        var tmp = s[lo]
-        s[lo] = s[hi]
-        s[hi] = tmp
-        lo = lo + 1
-        hi = hi - 1
-    }
-}
+pub fun reverse(s []any) { sort.reverse(s) }
 
 // grow increases the capacity of s by at least n additional elements.
 pub fun grow(s []any, n int) []any {

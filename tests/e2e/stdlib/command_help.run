@@ -1,0 +1,48 @@
+package main
+
+use "cli"
+use "flag"
+use "fmt"
+use "time"
+
+fun commands() !void {
+    var root = cli.new("driver")
+    var child = cli.new("open")
+    child.setShort("Open a file")
+    root.persistentFlags().boolFlag("trace", false, "trace commands")
+    root.persistentFlags().stringFlag("mode", "prod", "parent mode")
+    child.flags().stringFlag("mode", "test", "child mode")
+    root.addCommand(&child)
+    let inherited = child.inheritedFlags()
+    fmt.println(len(inherited), inherited[0].name, inherited[0].kind)
+    fmt.print(child.usageText())
+    child.usage()
+    fmt.print(child.helpText())
+    child.help()
+    var local = flag.new("private")
+    local.boolFlag("n", false, "local")
+    local.usage()
+
+    let label = __builtin_unwrap(flag.stringFlag("label", "demo", "label"))
+    let scale = __builtin_unwrap(flag.floatFlag("scale", 1.25, "scale"))
+    let delay = __builtin_unwrap(flag.durationFlag("delay", time.Duration(0), "delay"))
+    let port = __builtin_unwrap(flag.intFlagRequired("port", "port"))
+    let quiet = __builtin_unwrap(flag.boolFlagRequired("quiet", "quiet"))
+    let ratio = __builtin_unwrap(flag.floatFlagRequired("ratio", "ratio"))
+    let ttl = __builtin_unwrap(flag.durationFlagRequired("ttl", "ttl"))
+    let serve = __builtin_unwrap(flag.addCommand("serve", "serve files"))
+    let file = __builtin_unwrap(serve.stringFlag("file", "-", "name"))
+    fmt.println(flag.command() == null, flag.commandName() == "")
+    flag.usage()
+    try flag.parse()
+    fmt.println(label.*, scale.*, int(delay.*), port.*, quiet.*, ratio.*, int(ttl.*))
+    let match = __builtin_unwrap(flag.command())
+    fmt.println(flag.commandName(), file.*, match.nFlag(), match.nArg(), match.arg(0))
+}
+
+pub fun main() {
+    switch commands() {
+        .ok :: {},
+        .err(e) :: { fmt.println("error", e) },
+    }
+}

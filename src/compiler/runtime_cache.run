@@ -1,0 +1,102 @@
+package main
+
+use "fmt"
+use "os"
+
+// Enumerate sorted regular inputs instead of trusting mtimes or a manifest
+// from the previous build. Treat unknown filesystem entries as a cache miss.
+fun runtimeTree(h &CacheHash, rt &RawTarget, root string, depth int) bool {
+    if depth > 64 { return false }
+    switch os.readDirSpecialNames(root) {
+        .ok(names) :: { if len(names) > 0 { return false } },
+        .err(_) :: { return false },
+    }
+    switch os.readDirFileNames(root) {
+        .ok(names) :: {
+            for name in names {
+                if not driverPackageFile(name) and not cliEndsWith(name,".abi") and not cliEndsWith(name,".run.in") { continue }
+                path := driverJoin(root, name)
+                if driverCheckPair(rt.output, path) != "" or driverCheckPair(rt.generated, path) != "" { return false }
+                if not cacheInput(h, path) { return false }
+            }
+        },
+        .err(_) :: { return false },
+    }
+    switch os.readDirDirectoryNames(root) {
+        .ok(names) :: {
+            for name in names {
+                if not runtimeTree(h,rt,driverJoin(root,name),depth+1) { return false }
+            }
+        },
+        .err(_) :: { return false },
+    }
+    return true
+}
+
+fun runtimeKey(rt &RawTarget, root string, prefix string) string {
+    h := cacheHash()
+    cacheBytes(&h, fmt.sprintf("runtime-1/%s/%d/%d",rt.image.target,rt.image.iosMin,rt.image.androidApi))
+    if not cacheCompiler(&h, prefix) { return "" }
+    if not runtimeTree(&h,rt,root,0) { return "" }
+    if not runtimeTree(&h,rt,driverJoin(prefix,"share/run/stdlib"),0) { return "" }
+    return cacheName(&h)
+}
+
+// Compile an isolated relocatable just like build-runtime. Both cache hits
+// and misses pass through the normal validated object reader. Application
+// adapters and linker state always belong to the requesting invocation.
+fun runtimeObject(rt &RawTarget, root string, prefix string, path string, key string, incoming bool) string {
+    start := profileStart()
+    bytes := cacheRead(path,key)
+    if len(bytes) == 0 {
+        reason := if os.isFile(path) :: "corrupt" else "miss"
+        var build RawTarget
+        machineInit(&build.image,rt.image.target)
+        build.image.iosMin = rt.image.iosMin
+        build.image.androidApi = rt.image.androidApi
+        build.output = rt.output
+        build.generated = rt.generated
+        issue := rawRuntime(&build, root, prefix)
+        if issue != "" { return issue }
+        member := archiveObject(&build.image, "runtime.o")
+        if build.image.diagnostic != "" { return build.image.diagnostic }
+        // Do not publish under the old key after a concurrent source edit.
+        if runtimeKey(rt,root,prefix) == key {
+            if not cachePublish(path,key,&member.data) { reason = "unwritable" }
+        } else { reason = "inputs-changed" }
+        bytes = member.data.bytes[..member.data.used]
+        profileEnd(start,"runtime",1,reason)
+        if not incoming { objectInit(&rt.image,1) }
+        return objectFile(&rt.image,bytes)
+    }
+    profileEnd(start,"runtime",0,"hit")
+    if not incoming { objectInit(&rt.image,1) }
+    return objectFile(&rt.image,bytes)
+}
+
+fun loadRuntime(rt &RawTarget, root string, prefix string, incoming bool) string {
+    start := profileStart()
+    dir := performanceEnv("RUN_CACHE_DIR")
+    reason := "disabled"
+    if dir != "" {
+        reason = "unsupported"
+        // A browser reactor shares a target name with WASI, but uses a
+        // different entry point and host imports.
+        if not rt.image.wasm.reactor {
+            key := runtimeKey(rt,root,prefix)
+            reason = "unavailable"
+            if key != "" {
+                path := driverJoin(dir, "runtime-" + key + ".o")
+                // Missing cache parents are created only on publication.
+                present := os.isFile(path)
+                if rt.output != path and rt.generated != path and (not present or (driverCheckPair(rt.output,path) == "" and driverCheckPair(rt.generated,path) == "")) {
+                    profileEnd(start,"runtime-inputs",1,"fingerprint")
+                    return runtimeObject(rt,root,prefix,path,key,incoming)
+                }
+            }
+        }
+    }
+    issue := rawRuntime(rt,root,prefix)
+    profileEnd(start,"runtime",1,reason)
+    return issue
+}

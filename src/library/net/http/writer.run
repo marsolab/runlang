@@ -1,0 +1,312 @@
+package http
+
+use "net/internal/httpwire"
+use "net/internal/h2"
+use "bytes"
+use "context"
+use "encoding/json"
+use "html"
+use "io"
+use "log"
+use "net"
+use "strconv"
+use "time"
+use "url"
+
+// The initial buffer permits an implicit Content-Length on small replies.
+// An explicit flush switches the response to streaming mode.
+let responseBufferSize = 2048
+
+pub ResponseWriter struct {
+    implements { io.Writer }
+    pending Header
+    fields Header
+    status Status
+    written bool
+    count int
+    buffered bytes.Buffer
+    conn net.Conn?
+    stream h2.Stream?
+    announced []string
+    method Method
+    target url.Url
+    proto string
+    closing bool
+    bodyOverflow []bool
+    sent bool
+    chunked bool
+    failed bool
+    finished bool
+    declared int
+    limit int
+    deadline context.Context?
+}
+
+fun writerFor(r @Request, conn net.Conn?) ResponseWriter {
+    var w ResponseWriter
+    w.status = Status.ok
+    w.pending = newHeader()
+    w.conn = conn
+    w.method = r.method
+    w.target = r.url
+    w.proto = r.proto
+    w.closing = r.close
+    return w
+}
+
+// header returns the pending fields. writeHeader takes a snapshot.
+pub fun (w &ResponseWriter) header() &Header {
+    if not w.pending.ready { w.pending = newHeader() }
+    return &w.pending
+}
+
+pub fun (w &ResponseWriter) setHeader(key string, value string) {
+    w.pending.set(key, value)
+}
+
+pub fun (w &ResponseWriter) setCookie(c @Cookie) {
+    let value = c.string()
+    if value != "" { w.pending.add("Set-Cookie", value) }
+}
+
+fun statusLine(proto string, status Status) string {
+    return proto + " " + strconv.itoa(status.code()) + " " + status.text() + "\r\n"
+}
+
+fun (w &ResponseWriter) interim(status Status) !void {
+    if w.stream != null {
+        var h = w.pending.clone()
+        h.del("Content-Length")
+        try sendHead(__builtin_unwrap(w.stream), status, @h)
+        return
+    }
+    switch w.conn {
+        .some(conn) :: {
+            var h = w.pending.clone()
+            h.del("Content-Length")
+            h.del("Transfer-Encoding")
+            try sendString(conn, statusLine(w.proto, status) + (try h.lines(true)) + "\r\n")
+        },
+        .null :: {},
+    }
+}
+
+pub fun (w &ResponseWriter) writeHeader(status Status) {
+    if w.written or w.finished {
+        log.warn("http: superfluous writeHeader")
+        return
+    }
+    if status.isInformational() and status != Status.switchingProtocols {
+        switch w.interim(status) {
+            .ok :: {},
+            .err(_) :: { w.failed = true },
+        }
+        return
+    }
+    w.status = status
+    w.written = true
+    w.fields = w.pending.clone()
+    switch lengthField(@w.fields) {
+        .ok(n) :: { w.declared = n },
+        .err(_) :: { w.failed = true },
+    }
+    if w.fields.contains("Connection", "close") or status == Status.switchingProtocols { w.closing = true }
+}
+
+fun (w @ResponseWriter) sendsBody() bool {
+    return w.method != Method.head and permitsBody(w.status) and w.status != Status.resetContent
+}
+
+fun (w &ResponseWriter) commit(final bool) !void {
+    if not w.written { w.writeHeader(Status.ok) }
+    if w.failed { return HttpError.writeFailed }
+    // An earlier flush may have already sent the headers. Still refuse
+    // another request on this connection when finishing the response.
+    if len(w.bodyOverflow) > 0 and w.bodyOverflow[0] { w.closing = true }
+    if w.sent or (w.conn == null and w.stream == null) { return }
+    w.fields.del("Transfer-Encoding")
+    if not w.fields.has("Date") {
+        w.fields.set("Date", time.now().inLocation(@time.utc).format(httpDate))
+    }
+    if w.status == Status.noContent or w.status.isInformational() {
+        w.fields.del("Content-Length")
+    } else if w.status == Status.resetContent {
+        w.fields.set("Content-Length", "0")
+    } else if w.status != Status.notModified and w.declared < 0 {
+        if final {
+            w.fields.set("Content-Length", strconv.itoa(w.count))
+        } else if w.sendsBody() and w.stream == null {
+            if w.proto == "HTTP/1.1" {
+                w.chunked = true
+                w.fields.set("Transfer-Encoding", "chunked")
+            } else { w.closing = true }
+        }
+    }
+    if w.stream != null {
+        try w.commitH2()
+    } else {
+        if w.closing { w.fields.set("Connection", "close") }
+        else if w.proto == "HTTP/1.0" { w.fields.set("Connection", "keep-alive") }
+        let fields = try w.fields.lines(true)
+        try sendString(__builtin_unwrap(w.conn), statusLine(w.proto, w.status) + fields + "\r\n")
+    }
+    w.sent = true
+    if w.buffered.len() != 0 and w.sendsBody() {
+        try w.output(w.buffered.bytes())
+        w.buffered.reset()
+    }
+}
+
+fun (w &ResponseWriter) output(data []byte) !void {
+    if len(data) == 0 { return }
+    if w.stream != null {
+        let stream = __builtin_unwrap(w.stream)
+        try stream.send(data, false)
+        return
+    }
+    let conn = __builtin_unwrap(w.conn)
+    if w.chunked { try writeChunk(conn, data) }
+    else { try httpwire.send(conn, data) }
+}
+
+fun (w &ResponseWriter) writeBytes(data []byte) !void {
+    switch w.deadline {
+        .some(ctx) :: { if ctx.err() != null { return HttpError.writeFailed } },
+        .null :: {},
+    }
+    if not w.written { w.writeHeader(Status.ok) }
+    if w.failed or w.finished or not permitsBody(w.status) or w.status == Status.resetContent {
+        return HttpError.writeFailed
+    }
+    if (w.declared >= 0 and len(data) > w.declared - w.count) or (w.limit > 0 and len(data) > w.limit - w.count) {
+        return HttpError.writeFailed
+    }
+    if w.count == 0 and len(data) > 0 and not w.sent and not w.fields.has("Content-Type") and not w.fields.has("Content-Encoding") {
+        w.fields.set("Content-Type", detectContentType(data))
+    }
+    w.count = w.count + len(data)
+    if w.method == Method.head { return }
+    if (w.conn == null and w.stream == null) or (not w.sent and w.count <= responseBufferSize) {
+        try w.buffered.write(data)
+        return
+    }
+    try w.commit(false)
+    try w.output(data)
+}
+
+pub fun (w &ResponseWriter) write(data []byte) !int {
+    switch w.writeBytes(data) {
+        .ok :: { return len(data) },
+        .err(_) :: {
+            if w.sendsBody() { w.failed = true }
+            return HttpError.writeFailed
+        },
+    }
+}
+
+pub fun (w &ResponseWriter) writeString(s string) !int {
+    let data []byte = s
+    return try w.write(data)
+}
+
+pub fun (w &ResponseWriter) flush() !void {
+    if w.finished { return HttpError.writeFailed }
+    switch w.commit(false) {
+        .ok :: {},
+        .err(_) :: {
+            w.failed = true
+            return HttpError.writeFailed
+        },
+    }
+}
+
+fun (w &ResponseWriter) finish() !void {
+    if w.finished { return }
+    try w.commit(true)
+    w.finished = true
+    if w.sendsBody() and w.declared >= 0 and w.count != w.declared { return HttpError.writeFailed }
+    if w.stream != null { try w.finishH2() }
+    if w.chunked { try sendString(__builtin_unwrap(w.conn), "0\r\n\r\n") }
+}
+
+pub fun (w &ResponseWriter) writeJson(status Status, v any) !void {
+    let data = try json.marshal(v)
+    w.setHeader("Content-Type", contentTypeJson)
+    w.writeHeader(status)
+    try w.write(data)
+}
+
+// Resolve relative targets against the request. A status outside the
+// redirect range defaults to 302. Never copy invalid bytes to Location.
+pub fun (w &ResponseWriter) redirect(u string, status Status) {
+    var location = ""
+    switch parseUrl(u) {
+        .err(_) :: { errorResponse(w, "Bad Request", Status.badRequest)
+            return },
+        .ok(ref) :: { location = w.target.resolveReference(@ref).string() },
+    }
+    let code = if status.isRedirect() :: status else Status.found
+    w.setHeader("Location", location)
+    let page = w.method == Method.get or w.method == Method.head
+    if page { w.setHeader("Content-Type", "text/html; charset=utf-8") }
+    w.writeHeader(code)
+    if page { w.writeString("<a href=\"" + html.escapeString(location) + "\">" + code.text() + "</a>.\n") }
+}
+
+pub fun errorResponse(w &ResponseWriter, message string, status Status) {
+    w.pending.del("Content-Length")
+    w.setHeader("Content-Type", "text/plain; charset=utf-8")
+    w.setHeader("X-Content-Type-Options", "nosniff")
+    w.writeHeader(status)
+    w.writeString(message + "\n")
+}
+
+LimitedBody struct {
+    implements { io.Reader, io.Closer, io.ReadCloser }
+    source io.ReadCloser
+    fields Header
+    overflow []bool
+    left int
+    exceeded bool
+    closed bool
+}
+
+fun (b &LimitedBody) read(buf []byte) !int {
+    if b.closed { return io.IoError.closed }
+    if b.exceeded { return HttpError.bodyTooLarge }
+    let n = if len(buf) > b.left :: b.left + 1 else len(buf)
+    let count = try b.source.read(buf[..n])
+    if count < 0 or count > n { return HttpError.bodyReadError }
+    if count > b.left {
+        b.exceeded = true
+        if len(b.overflow) > 0 {
+            b.overflow[0] = true
+            b.fields.set("Connection", "close")
+        }
+        return HttpError.bodyTooLarge
+    }
+    b.left = b.left - count
+    return count
+}
+
+fun (b &LimitedBody) close() !void {
+    if b.closed { return }
+    b.closed = true
+    try b.source.close()
+}
+
+// Read one byte past the limit to distinguish exact-length EOF from
+// overflow. Subsequent reads preserve the error until close. An HTTP/1
+// writer shares its header map and close flag with the reader. HTTP/2
+// streams never carry a Connection field.
+pub fun maxBytesReader(w &ResponseWriter, r io.ReadCloser, n int) io.ReadCloser {
+    var b LimitedBody
+    b.source = r
+    if n > 0 { b.left = n }
+    if w.stream == null and w.proto != "HTTP/2.0" {
+        if len(w.bodyOverflow) == 0 { w.bodyOverflow = []bool{false} }
+        b.overflow = w.bodyOverflow
+        b.fields = w.header().*
+    }
+    return b
+}

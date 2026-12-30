@@ -1,7 +1,19 @@
 package rtsystem
 
-// Preview 1 has no outbound socket or name resolution capability.
-pub fun runNativeTcpOpen(host int, port int, family int, timeout int, endpoints int) int { return sysUnsupported() }
-pub fun runNativeTcpRead(fd int, buf int) int { return sysUnsupported() }
-pub fun runNativeTcpWrite(fd int, buf int) int { return sysUnsupported() }
-pub fun runNativeTcpClose(fd int) int { return sysUnsupported() }
+// Preview 1 has no socket or name resolution capability.
+fun noSockets() int { return fileFailure(CString("net: sockets are not supported on this target")) }
+pub fun runNativeSocketOpen(mode int, family int, timeout int, endpoints int) int { return noSockets() }
+pub fun runNativeSocketAccept(id int, endpoints int) int { return noSockets() }
+pub fun runNativeSocketSend(id int, buf int, addr int) int { return noSockets() }
+pub fun runNativeSocketRecv(id int, buf int, addr int) int { return noSockets() }
+pub fun runNativeSocketControl(id int, op int, value int) int { return noSockets() }
+pub fun runNativeSocketZone(zone int) int { return noSockets() }
+pub fun runNativeSocketLookup(host int, addresses int) int {
+    return fileFailure(CString("net: DNS lookups are not supported on this target"))
+}
+pub fun runNativeTcpRead(fd int, buf int) int { return noSockets() }
+pub fun runNativeTcpWrite(fd int, buf int) int { return noSockets() }
+pub fun runNativeTcpClose(fd int) int { return noSockets() }
+
+// Windows uses Winsock. POSIX provides resolver configuration files.
+pub fun runNativeSocketResolver() int { return fileFailure(CString("net: DNS lookups are not supported on this target")) }

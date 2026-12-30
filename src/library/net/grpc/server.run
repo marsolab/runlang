@@ -1,0 +1,226 @@
+package grpc
+
+use "context"
+use "crypto/tls"
+use "net"
+use "net/internal/h2"
+use "net/internal/httpwire"
+use "sync"
+use "time"
+
+// A Server serves one listener. Registration must finish before serve.
+// Set tlsConfig to authenticate the server. A nil config accepts h2c.
+pub Server struct {
+    pub tlsConfig tls.Config?
+    state []Lifecycle
+}
+
+Lifecycle struct {
+    services map[string]ServiceDesc
+    listener net.Listener?
+    peers map[int]Peer
+    serving bool
+    stopped bool
+}
+
+Peer struct {
+    socket net.Conn
+    session h2.Session?
+}
+
+var lifecycleLock sync.Mutex
+var serverNumber int
+var instances = alloc(map[int]Server)
+
+fun (s &Server) init() {
+    if len(s.state) > 0 { return }
+    var life Lifecycle
+    life.services = alloc(map[string]ServiceDesc)
+    life.peers = alloc(map[int]Peer)
+    s.state = []Lifecycle{life}
+}
+
+pub fun newServer() Server {
+    var s Server
+    s.init()
+    return s
+}
+
+// Invalid registration is a programming error. Copy the descriptors
+// before publishing them, including both method slices.
+pub fun (s &Server) registerService(desc @ServiceDesc) {
+    if not validPart(desc.serviceName, true) { panic("grpc: invalid service name") }
+    var copy ServiceDesc
+    copy.serviceName = desc.serviceName
+    var names = alloc(map[string]bool)
+    for method in desc.methods {
+        if not validPart(method.methodName, false) or method.handler == null { panic("grpc: invalid unary method") }
+        if names[method.methodName] { panic("grpc: duplicate method") }
+        names[method.methodName] = true
+        copy.methods = append(copy.methods, MethodDesc{methodName: method.methodName, handler: method.handler})
+    }
+    for stream in desc.streams {
+        if not validPart(stream.streamName, false) or stream.handler == null { panic("grpc: invalid stream method") }
+        if not stream.clientStreams and not stream.serverStreams { panic("grpc: missing stream direction") }
+        if names[stream.streamName] { panic("grpc: duplicate method") }
+        names[stream.streamName] = true
+        copy.streams = append(copy.streams, StreamDesc{streamName: stream.streamName, handler: stream.handler,
+            clientStreams: stream.clientStreams, serverStreams: stream.serverStreams})
+    }
+    lifecycleLock.lock()
+    defer lifecycleLock.unlock()
+    s.init()
+    if s.state[0].serving or s.state[0].stopped { panic("grpc: late service registration") }
+    if hasKey(s.state[0].services, desc.serviceName) { panic("grpc: duplicate service") }
+    s.state[0].services[desc.serviceName] = copy
+}
+
+fun (s &Server) start(lis net.Listener) !int {
+    lifecycleLock.lock()
+    defer lifecycleLock.unlock()
+    s.init()
+    if s.state[0].serving or s.state[0].stopped { return GrpcError.connectionFailed }
+    s.state[0].serving = true
+    s.state[0].listener = lis
+    serverNumber = serverNumber + 1
+    instances[serverNumber] = s.*
+    return serverNumber
+}
+
+fun (s &Server) stopped() bool {
+    lifecycleLock.lock()
+    defer lifecycleLock.unlock()
+    return s.state[0].stopped
+}
+
+fun (s &Server) finish(id int) {
+    for {
+        lifecycleLock.lock()
+        if len(s.state[0].peers) == 0 {
+            s.state[0].listener = null
+            s.state[0].serving = false
+            delete(instances, id)
+            lifecycleLock.unlock()
+            return
+        }
+        lifecycleLock.unlock()
+        time.sleep(time.millisecond)
+    }
+}
+
+pub fun (s &Server) serve(lis net.Listener) !void {
+    let id = try s.start(lis)
+    defer s.finish(id)
+    var next = 0
+    for not s.stopped() {
+        switch lis.accept() {
+            .err(e) :: {
+                if s.stopped() { return }
+                s.stop()
+                return .err(e)
+            },
+            .ok(socket) :: {
+                lifecycleLock.lock()
+                if s.state[0].stopped {
+                    lifecycleLock.unlock()
+                    socket.close()
+                    return
+                }
+                next = next + 1
+                s.state[0].peers[next] = Peer{socket: socket, session: null}
+                lifecycleLock.unlock()
+                run serveSocket(id, next)
+            },
+        }
+    }
+}
+
+fun serveSocket(id int, number int) {
+    lifecycleLock.lock()
+    var server = instances[id]
+    let socket = server.state[0].peers[number].socket
+    lifecycleLock.unlock()
+    server.handshake(number, socket)
+    socket.close()
+    lifecycleLock.lock()
+    delete(server.state[0].peers, number)
+    lifecycleLock.unlock()
+}
+
+fun (s &Server) handshake(number int, socket net.Conn) !void {
+    try socket.setDeadline(time.now().add(10 * time.second))
+    switch s.tlsConfig {
+        .some(value) :: {
+            var cfg = value
+            cfg.nextProtos = []string{"h2"}
+            var secure = try tls.server(socket, @cfg)
+            defer secure.close()
+            let state = secure.connectionState()
+            if state.negotiatedProtocol != "h2" { return GrpcError.connectionFailed }
+            try s.connected(number, secure)
+        },
+        .null :: { try s.connected(number, socket) },
+    }
+}
+
+fun (s &Server) connected(number int, socket net.Conn) !void {
+    var cursor httpwire.Cursor
+    if not (try h2.detect(&cursor, socket)) { return GrpcError.connectionFailed }
+    var zero time.Time
+    try socket.setDeadline(zero)
+    var options h2.Options
+    let services = s.state[0].services
+    let session = try h2.server(socket, options, fun(stream h2.Stream, head h2.Head, ctx context.Context) !void {
+        try dispatch(services, stream, head, ctx)
+    })
+    defer session.close()
+    lifecycleLock.lock()
+    if s.state[0].stopped {
+        lifecycleLock.unlock()
+        return
+    }
+    var peer = s.state[0].peers[number]
+    peer.session = session
+    s.state[0].peers[number] = peer
+    lifecycleLock.unlock()
+    try session.serve(&cursor)
+}
+
+fun (s &Server) shutdown(graceful bool) {
+    lifecycleLock.lock()
+    s.init()
+    var listener net.Listener?
+    if not s.state[0].stopped { listener = s.state[0].listener }
+    s.state[0].stopped = true
+    var closing = alloc([]Peer, len(s.state[0].peers))
+    for number, peer in s.state[0].peers { closing = append(closing, peer) }
+    lifecycleLock.unlock()
+    if listener != null {
+        let lis = __builtin_unwrap(listener)
+        lis.close()
+    }
+    for peer in closing {
+        switch peer.session {
+            .some(session) :: {
+                if graceful { session.drain() }
+                else { session.close() }
+            },
+            .null :: { peer.socket.close() },
+        }
+    }
+}
+
+pub fun (s &Server) stop() { s.shutdown(false) }
+
+// Invoke from outside the handling RPC. A call made by an RPC would
+// wait for its own return.
+pub fun (s &Server) gracefulStop() {
+    s.shutdown(true)
+    for {
+        lifecycleLock.lock()
+        let stopped = not s.state[0].serving
+        lifecycleLock.unlock()
+        if stopped { return }
+        time.sleep(time.millisecond)
+    }
+}

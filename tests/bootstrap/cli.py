@@ -218,22 +218,23 @@ pub fun main() {
 ''')
         self.assertEqual(self.invoke("run", "--runtime-prefix", PREFIX, source).stdout, "captured bytes\n")
 
-    def test_named_test_block_diagnostics(self):
-        source = self.work / "sample_test.run"
-        source.write_text('package main\nuse "testing"\n\n'
-                          '  test "addition works" (t) { t.expect(1 + 2, t.eq(3)) }\n')
-        for command in ("check", "build", "test"):
-            with self.subTest(command=command):
-                result = self.invoke(command, "--runtime-prefix", PREFIX, source, status=1)
-                self.assertIn("sample_test.run:4:3", result.stderr)
-                self.assertIn("named test blocks are not supported", result.stderr)
-                self.assertIn("fun test_name()", result.stderr)
-
-        source.write_text('package main\ntest "nested" (t) { if true { t.log("}") } }\n'
-                          'pub fun main() {}\ntest "second" (t) {}\n')
+    def test_named_test_blocks(self):
+        source = self.work / "sample.run"
+        source.write_text('package main\nuse "os"\n'
+                          'test "addition works" (t) { t.expect(1 + 2, t.eq(3)) }\n'
+                          'test "nested" (t) { if true { t.log("}") } }\n'
+                          'test "only in test builds" (t) { t.error("deliberate failure") }\n'
+                          'pub fun main() { os.exit(37) }\n')
+        self.invoke("check", "--runtime-prefix", PREFIX, source)
+        self.invoke("run", "--runtime-prefix", PREFIX, source, status=37)
+        result = self.invoke("test", "--runtime-prefix", PREFIX, "-v", source, status=1)
+        self.assertIn("--- PASS: addition works", result.stdout)
+        self.assertIn("--- FAIL: only in test builds", result.stdout)
+        self.assertIn("    deliberate failure", result.stdout)
+        self.assertIn("2 passed, 1 failed, 3 total", result.stdout)
         lines = self.invoke("tool-snapshot", source).stdout.splitlines()
-        self.assertEqual([line.split()[1] for line in lines if line.startswith("E ")],
-                         ["unsupported_test_block", "unsupported_test_block"])
+        self.assertFalse([line for line in lines if line.startswith("E ")])
+        self.assertEqual(sum(line.startswith("N test_decl ") for line in lines), 3)
         self.assertEqual(sum(line.startswith("N fn_decl ") for line in lines), 1)
 
         source.write_text("package main\nfun test() {}\npub fun main() { test() }\n"
@@ -242,6 +243,143 @@ pub fun main() {
         result = self.invoke("test", "--runtime-prefix", PREFIX, "--verbose", source)
         self.assertIn("::test_addition", result.stdout)
         self.assertIn("1 passed, 0 failed, 1 total", result.stdout)
+
+    def test_case_lifecycle(self):
+        (self.work / "math.run").write_text("package sample\nfun twice(x int) int { return x * 2 }\n")
+        source = self.work / "math_test.run"
+        source.write_text('''package sample
+use "fmt"
+use "os"
+use "testing"
+use "time"
+
+fun helper(t &testing.T) {
+    defer fmt.println("helper cleanup")
+    t.fatal("stopped")
+    fmt.println("unreachable helper")
+}
+test beforeAll { fmt.println("open suite") }
+test afterAll { fmt.println("close suite") }
+test beforeEach { fmt.println("start case") }
+test afterEach { fmt.println("end case") }
+test "skip" (t) {
+    t.skip("known reason")
+    fmt.println("unreachable skip")
+}
+test "stop" (t) {
+    defer fmt.println("case cleanup")
+    helper(t)
+    fmt.println("unreachable fatal")
+}
+test "checks" (t) {
+    t.expect(1, t.eq(2))
+    t.log("continued")
+    t.assert_ne(3, 3)
+    fmt.println("unreachable assert")
+}
+test "temporary" (t &testing.T) {
+    t.expect(t.deadline(), t.gt(time.now().unixNano()))
+    dir := t.tempDir()
+    t.assertEqual(dir, t.tempDir())
+    try os.mkdir(dir + "/inner")
+    try os.writeFile(dir + "/inner/value", "test")
+    fmt.println("temporary directory", dir)
+    t.run("my child", fun(child &testing.T) {
+        child.log(child.name())
+        child.skip("inside")
+    })
+    t.assert(not t.skipped())
+    t.assert(not t.failed())
+}
+test "child failure" (t) {
+    t.run("bad", fun(inner &testing.T) { inner.error("child log") })
+    t.assert(t.failed())
+}
+test "parallel" (t) {
+    t.parallel()
+    fmt.println("in parallel")
+}
+test "sequential" (t) {
+    fmt.println("in sequential")
+    t.expect("abc", t.matches("^a.c$"))
+}
+for test "double" in [
+    "pos" :: { n: 21, want: 42 },
+    "neg" :: { n: -3, want: -6 },
+] as { want } (t) {
+    t.assert_eq(twice(row.n), want)
+}
+''')
+        result = self.invoke("test", "--runtime-prefix", PREFIX, "--parallel", "2",
+                             "-v", source, status=1, env={**os.environ, "PATH": ""})
+        out = result.stdout
+        self.assertIn("5 passed, 3 failed, 9 total, 1 skipped", out)
+        self.assertEqual(out.count("open suite"), 1)
+        self.assertEqual(out.count("close suite"), 1)
+        self.assertEqual(out.count("start case"), 9)
+        self.assertEqual(out.count("end case"), 9)
+        self.assertLess(out.index("in sequential"), out.index("in parallel"))
+        self.assertLess(out.index("helper cleanup"), out.index("case cleanup"))
+        self.assertNotIn("unreachable", out)
+        self.assertIn("continued", out)
+        self.assertIn("got:  1", out)
+        self.assertIn("want: 2", out)
+        self.assertIn("--- SKIP: temporary/my_child", out)
+        self.assertIn("--- FAIL: child failure/bad", out)
+        self.assertIn("    child log", out)
+        folder = out.split("temporary directory ", 1)[1].splitlines()[0]
+        self.assertFalse(Path(folder).exists(), folder)
+
+    def test_benchmark_and_corpus(self):
+        source = self.work / "trial_test.run"
+        source.write_text('''package sample
+use "testing"
+use "time"
+
+test "seeds" fuzz(n int, text string, b bool, x f64, data []byte) seed [(7, "ok", true, 3.5, "ab")] (t) {
+    t.assert_eq(n, 7)
+    t.assert_eq(text, "ok")
+    t.assert(b)
+    t.assert_eq(x, 3.5)
+    t.assert_eq(string(data), "ab")
+}
+test "mutate" fuzz(n int) seed [0] (t) {
+    t.assert_eq(n, 0)
+}
+bench "speed" (b) {
+    b.bytesPerOp(12)
+    b.stopTimer()
+    b.resetTimer()
+    b.startTimer()
+    time.sleep(1000000)
+    b.reportMetric("calls", 2.0, "calls")
+    b.reportMetric("calls", 3.0, "calls")
+}
+bench "nested" (b) {
+    b.run("child", fun(inner &testing.B) { inner.reportMetric("size", 3.0, "items") })
+}
+''')
+        args = ["test", "--runtime-prefix", PREFIX, "-v", source]
+        out = self.invoke(*args, "--bench", ".", "--benchtime", "5x").stdout
+        self.assertIn("4 passed, 0 failed, 4 total", out)
+        self.assertRegex(out, r"Benchmarkspeed\s+5\s+[\d.]+ ns/op\s+[\d.]+ MB/s\s+3 calls")
+        self.assertIn("Benchmarknested/child", out)
+        out = self.invoke(*args, "--fuzz", "^mutate$", "--fuzztime", "1x", status=1).stdout
+        self.assertIn("failing input saved to", out)
+        self.assertEqual(len(list((self.work / "testdata/fuzz/mutate").iterdir())), 1)
+        out = self.invoke(*args, status=1).stdout
+        self.assertIn("fuzz seed 1", out)
+        self.assertIn("1 passed, 1 failed, 2 total", out)
+
+    def test_timeout(self):
+        source = self.work / "timeout.run"
+        source.write_text('package main\nuse "time"\ntest "slow" (t) { time.sleep(5000000000) }\n')
+        result = self.invoke("test", "--runtime-prefix", PREFIX, "--timeout", "50ms", source, status=1)
+        self.assertIn("timed out", result.stderr)
+        self.assertIn("0 passed, 1 failed, 1 total", result.stdout)
+        for args in (["--timeout", "1x"], ["--parallel", "0"], ["--benchtime", "0"], ["--filter"]):
+            self.invoke("test", "--runtime-prefix", PREFIX, *args, status=1)
+
 
     def test_recursive_discovery_and_validation(self):
         nested = self.work / "suite" / "nested"
@@ -252,10 +390,14 @@ pub fun main() {
         if os.name != "nt":
             (nested / "cycle").symlink_to(nested.parent, target_is_directory=True)
         args = ["test", "--runtime-prefix", PREFIX, "--verbose"]
-        result = self.invoke(*args, "--filter", "alpha", "suite")
-        self.assertIn("1 passed, 0 failed, 1 total", result.stdout)
+        result = self.invoke(*args, "--filter", "alpha", "suite", status=1)
+        self.assertIn("0 passed, 1 failed, 1 total", result.stdout)
+        self.assertIn("status 91", result.stdout)
         self.assertIn("::test_alpha", result.stdout)
         self.assertNotIn("::test_beta", result.stdout)
+        result = self.invoke(*args, "suite", status=1)
+        self.assertIn("1 passed, 1 failed, 2 total", result.stdout)
+        self.assertIn("::test_beta", result.stdout)
         (nested / "main.run").write_text('package main\npub fun main() {}\n'
                                          'fun test_bad() { undefinedFunction() }\n')
         self.assertIn("0 passed, 1 failed, 1 total", self.invoke(*args, "suite", status=1).stdout)

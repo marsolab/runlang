@@ -1,0 +1,54 @@
+package main
+
+use "fmt"
+use "simd"
+
+fun show(v v4f32) { fmt.println(v[0], v[1], v[2], v[3]) }
+
+// The vector signatures declared by the SDK must also work as callbacks.
+pub fun main() {
+    let load = simd.load
+    let store = simd.store
+    let loadUnaligned = simd.loadUnaligned
+    let sqrt = simd.sqrt
+    let sum = simd.hadd
+    let dot = simd.dot
+    let shuffle = simd.shuffle
+    let max = simd.max
+    let min = simd.min
+    let choose = simd.select
+    let abs = simd.abs
+    let floor = simd.floor
+    let ceil = simd.ceil
+    let round = simd.round
+    let fma = simd.fma
+    let clip = simd.clamp
+    let replicate = simd.broadcast
+    let toFloat = simd.i32ToF32
+    let toInt = simd.f32ToI32
+    let width = simd.width
+    if width() != simd.width() { panic("callback and direct widths differ") }
+    show(abs(v4f32{-0.0, 0.0, -1.0, 1.0}))
+    var cell = v4f32{1.0, 4.0, 9.0, 16.0}
+    let orig = load(@cell)
+    store(&cell, sqrt(orig))
+    let a = loadUnaligned(@cell)
+    let b = v4f32{-0.25, 2.25, -10.75, 8.25}
+    show(a)
+    show(shuffle(a, 1, 0, 3, 2))
+    show(max(a, b))
+    show(min(a, b))
+    show(choose(a < b, orig, b))
+    show(abs(b))
+    show(floor(b))
+    show(ceil(b))
+    show(round(b))
+    show(fma(a, a, b))
+    show(clip(b, a, orig))
+    show(replicate(a))
+    show(toFloat(toInt(b)))
+    let halves = v4f32{1.5, -1.5, 2.5, -2.5}
+    show(toFloat(toInt(halves)))
+    show(simd.i32ToF32(simd.f32ToI32(halves)))
+    fmt.println(sum(a), dot(a, orig), width())
+}

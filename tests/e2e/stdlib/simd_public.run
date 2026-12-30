@@ -1,0 +1,38 @@
+package main
+
+use "fmt"
+use "simd"
+
+fun show(v v4f32) { fmt.println(v[0], v[1], v[2], v[3]) }
+
+pub fun main() {
+    fmt.println(simd.width())
+    var cell = v4f32{1.0, 4.0, 9.0, 16.0}
+    let orig = simd.load(@cell)
+    simd.store(&cell, simd.sqrt(orig))
+    let b = simd.loadUnaligned(@cell)
+    show(orig)
+    show(b)
+    show(simd.shuffle(b, 3, 1, 2, 1))
+    show(simd.i32ToF32(v4i32{4, -7, 0, 123456}))
+    let cast = simd.f32ToI32(v4f32{-90.0, 3.0, 42.0, 0.0})
+    fmt.println(cast[0], cast[1], cast[2], cast[3])
+    let lo = simd.broadcast(v4f32, -3.0)
+    let hi = simd.broadcast(v4f32, 4.0)
+    for i in 0..65 {
+        let n = f32(i - 32)
+        let a = v4f32{n - 0.25, n + 0.25, -n + 0.75, -n - 0.75}
+        show(simd.abs(a))
+        show(simd.min(a, b))
+        show(simd.max(a, b))
+        show(simd.clamp(a, lo, hi))
+        show(simd.select(a < b, a, b))
+        show(simd.floor(a))
+        show(simd.ceil(a))
+        show(simd.round(a))
+        show(simd.fma(a, b, orig))
+        fmt.println(simd.hadd(a), simd.dot(a, b))
+    }
+    let big = simd.broadcast(v8f32, 9.0)
+    fmt.println(simd.hadd(big), simd.dot(big, big))
+}

@@ -1,0 +1,139 @@
+package jwt
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/rsa"
+use "crypto/sha256"
+use "crypto/sha512"
+
+fun asymmetric(method SigningMethod) !string {
+    switch method {
+        .rs256 :: { return "RS256" },
+        .rs384 :: { return "RS384" },
+        .rs512 :: { return "RS512" },
+        .es256 :: { return "ES256" },
+        .es384 :: { return "ES384" },
+        .edDSA :: { return "EdDSA" },
+        _ :: { return JwtError.unsupportedAlgorithm },
+    }
+}
+
+fun signatureHash(name string) crypto.Hash {
+    if name == "ES384" or name == "RS384" { return sha512.new384() }
+    if name == "RS512" { return sha512.new() }
+    return sha256.new()
+}
+
+fun messageHash(name string, message string) ![]byte {
+    let h = signatureHash(name)
+    try h.write(message)
+    return h.sum([]byte{})
+}
+
+fun rsaAlgorithm(name string) bool {
+    return name == "RS256" or name == "RS384" or name == "RS512"
+}
+
+fun width(name string) int {
+    if name == "ES256" { return 32 }
+    if name == "ES384" { return 48 }
+    return 0
+}
+
+fun validModulus(n []byte) bool {
+    return len(n) > 256 or (len(n) == 256 and n[0] >= 128)
+}
+
+// The two supported curves keep both INTEGERs and their SEQUENCE below
+// 128 bytes. JWS transmits two fixed-width unsigned integers instead.
+fun rawSignature(sig []byte, size int) ![]byte {
+    if len(sig) < 8 or sig[0] != 48 or sig[1] != len(sig) - 2 { return JwtError.invalidSignature }
+    var out = alloc([]byte, 2 * size)
+    var pos = 2
+    for i in 0..2 {
+        if pos + 2 >= len(sig) or sig[pos] != 2 { return JwtError.invalidSignature }
+        let n = int(sig[pos + 1])
+        pos = pos + 2
+        if n == 0 or n > size + 1 or pos + n > len(sig) or sig[pos] >= 128 { return JwtError.invalidSignature }
+        let end = pos + n
+        if sig[pos] == 0 { pos = pos + 1 }
+        if end - pos > size { return JwtError.invalidSignature }
+        for j in 0..size - (end - pos) { out = append(out, 0) }
+        for pos < end {
+            out = append(out, sig[pos])
+            pos = pos + 1
+        }
+    }
+    if pos != len(sig) { return JwtError.invalidSignature }
+    return .ok(out)
+}
+
+fun derSignature(sig []byte, size int) ![]byte {
+    if len(sig) != size * 2 { return JwtError.invalidSignature }
+    var out = []byte{48, 0}
+    for i in 0..2 {
+        var pos = i * size
+        let end = pos + size
+        for pos < end - 1 and sig[pos] == 0 { pos = pos + 1 }
+        out = append(out, 2)
+        if sig[pos] >= 128 {
+            out = append(out, byte(end - pos + 1))
+            out = append(out, 0)
+        } else { out = append(out, byte(end - pos)) }
+        for j in pos..end { out = append(out, sig[j]) }
+    }
+    out[1] = byte(len(out) - 2)
+    return .ok(out)
+}
+
+fun signInput(name string, input string, key any) ![]byte {
+    if name == "EdDSA" {
+        let k ed25519.PrivateKey? = key
+        if k == null { return JwtError.invalidKey }
+        return try crypto.sign(__builtin_unwrap(k), input)
+    }
+    if rsaAlgorithm(name) {
+        let k rsa.PrivateKey? = key
+        if k == null { return JwtError.invalidKey }
+        let priv = __builtin_unwrap(k)
+        if not validModulus(priv.concretePublic().bytes()) { return JwtError.invalidKey }
+        return try rsa.signPKCS1v15(@priv, signatureHash(name), try messageHash(name, input))
+    }
+    let size = width(name)
+    if size == 0 { return JwtError.unsupportedAlgorithm }
+    let k ecdsa.PrivateKey? = key
+    if k == null { return JwtError.invalidKey }
+    let priv = __builtin_unwrap(k)
+    if len(priv.bytes()) != size { return JwtError.invalidKey }
+    let sig = try ecdsa.signASN1(@priv, try messageHash(name, input))
+    return try rawSignature(sig, size)
+}
+
+fun verifyInput(name string, input string, key any, sig []byte) !bool {
+    if name == "EdDSA" {
+        let k ed25519.PublicKey? = key
+        if k == null { return JwtError.invalidKey }
+        if len(sig) != 64 { return false }
+        return try crypto.verify(__builtin_unwrap(k), input, sig)
+    }
+    if rsaAlgorithm(name) {
+        let k rsa.PublicKey? = key
+        if k == null { return JwtError.invalidKey }
+        let public = __builtin_unwrap(k)
+        if not validModulus(public.bytes()) { return JwtError.invalidKey }
+        let digest = try messageHash(name, input)
+        switch rsa.verifyPKCS1v15(@public, signatureHash(name), digest, sig) {
+            .ok :: { return true },
+            .err(_) :: { return false },
+        }
+    }
+    let size = width(name)
+    if size == 0 { return JwtError.unsupportedAlgorithm }
+    let k ecdsa.PublicKey? = key
+    if k == null { return JwtError.invalidKey }
+    let public = __builtin_unwrap(k)
+    if len(public.bytes()) != 2 * size + 1 { return JwtError.invalidKey }
+    let encoded = try derSignature(sig, size)
+    return ecdsa.verifyASN1(@public, try messageHash(name, input), encoded)
+}

@@ -1,0 +1,13 @@
+package main
+
+use "crypto/tls"
+use "fmt"
+use "os"
+
+pub fun main() {
+    let args = os.args()
+    switch tls.loadX509KeyPair(args[1], args[2]) {
+        .ok(pair) :: { fmt.println(len(pair.cert), pair.cert[0].commonName()) },
+        .err(e) :: { fmt.println(e) },
+    }
+}

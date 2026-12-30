@@ -1,0 +1,116 @@
+package main
+
+use "compress/zstd"
+use "encoding/hex"
+use "fmt"
+use "io"
+use "os"
+use "strconv"
+use "strings"
+use "unsafe"
+use "unsafe/memory"
+
+Source struct {
+    implements { io.Reader }
+    data []byte
+    pos int
+    step int
+}
+
+fun (s &Source) read(buf []byte) !int {
+    if s.step == -1 { return errors.new("source error") }
+    if s.step == -2 { return len(buf) + 1 }
+    if s.step == -3 and s.pos > 5 { return errors.new("source error") }
+    let n = if s.step > 0 and len(buf) > s.step :: s.step else len(buf)
+    let taken = copy(buf[..n], s.data[s.pos..])
+    s.pos = s.pos + taken
+    return taken
+}
+
+fun failure(v !int) string {
+    switch v {
+        .ok(_) :: {
+            panic("expected reader error")
+            return ""
+        },
+        .err(e) :: { return e },
+    }
+}
+
+fun stream(data []byte, step int, count int, dict []byte) ![]byte {
+    var source = Source{data: data, pos: 0, step: step}
+    var r zstd.Reader
+    if len(dict) == 0 { r = try zstd.newReader(&source) }
+    else { r = try zstd.newReaderDict(&source, dict) }
+    var result = alloc([]byte, 0)
+    var buf = alloc([]byte, count)
+    for i in 0..count { buf = append(buf, 0) }
+    if try r.read([]byte{}) != 0 { panic("nonempty zero read") }
+    for {
+        var n = 0
+        switch r.read(buf) {
+            .ok(size) :: { n = size },
+            .err(e) :: {
+                if failure(r.read(buf)) != e { panic("reader error lost") }
+                return .err(e)
+            },
+        }
+        if n < 0 or n > count { panic("bad count") }
+        if n == 0 { break }
+        for i in 0..n { result = append(result, buf[i]) }
+    }
+    if try r.read(buf) != 0 or source.pos != len(data) { panic("invalid end") }
+    try r.close()
+    if failure(r.read(buf)) != "ZstdError.corruptInput" { panic("read after close") }
+    switch r.close() {
+        .ok :: { panic("second close") },
+        .err(e) :: { if e != "ZstdError.corruptInput" { panic(e) } },
+    }
+    return .ok(result)
+}
+
+fun exercise(args []string) !void {
+    let data = try os.readFile(args[1])
+    if args[2] == "zeros" {
+        var source = Source{data: data, pos: 0, step: 2}
+        var r = try zstd.newReader(&source)
+        let blank []byte = strings.repeat(string([]byte{0}), 131072)
+        var buf []byte = strings.repeat("x", len(blank))
+        var total = 0
+        for {
+            let n = try r.read(buf)
+            if n == 0 { break }
+            if memory.memcmp(unsafe.sliceData(buf), unsafe.sliceData(blank), n) != 0 {
+                panic("unexpected data")
+            }
+            total = total + n
+        }
+        try r.close()
+        fmt.println(total)
+        return
+    }
+    if args[2] == "batch" {
+        for line in strings.split(string(data), "\n") {
+            switch zstd.decompress(try hex.decode(line)) {
+                .ok(decoded) :: { fmt.println("ok", hex.encode(decoded)) },
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+        return
+    }
+    var result []byte
+    if len(args) == 3 { result = try zstd.decompress(data) }
+    else {
+        var dict = []byte{}
+        if len(args) > 5 { dict = try os.readFile(args[5]) }
+        result = try stream(data, try strconv.atoi(args[3]), try strconv.atoi(args[4]), dict)
+    }
+    try os.writeFile(args[2], result)
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

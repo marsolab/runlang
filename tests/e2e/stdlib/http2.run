@@ -1,0 +1,213 @@
+package main
+
+use "bytes"
+use "context"
+use "fmt"
+use "io"
+use "net"
+use "net/http"
+use "net/http2"
+use "os"
+use "strconv"
+use "strings"
+use "time"
+
+var server http.Server
+var transport = http2.newTransport()
+
+fun stop() { server.shutdown(context.empty()) }
+
+fun request(w &http.ResponseWriter, r @http.Request) {
+    if r.url.path == "/stop" {
+        run stop()
+        time.sleep(50 * time.millisecond)
+        w.writeString("drained")
+        return
+    }
+    if r.url.path == "/hold" {
+        let ctx = __builtin_unwrap(r.ctx)
+        let done = ctx.done()
+        <-done
+        return
+    }
+    if r.url.path == "/slow" { time.sleep(250 * time.millisecond) }
+    if r.url.path == "/large" {
+        w.setHeader("X-Long", strings.repeat("abcdef0123456789", 2048))
+        w.writeString("large")
+        return
+    }
+    w.setHeader("X-Protocol", r.proto)
+    w.setHeader("X-Host", r.host)
+    w.setHeader("X-Cookie", r.header.get("Cookie"))
+    w.setHeader("X-Method", r.method.string())
+    if r.url.path == "/limited" {
+        var limited = http.maxBytesReader(w, __builtin_unwrap(r.body), 4)
+        defer limited.close()
+        switch io.readAll(limited) {
+            .ok(data) :: { w.write(data) },
+            .err(e) :: {
+                if w.header().has("Connection") { panic("HTTP/2 connection field") }
+                http.errorResponse(w, e, http.Status.requestEntityTooLarge)
+            },
+        }
+        return
+    }
+    if r.url.path == "/echo" {
+        w.setHeader("Trailer", "X-Size")
+        switch io.readAll(__builtin_unwrap(r.body)) {
+            .ok(data) :: {
+                w.setHeader("Content-Type", "application/octet-stream")
+                w.writeHeader(http.Status.created)
+                w.flush()
+                w.write(data)
+                w.setHeader("X-Size", strconv.itoa(len(data)))
+            },
+            .err(_) :: { panic("echo body") },
+        }
+        return
+    }
+    w.writeString("answer:" + r.requestUri)
+}
+
+fun serve(args []string) !void {
+    var router = http.newRouter()
+    for name in []string{"/", "/echo", "/slow", "/large", "/hold", "/stop", "/fast", "/limited"} {
+        router.handleFunc(name, request)
+    }
+    server = http.newServer(args[2], router)
+    if args[1] == "read-timeout" { server.readTimeout = time.Duration(500 * time.millisecond) }
+    if args[1] == "config" {
+        var config http2.Server
+        config.maxReadFrameSize = 16000
+        switch http2.configureServerWith(&server, config) {
+            .ok :: { panic("invalid frame limit") },
+            .err(e) :: { if e != "Http2Error.protocolError" { panic(e) } },
+        }
+        config.maxReadFrameSize = 16384
+        config.maxConcurrentStreams = 125
+        config.idleTimeout = 5 * time.second
+        try http2.configureServerWith(&server, config)
+    } else { try http2.configureServer(&server) }
+    switch http2.configureServer(&server) {
+        .ok :: { panic("double install") },
+        .err(e) :: { if e != "Http2Error.protocolError" { panic(e) } },
+    }
+    if args[1] == "tls" {
+        try server.listenAndServeTls(args[3], args[4])
+        return
+    }
+    let listener = try net.listen("tcp", args[2])
+    let addr = listener.addr()
+    let line []byte = addr.string() + "\n"
+    try os.writeFd(1, line)
+    try server.serve(listener)
+}
+
+fun checkedResponse(value http.Response) !string {
+    var response = value
+    defer response.close()
+    let body = __builtin_unwrap(response.body)
+    let data = try io.readAll(body)
+    let original = __builtin_unwrap(response.request)
+    if original.host == "" { panic("missing host") }
+    return response.proto + "|" + strconv.itoa(response.status.code()) + "|" + string(data) + "|" + response.trailer.get("x-end")
+}
+
+fun concurrent(target string, id int, done chan string) {
+    let path = "/fast?i=" + strconv.itoa(id)
+    switch one(target + path) {
+        .ok(reply) :: {
+            if reply == "HTTP/2.0|200|" + path + "|done" { done <- "ok" }
+            else { done <- reply }
+        },
+        .err(e) :: { done <- e },
+    }
+}
+
+fun one(target string) !string {
+    let req = try http.newRequest(http.Method.get, target, null)
+    return try checkedResponse(try transport.roundTrip(@req))
+}
+
+fun exercise(args []string) !void {
+    let mode = args[1]
+    let target = args[2]
+    transport.allowHttp = mode != "blocked"
+    transport.dialTimeout = 4 * time.second
+    if mode == "limit" { transport.maxHeaderListSize = 100 }
+    defer transport.closeIdleConnections()
+    if mode == "ping" {
+        var conn = try transport.newClientConn(target)
+        try conn.ping()
+        try conn.ping()
+        try conn.close()
+        try conn.close()
+        switch conn.ping() {
+            .ok :: { panic("ping succeeded on closed connection") },
+            .err(e) :: { fmt.println("pong pong", e) },
+        }
+        return
+    }
+    if mode == "many" {
+        let done = alloc(chan string, 100)
+        for i in 0..100 { run concurrent(target, i, done) }
+        for i in 0..100 {
+            let msg = <-done
+            if msg != "ok" { panic(msg) }
+        }
+        fmt.println("100 responses")
+        return
+    }
+    if mode == "auto" or mode == "forced" or mode == "timeout" {
+        var t http.Transport
+        defer t.closeIdleConnections()
+        t.forceAttemptHttp2 = mode != "auto"
+        if mode == "timeout" { t.responseHeaderTimeout = time.Duration(200 * time.millisecond) }
+        let req = try http.newRequest(http.Method.get, target + "/fast", null)
+        fmt.println(try checkedResponse(try t.roundTrip(@req)))
+        return
+    }
+    if mode == "cancel" {
+        var deadline = context.withTimeout(context.empty(), time.Duration(400 * time.millisecond))
+        defer deadline.cancel()
+        let req = try http.newRequestWithContext(deadline.ctx, http.Method.get, target + "/hold", null)
+        switch transport.roundTrip(@req) {
+            .ok(_) :: { panic("timeout absent") },
+            .err(e) :: { fmt.println(e) },
+        }
+        fmt.println(try one(target + "/fast"))
+        return
+    }
+    if mode == "upload" or mode == "reject" {
+        var source bytes.Buffer
+        for i in 0..4096 {
+            for n in 0..256 { try source.writeByte(byte(n)) }
+        }
+        let reader io.Reader = source
+        var req = try http.newRequest(http.Method.post, target + "/echo", reader)
+        req.header.set("Expect", "100-continue")
+        req.header.set("X-Test", "request")
+        var response = try transport.roundTrip(@req)
+        defer response.close()
+        let body = __builtin_unwrap(response.body)
+        let data = try io.readAll(body)
+        if mode == "upload" and not bytes.equal(data, source.bytes()) { panic("corrupt echo") }
+        fmt.println(response.proto, response.status.code(), len(data), response.trailer.get("X-Size"))
+        return
+    }
+    fmt.println(try one(target + "/fast"))
+    if mode == "reuse" { fmt.println(try one(target + "/slow")) }
+}
+
+fun execute() !void {
+    let args = os.args()
+    if args[1] == "serve" or args[1] == "tls" or args[1] == "config" or args[1] == "read-timeout" { try serve(args) }
+    else { try exercise(args) }
+}
+
+pub fun main() {
+    switch execute() {
+        .ok :: {},
+        .err(e) :: { fmt.println(e) },
+    }
+}

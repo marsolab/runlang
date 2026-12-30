@@ -1,0 +1,124 @@
+package main
+
+use "bytes"
+use "fmt"
+use "io"
+use "os"
+
+type Source struct {
+    implements { io.Reader, io.ReadSeeker }
+    data []byte
+    pos int = 0
+    step int = 31
+}
+
+fun (s &Source) read(buf []byte) !int {
+    var n = len(s.data) - s.pos
+    if n < 0 { return 0 }
+    if n > len(buf) { n = len(buf) }
+    if n > s.step { n = s.step }
+    for i in 0..n { buf[i] = s.data[s.pos + i] }
+    s.pos = s.pos + n
+    return n
+}
+
+fun (s &Source) seek(off int, whence io.SeekWhence) !int {
+    if whence != .start { panic("absolute seek expected") }
+    s.pos = off
+    return off
+}
+
+type Sink struct {
+    implements { io.Writer }
+    data []byte
+    step int
+    failAt int = -1
+}
+
+fun (s &Sink) write(buf []byte) !int {
+    if s.failAt == len(s.data) { return errors.new("sink failed") }
+    var n = len(buf)
+    if n > s.step { n = s.step }
+    for i in 0..n { s.data = append(s.data, buf[i]) }
+    return n
+}
+
+fun expectError(v !int) {
+    switch v {
+        .ok(_) :: { panic("expected failure") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun exercise(path string) !void {
+    let data = try os.readFile(path)
+    var src = Source{data: data}
+    var sink = Sink{data: alloc([]byte, 0), step: 13}
+    var br = io.newBufferedReader(&src)
+    var bw = io.newBufferedWriter(&sink)
+    let first = try io.copyN(&bw, &br, 2345)
+    let rest = try io.copy(&bw, &br)
+    try bw.flush()
+    if not bytes.equal(data, sink.data) { panic("buffered copy") }
+    fmt.println(first, rest, len(sink.data))
+    src.pos = 0
+    sink.data = alloc([]byte, 0)
+    let all = try io.readAll(io.teeReader(&src, &sink))
+    if not bytes.equal(all, data) or not bytes.equal(sink.data, data) { panic("tee") }
+    src.pos = 0
+    let section = io.sectionReader(&src, 98, 42)
+    var head = []byte{0}
+    if try section.read(head) != 1 or head[0] != data[98] { panic("section read") }
+    if try section.seek(0, .start) != 0 { panic("section rewind") }
+    let sub = try io.readAll(&section)
+    if not bytes.equal(sub, data[98..140]) { panic("section") }
+    fmt.println(try section.seek(-2, .end), try section.seek(-1, .current))
+    expectError(section.seek(-1, .start))
+    let tail = try io.readAll(&section)
+    if not bytes.equal(tail, data[137..140]) { panic("section seek") }
+    src.pos = 0
+    var buf = []byte{0, 0, 0, 0, 0}
+    let limited = io.limitReader(&src, 3)
+    expectError(io.readFull(limited, buf))
+    if src.pos != 3 or not bytes.equal(data[..3], buf[..3]) { panic("short read") }
+    expectError(io.copyN(&io.discard, limited, 1))
+    var a bytes.Buffer
+    var b bytes.Buffer
+    try io.writeString(io.multiWriter(&a, &b), "hello")
+    let both = io.nopCloser(io.multiReader(&a, &b))
+    fmt.println(string(try io.readAll(both)))
+    try both.close()
+    sink.step = 0
+    expectError(io.copy(&sink, &src))
+    sink.data = alloc([]byte, 0)
+    sink.step = 2
+    sink.failAt = 2
+    try bw.write("abcdef")
+    switch bw.flush() {
+        .ok :: { panic("flush dropped error") },
+        .err(e) :: { fmt.println(e) },
+    }
+    sink.failAt = -1
+    try bw.flush()
+    fmt.println(string(sink.data))
+    src.pos = 0
+    src.step = len(data)
+    let small = io.newBufferedReader(&src)
+    if try small.read(buf) != len(buf) { panic("buffered read") }
+    if src.pos != 4096 or not bytes.equal(data[..5], buf) { panic("read ahead") }
+    let remainder = try io.readAll(&small)
+    if not bytes.equal(data[5..], remainder) { panic("unread data") }
+    sink.data = alloc([]byte, 0)
+    sink.step = 200
+    try bw.write(data)
+    if not bytes.equal(sink.data, data) { panic("direct write") }
+    fmt.println("ok")
+}
+
+pub fun main() {
+    let args = os.args()
+    switch exercise(args[1]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

@@ -1,0 +1,136 @@
+package h2
+
+use "net/internal/httpwire"
+use "strings"
+
+pub Head struct {
+    pub method string
+    pub scheme string
+    pub authority string
+    pub path string
+    pub status int
+    pub length int
+    pub fields []Field
+}
+
+pub fun (h @Head) get(name string) string {
+    for f in h.fields { if f.name == name { return f.value } }
+    return ""
+}
+
+fun validName(name string) bool {
+    if not httpwire.token(name) { return false }
+    for c in name { if c >= 'A' and c <= 'Z' { return false } }
+    return true
+}
+
+fun decimal(s string) !int {
+    switch httpwire.unsigned(s, 10) {
+        .ok(n) :: { return n },
+        .err(_) :: { return Http2Error.protocolError },
+    }
+}
+
+fun (h &Head) pseudo(name string, value string, request bool) !void {
+    if value == "" { return Http2Error.protocolError }
+    if not request {
+        if name != ":status" or h.status != 0 or len(value) != 3 { return Http2Error.protocolError }
+        h.status = try decimal(value)
+        if h.status < 100 or h.status > 599 or h.status == 101 { return Http2Error.protocolError }
+        return
+    }
+    switch name {
+        ":method" :: {
+            if h.method != "" or not httpwire.token(value) { return Http2Error.protocolError }
+            h.method = value
+        },
+        ":path" :: {
+            if h.path != "" or (value[0] != '/' and value != "*") { return Http2Error.protocolError }
+            for c in value { if c <= 32 or c == '#' { return Http2Error.protocolError } }
+            h.path = value
+        },
+        ":authority" :: {
+            if h.authority != "" or not httpwire.validHost(value) { return Http2Error.protocolError }
+            h.authority = value
+        },
+        ":scheme" :: {
+            if h.scheme != "" or (value != "http" and value != "https") { return Http2Error.protocolError }
+            h.scheme = value
+        },
+        _ :: { return Http2Error.protocolError },
+    }
+}
+
+pub fun parse(fields []Field, request bool, trailer bool) !Head {
+    return try parseFields(fields, request, trailer, false)
+}
+
+fun parseFields(fields []Field, request bool, trailer bool, grpc bool) !Head {
+    var head Head
+    head.length = -1
+    var regular = false
+    var host = ""
+    var cookie = -1
+    var crumbs strings.Builder
+    for f in fields {
+        let name = f.name
+        let value = f.value
+        if name == "" or not httpwire.validValue(value) { return Http2Error.protocolError }
+        if value != httpwire.ows(value) {
+            // grpcio encodes visible ASCII (including SP) literally in
+            // grpc-message. Preserve this text only on gRPC responses.
+            if not grpc or request or name != "grpc-message" or strings.contains(value, "\t") {
+                return Http2Error.protocolError
+            }
+        }
+        if name[0] == ':' {
+            if regular or trailer { return Http2Error.protocolError }
+            try head.pseudo(name, value, request)
+            continue
+        }
+        regular = true
+        if not validName(name) { return Http2Error.protocolError }
+        switch name {
+            "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade" :: { return Http2Error.protocolError },
+            "te" :: { if not request or trailer or strings.toLower(value) != "trailers" { return Http2Error.protocolError } },
+            "host" :: {
+                if trailer or host != "" or not httpwire.validHost(value) { return Http2Error.protocolError }
+                host = value
+            },
+            "content-length" :: {
+                if trailer or head.length >= 0 or (head.status != 0 and head.status < 200) or head.status == 204 {
+                    return Http2Error.protocolError
+                }
+                head.length = try decimal(value)
+            },
+            "cookie" :: {
+                if cookie >= 0 {
+                    crumbs.writeString("; ")
+                    crumbs.writeString(value)
+                    if f.never { head.fields[cookie].never = true }
+                    continue
+                }
+                cookie = len(head.fields)
+                crumbs.writeString(value)
+            },
+            _ :: {},
+        }
+        head.fields = append(head.fields, f)
+    }
+    if cookie >= 0 { head.fields[cookie].value = crumbs.string() }
+    if trailer { return head }
+    if request {
+        if head.method == "" or (host != "" and head.authority != "" and strings.toLower(host) != strings.toLower(head.authority)) {
+            return Http2Error.protocolError
+        }
+        if head.method == "CONNECT" {
+            if head.path != "" or head.scheme != "" or head.authority == "" { return Http2Error.protocolError }
+        } else {
+            if head.authority == "" { head.authority = host }
+            if head.authority == "" or head.scheme == "" or head.path == "" or (head.path == "*" and head.method != "OPTIONS") {
+                return Http2Error.protocolError
+            }
+        }
+    } else if head.status == 0 { return Http2Error.protocolError }
+    return head
+}

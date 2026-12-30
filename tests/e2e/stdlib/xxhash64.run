@@ -4,11 +4,27 @@ use "fmt"
 use "hash"
 use "unsafe"
 
+Input struct { data []byte }
+
+fun checkInput(input @Input, seed u64, expected u64) {
+    var h = hash.xxhash64(seed)
+    switch h.write(input.data) {
+        .ok(n) :: { if n != len(input.data) or h.sum64() != expected { panic("read-only XXH64 input") } },
+        .err(e) :: { panic(e) },
+    }
+}
+
 fun check(data []byte, seed u64) {
     var h = hash.xxhash64(seed)
-    h.write(data)
+    if h.size() != 8 or h.blockSize() != 32 { panic("XXH64 size") }
+    switch h.write(data) {
+        .ok(n) :: { if n != len(data) { panic("short XXH64 write") } },
+        .err(e) :: { panic(e) },
+    }
     fmt.printf("%x\n", h.sum64())
     let expected = h.sum64()
+    let field = Input{data: data}
+    checkInput(@field, seed, expected)
     for split in 0..len(data)+1 {
         h.reset()
         h.write(data[..split])

@@ -120,17 +120,26 @@ The ELF32 Android targets, legacy AArch64 TLSGD/TLSLD instruction sequences and 
 | Native compilation | The host and WASI corpus checks compare output, exit status and diagnostics. Runtime tests link independent clients to Run-built libraries. |
 | C export | The compatibility suite compares generated source and checks the reviewed seed and SDK snapshots. |
 | Self-compilation | Each generation uses a fresh source-only directory with an empty `PATH`. Generations 2 and 3 must have identical bytes. |
-| Tooling | The Run CLI handles formatting, language-server requests and debugger control. [`run test`](/tour/35-testing/) discovers and checks `test_*` functions without executing them. |
+| Tooling | The Run CLI handles formatting, language-server requests and debugger control. [`run test`](/tour/35-testing/) executes named blocks and `test_*` functions in native package binaries. |
 
 For `package main`, `run check` verifies that direct SDK function and method calls
 have native implementations, including calls in locally imported packages.
 Standalone libraries can type-check against SDK declarations alone.
 
-Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. [Closures](/tour/23-closures/) capture variables by reference in native builds for every target and in `run ir`. The C export path (`--emit-c`, `--emit-c-only`), `--unsafe-c-abi` sources and freestanding objects reject capturing closures with a diagnostic. Passing a capturing closure to a C function-pointer parameter stops the program with a runtime error. The rules for captured variables, including the programs that stop at run time, are in the [closure design notes](https://github.com/marsolab/runlang/blob/main/docs/design/closures.md). Standard library packages also differ in implementation coverage. See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+Calls through [interfaces](/tour/18-interfaces/) support user packages and SDK contracts. [Closures](/tour/23-closures/) capture variables by reference in native builds for every target and in `run ir`. The C export path (`--emit-c`, `--emit-c-only`), `--unsafe-c-abi` sources and freestanding objects reject capturing closures with a diagnostic. Passing a capturing closure to a C function-pointer parameter stops the program with a runtime error. The rules for captured variables, including the programs that stop at run time, are in the [closure design notes](https://github.com/marsolab/runlang/blob/main/docs/design/closures.md). See the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
-The native compiler can emit **96 of 96 standard library packages** as independent objects with `run build -c --no-dce` and an empty `PATH`, including four internal crypto helpers. Of these, 58 also support an explicit C export. Native TCP supports IPv4, IPv6 and hostnames. The TLS record layer remains unimplemented and handshakes return an error. Object emission alone does not establish API or cryptographic correctness. The [standard library tracker](https://github.com/marsolab/runlang/issues/473) lists the remaining work by priority.
+The native SDK checks compile every shipped package as a separate object
+with `run build -c --no-dce` and an empty `PATH`. The optional C exporter
+supports a subset. A separate [audit](https://github.com/marsolab/runlang/blob/main/docs/stdlib/GOAL.md)
+compiles native imports and runs clients against the [public API](/stdlib/api/).
+Object emission, client compilation and behavior have separate results.
 
-Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt and Argon2d/i/id against published vectors, AES with CBC, CFB, OFB, CTR and GCM against FIPS 197, SP 800-38A, the GCM specification and NIST CAVP vectors, ECDSA and ECDH over P-256 and P-384 and RSA against RFC, NIST CAVS and Wycheproof vectors, and X25519 (also through ECDH), Ed25519, Poly1305 and both ChaCha20-Poly1305 nonce sizes against RFC vectors. JWT supports HS256/384/512 with byte keys and EdDSA with Ed25519 keys, and rejects RS and ES methods. The tests establish vector agreement. Constant-time machine code was inspected only for the NIST arithmetic and AES on macOS arm64; see `src/library/crypto/SECURITY.md` and the [self-hosting verification and migration history](/reference/self-hosting-plan/).
+Native TCP supports IPv4, IPv6 and hostnames. The [package guide](/stdlib/packages/)
+describes the TLS 1.2 and 1.3 profiles, trust stores, HTTP/1.1 and HTTP/2
+transports and gRPC streams. Network tests use local peers and generated
+certificates. OS services and trust stores depend on the target.
+
+Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKDF, scrypt and Argon2d/i/id against published vectors, AES with CBC, CFB, OFB, CTR and GCM against FIPS 197, SP 800-38A, the GCM specification and NIST CAVP vectors, ECDSA and ECDH over P-256 and P-384 and RSA against RFC, NIST CAVS and Wycheproof vectors, and X25519 (also through ECDH), Ed25519, Poly1305 and both ChaCha20-Poly1305 nonce sizes against RFC vectors. JWT supports HS256/384/512 with byte keys and EdDSA with Ed25519 keys, as well as RS256/384/512 and ES256/384/512 with the corresponding key types. The tests establish vector agreement. Constant-time machine code was inspected only for the NIST arithmetic and AES on macOS arm64; see `src/library/crypto/SECURITY.md` and the [self-hosting verification and migration history](/reference/self-hosting-plan/).
 
 ## Behavior at the limits
 
@@ -140,7 +149,7 @@ Native tests check SHA-1, SHA-2, SHA-3, SHAKE, MD5, BLAKE2b, BLAKE3, PBKDF2, HKD
 - Deeply nested syntax and long operator chains produce a source diagnostic. The parser limits recursive nesting to 128 levels and expression tree depth to 256. `run fmt` reports parse failures and leaves the failing file untouched.
 - The native backend loads `cmp`, `math/bits`, `mime`, `regex` and `url` from the installed standard library sources. Regex matching uses byte offsets. Group nesting is limited to 64 levels.
 - A channel send or a spawned task cannot copy interface values, including interfaces nested in a record. The compiler checks both user-defined and SDK interfaces. If an `any` value hides a receiver, the runtime checks it before transfer.
-- In the `context` package, call `result.cancel()` on the returned `CancelResult`. Cancellation is a method that uses storage owned by the result. Parent cancellation and automatic deadline notification remain incomplete.
+- In the `context` package, call `result.cancel()` on the returned `CancelResult`. Cancellation is a method that uses storage owned by the result. Parent cancellation propagates to children. An earlier parent deadline takes precedence over a later child deadline.
 - `asm.flushCacheLine` uses `clflush` on supported x86 CPUs, `dc civac` on Arm64 Linux and Android, and the system routine on Arm64 Apple platforms. On Windows Arm64, `dc civac` faults in user mode. Run issues a full memory fence (`dmb ish`) there. It orders memory accesses but does not guarantee data cache eviction, writeback or persistence.
 - The browser playground shares the compiler frontend. Its evaluator implements a subset of Run and checks the input before executing it.
 

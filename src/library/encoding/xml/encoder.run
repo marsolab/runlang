@@ -1,0 +1,199 @@
+package xml
+
+use "io"
+use "strconv"
+use "strings"
+
+pub Encoder struct {
+    writer io.Writer
+    prefix string
+    indent string
+    scope Scope
+    wrote bool
+    failure string
+}
+
+pub fun newEncoder(w io.Writer) Encoder {
+    return Encoder{writer: w, prefix: "", indent: "", scope: newScope(), wrote: false, failure: ""}
+}
+
+pub fun (enc &Encoder) setIndent(prefix string, indent string) {
+    enc.prefix = prefix
+    enc.indent = indent
+}
+
+fun (enc &Encoder) send(data []byte) !void {
+    var pos = 0
+    for pos < len(data) {
+        switch enc.writer.write(data[pos..]) {
+            .ok(n) :: {
+                if n <= 0 or n > len(data) - pos {
+                    enc.failure = "IoError.brokenPipe"
+                    return .err(enc.failure)
+                }
+                pos = pos + n
+            },
+            .err(e) :: {
+                enc.failure = e
+                return .err(e)
+            },
+        }
+    }
+    enc.wrote = true
+}
+
+fun escape(out &strings.Builder, text string, attribute bool) !void {
+    if not validText(text) { return XmlError.invalidCharacter }
+    for i in 0..len(text) {
+        let c = text[i]
+        if c == '&' { out.writeString("&amp;") }
+        else if c == '<' { out.writeString("&lt;") }
+        else if c == '>' { out.writeString("&gt;") }
+        else if c == 13 { out.writeString("&#xD;") }
+        else if attribute and c == 10 { out.writeString("&#xA;") }
+        else if attribute and c == 9 { out.writeString("&#x9;") }
+        else if attribute and c == 34 { out.writeString("&quot;") }
+        else if attribute and c == 39 { out.writeString("&apos;") }
+        else { out.writeByte(c) }
+    }
+}
+
+fun attribute(out &strings.Builder, name string, value string) !void {
+    out.writeByte(32)
+    out.writeString(name)
+    out.writeString("=\"")
+    try escape(out, value, true)
+    out.writeByte(34)
+}
+
+fun (enc &Encoder) line(out &strings.Builder, depth int) {
+    if enc.prefix == "" and enc.indent == "" { return }
+    if enc.wrote { out.writeByte(10) }
+    out.writeString(enc.prefix)
+    for i in 0..depth { out.writeString(enc.indent) }
+}
+
+fun (enc &Encoder) child(out &strings.Builder) {
+    let depth = enc.scope.depth
+    if depth > 0 { enc.scope.elements[depth - 1].children = true }
+    enc.line(out, depth)
+}
+
+// Find the innermost live binding. Default namespaces never apply to
+// attributes. Generated names are stable for a given token sequence.
+fun (s @Scope) prefix(uri string) string {
+    if uri == xmlURI { return "xml" }
+    var i = s.count
+    for i > 0 {
+        let b = s.bindings[i - 1]
+        if b.uri == uri and b.prefix != "" and s.active[b.prefix] == i { return b.prefix }
+        i = i - 1
+    }
+    return ""
+}
+
+fun (s &Scope) qualify(out &strings.Builder, name Name, mark int) !Name {
+    if name.space == "" { return .ok(name) }
+    var prefix = s.prefix(name.space)
+    if prefix == "" {
+        var index = 1
+        prefix = "ns1"
+        for s.uri(prefix) != "" {
+            index = index + 1
+            prefix = "ns" + strconv.itoa(index)
+        }
+        try s.declare(prefix, name.space, mark)
+        try attribute(out, "xmlns:" + prefix, name.space)
+    }
+    return .ok(Name{space: prefix, local: name.local})
+}
+
+fun (enc &Encoder) openElement(out &strings.Builder, element StartElement, mark int) !void {
+    if enc.scope.depth >= maxDepth or len(element.attr) > maxAttrs { return XmlError.syntaxError }
+    if not validPart(element.name.local) { return XmlError.invalidCharacter }
+    try enc.scope.declarations(element.attr, mark)
+    var attrs strings.Builder
+    let name = element.name
+    var raw = Name{space: "", local: name.local}
+    if enc.scope.uri("") != name.space {
+        if name.space != "" and (enc.scope.prefix(name.space) != "" or enc.scope.active[""] > mark) {
+            raw = try enc.scope.qualify(&attrs, name, mark)
+        } else {
+            try enc.scope.declare("", name.space, mark)
+            try attribute(&attrs, "xmlns", name.space)
+        }
+    }
+    var seen = alloc(map[string]bool)
+    for a in element.attr {
+        if not validPart(a.name.local) { return XmlError.invalidCharacter }
+        try unique(seen, a.name)
+        var field = a.name
+        if not declaration(a.name) { field = try enc.scope.qualify(&attrs, a.name, mark) }
+        try attribute(&attrs, spelling(field), a.value)
+    }
+    enc.child(out)
+    out.writeByte('<')
+    out.writeString(spelling(raw))
+    out.writeString(attrs.string())
+    out.writeByte('>')
+    try enc.scope.push(raw, name, mark)
+}
+
+fun (enc &Encoder) endElement(out &strings.Builder, name Name) !void {
+    if enc.scope.depth == 0 { return XmlError.mismatchedTag }
+    let last = enc.scope.elements[enc.scope.depth - 1]
+    if not same(last.name, name) { return XmlError.mismatchedTag }
+    enc.scope.pop()
+    if last.children { enc.line(out, enc.scope.depth) }
+    out.writeString("</")
+    out.writeString(spelling(last.raw))
+    out.writeByte('>')
+}
+
+// Encode a complete token before writing so a validation error does not
+// leak half of a tag. An I/O failure is sticky after a partial write.
+pub fun (enc &Encoder) encodeToken(tok Token) !void {
+    if enc.failure != "" { return .err(enc.failure) }
+    var out strings.Builder
+    switch tok {
+        .startElement(element) :: {
+            let mark = enc.scope.count
+            switch enc.openElement(&out, element, mark) {
+                .ok :: {},
+                .err(e) :: {
+                    enc.scope.restore(mark)
+                    return .err(e)
+                },
+            }
+        },
+        .endElement(element) :: { try enc.endElement(&out, element.name) },
+        .charData(text) :: { try escape(&out, text, false) },
+        .comment(text) :: {
+            if not validText(text) { return XmlError.invalidCharacter }
+            if not validComment(text) { return XmlError.syntaxError }
+            enc.child(&out)
+            out.writeString("<!--" + text + "-->")
+        },
+        .procInst(pi) :: {
+            try checkPI(pi, not enc.wrote)
+            enc.child(&out)
+            out.writeString("<?" + pi.target)
+            if pi.inst != "" { out.writeString(" " + pi.inst) }
+            out.writeString("?>")
+        },
+        .directive(text) :: {
+            if not validText(text) { return XmlError.invalidCharacter }
+            var check = newDecoder(text + ">")
+            let body = try check.directive()
+            if body != text { return XmlError.syntaxError }
+            enc.child(&out)
+            out.writeString("<!" + text + ">")
+        },
+    }
+    try enc.send(out.string())
+}
+
+// All output is written synchronously. A flush observes prior I/O errors.
+pub fun (enc &Encoder) flush() !void {
+    if enc.failure != "" { return .err(enc.failure) }
+}

@@ -53,6 +53,7 @@ fun free(ptr CPtr)
 fun abiLimit() int { return unsafe.constant(PTRDIFF_MAX) }
 fun runTraceFrames(entries CPtr, count int) CSlice
 fun runTraceFormat(entries CPtr, count int) CString
+fun runTracePack(entries CPtr, count int) CString
 fun runTracePrint(entries CPtr, count int)
 fun runTraceCopyName(text CChars) CString
 fun runOwnerStringDrop(text &CString)
@@ -107,6 +108,21 @@ pub fun runNativeRuntimeCallerFile(skip int, line int) int {
 }
 
 pub fun runNativeRuntimeStack() int { return nativeTraceText(runRuntimeStack()) }
+
+pub fun runRuntimeTrace(skip int) CString {
+    if skip < 0 or skip >= abiLimit() - 2 { return CString("") }
+    entries := malloc(CSize(traceLimit * unsafe.sizeOf(CTraceEntry)))
+    if int(entries) == 0 { return CString("") }
+    count := int(runStacktraceCapture(traceEntry(entries, 0), CSize(traceLimit), CSize(skip + 2)))
+    text := runTracePack(entries, count)
+    free(entries)
+    return text
+}
+
+pub fun runNativeRuntimeTrace(skip int) int {
+    if skip < 0 or skip >= abiLimit() - 3 { return 0 }
+    return nativeTraceText(runRuntimeTrace(skip + 1))
+}
 
 pub fun runDebugStackTrace(skip int) CSlice {
     if skip < 0 or skip >= abiLimit() { return runTraceFrames(CPtr(0), 0) }

@@ -13,7 +13,8 @@ fun irGlobals(b &Backend, m &IrModule) {
             if ready[gid] or not globalsReady(b, gid, ready, visited, mark) { continue }
             rhs := b.nodes[gid].rhs
             slot := m.globalSlots[gid]
-            if rhs != 0 { irSet(m, slot, irMove(b, m, b.globals.types[gid], irCoerced(b, m, rhs, b.globals.types[gid]), 0)) }
+            if rhs != 0 and b.nodes[rhs].tag == "embed_literal" { irSet(m,slot,irEmbed(b,m,rhs,b.globals.types[gid])) }
+            else if rhs != 0 { irSet(m, slot, irMove(b, m, b.globals.types[gid], irCoerced(b, m, rhs, b.globals.types[gid]), 0)) }
             else { irEmit(m, "local_zero", 0, slot, 0) }
             ready[gid] = true
             break

@@ -99,6 +99,18 @@ fun textView(value int) CString {
     return runStringFromParts(runNativeStrBytes(value), CSize(runNativeStrLen(value)))
 }
 
+/// The backing bytes live in the module's static literal section. Only
+/// the slice descriptor participates in frame ownership.
+pub fun runNativeStrEmbeddedBytes(value int) int {
+    if value != 0 and unsafe.atomicLoad(&unsafe.pointer(NativeString, value).refs, relaxed) != 0 {
+        failRuntime(CString("embedded bytes require a static literal"))
+    }
+    data := textView(value)
+    slice := runRuntimeMemoryView(int(data.ptr), data.len, data.len)
+    slice.readOnly = true
+    return runNativeSliceOwned(slice, byteElement)
+}
+
 pub fun runNativeStrChunk(value int, offset int, word int, count int) {
     text := unsafe.pointer(NativeString, value)
     if value == 0 or referenceCount(&text.refs) != 1 or _run_rtcore__stringChunk(value + unsafe.sizeOf(NativeString), int(text.len), offset, u64(word), count) < 0 {

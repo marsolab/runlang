@@ -39,7 +39,10 @@ fn instruction(a: std.mem.Allocator, words: *Words, slots: u32) !ir.Inst {
             @bitCast(try std.fmt.parseFloat(f64, literal));
         return .{ .op = .imm, .dst = dst, .value = bits };
     }
-    const op = std.meta.stringToEnum(ir.Op, name) orelse return error.InvalidOpcode;
+    // Keep the comparison encoder scalar. The frontend already checked the
+    // slice window and supplies its address, byte and bounded length.
+    const count_bytes = std.mem.eql(u8, name, "count_bytes");
+    const op = if (count_bytes) ir.Op.call else std.meta.stringToEnum(ir.Op, name) orelse return error.InvalidOpcode;
     var ins: ir.Inst = .{ .op = op };
     switch (op) {
         .ret => {
@@ -74,12 +77,17 @@ fn instruction(a: std.mem.Allocator, words: *Words, slots: u32) !ir.Inst {
             ins.symbol = try data.toOwnedSlice(a);
         },
         .call, .indirect, .atomic => {
-            if (op == .indirect) ins.a = try slot(words, slots) else ins.symbol = try symbol(words);
+            if (op == .indirect) {
+                ins.a = try slot(words, slots);
+            } else {
+                ins.symbol = if (count_bytes) "run_rtcore__countByte" else try symbol(words);
+            }
             ins.has_value = try flag(words);
             if (ins.has_value) ins.dst = try slot(words, slots);
             var args: std.ArrayList(u32) = .empty;
             while (words.peek() != null) try args.append(a, try slot(words, slots));
             ins.args = try args.toOwnedSlice(a);
+            if (count_bytes and (!ins.has_value or ins.args.len != 3)) return error.InvalidCallSignature;
             if (op == .atomic) _ = try ins.atomicOperation();
         },
         else => {
@@ -358,6 +366,24 @@ test "literal table entries preserve their boundaries and require a hosted modul
     try std.testing.expectError(error.InvalidStringLiteral, parse(a, head ++ "gg 63" ++ tail));
     try std.testing.expectError(error.FreestandingString, parse(a, "run-native 1 freestanding" ++ body ++ "61 62" ++ tail));
     try std.testing.expectError(error.InvalidIndirectTarget, parse(a, head ++ "61 62\nindirect 0 0" ++ tail));
+}
+
+test "byte counts use the checked three-argument scalar runtime call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head = "run-native 1\nfn f 1 3 1 4\ncount_bytes ";
+    const tail = "\nret 1 3\nend\n";
+    const functions = try parse(a, head ++ "1 3 0 1 2" ++ tail);
+    const call = functions[0].body[0];
+    try std.testing.expectEqual(ir.Op.call, call.op);
+    try std.testing.expectEqualStrings("run_rtcore__countByte", call.symbol);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, call.args);
+    try std.testing.expect(call.has_value and call.dst == 3);
+    try std.testing.expectError(error.InvalidCallSignature, parse(a, head ++ "0 0 1 2" ++ tail));
+    try std.testing.expectError(error.InvalidCallSignature, parse(a, head ++ "1 3 0 1" ++ tail));
+    try std.testing.expectError(error.InvalidSlot, parse(a, head ++ "1 3 0 1 4" ++ tail));
+    try std.testing.expectError(error.UninitializedSlot, parse(a, head ++ "1 3 0 1 3" ++ tail));
 }
 
 test "atomic arity, initialization and scalar results are checked before inlining" {

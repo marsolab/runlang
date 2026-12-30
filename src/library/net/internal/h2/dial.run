@@ -1,0 +1,85 @@
+package h2
+
+use "context"
+use "crypto/tls"
+use "net"
+use "net/internal/httpwire"
+use "time"
+
+fun tcp(conn any) net.TcpConn? { return conn }
+
+// One deadline covers resolution, TCP setup and TLS. The application
+// protocol must be negotiated before sending an HTTP/2 connection preface.
+pub fun dial(address string, clear bool, config tls.Config?, timeout int, options Options, ctx context.Context?) !Session {
+    let endpoint = try net.splitHostPort(address)
+    if endpoint.host == "" or timeout < 0 { return Http2Error.connectError }
+    let wait = if timeout == 0 :: 30 * time.second else timeout
+    let end = time.now().add(wait)
+    let socket = try net.dialTimeout("tcp", address, time.Duration(wait))
+    var timer httpwire.Watch?
+    switch ctx {
+        .some(parent) :: {
+            let raw = tcp(socket)
+            if raw == null or parent.err() != null {
+                socket.close()
+                return Http2Error.cancel
+            }
+            timer = httpwire.watch(__builtin_unwrap(raw), context.withCancel(parent))
+        },
+        .null :: {},
+    }
+    switch establish(socket, endpoint.host, clear, config, end, options) {
+        .ok(session) :: {
+            if not httpwire.disarm(timer) {
+                session.close()
+                return Http2Error.cancel
+            }
+            return session
+        },
+        .err(e) :: {
+            httpwire.disarm(timer)
+            socket.close()
+            return .err(e)
+        },
+    }
+}
+
+fun establish(socket net.Conn, host string, clear bool, config tls.Config?, end time.Time, options Options) !Session {
+    if clear { return try client(socket, options) }
+    var cfg = tls.defaultConfig()
+    switch config {
+        .some(custom) :: { cfg = custom },
+        .null :: {},
+    }
+    if cfg.serverName == "" { cfg.serverName = host }
+    cfg.nextProtos = []string{"h2"}
+    try socket.setDeadline(end)
+    var target = socket
+    let session = try negotiate(&target, @cfg, options, true)
+    return __builtin_unwrap(session)
+}
+
+// Move the handshake result directly to its long-lived owner. Passing
+// a completed TLS stream through a net.Conn argument would only borrow
+// the directional traffic buffers from the caller's stack frame.
+pub fun negotiate(socket &net.Conn, cfg @tls.Config, options Options, required bool) !Session? {
+    var stream = try tls.client(socket.*, cfg)
+    let state = stream.connectionState()
+    if state.negotiatedProtocol != "h2" {
+        if required {
+            stream.close()
+            return Http2Error.inadequateSecurity
+        }
+        socket.* = stream
+        return null
+    }
+    var zero time.Time
+    try stream.setDeadline(zero)
+    let session = try create(socket.*, options, null)
+    var states = pin(session.id)
+    defer unpin(session.id)
+    states[0].socket = stream
+    try states[0].begin()
+    run reader(session.id)
+    return session
+}

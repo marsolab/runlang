@@ -1,0 +1,48 @@
+package main
+
+use "debug"
+use "fmt"
+use "os"
+use "runtime"
+
+fun inspect() {
+    let caller = runtime.caller(0)
+    let parent = runtime.caller(1)
+    fmt.println(caller.ok, caller.file, caller.line)
+    fmt.println(parent.ok, parent.file, parent.line)
+    let frames = debug.stackTrace(0)
+    let outer = debug.stackTrace(1)
+    fmt.println(len(frames), len(outer))
+    if len(frames) > 1 {
+        fmt.println(frames[0].function, frames[0].file, frames[0].line)
+        fmt.println(frames[1].function, frames[1].file, frames[1].line)
+    }
+    fmt.print(debug.formatStack(outer))
+    debug.printStack()
+}
+
+pub fun main() {
+    let args = os.args()
+    if len(args) > 1 {
+        switch args[1] {
+            "assert" :: { debug.assert(false, "broken condition") },
+            "equal" :: { debug.assertEq(11, 22) },
+            "kind" :: { debug.assertEq(1, "1") },
+            "todo" :: { debug.todo("work") },
+            "unreachable" :: { debug.unreachable("branch") },
+            "break" :: { debug.breakpoint()
+                fmt.println("resumed") },
+        }
+        return
+    }
+    debug.assert(true, "success")
+    debug.assertEq(33, 33)
+    debug.assertEq("snow", "snow")
+    debug.assertEq(false, false)
+    debug.assertEq(null, null)
+    debug.assertEq(debug.formatStack([]debug.StackFrame{}), "")
+    fmt.println(len(debug.stackTrace(-1)), len(debug.stackTrace(100000)))
+    let frame = debug.StackFrame{function: "service", file: "a path:1.run", line: 41}
+    fmt.print(debug.formatStack([]debug.StackFrame{frame}))
+    inspect()
+}

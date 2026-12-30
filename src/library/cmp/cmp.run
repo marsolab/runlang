@@ -94,6 +94,10 @@ pub fun max(a any, b any) any {
 // clamp returns val constrained to the range [lo, hi].
 // Panics if lo > hi.
 pub fun clamp(val any, lo any, hi any) any {
+    switch compare(lo, hi) {
+        .greater :: { panic("cmp.clamp: lower bound exceeds upper bound") },
+        _ :: {},
+    }
     var ord = compare(val, lo)
     switch ord {
         .less :: { return lo },
@@ -123,7 +127,9 @@ pub fun maxInt(a int, b int) int {
 }
 
 // clampInt returns val constrained to the range [lo, hi].
+// Panics if lo > hi, as for clamp.
 pub fun clampInt(val int, lo int, hi int) int {
+    if lo > hi { panic("cmp.clampInt: lower bound exceeds upper bound") }
     if val < lo {
         return lo
     }

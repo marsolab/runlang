@@ -1,11 +1,11 @@
 package ecdsa
 
-// ECDSA over NIST P-256 and P-384 (FIPS 186-5, SEC 1). Signatures use
+// ECDSA over NIST P-256, P-384 and P-521 (FIPS 186-5, SEC 1). Signatures use
 // deterministic nonces (RFC 6979) and ASN.1 DER encoding. The group
 // arithmetic lives in the internal crypto/internal/nistec package.
 
 use "crypto"
-use "errors"
+use "unsafe"
 use "crypto/hmac"
 use "crypto/rand"
 use "crypto/sha256"
@@ -16,6 +16,7 @@ use "crypto/internal/nistec"
 // Curve identifies an elliptic curve.
 pub type Curve = .p256
     | .p384
+    | .p521
 
 // Key sizes by curve in bytes.
 let p256KeySize = 32
@@ -34,9 +35,9 @@ pub PublicKey struct {
         crypto.PublicKey
     }
 
-    curve Curve
-    x     []byte
-    y     []byte
+    pub curve Curve
+    pub x     []byte
+    pub y     []byte
 }
 
 // PrivateKey is an ECDSA private key.
@@ -54,6 +55,7 @@ pub PrivateKey struct {
 
 // curveKeySize returns the key size in bytes for the given curve.
 fun curveKeySize(curve Curve) int {
+    if curve == Curve.p521 { return 66 }
     if curve == Curve.p384 {
         return p384KeySize
     }
@@ -62,6 +64,7 @@ fun curveKeySize(curve Curve) int {
 
 // curveBits returns the bit size used to select the internal curve.
 fun curveBits(curve Curve) int {
+    if curve == Curve.p521 { return 521 }
     if curve == Curve.p384 {
         return 384
     }
@@ -94,7 +97,7 @@ fun derivePublic(curve Curve, d []byte) !PublicKey {
 
 // newPrivateKey validates 1 <= d < n for a fixed-length big-endian scalar and
 // derives the public key.
-fun newPrivateKey(curve Curve, d []byte) !PrivateKey {
+pub fun newPrivateKey(curve Curve, d []byte) !PrivateKey {
     if len(d) != curveKeySize(curve) {
         return crypto.CryptoError.invalidKeyLength
     }
@@ -123,15 +126,24 @@ fun scalarMultBaseY(curve Curve, scalar []byte) []byte {
     }
 }
 
-// hashToInt implements bits2int followed by reduction modulo n. Both curve
-// orders have a whole number of bytes, so bits2int keeps the leftmost
-// size bytes of the digest.
-fun hashToInt(hash []byte, n @bigmod.Modulus) []int {
-    var end = len(hash)
-    if end > n.size() {
-        end = n.size()
+// RFC 6979 bits2int retains the leftmost qlen bits. P-521 uses
+// 66-byte encodings with seven padding bits.
+fun leftBits(input []byte, n @bigmod.Modulus) []byte {
+    if len(input) < n.size() { return input }
+    let shift = n.size() * 8 - n.bitLen()
+    if shift == 0 { return input[..n.size()] }
+    var result = alloc([]byte, n.size())
+    var carry = 0
+    for i in 0..n.size() {
+        let value = int(input[i])
+        result = append(result, byte(unsafe.bitOr(carry, unsafe.shiftRight(value, shift))))
+        carry = unsafe.bitAnd(unsafe.shiftLeft(value, 8 - shift), 255)
     }
-    return bigmod.reduceBytes(hash[0..end], n)
+    return result
+}
+
+fun hashToInt(hash []byte, n @bigmod.Modulus) []int {
+    return bigmod.reduceBytes(leftBits(hash, n), n)
 }
 
 // macLength selects the RFC 6979 HMAC hash by digest length: SHA-224,
@@ -205,8 +217,9 @@ fun encodeASN1Integer(value []byte) []byte {
 fun encodeSignature(r []byte, s []byte) []byte {
     var rEnc = encodeASN1Integer(r)
     var sEnc = encodeASN1Integer(s)
-    var result = alloc([]byte, 2 + len(rEnc) + len(sEnc))
+    var result = alloc([]byte, 3 + len(rEnc) + len(sEnc))
     result = append(result, 0x30)
+    if len(rEnc) + len(sEnc) >= 128 { result = append(result, 0x81) }
     result = append(result, byte(len(rEnc) + len(sEnc)))
     for v in rEnc { result = append(result, v) }
     for v in sEnc { result = append(result, v) }
@@ -249,18 +262,24 @@ fun integerValue(sig []byte, pos int) []byte {
 }
 
 // decodeASN1Signature strictly decodes a DER ECDSA signature: one SEQUENCE
-// with a short-form length covering the whole input, holding exactly two
+// with a minimal length covering the whole input, holding exactly two
 // minimal nonnegative INTEGERs.
 fun decodeASN1Signature(sig []byte) ASN1Sig {
     if len(sig) < 8 or sig[0] != 0x30 {
         return invalidSig()
     }
     seqLen := int(sig[1])
-    if seqLen >= 0x80 or seqLen != len(sig) - 2 {
+    var start = 2
+    if seqLen == 0x81 {
+        seqLen = int(sig[2])
+        if seqLen < 128 { return invalidSig() }
+        start = 3
+    } else if seqLen >= 0x80 { return invalidSig() }
+    if seqLen != len(sig) - start {
         return invalidSig()
     }
     end := len(sig)
-    rEnd := derIntegerEnd(sig, 2, end)
+    rEnd := derIntegerEnd(sig, start, end)
     if rEnd < 0 {
         return invalidSig()
     }
@@ -268,7 +287,7 @@ fun decodeASN1Signature(sig []byte) ASN1Sig {
     if sEnd != end {
         return invalidSig()
     }
-    return ASN1Sig{ r: integerValue(sig, 2), s: integerValue(sig, rEnd), valid: true }
+    return ASN1Sig{ r: integerValue(sig, start), s: integerValue(sig, rEnd), valid: true }
 }
 
 // isAllZero checks if all bytes in the slice are zero.
@@ -313,7 +332,7 @@ fun signWithHash(privateKey @PrivateKey, hash []byte) ![]byte {
                 t = append(t, b)
             }
         }
-        candidate := bigmod.fromBytesLimbs(t[0..size], n.limbCount())
+        candidate := bigmod.fromBytesLimbs(leftBits(t, &n), n.limbCount())
         inRange := bigmod.lessThanMask(candidate, n.value()) != 0 and bigmod.isZeroMask(candidate) == 0
         if inRange {
             point := nistec.scalarBaseMult(&c, bigmod.toBytes(candidate, size))
@@ -381,7 +400,7 @@ pub fun generateKey(curve Curve) !PrivateKey {
     var keySize = curveKeySize(curve)
     var n = try orderOf(curve)
     for {
-        var d = try rand.bytes(keySize)
+        let d = leftBits(try rand.bytes(keySize), &n)
         candidate := bigmod.fromBytesLimbs(d, n.limbCount())
         if bigmod.lessThanMask(candidate, n.value()) != 0 and bigmod.isZeroMask(candidate) == 0 {
             return newPrivateKey(curve, d)
@@ -447,6 +466,12 @@ pub fun (priv @PrivateKey) publicKey() crypto.PublicKey {
     return priv.public()
 }
 
+// sign hashes the raw message with SHA-256, SHA-384 or SHA-512 for P-256,
+// P-384 or P-521 respectively. signASN1 accepts a digest directly.
 pub fun (priv @PrivateKey) sign(message []byte) ![]byte {
-    return errors.new("ecdsa: choose the digest explicitly and call signASN1")
+    var h = sha256.new()
+    if priv.publicKey.curve == Curve.p384 { h = sha512.new384() }
+    if priv.publicKey.curve == Curve.p521 { h = sha512.new() }
+    try h.write(message)
+    return try signASN1(priv, h.sum([]byte{}))
 }

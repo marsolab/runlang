@@ -1,0 +1,99 @@
+package main
+
+use "fmt"
+use "os"
+use "os/exec"
+
+fun capture(app string) !void {
+    let cmd = exec.command(app)
+    defer exec.freeCmd(cmd)
+    exec.addArgsCmd(cmd, "-I", "-S", "-c", "import os,sys; print(os.environ['VALUE'], os.path.basename(os.getcwd()), flush=True); print(repr(sys.argv[1:]), file=sys.stderr)")
+    exec.addArgsCmd(cmd, "", "a b", "$var", "*", "α")
+    exec.setDirCmd(cmd, "child folder")
+    exec.setEnvCmd(cmd, []string{"VALUE=two words", "LC_ALL=C"})
+    let bytes = try exec.combinedOutputCmd(cmd)
+    fmt.print(string(bytes))
+    let state = exec.processStateCmd(cmd)
+    fmt.println(state.pid > 0, state.success, state.exitCode)
+    let other = exec.command(app)
+    defer exec.freeCmd(other)
+    exec.addArgsCmd(other, "-I", "-S", "-c", "import sys; sys.stdout.buffer.write(b'a'*200001 + bytes([0, 254]))")
+    let data = try exec.outputCmd(other)
+    fmt.println(len(data), int(data[0]), int(data[200000]), int(data[200001]), int(data[200002]))
+}
+
+fun pipes(app string) !void {
+    let cmd = exec.command(app)
+    defer exec.freeCmd(cmd)
+    exec.addArgsCmd(cmd, "-I", "-S", "-c", "import sys; print(sys.stdin.buffer.read().hex()); print('other', file=sys.stderr)")
+    let input = try exec.stdinPipeCmd(cmd)
+    let out = try exec.stdoutPipeCmd(cmd)
+    let err = try exec.stderrPipeCmd(cmd)
+    fmt.println(exec.processStateCmd(cmd).pid == 0)
+    try exec.startCmd(cmd)
+    try os.writeFd(input, []byte{0, 255, 97, 10})
+    try os.closeFd(input)
+    let first = try os.readFd(out, 3)
+    let last = try os.readFd(out, 100)
+    let stderr = try os.readFd(err, 100)
+    let rest = try os.readFd(out, 100)
+    try os.closeFd(out)
+    try os.closeFd(err)
+    try exec.waitCmd(cmd)
+    fmt.print(string(first) + string(last))
+    fmt.print(string(stderr))
+    fmt.println(len(first), len(rest), exec.processStateCmd(cmd).success)
+    switch os.readFd(-1, 1) {
+        .ok(_) :: { panic("invalid descriptor accepted") },
+        .err(_) :: { fmt.println("bad descriptor") },
+    }
+}
+
+fun status(app string) !void {
+    let cmd = exec.command(app)
+    defer exec.freeCmd(cmd)
+    exec.addArgsCmd(cmd, "-I", "-S", "-c", "raise SystemExit(23)")
+    switch exec.runCmd(cmd) {
+        .ok :: { panic("missed nonzero status") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let state = exec.processStateCmd(cmd)
+    fmt.println(state.pid > 0, state.success, state.exitCode)
+    let ok = exec.command(app)
+    defer exec.freeCmd(ok)
+    exec.addArgsCmd(ok, "-I", "-S", "-c", "pass")
+    try exec.runCmd(ok)
+    fmt.println(exec.processStateCmd(ok).success)
+    let absent = "no-such-run-standard-library-binary"
+    switch exec.lookPath(absent) {
+        .ok(_) :: { panic("phantom executable") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let invalid = exec.command(absent)
+    defer exec.freeCmd(invalid)
+    switch exec.startCmd(invalid) {
+        .ok :: { panic("launched invalid command") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let nul = exec.command(app)
+    defer exec.freeCmd(nul)
+    exec.addArgsCmd(nul, "-c", "pass" + string([]byte{0}) + "unexpected")
+    switch exec.runCmd(nul) {
+        .ok :: { panic("accepted NUL") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun exercise() !void {
+    let app = try exec.lookPath(os.args()[1])
+    try capture(app)
+    try pipes(app)
+    try status(app)
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

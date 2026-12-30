@@ -1,0 +1,158 @@
+package x509
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/internal/der"
+use "crypto/internal/keys"
+use "crypto/rsa"
+use "crypto/sha256"
+use "crypto/sha512"
+
+fun subjectKey(info der.Reader) !crypto.PublicKey {
+    var input = info
+    var alg = try input.sequence()
+    let id = try alg.oid()
+    let key = try input.bits()
+    try input.end()
+    if id == "1.2.840.113549.1.1.1" {
+        if len(try alg.take(5)) != 0 { return CertError.malformedCertificate }
+        try alg.end()
+        var body = der.input(key)
+        var pair = try body.sequence()
+        try body.end()
+        let n = try pair.integer()
+        let e = try pair.number()
+        try pair.end()
+        let k = try keys.rsaPublic(n, e)
+        return k
+    }
+    if id == "1.2.840.10045.2.1" {
+        let curve = try alg.oid()
+        try alg.end()
+        var size = 0
+        if curve == "1.2.840.10045.3.1.7" { size = 32 }
+        else if curve == "1.3.132.0.34" { size = 48 }
+        else if curve == "1.3.132.0.35" { size = 66 }
+        else { return CertError.malformedCertificate }
+        if len(key) != 2 * size + 1 or key[0] != 4 { return CertError.malformedCertificate }
+        let k = try keys.ecPublic(key[1..size + 1], key[size + 1..])
+        return k
+    }
+    if id == "1.3.101.112" {
+        try alg.end()
+        let k = try ed25519.newPublicKey(key)
+        return k
+    }
+    return CertError.malformedCertificate
+}
+
+fun hashIdentifier(r &der.Reader) !int {
+    var alg = try r.sequence()
+    let id = try alg.oid()
+    if alg.more() { try alg.take(5) }
+    try alg.end()
+    if id == "2.16.840.1.101.3.4.2.1" { return 32 }
+    if id == "2.16.840.1.101.3.4.2.2" { return 48 }
+    if id == "2.16.840.1.101.3.4.2.3" { return 64 }
+    return 0
+}
+
+// The default PSS hash and MGF are SHA-1. Require explicit SHA-2, the
+// same hash for MGF1, and a salt exactly the length of the digest.
+fun pssType(r &der.Reader) !SignatureAlgorithm {
+    var params = try r.sequence()
+    try r.end()
+    if params.peek() != 160 { return .unsupported }
+    var hash = try params.child(160)
+    let size = try hashIdentifier(&hash)
+    try hash.end()
+    if size == 0 or params.peek() != 161 { return .unsupported }
+    var gen = try params.child(161)
+    var mgf = try gen.sequence()
+    try gen.end()
+    if (try mgf.oid()) != "1.2.840.113549.1.1.8" or (try hashIdentifier(&mgf)) != size { return .unsupported }
+    try mgf.end()
+    if params.peek() != 162 { return .unsupported }
+    var salt = try params.child(162)
+    if (try salt.number()) != size { return .unsupported }
+    try salt.end()
+    try params.end()
+    if size == 32 { return .sha256WithRSAPSS }
+    if size == 48 { return .sha384WithRSAPSS }
+    return .sha512WithRSAPSS
+}
+
+fun signatureType(item der.Element) !SignatureAlgorithm {
+    if item.tag != 48 { return CertError.malformedCertificate }
+    var alg = der.input(item.data)
+    let id = try alg.oid()
+    if id == "1.2.840.113549.1.1.10" { return try pssType(&alg) }
+    if id == "1.2.840.113549.1.1.11" or id == "1.2.840.113549.1.1.12" or id == "1.2.840.113549.1.1.13" {
+        if alg.more() { try alg.take(5) }
+        try alg.end()
+        if id == "1.2.840.113549.1.1.11" { return .sha256WithRSA }
+        if id == "1.2.840.113549.1.1.12" { return .sha384WithRSA }
+        return .sha512WithRSA
+    }
+    if id == "1.3.101.112" {
+        try alg.end()
+        return .purEd25519
+    }
+    if id == "1.2.840.10045.4.3.2" or id == "1.2.840.10045.4.3.3" or id == "1.2.840.10045.4.3.4" {
+        try alg.end()
+        if id == "1.2.840.10045.4.3.2" { return .ecdsaWithSHA256 }
+        if id == "1.2.840.10045.4.3.3" { return .ecdsaWithSHA384 }
+        return .ecdsaWithSHA512
+    }
+    if alg.more() { try alg.next() }
+    try alg.end()
+    return .unsupported
+}
+
+fun signatureHash(algorithm SignatureAlgorithm) crypto.Hash {
+    if algorithm == SignatureAlgorithm.sha384WithRSA or algorithm == SignatureAlgorithm.sha384WithRSAPSS or algorithm == SignatureAlgorithm.ecdsaWithSHA384 { return sha512.new384() }
+    if algorithm == SignatureAlgorithm.sha512WithRSA or algorithm == SignatureAlgorithm.sha512WithRSAPSS or algorithm == SignatureAlgorithm.ecdsaWithSHA512 { return sha512.new() }
+    return sha256.new()
+}
+
+fun acceptableKey(value any) bool {
+    let public rsa.PublicKey? = value
+    switch public {
+        .some(k) :: { return len(k.n) > 256 or (len(k.n) == 256 and k.n[0] >= 128) },
+        .null :: {},
+    }
+    let ec ecdsa.PublicKey? = value
+    let ed ed25519.PublicKey? = value
+    return ec != null or ed != null
+}
+
+fun (c @Certificate) signedBy(value any) !bool {
+    let algorithm = c.signatureAlgorithm
+    if algorithm == SignatureAlgorithm.unsupported { return false }
+    if algorithm == SignatureAlgorithm.purEd25519 {
+        let ed ed25519.PublicKey? = value
+        if ed == null { return false }
+        let key = __builtin_unwrap(ed)
+        return ed25519.verify(@key, c.tbs, c.signature)
+    }
+    let hash = signatureHash(algorithm)
+    try hash.write(c.tbs)
+    let digest = hash.sum([]byte{})
+    if algorithm == SignatureAlgorithm.ecdsaWithSHA256 or algorithm == SignatureAlgorithm.ecdsaWithSHA384 or algorithm == SignatureAlgorithm.ecdsaWithSHA512 {
+        let ec ecdsa.PublicKey? = value
+        if ec == null { return false }
+        let key = __builtin_unwrap(ec)
+        return ecdsa.verifyASN1(@key, digest, c.signature)
+    }
+    let public rsa.PublicKey? = value
+    if public == null { return false }
+    let key = __builtin_unwrap(public)
+    if algorithm == SignatureAlgorithm.sha256WithRSA or algorithm == SignatureAlgorithm.sha384WithRSA or algorithm == SignatureAlgorithm.sha512WithRSA {
+        try rsa.verifyPKCS1v15(@key, signatureHash(algorithm), digest, c.signature)
+    } else {
+        var opts rsa.PSSOptions
+        try rsa.verifyPSS(@key, signatureHash(algorithm), digest, c.signature, @opts)
+    }
+    return true
+}

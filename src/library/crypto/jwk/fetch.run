@@ -1,0 +1,161 @@
+package jwk
+
+use "bytes"
+use "crypto/tls"
+use "net"
+use "net/internal/httpwire"
+use "strings"
+use "time"
+use "url"
+
+// A single-use GET has a tighter policy than a general HTTP client.
+// It never sends cookies, credentials or a referrer, never pools sockets
+// and applies one absolute deadline across dial, TLS, redirects and body.
+Reply struct {
+    location string
+    document string
+}
+
+fun jsonMedia(value string) bool {
+    let media = strings.toLower(httpwire.ows(strings.split(value, ";")[0]))
+    return media == "application/json" or media == "text/json" or (strings.hasPrefix(media, "application/") and strings.hasSuffix(media, "+json"))
+}
+
+fun headers(c &httpwire.Cursor, conn net.Conn) !map[string]string {
+    var fields = alloc(map[string]string)
+    var count = 0
+    for {
+        let line = try c.line(conn, true)
+        if line == "" { return fields }
+        count = count + 1
+        if count > 100 { return JwkError.fetchFailed }
+        let pair = try httpwire.field(line)
+        let name = strings.toLower(pair.name)
+        switch name {
+            "location", "content-type", "transfer-encoding", "content-length", "content-encoding" :: {
+                if hasKey(fields, name) { return JwkError.fetchFailed }
+                fields[name] = pair.value
+            },
+        }
+    }
+}
+
+fun readPart(c &httpwire.Cursor, conn net.Conn, out &bytes.Buffer, n int) !void {
+    if n > maxDocument - out.len() { return JwkError.fetchFailed }
+    var left = n
+    for left > 0 {
+        if c.pos == len(c.data) { try c.fill(conn) }
+        var take = len(c.data) - c.pos
+        if take > left { take = left }
+        try out.writeString(c.data[c.pos..c.pos + take])
+        c.pos = c.pos + take
+        left = left - take
+    }
+}
+
+fun payload(c &httpwire.Cursor, conn net.Conn, fields map[string]string, proto string) !string {
+    var out bytes.Buffer
+    if hasKey(fields, "transfer-encoding") {
+        if proto != "HTTP/1.1" or hasKey(fields, "content-length") or strings.toLower(fields["transfer-encoding"]) != "chunked" {
+            return JwkError.fetchFailed
+        }
+        var overhead = 0
+        for {
+            let n = try c.chunkSize(conn)
+            overhead = overhead + 4096 - c.budget + 2
+            if overhead > maxDocument { return JwkError.fetchFailed }
+            if n == 0 { break }
+            try readPart(c, conn, &out, n)
+            c.budget = 2
+            if (try c.line(conn, true)) != "" { return JwkError.fetchFailed }
+        }
+        c.budget = 65536
+        let trailing = try headers(c, conn)
+        if len(trailing) != 0 { return JwkError.fetchFailed }
+    } else if hasKey(fields, "content-length") {
+        try readPart(c, conn, &out, try httpwire.unsigned(fields["content-length"], 10))
+    } else {
+        try out.writeString(c.data[c.pos..])
+        let buf []byte = strings.repeat(" ", 8192)
+        for {
+            let n = try httpwire.receive(conn, buf)
+            if n == 0 { break }
+            if n > maxDocument - out.len() { return JwkError.fetchFailed }
+            try out.write(buf[..n])
+        }
+    }
+    return out.string()
+}
+
+fun exchange(conn net.Conn, host string, target string) !Reply {
+    if not httpwire.validValue(target) or not strings.hasPrefix(target, "/") or strings.contains(target, " ") or strings.contains(target, "\t") {
+        return JwkError.fetchFailed
+    }
+    let request = "GET " + target + " HTTP/1.1\r\nHost: " + host + "\r\n"
+    try httpwire.send(conn, request + "Accept: application/json, application/jwk-set+json\r\nConnection: close\r\n\r\n")
+    var c httpwire.Cursor
+    c.budget = 65536
+    for {
+        let status = try c.status(conn, true)
+        let fields = try headers(&c, conn)
+        if status.code >= 100 and status.code < 200 and status.code != 101 { continue }
+        switch status.code {
+            301, 302, 303, 307, 308 :: {
+                if fields["location"] == "" { return JwkError.fetchFailed }
+                return Reply{location: fields["location"], document: ""}
+            },
+            200 :: {
+                if not jsonMedia(fields["content-type"]) { return JwkError.fetchFailed }
+                if hasKey(fields, "content-encoding") and strings.toLower(fields["content-encoding"]) != "identity" {
+                    return JwkError.fetchFailed
+                }
+                return Reply{location: "", document: try payload(&c, conn, fields, status.proto)}
+            },
+            _ :: { return JwkError.fetchFailed },
+        }
+    }
+}
+
+fun get(u @url.Url, deadline time.Time, first bool) !Reply {
+    let host = u.hostname()
+    let local = host == "127.0.0.1" or host == "::1" or strings.toLower(host) == "localhost"
+    if u.scheme != "https" and not (first and local and u.scheme == "http") { return JwkError.fetchFailed }
+    if u.user != "" or u.password != "" or u.opaque != "" or not httpwire.validHost(u.host) { return JwkError.fetchFailed }
+    var authority = u.host
+    if u.port != "" { authority = authority + ":" + u.port }
+    var port = u.port
+    if port == "" { port = if u.scheme == "https" :: "443" else "80" }
+    let left = time.until(deadline)
+    if int(left) <= 0 { return JwkError.fetchFailed }
+    let conn = try net.dialTimeout("tcp", net.joinHostPort(host, port), left)
+    defer conn.close()
+    try conn.setDeadline(deadline)
+    if u.scheme == "http" { return try exchange(conn, authority, u.requestUri()) }
+    var config = tls.defaultConfig()
+    config.serverName = host
+    config.nextProtos = []string{"http/1.1"}
+    var secure = try tls.client(conn, @config)
+    defer secure.close()
+    return try exchange(secure, authority, u.requestUri())
+}
+
+fun download(address string) !KeySet {
+    let deadline = time.now().add(10 * time.second)
+    var target = try url.parse(address)
+    for i in 0..4 {
+        let response = try get(@target, deadline, i == 0)
+        if response.location == "" { return try parseKeySet(response.document) }
+        let next = try url.parse(response.location)
+        target = target.resolveReference(@next)
+    }
+    return JwkError.fetchFailed
+}
+
+// Fetch at most 1 MiB in ten seconds. Require HTTPS for each redirect.
+// The initial request may use HTTP only on a literal loopback or localhost.
+pub fun fetchKeySet(address string) !KeySet {
+    switch download(address) {
+        .ok(set) :: { return set },
+        .err(_) :: { return JwkError.fetchFailed },
+    }
+}

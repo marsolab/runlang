@@ -1,5 +1,6 @@
 package rsa
 
+use "crypto/sha256"
 use "testing"
 
 test "byteSizeFromBits computes correctly" (t &testing.T) {
@@ -52,10 +53,10 @@ test "generateKey rejects too-small key size" (t &testing.T) {
 
 test "public returns correct public key" (t &testing.T) {
     var priv = try generateKey(1024)
-    var pub = priv.public()
+    var publicKey = priv.concretePublic()
 
-    t.assert(pub.e == 65537)
-    t.assert(len(pub.n) == 128)
+    t.assert(publicKey.e == 65537)
+    t.assert(len(publicKey.n) == 128)
 }
 
 test "pkcs1v15Pad produces correct structure" (t &testing.T) {
@@ -132,8 +133,8 @@ test "signPSS produces correct-length signature" (t &testing.T) {
 
 test "public key bytes returns modulus" (t &testing.T) {
     var priv = try generateKey(1024)
-    var pub = priv.public()
-    var pubBytes = pub.bytes()
+    var publicKey = priv.concretePublic()
+    var pubBytes = publicKey.bytes()
 
     t.assert(len(pubBytes) == 128)
 }

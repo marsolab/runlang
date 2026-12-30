@@ -249,7 +249,24 @@ fun irTypeId(m &IrModule, ty string) int {
 
 fun irType(b &Backend, ty string) string {
     if isRuntimeInterface(ty) { return "run_interface_" + ty[6..] }
-    if b.interfaces[ty] != 0 { return "run_interface_" + ty }
+    if b.interfaces[ty] != 0 {
+        // Keep SDK interface identities stable when the package also
+        // supplies concrete implementations.
+        decl := b.interfaces[ty]
+        if b.targets["io"] > 0 and backendPackage(b, decl) == b.targets["io"] {
+            return "run_interface_io." + interfaceName(b, decl)
+        }
+        if b.targets["io/fs"] > 0 and backendPackage(b, decl) == b.targets["io/fs"] {
+            return "run_interface_io/fs." + interfaceName(b, decl)
+        }
+        if b.targets["crypto"] > 0 and backendPackage(b, decl) == b.targets["crypto"] {
+            return "run_interface_crypto." + interfaceName(b, decl)
+        }
+        if b.targets["hash"] > 0 and backendPackage(b, decl) == b.targets["hash"] {
+            return "run_interface_hash." + interfaceName(b, decl)
+        }
+        return "run_interface_" + ty
+    }
     if b.calls.signature[ty] != 0 { return "void*" }
     if isMap(ty) { return "run_map_t*" }
     if isChannel(ty) { return "run_chan_t*" }

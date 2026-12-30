@@ -21,7 +21,7 @@ tests. Both `install --sdk` and `install --runtime-only` copy its public headers
 | `system/atomic.run`, `channels.run`, `queues.run` | Checked atomic operations, buffered sends, rendezvous and run queues | Host synchronization, task parking and wakeup |
 | `system/scheduler*.run`, `tasks.run`, `workers.run`, `numa.run` | Processor ownership, worker lifecycle, queue selection and work stealing | Current thread, stacks, queues and poller |
 | `system/stacks.run`, `signals.run`, `preemption.run` | Stack reservation, growth, trimming, timer and preemption requests | VM, context switch, timer and signal APIs |
-| `system/poller.run`, `events.run`, `system/timers.run` | Wait queues, registration IDs, readiness, sleep, one-shot timers, tickers and cross-thread wakeup | Target event driver and clocks |
+| `system/poller.run`, `events.run`, `system/timers.run`, `cancellation.run` | Wait queues, registration IDs, readiness, sleep, timers, context cancellation and cross-thread wakeup | Target event driver and clocks |
 | `system/files.run`, `file_cache.run`, `directory.run`, `process*.run` | File state, directory reads, UTF-8 arguments, process lifetime and errors | Host I/O and process APIs |
 | `system/native_*.run`, `simd/` | Native value ABI, frames, globals, argument marshalling and vector operations | Shared typed operations and target intrinsics |
 | `system/debug.run`, `failure.run`, `symbols.run`, `trace.run` | Panic paths, diagnostics, stack capture and symbol lookup | Host unwinder where available |
@@ -165,6 +165,12 @@ missing entry selects the older lowering for that operation.
   reference. A map, slice, call result or queued task holding a retained
   copy therefore keeps its old bytes. The slot releases its reference at
   replacement or frame close. Full ranges retain the original handle.
+* `byte-count-v1` enables checked byte windows for `bytes.countByte`.
+  Each window validates the slice kind, width, bounds and generation.
+  A scheduler poll ends the previous borrow. The word routine handles up
+  to 32 KiB and all tails. With packed instructions enabled, each group
+  counts at most 255 sets of four 16-byte vectors before widening. An SDK
+  without the capability uses the source implementation.
 * `simd-cells-v1` exposes checked lane addresses to the ARM64, x86-64
   and Wasm SIMD128 backends. Each lane occupies one 16-byte `CCell`,
   with its value in the second word. The borrow ends after the last
@@ -222,6 +228,11 @@ as active before rechecking the expected value under the queue lock. A
 waker can skip an inactive bucket. Removing a waiter and placing its task
 on a runnable queue happen in that order.
 
+A sleeping task can be the only peer of a running task. When no worker is
+polling, pending waiters also request preemption. Before requeuing the busy
+task, the scheduler services ready descriptors and expired deadlines. This
+allows timers to progress on one processor even with no other runnable work.
+
 The poller lock protects an indexed min-heap of monotonic deadlines. An
 earlier deadline wakes a blocked driver. A sleeping task lends the heap
 an entry on its stack. A timer channel owns its entry and releases it on
@@ -248,11 +259,17 @@ The monotonic deadline is independent of this conversion.
   or `wasipoll.run`. Events carry registration IDs. A closed descriptor cannot
   deliver an old notification to its replacement. `run_xev.h` and `librunxev`
   preserve existing caller and linker contracts. They use the Run event unit.
-* `native/tcp.run` uses nonblocking sockets. Ordinary POSIX waits park
-  the current task in the event driver. Timed connects use a monotonic
-  budget and check `SO_ERROR` on readiness. The platform resolver, timed
-  poll and Windows socket waits release the scheduler processor during
-  blocking calls. Name resolution can outlast the dial budget. The
+* `native/tcp.run` implements TCP, UDP and Unix-domain sockets. The
+  handle registry keeps the OS descriptor alive during pending operations.
+  Close invalidates every copy and wakes blocked readers and writers.
+  POSIX tasks park in the event driver with a monotonic alarm. Updating
+  a deadline wakes the matching waiters to recheck it. Nonblocking connects
+  check `SO_ERROR` on readiness. The platform resolver and Windows socket
+  waits release the scheduler processor during blocking calls. System name
+  resolution can outlast the dial budget. WASI Preview 1 returns explicit
+  errors for sockets and DNS. Windows supports Internet sockets and the
+  system address resolver. Unix-domain sockets and DNS record queries
+  require POSIX. The
   Windows runtime imports `ws2_32.dll`. Independent static clients need
   the Winsock import library (`-lws2_32` with Zig).
 * `posix.run` and `windows.run` bind OS operations. `spawn.run` and `winexec.run`
@@ -315,7 +332,10 @@ zig build -Doptimize=ReleaseFast bench-runtime
 The seed update first regenerates the runtime snapshots. Use
 `zig build -Doptimize=ReleaseFast comparison-sdk bench-comparison-runtime`
 to compare the translated implementation with the same benchmark clients.
-On Linux use `zig build test -Dsanitize=true` for ASan and UBSan. Direct
+On Linux use `zig build test -Dsanitize=true` for ASan and UBSan. Install the
+GCC sanitizer libraries and development headers. The scheduler test checks
+that retiring a task clears its stack shadow before the operating system
+can reuse the mapping. Direct
 machine-code objects and assembly require the separate ABI, guard-page and
 differential tests. On Linux AArch64, `test-runtime-policy` also runs the
 same queue and reference-count races with feature detection enabled and

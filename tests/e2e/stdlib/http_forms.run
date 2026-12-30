@@ -1,0 +1,107 @@
+package main
+
+use "bytes"
+use "context"
+use "fmt"
+use "io"
+use "net/http"
+use "os"
+use "strings"
+
+fun post(data string, contentType string) !http.Request {
+    var b bytes.Buffer
+    try b.writeString(data)
+    let source io.Reader = b
+    var r = try http.newRequest(http.Method.post, "http://example.com:8000/base/path?x=q&y=%2B", source)
+    r.header.set("Content-Type", contentType)
+    if r.contentLength != len(data) { panic("wrong length") }
+    return r
+}
+
+fun report(r &http.Request) {
+    switch r.parseForm() {
+        .ok :: { fmt.println("ok", r.formValue("x"), r.formValue("y")) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun inspect(r @http.Request) string { return r.formValue("x") }
+
+fun upload(r @http.Request) !http.FormFile { return try r.formFile("upload") }
+
+fun test() !void {
+    let args = os.args()
+    if len(args) > 1 {
+        let input = try os.readFile(args[1])
+        var r = try post(string(input), args[2])
+        if len(args) > 3 {
+            let file = try upload(@r)
+            fmt.println(file.filename, file.size, file.header.get("content-type"))
+            switch file.content {
+                .some(b) :: { try os.writeFile(args[3], try io.readAll(b)) },
+                .null :: { panic("missing file") },
+            }
+        }
+        report(&r)
+        return
+    }
+    var r = try post("x=1&x=2&z=3", http.contentTypeForm + "; charset=UTF-8")
+    fmt.println(r.host, r.proto, r.requestUri == "", r.contentLength)
+    r.header.add("User-Agent", "reader")
+    r.header.set("Referer", "https://example.org")
+    r.setBasicAuth("user", "p:a:ss")
+    let auth = r.basicAuth()
+    fmt.println(r.userAgent(), r.referer(), r.header.get("Authorization"), auth.username, auth.password, auth.ok)
+    for line in []string{"", "Basic !!", "Basic YQ==", "Bearer dXNlcjpw", "bAsIc YTpi"} {
+        r.header.set("Authorization", line)
+        fmt.println(r.basicAuth().ok)
+    }
+    fmt.println(inspect(@r), r.formValue("x"), r.formValue("y"))
+    report(&r)
+    report(&r)
+    switch r.form {
+        .some(f) :: { fmt.println(f.encode(), strings.join(f.data["x"], ",")) },
+        .null :: { panic("form missing") },
+    }
+    var c = r.clone()
+    c.header.set("User-Agent", "copy")
+    switch c.form {
+        .some(f) :: { f.set("x", "new") },
+        .null :: { panic("uncloned") },
+    }
+    fmt.println(r.userAgent(), c.userAgent(), r.formValue("x"), c.formValue("x"))
+    var resp http.Response
+    resp.request = @r
+    resp.header.set("Location", "../new?v=1")
+    fmt.println(try resp.location())
+    try resp.close()
+    try resp.close()
+    let ctx = context.empty()
+    let req = try http.newRequestWithContext(ctx, http.Method.get, "/a", null)
+    fmt.println(req.context() != null, req.contentLength, req.body == null, r.withContext(ctx).context() != null)
+    var pass = try post("x=ignored", "application/json")
+    report(&pass)
+    switch pass.body {
+        .some(b) :: { fmt.println(string(try io.readAll(b))) },
+        .null :: { panic("body missing") },
+    }
+    var wrong = try post("x=%gg", http.contentTypeForm)
+    report(&wrong)
+    report(&wrong)
+    var big = try post("x=a", http.contentTypeForm)
+    big.contentLength = 10485761
+    report(&big)
+    let malformed = try http.newRequest(http.Method.get, "/?x=a;b=2", null)
+    report(&malformed)
+    switch http.newRequest(http.Method.get, "/bad%yy", null) {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("bad URL accepted") },
+    }
+}
+
+pub fun main() {
+    switch test() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

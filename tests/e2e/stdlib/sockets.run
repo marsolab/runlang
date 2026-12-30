@@ -1,0 +1,242 @@
+package main
+
+use "fmt"
+use "net"
+use "os"
+use "time"
+
+fun waiter(c net.TcpConn, ready chan int, done chan string) {
+    var buf = []byte{0}
+    ready <- 1
+    switch c.read(buf) {
+        .ok(n) :: { done <- string(buf[..n]) },
+        .err(e) :: { done <- e },
+    }
+}
+
+fun acceptor(server net.TcpListener, ready chan int, done chan string) {
+    ready <- 1
+    switch server.acceptTcp() {
+        .ok(c) :: {
+            c.close()
+            done <- "accepted"
+        },
+        .err(e) :: { done <- e },
+    }
+}
+
+fun waitForPark(ready chan int) {
+    <-ready
+    time.sleep(2 * time.millisecond)
+}
+
+fun check(b bool) { if not b { panic("socket check failed") } }
+
+fun tcp(network string, host string) !void {
+    let bind = try net.resolveTcpAddr(network, net.joinHostPort(host, "0"))
+    var server = try net.listenTcp(network, @bind)
+    let address = server.addr().string()
+    let remote = try net.resolveTcpAddr(network, address)
+    check(remote.port > 0)
+    switch net.listenTcp(network, @remote) {
+        .ok(l) :: { panic("duplicate bind") },
+        .err(e) :: { check(e == "NetError.addressInUse") },
+    }
+    let ready = alloc(chan int)
+    let done = alloc(chan string, 4)
+    let clear = time.unix(0, 0)
+    let past = time.now().add(-time.second)
+    try server.setDeadline(time.now().add(5 * time.millisecond))
+    switch server.acceptTcp() {
+        .ok(c) :: { panic("accepted without a peer") },
+        .err(e) :: { check(e == "NetError.timeout") },
+    }
+    try server.setDeadline(clear)
+    var c = try net.dialTcp(network, @bind, @remote)
+    var peer = try server.acceptTcp()
+    check(c.remoteAddr().string() == address)
+    check(c.localAddr().string() == peer.remoteAddr().string())
+    check(peer.localAddr().string() == address)
+    try peer.setDeadline(time.now().add(5 * time.second))
+    try c.setKeepalive(true)
+    try c.setKeepalivePeriod(time.Duration(3 * time.second))
+    try c.setNoDelay(true)
+    try c.setLinger(-1)
+    try c.setReadBuffer(32768)
+    try c.setWriteBuffer(32768)
+    switch c.setReadBuffer(-1) {
+        .ok :: { panic("negative size") },
+        .err(_) :: {},
+    }
+    try c.setWriteDeadline(past)
+    switch c.write("x") {
+        .ok(_) :: { panic("past write deadline") },
+        .err(e) :: { check(e == "NetError.timeout") },
+    }
+    try c.setWriteDeadline(clear)
+    run waiter(c, ready, done)
+    waitForPark(ready)
+    try c.setReadDeadline(time.now().add(4 * time.millisecond))
+    check(<-done == "NetError.timeout")
+    try c.setReadDeadline(clear)
+    run waiter(c, ready, done)
+    waitForPark(ready)
+    try c.setReadDeadline(time.now().add(5 * time.second))
+    try c.setReadDeadline(clear)
+    try c.write("abc")
+    try c.closeWrite()
+    var buf = []byte{0, 0, 0, 0}
+    var pos = 0
+    for true {
+        let n = try peer.read(buf[pos..])
+        if n == 0 { break }
+        pos = pos + n
+    }
+    check(pos == 3 and string(buf[..pos]) == "abc")
+    try peer.write("!")
+    check(<-done == "!")
+    run waiter(c, ready, done)
+    waitForPark(ready)
+    var alias = c
+    try c.close()
+    check(<-done == "NetError.connectionClosed")
+    try peer.close()
+    var d net.Dialer
+    d.timeout = time.Duration(2 * time.second)
+    d.keepAlive = time.Duration(-1)
+    let source net.Addr = bind
+    d.localAddr = .some(source)
+    var second = try d.dial(network, address)
+    var next = try server.accept()
+    switch alias.write("x") {
+        .ok(_) :: { panic("closed handle reused") },
+        .err(e) :: { check(e == "NetError.connectionClosed") },
+    }
+    try second.write("b")
+    check(try next.read(buf) == 1 and buf[0] == 'b')
+    try second.close()
+    try next.close()
+    // Darwin rejects shutdown(SHUT_RD) once the peer has already sent EOF.
+    var active = try net.dialTcp(network, @bind, @remote)
+    var other = try server.acceptTcp()
+    try other.closeRead()
+    try other.write("x")
+    check(try active.read(buf) == 1 and buf[0] == 'x')
+    try active.close()
+    try other.close()
+    d.deadline = past
+    switch d.dial(network, address) {
+        .ok(_) :: { panic("dial ignored deadline") },
+        .err(e) :: { check(e == "NetError.timeout") },
+    }
+    for i in 0..4 {
+        run acceptor(server, ready, done)
+        waitForPark(ready)
+    }
+    try server.close()
+    for i in 0..4 { check(<-done == "NetError.connectionClosed") }
+    var listener = try net.listen(network, net.joinHostPort(host, "0"))
+    check(listener.addr().network() == "tcp")
+    try listener.close()
+    switch server.close() {
+        .ok :: { panic("double close") },
+        .err(e) :: { check(e == "NetError.connectionClosed") },
+    }
+    fmt.println(network, "ok")
+}
+
+fun udp(network string, host string) !void {
+    let bind = try net.resolveUdpAddr(network, net.joinHostPort(host, "0"))
+    var server = try net.listenUdp(network, @bind)
+    let remote = try net.resolveUdpAddr(network, server.localAddr().string())
+    var client = try net.dialUdp(network, null, @remote)
+    let until = time.now().add(2 * time.second)
+    try server.setDeadline(until)
+    try client.setDeadline(until)
+    check(client.remoteAddr().string() == remote.string())
+    try client.setWriteDeadline(until)
+    try server.setReadBuffer(65536)
+    try server.setWriteBuffer(65536)
+    var buf = []byte{0, 0, 0}
+    check(try client.write("abcdef") == 6)
+    let first = try server.readFrom(buf)
+    check(first.n == 3 and string(buf) == "abc")
+    check(first.addr.string() == client.localAddr().string())
+    check(try server.writeTo("xyz", @first.addr) == 3)
+    check(try client.read(buf) == 3 and string(buf) == "xyz")
+    check(try client.write("") == 0)
+    let zero = try server.readFrom(buf)
+    check(zero.n == 0)
+    check(try server.writeTo("", @zero.addr) == 0)
+    check(try client.read(buf) == 0)
+    switch client.writeTo("x", @remote) {
+        .ok(_) :: { panic("writeTo on connected UDP") },
+        .err(_) :: {},
+    }
+    switch server.write("x") {
+        .ok(_) :: { panic("unconnected write") },
+        .err(_) :: {},
+    }
+    try server.setReadDeadline(time.now().add(5 * time.millisecond))
+    switch server.readFrom(buf) {
+        .ok(_) :: { panic("datagram read deadline") },
+        .err(e) :: { check(e == "NetError.timeout") },
+    }
+    try server.close()
+    try client.close()
+    fmt.println(network, "ok")
+}
+
+fun unix(path string) !void {
+    let address = try net.resolveUnixAddr("unix", path)
+    check(address.network() == "unix" and address.string() == path)
+    var server = try net.listenUnix("unix", @address)
+    check(server.addr().string() == path)
+    let end = time.now().add(2 * time.second)
+    try server.setDeadline(end)
+    var client = try net.dialUnix("unix", null, @address)
+    try client.setDeadline(end)
+    try client.setWriteDeadline(end)
+    var peer = try server.acceptUnix()
+    try peer.setReadDeadline(time.now().add(time.second))
+    check(peer.localAddr().string() == path and client.remoteAddr().string() == path)
+    check(peer.remoteAddr().string() == "")
+    try client.write("u")
+    try client.closeWrite()
+    var buf = []byte{0}
+    check(try peer.read(buf) == 1 and buf[0] == 'u')
+    check(try peer.read(buf) == 0)
+    try peer.write("y")
+    check(try client.read(buf) == 1 and buf[0] == 'y')
+    try peer.close()
+    try client.close()
+    var second = try net.dialUnix("unix", null, @address)
+    var other = try server.accept()
+    check(other.localAddr().string() == path)
+    try second.closeRead()
+    try second.write("x")
+    check(try other.read(buf) == 1 and buf[0] == 'x')
+    try other.close()
+    try second.close()
+    try server.close()
+    var saved = try net.listenUnix("unix", @address)
+    saved.setUnlinkOnClose(false)
+    try saved.close()
+    fmt.println("unix ok")
+}
+
+fun exercise() !void {
+    let args = os.args()
+    if args[1] == "tcp4" { try tcp("tcp4", "127.0.0.1") }
+    if args[1] == "tcp6" { try tcp("tcp6", "::1") }
+    if args[1] == "udp4" { try udp("udp4", "127.0.0.1") }
+    if args[1] == "udp6" { try udp("udp6", "::1") }
+    if args[1] == "unix" { try unix(args[2]) }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

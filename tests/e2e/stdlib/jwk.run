@@ -1,52 +1,142 @@
-package jwk
+package main
+
+use "crypto"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/jwk"
+use "crypto/jwt"
+use "crypto/rsa"
+use "crypto/subtle"
+use "crypto/x25519"
+use "encoding/base64"
+use "encoding/hex"
+use "encoding/json"
 use "fmt"
+use "os"
+use "strings"
+
+fun text(v json.Value, name string) string {
+    return __builtin_unwrap(__builtin_unwrap(v.get(name)).asString())
+}
+
+fun component(v json.Value, name string) ![]byte {
+    return try base64.rawUrlEncoding.decode(text(v, name))
+}
+
+fun asymmetric(v json.Value) !crypto.PrivateKey {
+    if text(v, "kty") == "RSA" {
+        var a rsa.Parameters
+        a.n = try component(v, "n")
+        a.e = 65537
+        a.d = try component(v, "d")
+        a.p = try component(v, "p")
+        a.q = try component(v, "q")
+        a.dp = try component(v, "dp")
+        a.dq = try component(v, "dq")
+        a.qi = try component(v, "qi")
+        let key = try rsa.newPrivateKey(a)
+        return key
+    }
+    let curve = text(v, "crv")
+    let d = try component(v, "d")
+    if curve == "Ed25519" {
+        let key = try ed25519.newKeyFromSeed(d)
+        return key
+    }
+    if curve == "X25519" {
+        let key = try x25519.newPrivateKey(d)
+        let public = try x25519.newPublicKey(try component(v, "x"))
+        if not subtle.constantTimeCompare(key.public().bytes(), public.bytes()) { panic("public bytes") }
+        var snapshot = key.bytes()
+        snapshot[0] = (int(snapshot[0]) + 1) % 256
+        if not subtle.constantTimeCompare(key.bytes(), d) { panic("scalar alias") }
+        return key
+    }
+    var choice = ecdsa.Curve.p256
+    if curve == "P-384" { choice = ecdsa.Curve.p384 }
+    if curve == "P-521" { choice = ecdsa.Curve.p521 }
+    let key = try ecdsa.newPrivateKey(choice, d)
+    return key
+}
+
+fun metadata(k @jwk.Key) string {
+    var family = ""
+    switch k.keyType() {
+        .ec :: { family = "EC" },
+        .rsa :: { family = "RSA" },
+        .octetSequence :: { family = "oct" },
+        .okp :: { family = "OKP" },
+    }
+    var purpose = "-"
+    switch k.keyUse() {
+        .some(value) :: { purpose = if value == jwk.KeyUse.signature :: "sig" else "enc" },
+        .null :: {},
+    }
+    return family + "|" + k.keyId() + "|" + k.algorithm() + "|" + purpose
+}
+
+fun evaluate(mode string, data []byte, extra string) !string {
+    switch mode {
+        "parse" :: {
+            let k = try jwk.parseKey(data)
+            return string(try k.toJSON())
+        },
+        "meta" :: {
+            let k = try jwk.parseKey(data)
+            return metadata(@k)
+        },
+        "public", "verify" :: {
+            let k = try jwk.parseKey(data)
+            let pubKey = try k.toPublicKey()
+            if mode == "verify" {
+                let token = try jwt.parseWithKey(extra, pubKey)
+                if not token.valid { panic("invalid token") }
+                return token.claims.subject
+            }
+            let key = try jwk.fromPublicKey(pubKey, k.keyId())
+            return string(try key.toJSON())
+        },
+        "private" :: {
+            let v = try json.parseStrict(data)
+            let k = try jwk.fromPrivateKey(try asymmetric(v), text(v, "kid"))
+            return string(try k.toJSON())
+        },
+        "set", "find" :: {
+            let set = try jwk.parseKeySet(data)
+            if mode == "set" { return string(try set.toJSON()) }
+            switch set.findKey(extra) {
+                .some(k) :: { return metadata(@k) },
+                .null :: { return "absent" },
+            }
+        },
+        "fetch" :: {
+            let set = try jwk.fetchKeySet(string(data))
+            return string(try set.toJSON())
+        },
+        "strict" :: {
+            let obj = try json.parseStrict(data)
+            return text(obj, "name")
+        },
+    }
+    return "unknown command"
+}
+
+fun execute(path string) !void {
+    let data = try os.readFile(path)
+    for line in strings.split(string(data), "\n") {
+        if line == "" { continue }
+        let fields = strings.split(line, " ")
+        let input = if fields[1] == "file" :: try os.readFile(fields[2]) else try hex.decode(fields[1])
+        switch evaluate(fields[0], input, fields[2]) {
+            .ok(s) :: { fmt.println(s) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
 
 pub fun main() {
-    var json []byte = "{}"
-    switch parseKey(json) {
-        .err(e) :: fmt.println(e),
-        .ok(_) :: fmt.println("unexpected key"),
-    }
-    switch parseKeySet(json) {
-        .err(e) :: fmt.println(e),
-        .ok(_) :: fmt.println("unexpected key set"),
-    }
-    switch fetchKeySet("https://example.invalid/keys") {
-        .err(e) :: fmt.println(e),
-        .ok(_) :: fmt.println("unexpected fetch"),
-    }
-    var first Key
-    first.kid = "first"
-    first.alg = "first match"
-    var second Key
-    second.kid = "second"
-    second.alg = "second match"
-    var later Key
-    later.kid = "first"
-    later.alg = "later duplicate"
-    var keys = alloc([]Key, 3)
-    keys = append(keys, first)
-    keys = append(keys, second)
-    keys = append(keys, later)
-    var set = KeySet{keys: keys}
-    switch set.findKey("first") {
-        .some(key) :: fmt.println(key.alg),
-        .null :: fmt.println("missing first"),
-    }
-    switch set.findKey("second") {
-        .some(key) :: fmt.println(key.alg),
-        .null :: fmt.println("missing second"),
-    }
-    switch set.findKey("absent") {
-        .some(key) :: fmt.println(key.alg),
-        .null :: fmt.println("absent"),
-    }
-    switch first.toJSON() {
-        .err(e) :: fmt.println(e),
-        .ok(_) :: fmt.println("unexpected JSON"),
-    }
-    switch set.toJSON() {
-        .err(e) :: fmt.println(e),
-        .ok(_) :: fmt.println("unexpected JSON"),
+    switch execute(os.args()[1]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
     }
 }

@@ -6,7 +6,7 @@ fun objectSystemImport(name string, target string) bool {
     if cliEndsWith(target, "-windows-gnu") {
         return peLibrary(name) != 0
     }
-    if name == "__assert_rtn" or name == "sys_dcache_flush" {
+    if name == "__assert_rtn" or name == "sys_dcache_flush" or name == "sysctlbyname" {
         return cliEndsWith(target, "-macos") or cliIOS(target)
     }
     if name == "__tls_get_addr" {
@@ -20,6 +20,7 @@ fun objectSystemImport(name string, target string) bool {
     }
     switch name {
         "chdir", "chown", "gethostname", "getpid", "lseek", "lseek64", "readlink", "symlink", "unlink", "unsetenv",
+        "localtime_r", "if_nametoindex", "accept", "bind", "listen", "recvfrom", "sendto", "shutdown",
         "connect", "getaddrinfo", "freeaddrinfo", "getsockname", "getsockopt", "setsockopt", "socket", "recv", "send",
         "_Exit", "_GLOBAL_OFFSET_TABLE_", "_NSGetEnviron", "_Unwind_Backtrace", "_Unwind_GetIP", "__errno", "__errno_location",
         "__error", "__fprintf_chk", "__libc_start_main", "__main", "__memcpy_chk", "__memset_chk", "__printf_chk",

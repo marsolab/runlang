@@ -38,6 +38,13 @@ fun exercise() !void {
     let raw = try syscall.stat("sample-dir/b")
     fmt.println(raw.size, raw.modeType, raw.modTime > 0)
     fmt.println(string(try os.readFile("sample-dir/b")))
+    if string(try os.readFileLimited("sample-dir/b", 6)) != "abcdef" { panic("exact limit") }
+    for limit in []int{-1, 0, 5} {
+        switch os.readFileLimited("sample-dir/b", limit) {
+            .ok(_) :: { panic("oversized file") },
+            .err(_) :: {},
+        }
+    }
     let entries = try os.readDir("sample-dir")
     let listing = try syscall.readdir("sample-dir")
     fmt.println(len(entries), listing[0].name, listing[0].type)

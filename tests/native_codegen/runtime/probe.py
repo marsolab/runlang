@@ -33,6 +33,7 @@ TYPES = {
     'max_align_t': '', 'unw_context_t': '', 'unw_cursor_t': '',
     'siginfo_t': 'si_addr', 'struct_sigaction': 'sa_handler sa_sigaction sa_flags sa_mask',
     'stack_t': 'ss_sp ss_size ss_flags', 'struct_timespec': 'tv_sec tv_nsec',
+    'struct_tm': 'tm_gmtoff',
     'struct_dirent': 'd_type d_name', 'struct_stat': 'st_dev st_ino st_mode st_size st_mtime',
     'Dl_info': 'dli_fname dli_sname dli_fbase', 'struct_lconv': 'decimal_point',
 }
@@ -83,6 +84,7 @@ WC_ERR_INVALID_CHARS WT_EXECUTEDEFAULT _O_BINARY _O_NOINHERIT _O_RDONLY _O_WRONL
 _crt_argv_unexpanded_arguments __USE_MINGW_ANSI_STDIO"""
 WINDOWS_TYPES = {
     'struct_timespec': 'tv_sec tv_nsec',
+    'DYNAMIC_TIME_ZONE_INFORMATION': 'Bias StandardBias DaylightBias',
     'SYSTEM_INFO': 'dwPageSize dwNumberOfProcessors',
     'max_align_t': '', 'struct_lconv': 'decimal_point', 'SRWLOCK': '', 'CONDITION_VARIABLE': '',
     'EXCEPTION_RECORD': 'ExceptionCode NumberParameters ExceptionInformation',

@@ -9,8 +9,8 @@ fun unsupportedSdkCall(b &Backend,id int,reason string) string {
     return "invalid"
 }
 
-// errors.new is lowered directly to a message in a result, not an
-// independently constructed errors.Error. This also applies without an import.
+// Without an import, errors.new is shorthand for a result message. With
+// the SDK imported, the ordinary constructor also produces an Error value.
 fun checkErrorConstruction(b &Backend,id int,expected string,result string) string {
     if b.contracts.program and not isResult(expected) {
         return unsupportedSdkCall(b,id,"use errors.new in an error union or as the payload of .err(...)")
@@ -50,17 +50,9 @@ fun checkCall(b &Backend,id int,expected string) string {
         member := backendText(b,c.mainToken+1)
         imported := b.imports[importKey(b,id,pkg)]
         if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets["simd"]) and pkg == "simd" { return checkSimd(b,id,member) }
-        if lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets["unsafe"]) and pkg == "unsafe" and member == "alignof" {
-            if count != 1 { return checkFail(b,id,"alignof expects one argument") }
-            arg := b.nodes[b.extra[n.rhs]]
-            ty := backendText(b,arg.mainToken)
-            if arg.tag != "ident" or (simdElement(ty) == "" and not isNumber(ty) and ty != "bool" and ty != "string") {
-                checkExpr(b,b.extra[n.rhs],"")
-            }
-            if b.contracts.program and simdElement(ty) == "" {
-                return unsupportedSdkCall(b,id,"unsafe.alignof requires a SIMD type")
-            }
-            return "int"
+        if pkg == "unsafe" and lookupLocal(b,pkg) < 0 and (imported == 0 or imported == b.targets["unsafe"]) {
+            ty := checkMemoryQuery(b,id,member,imported)
+            if ty != "" { return ty }
         }
         if lookupLocal(b,pkg) < 0 and (imported != 0 or pkg == "syscall" or pkg == "errors") {
             if pkg == "unsafe" and imported == b.targets[pkg] and atomicSignature(member) != "" {
@@ -136,6 +128,8 @@ fun checkCall(b &Backend,id int,expected string) string {
     params := listCount(b,f.lhs)
     variadic := params > 0 and b.nodes[b.extra[f.lhs+params-1]].tag == "variadic_param"
     if (not variadic and count != params) or (variadic and count < params-1) { return checkFail(b,id,fmt.sprintf("function expects %d argument(s), got %d",params,count)) }
+    testing := b.targets["testing"]
+    assertion := testing > 0 and declaration != 0 and backendPackage(b,declaration) == testing and receiverId(b,declaration) != 0 and pointee(backendType(b,b.nodes[receiverId(b,declaration)].lhs)) == packageSymbol(testing,"T")
     for i in 0..count {
         p := if i < params :: i else params-1
         ty := parameterType(b,b.extra[f.lhs+p],p,params)
@@ -143,13 +137,13 @@ fun checkCall(b &Backend,id int,expected string) string {
             argId := b.extra[n.rhs+i]
             var ctx = ty[2..]
             if b.nodes[argId].tag == "array_literal" and count == params { ctx = ty }
-            got := checkExpr(b,argId,ctx)
+            got := checkArgument(b,argId,ctx,assertion)
             if not ((count == params and got == ty) or checkCompatible(b,ty[2..],got)) {
                 checkTypeMismatch(b,argId,fmt.sprintf("argument %d type mismatch",i+1),ty[2..],got)
                 return "invalid"
             }
         } else {
-            got := checkExpr(b,b.extra[n.rhs+i],ty)
+            got := checkArgument(b,b.extra[n.rhs+i],ty,assertion)
             if not checkCompatible(b,ty,got) { checkTypeMismatch(b,b.extra[n.rhs+i],fmt.sprintf("argument %d type mismatch",i+1),ty,got)
                 return "invalid" }
         }
@@ -157,7 +151,6 @@ fun checkCall(b &Backend,id int,expected string) string {
     // Standalone libraries may be checked against SDK declarations alone.
     // In an application the called function needs a native implementation.
     if declaration != 0 and b.contracts.program and b.contracts.packages[backendPackage(b,declaration)] {
-        if nativeErrorConstructor(b,id) { return checkErrorConstruction(b,id,expected,functionResult(b,fid)) }
         if not nativeContractBody(b,declaration) { return unsupportedSdkCall(b,id,"") }
     }
     return functionResult(b,fid)
@@ -166,6 +159,14 @@ fun checkCall(b &Backend,id int,expected string) string {
 fun checkBuiltin(b &Backend,id int,name string) string {
     n := b.nodes[id]
     count := listCount(b,n.rhs)
+    if name == "__builtin_runtime_protect" {
+        if count != 1 { return checkFail(b,id,"protect expects one callback") }
+        cb := checkSignature(b,checkExpr(b,b.extra[n.rhs],""))
+        if cb == 0 or listCount(b,b.nodes[cb].lhs) != 0 or functionResult(b,cb) != "void" {
+            return checkFail(b,id,"protect expects a fun() callback")
+        }
+        return "bool"
+    }
     if isArchitectureQuery(name) and count != 0 { return checkFail(b,id,"architecture query expects no arguments") }
     if name == "len" or name == "close" or name == "__builtin_unwrap" {
         if count != 1 { return checkFail(b,id,"expected one argument for " + name) }
@@ -196,6 +197,10 @@ fun checkBuiltin(b &Backend,id int,name string) string {
         }
         return checkFail(b,id,"invalid collection for " + name)
     }
+    inspectSig := inspectionSignature(b,id,name)
+    if inspectSig != "" { return checkIntrinsicCall(b,id,inspectSig) }
+    process := execIntrinsic(b,id,name)
+    if process != "" { return checkCliCall(b,id,"exec",process,backendPackage(b,id)) }
     runtimeSig := runtimeSignature(b, id, name)
     if runtimeSig != "" { return checkIntrinsicCall(b, id, runtimeSig) }
     sig := checkIntrinsic(name)
@@ -226,6 +231,9 @@ fun checkIntrinsic(name string) string {
     switch name {
         "__builtin_is_x86", "__builtin_is_arm", "__builtin_is_x86_64", "__builtin_is_aarch64", "__builtin_is_wasm32", "__builtin_is_riscv64", "__builtin_has_neon", "__builtin_has_avx", "__builtin_has_sse2" :: { return "bool" }
         "unsafe.loadByte" :: { return "int int" }
+        "unsafe.sameType" :: { return "any any bool" }
+        "unsafe.float64Bits" :: { return "f64 int" }
+        "unsafe.float64FromBits" :: { return "int f64" }
         "unsafe.canZeroBlock" :: { return "int bool" }
         "unsafe.zeroBlock" :: { return "int void" }
         "unsafe.storeByte" :: { return "int int void" }
@@ -252,6 +260,10 @@ fun checkIntrinsic(name string) string {
         "__builtin_to_string" :: { return "[]byte string" }
         "__builtin_simd_load_aligned", "__builtin_simd_load_unaligned" :: { return "@v4f32 v4f32" }
         "__builtin_simd_store_aligned" :: { return "&v4f32 v4f32 void" }
+        "__builtin_simd_width" :: { return "int" }
+        "__builtin_simd_abs" :: { return "v4f32 v4f32" }
+        "__builtin_simd_min", "__builtin_simd_max" :: { return "v4f32 v4f32 v4f32" }
+        "__builtin_simd_clamp", "__builtin_simd_fma" :: { return "v4f32 v4f32 v4f32 v4f32" }
         "__builtin_simd_ceil", "__builtin_simd_round", "__builtin_simd_sqrt", "__builtin_simd_floor" :: { return "v4f32 v4f32" }
         "__builtin_simd_f32_to_i32" :: { return "v4f32 v4i32" }
         "__builtin_simd_i32_to_f32" :: { return "v4i32 v4f32" }

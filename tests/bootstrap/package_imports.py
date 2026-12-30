@@ -251,11 +251,20 @@ pub fun main() {}
         for name in ("lib", "include", "share"):
             shutil.copytree(PREFIX / name, install / name)
         stdlib = install / "share/run/stdlib"
+        library = ROOT / "src/library"
+        self.assertEqual((stdlib / "packages.txt").read_bytes(), (library / "packages.txt").read_bytes())
+
+        def sources(folder):
+            return {file.name for file in folder.glob("*.run") if not file.name.endswith("_test.run")}
+
         for path in (stdlib / "packages.txt").read_text().splitlines():
             if path.startswith("+"):
                 pkg = Path(path[1:])
-                file = pkg / (pkg.name + ".run")
-                self.assertEqual((stdlib / file).read_bytes(), (ROOT / "src/library" / file).read_bytes())
+                files = sources(library / pkg)
+                self.assertTrue(files, pkg)
+                self.assertEqual(sources(stdlib / pkg), files, pkg)
+                for file in files:
+                    self.assertEqual((stdlib / pkg / file).read_bytes(), (library / pkg / file).read_bytes(), pkg / file)
         with (stdlib / "packages.txt").open("a") as manifest:
             manifest.write("+demo/model\n")
         self.models()

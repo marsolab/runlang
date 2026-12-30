@@ -1,0 +1,95 @@
+package http
+
+use "strings"
+
+let htmlTags = []string{"<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT",
+    "<TABLE", "<A", "<STYLE", "<TITLE", "<B", "<BODY", "<BR", "<P", "<!--"}
+
+fun htmlSpace(c byte) bool { return c == 32 or c == 9 or c == 10 or c == 12 or c == 13 }
+
+fun mp4(s string) bool {
+    if len(s) < 12 or s[4..8] != "ftyp" { return false }
+    var size = 0
+    for i in 0..4 { size = size * 256 + int(s[i]) }
+    if size > len(s) or size % 4 != 0 { return false }
+    var i = 8
+    for i < size {
+        // Skip the minor version between the major and compatible brands.
+        if i != 12 and s[i..i + 3] == "mp4" { return true }
+        i = i + 4
+    }
+    return false
+}
+
+fun signature(s string, bytes ...int) bool {
+    if len(s) < len(bytes) { return false }
+    for i in 0..len(bytes) { if int(s[i]) != bytes[i] { return false } }
+    return true
+}
+
+fun audioFrame(s string) bool {
+    if len(s) < 4 or s[0] != 255 or s[1] < 224 { return false }
+    // Require a valid MPEG version, layer, bitrate and sample rate.
+    let header = int(s[1])
+    let info = int(s[2])
+    return header / 8 % 4 != 1 and header / 2 % 4 != 0 and info / 16 != 15 and info / 4 % 4 != 3
+}
+
+// Inspect at most 512 bytes. Only HTML and XML signatures skip leading
+// whitespace. More specific binary signatures take priority over plain text.
+pub fun detectContentType(data []byte) string {
+    let s = string(if len(data) > 512 :: data[..512] else data)
+    var first = 0
+    for first < len(s) and htmlSpace(s[first]) { first = first + 1 }
+    if first < len(s) and s[first] == '<' {
+        let text = s[first..]
+        for tag in htmlTags {
+            if len(text) > len(tag) and (text[len(tag)] == ' ' or text[len(tag)] == '>') {
+                if equalASCII(text[..len(tag)], tag) { return "text/html; charset=utf-8" }
+            }
+        }
+        if strings.hasPrefix(text, "<?xml") { return "text/xml; charset=utf-8" }
+    }
+    if strings.hasPrefix(s, "%PDF-") { return "application/pdf" }
+    if strings.hasPrefix(s, "%!PS-Adobe-") { return "application/postscript" }
+    if len(s) >= 4 {
+        if signature(s, 254, 255) { return "text/plain; charset=utf-16be" }
+        if signature(s, 255, 254) { return "text/plain; charset=utf-16le" }
+        if signature(s, 239, 187, 191) { return "text/plain; charset=utf-8" }
+    }
+    if signature(s, 0, 0, 1, 0) or signature(s, 0, 0, 2, 0) { return "image/x-icon" }
+    if strings.hasPrefix(s, "BM") { return "image/bmp" }
+    if strings.hasPrefix(s, "GIF87a") or strings.hasPrefix(s, "GIF89a") { return "image/gif" }
+    if signature(s, 137, 80, 78, 71, 13, 10, 26, 10) { return "image/png" }
+    if signature(s, 255, 216, 255) { return "image/jpeg" }
+    if len(s) >= 12 {
+        if s[..4] == "FORM" and s[8..12] == "AIFF" { return "audio/aiff" }
+        if s[..4] == "RIFF" {
+            if len(s) >= 14 and s[8..14] == "WEBPVP" { return "image/webp" }
+            if s[8..12] == "AVI " { return "video/avi" }
+            if s[8..12] == "WAVE" { return "audio/wave" }
+        }
+    }
+    if strings.hasPrefix(s, "ID3") or audioFrame(s) { return "audio/mpeg" }
+    if len(s) >= 5 and s[..4] == "OggS" and s[4] == 0 { return "application/ogg" }
+    if len(s) >= 8 and s[..4] == "MThd" and signature(s[4..], 0, 0, 0, 6) { return "audio/midi" }
+    if mp4(s) { return "video/mp4" }
+    if signature(s, 26, 69, 223, 163) { return "video/webm" }
+    if len(s) >= 36 and s[34..36] == "LP" { return "application/vnd.ms-fontobject" }
+    if signature(s, 0, 1, 0, 0) { return "font/ttf" }
+    if strings.hasPrefix(s, "OTTO") { return "font/otf" }
+    if strings.hasPrefix(s, "ttcf") { return "font/collection" }
+    if strings.hasPrefix(s, "wOFF") { return "font/woff" }
+    if strings.hasPrefix(s, "wOF2") { return "font/woff2" }
+    if signature(s, 31, 139, 8) { return "application/x-gzip" }
+    if signature(s, 80, 75, 3, 4) { return "application/zip" }
+    if signature(s, 82, 97, 114, 33, 26, 7, 0) or signature(s, 82, 97, 114, 33, 26, 7, 1, 0) {
+        return "application/x-rar-compressed"
+    }
+    if signature(s, 55, 122, 188, 175, 39, 28) { return "application/x-7z-compressed" }
+    if signature(s, 0, 97, 115, 109) { return "application/wasm" }
+    for c in s {
+        if c <= 8 or c == 11 or (c >= 14 and c <= 26) or (c >= 28 and c <= 31) { return contentTypeOctetStream }
+    }
+    return "text/plain; charset=utf-8"
+}

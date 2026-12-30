@@ -1,0 +1,80 @@
+package main
+
+use "fmt"
+use "net"
+use "os"
+use "strings"
+
+fun address(s string) !void {
+    let v = try net.parseIp(s)
+    let mapped = v.toV16()
+    if not v.equal(@mapped) { panic("mapped address mismatch") }
+    if v.isV4() {
+        let x = try mapped.toV4()
+        if not v.equal(@x) or len(x.data) != 4 { panic("IPv4 conversion") }
+    } else {
+        switch v.toV4() {
+            .ok(_) :: { panic("invalid conversion") },
+            .err(_) :: {},
+        }
+    }
+    fmt.printf("%s %t %t %t %t %t %t %t %t %t\n", v.string(), v.isV4(), v.isV6(), v.isLoopback(), v.isPrivate(), v.isUnspecified(), v.isMulticast(), v.isLinkLocalUnicast(), v.isLinkLocalMulticast(), v.isGlobalUnicast())
+}
+
+fun network(s string) !void {
+    let block = try net.parseCidr(s)
+    let size = block.mask.size()
+    let original = try net.parseIp(strings.split(s, "/")[0])
+    let start = block.networkAddr()
+    fmt.printf("%s %s %d %d %t %t %t\n", block.string(), block.mask.string(), size.ones, size.bits, block.contains(@original), block.contains(@start), block.contains(@net.ipv4Loopback))
+}
+
+fun item(s string) !void {
+    if strings.contains(s, "/") { try network(s) }
+    else { try address(s) }
+}
+
+fun exercise() !void {
+    let args = os.args()
+    if len(args) > 1 {
+        let data = try os.readFile(args[1])
+        let lines = strings.split(string(data), "\n")
+        for line in lines {
+            switch item(line) {
+                .ok :: {},
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+        return
+    }
+    fmt.println(net.ipv4Zero.string(), net.ipv4Loopback.string(), net.ipv4Broadcast.string(), net.ipv6Zero.string(), net.ipv6Loopback.string())
+    var v = net.ipv6(0x12001, 0xdb8, 0, 0, 0, 0, 0, -1)
+    var copy = v.toV16()
+    copy.data[0] = 0
+    let addr = net.TcpAddr{ ip: v, port: 80, zone: "eth0" }
+    var empty net.UdpAddr
+    let local = net.ipv4(127, 0, 0, 1)
+    if local.network() != "ip" or local.string() != "127.0.0.1" { panic("IP address") }
+    if addr.network() != "tcp" or empty.network() != "udp" { panic("address network") }
+    fmt.println(addr.string(), empty.string(), empty.ip.string())
+    let bad = net.Ip{ data: []byte{0, 15, 255} }
+    let block = net.IpNet{ ip: net.ipv4Loopback, mask: net.ipv4Mask(255, 0, 255, 0) }
+    fmt.println(bad.string(), bad.isGlobalUnicast(), block.string(), block.mask.size().bits)
+    let m = net.cidrMask(120, 128)
+    let mapped = net.ipv4Loopback.toV16()
+    let m4 = net.cidrMask(24, 32)
+    fmt.println(net.ipv4Loopback.mask(@m).string(), mapped.mask(@m4).string(), net.cidrMask(1, 2).string())
+    for pair in []string{"127.0.0.1:80", "[::1]:80", ":0", "[fe80::1%eth0]:65535", "example.com:http", "[::1]", "::1:80", "[a]b:80", "[:[]:1", ":65536", "a:"} {
+        switch net.splitHostPort(pair) {
+            .ok(p) :: { fmt.println(net.joinHostPort(p.host, p.port)) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

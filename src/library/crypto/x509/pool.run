@@ -1,0 +1,136 @@
+package x509
+
+use "crypto/internal/der"
+use "os"
+use "path"
+use "strings"
+use "sync"
+
+// Store immutable identifiers rather than the caller's mutable certificate
+// view. Parse only candidates selected by the raw issuer at verification.
+Anchor struct {
+    encoded string
+    subject string
+    commonName string
+    keyId string
+}
+
+pub fun newCertPool() CertPool {
+    var p CertPool
+    p.subjects = alloc(map[string][]int)
+    p.encoded = alloc(map[string]bool)
+    p.ready = true
+    return p
+}
+
+fun (pool &CertPool) appendAnchor(a Anchor) {
+    if not pool.ready { pool.* = newCertPool() }
+    if hasKey(pool.encoded, a.encoded) { return }
+    pool.encoded[a.encoded] = true
+    let key = a.subject
+    if not hasKey(pool.subjects, key) { pool.subjects[key] = []int{} }
+    pool.subjects[key] = append(pool.subjects[key], len(pool.certs))
+    pool.certs = append(pool.certs, a)
+}
+
+fun (pool &CertPool) include(c @Certificate) {
+    pool.appendAnchor(Anchor{encoded: c.encoded, subject: string(c.rawSubject),
+        commonName: c.subject.commonName, keyId: string(c.subjectKeyId)})
+}
+
+pub fun (pool &CertPool) addCert(cert Certificate) {
+    if cert.encoded == "" or hasKey(pool.encoded, cert.encoded) { return }
+    switch decodeCertificate(cert.encoded) {
+        .ok(c) :: { pool.include(@c) },
+        .err(_) :: {},
+    }
+}
+
+pub fun (pool @CertPool) len() int { return len(pool.certs) }
+
+pub fun (pool @CertPool) contains(name string) bool {
+    for c in pool.certs { if c.commonName == name { return true } }
+    return false
+}
+
+fun (pool @CertPool) copyPool() CertPool {
+    var result = newCertPool()
+    for entry in pool.certs { result.appendAnchor(entry) }
+    return result
+}
+
+fun (pool &CertPool) loadFile(filename string) {
+    if not os.isFile(filename) { return }
+    var pem der.Pem
+    switch os.readFileLimited(filename, 33554432) {
+        .ok(data) :: { pem = der.blocks(data) },
+        .err(_) :: { return },
+    }
+    for {
+        switch pem.nextBlock() {
+            .err(_) :: { return },
+            .ok(item) :: {
+                if item.label == "" { return }
+                if item.label == "CERTIFICATE" {
+                    switch parseCertificate(item.data) {
+                        .ok(c) :: { pool.include(@c) },
+                        .err(_) :: {},
+                    }
+                }
+            },
+        }
+    }
+}
+
+fun (pool &CertPool) loadDir(directory string) {
+    if directory == "" { return }
+    switch os.readDirFileNames(directory) {
+        .ok(entries) :: {
+            for entry in entries {
+                pool.loadFile(path.join(directory, entry))
+            }
+        },
+        .err(_) :: {},
+    }
+}
+
+fun env(name string) string {
+    switch os.getenv(name) {
+        .some(value) :: { return value },
+        .null :: { return "" },
+    }
+}
+
+var rootsLock sync.Mutex
+var storedFile string
+var storedDir string
+var storedRoots CertPool
+
+// Load the first usable local bundle or an explicitly configured trust
+// store. The caller always receives a fresh pool. No online fallback.
+pub fun systemCertPool() !CertPool {
+    let file = env("SSL_CERT_FILE")
+    let directory = env("SSL_CERT_DIR")
+    rootsLock.lock()
+    defer rootsLock.unlock()
+    if storedRoots.ready and file == storedFile and directory == storedDir {
+        return storedRoots.copyPool()
+    }
+    var pool = newCertPool()
+    if file != "" or directory != "" {
+        if file != "" { pool.loadFile(file) }
+        for d in strings.split(directory, ":") { pool.loadDir(d) }
+    } else {
+        for filename in []string{"/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"} {
+            pool.loadFile(filename)
+            if pool.len() != 0 { break }
+        }
+        if pool.len() == 0 { pool.loadDir("/system/etc/security/cacerts") }
+    }
+    if pool.len() == 0 { return CertError.untrustedRoot }
+    storedFile = file
+    storedDir = directory
+    storedRoots = pool.copyPool()
+    return .ok(pool)
+}

@@ -1,0 +1,92 @@
+package main
+
+use "crypto/ecdh"
+use "crypto/ecdsa"
+use "crypto/ed25519"
+use "crypto/sha256"
+use "crypto/subtle"
+use "crypto/x25519"
+use "encoding/hex"
+use "fmt"
+
+fun sign(curve ecdsa.Curve, size int) !void {
+    let key = try ecdsa.generateKey(curve)
+    let public = key.concretePublic()
+    let encoded = public.bytes()
+    let imported = try ecdsa.newPrivateKey(curve, key.bytes())
+    if not subtle.constantTimeCompare(imported.public().bytes(), encoded) { panic("imported key") }
+    switch ecdsa.newPrivateKey(curve, key.bytes()[1..]) {
+        .ok(_) :: { panic("short scalar") },
+        .err(_) :: {},
+    }
+    if len(key.bytes()) != size or len(encoded) != size * 2 + 1 or encoded[0] != 4 { panic("key size") }
+    if not subtle.constantTimeCompare(key.public().bytes(), encoded) { panic("public") }
+    if not subtle.constantTimeCompare(key.publicKey().bytes(), encoded) { panic("publicKey") }
+    var hash = sha256.new()
+    try hash.write("interoperability")
+    let digest = hash.sum([]byte{})
+    let sig = try ecdsa.signASN1(@key, digest)
+    if not ecdsa.verifyASN1(@public, digest, sig) { panic("ECDSA") }
+    if ecdsa.verifyASN1(@public, digest, sig[..len(sig) - 1]) { panic("short signature") }
+    if not subtle.constantTimeCompare(sig, try ecdsa.signASN1(@key, digest)) { panic("determinism") }
+    fmt.println(hex.encode(try key.sign("interoperability")))
+    fmt.println(hex.encode(encoded), hex.encode(sig))
+}
+
+fun agree(curve ecdh.Curve, size int, publicSize int) !void {
+    let a = try ecdh.generateKey(curve)
+    let b = try ecdh.generateKey(curve)
+    let u = a.publicKey()
+    let v = try ecdh.newPublicKey(curve, b.publicKey().bytes())
+    switch ecdh.newPublicKey(curve, v.bytes()[1..]) {
+        .ok(_) :: { panic("short peer key") },
+        .err(_) :: {},
+    }
+    if len(a.bytes()) != size or len(u.bytes()) != publicSize { panic("key size") }
+    if not subtle.constantTimeCompare(a.public().bytes(), u.bytes()) { panic("public") }
+    let x = try a.ecdh(@v)
+    let y = try b.ecdh(@u)
+    if len(x) != size or not subtle.constantTimeCompare(x, y) { panic("ECDH") }
+}
+
+fun check() !void {
+    try agree(ecdh.Curve.p256, 32, 65)
+    try agree(ecdh.Curve.p384, 48, 97)
+    try agree(ecdh.Curve.x25519, 32, 32)
+    try sign(ecdsa.Curve.p256, 32)
+    try sign(ecdsa.Curve.p384, 48)
+    try sign(ecdsa.Curve.p521, 66)
+    let seed = try hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let key = try ed25519.newKeyFromSeed(seed)
+    let public = key.concretePublic()
+    let raw = public.bytes()
+    if not subtle.constantTimeCompare(key.seed(), seed) { panic("seed") }
+    if not subtle.constantTimeCompare(key.public().bytes(), raw) { panic("public") }
+    if not subtle.constantTimeCompare(key.publicKey().bytes(), raw) { panic("publicKey") }
+    if len(key.bytes()) != 64 { panic("key bytes") }
+    let checked = try ed25519.newPublicKey(raw)
+    let sig = ed25519.sign(@key, []byte{})
+    if not subtle.constantTimeCompare(try key.sign([]byte{}), sig) { panic("Signer") }
+    if not ed25519.verify(@checked, []byte{}, sig) or ed25519.verify(@checked, "abc", sig) { panic("Ed25519") }
+    fmt.println(hex.encode(raw), hex.encode(sig))
+    let scalar = try hex.decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let peer = try hex.decode("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    fmt.println(hex.encode(try x25519.scalarBaseMult(scalar)), hex.encode(try x25519.scalarMult(scalar, peer)))
+    let pair = try x25519.generateKey()
+    let secret = pair[1]
+    let first = pair[0]
+    let second = secret.publicKey()
+    let original = secret.bytes()
+    let projected = secret.public().bytes()
+    if len(original) != 32 or len(projected) != 32 { panic("X25519 key size") }
+    if not subtle.constantTimeCompare(first.bytes(), projected) { panic("X25519 projection") }
+    if not subtle.constantTimeCompare(try x25519.scalarBaseMult(original), second.bytes()) { panic("X25519 serialization") }
+    var publicCopy = first.bytes()
+    publicCopy[0] = byte(int(publicCopy[0]) + 1)
+    if not subtle.constantTimeCompare(first.bytes(), projected) { panic("X25519 public alias") }
+    if not subtle.constantTimeCompare(try secret.ecdh(@first), try secret.ecdh(@second)) { panic("X25519 public") }
+}
+
+pub fun main() {
+    switch check() { .ok :: {}, .err(e) :: { panic(e) } }
+}

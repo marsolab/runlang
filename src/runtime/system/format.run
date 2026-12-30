@@ -216,6 +216,23 @@ fun defaultText(buf &FormatBuffer, value @CAny) {
 fun formatArgument(buf &FormatBuffer, value @CAny, verb int, start int, length int) {
     switch verb {
         'v' :: { defaultText(buf, value) },
+        'T' :: {
+            switch value.tag {
+                boolTag :: { appendView(buf, CString("bool")) },
+                stringTag :: { appendView(buf, CString("string")) },
+                intTag, uintTag, floatTag :: {
+                    if value.tag == intTag and value.bits == 64 { appendView(buf, CString("int")) }
+                    else if value.tag == uintTag and value.bits == 8 { appendView(buf, CString("byte")) }
+                    else {
+                        if value.tag == intTag { appendChar(buf, 'i') }
+                        else if value.tag == uintTag { appendChar(buf, 'u') }
+                        else { appendChar(buf, 'f') }
+                        appendInteger(buf, u64(value.bits), false, 'd', 0, 0)
+                    }
+                },
+                _ :: { defaultText(buf, value) },
+            }
+        },
         's' :: {
             if value.tag != stringTag {
                 defaultText(buf, value)
@@ -340,7 +357,7 @@ pub fun runFmtSprintlnArgs(args @CAny, count CSize) CString {
     return finishText(&buf)
 }
 
-/// The formatted print routine accepts %d, %s, %f, %v, %t, %x, %o, %b, %e, %E, %g, %G verbs.
+/// The formatted print routine accepts %d, %s, %f, %v, %T, %t, %x, %o, %b, %e, %E, %g, %G verbs.
 /// Mismatched arg count produces %!(MISSING) or %!(EXTRA ...) markers.
 pub fun runFmtPrintfArgs(format CString, args @CAny, count CSize) {
     var buf FormatBuffer

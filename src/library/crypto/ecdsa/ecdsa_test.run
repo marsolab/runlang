@@ -27,11 +27,11 @@ test "generateKey produces valid P384 key" (t &testing.T) {
 
 test "public returns correct public key" (t &testing.T) {
     var priv = try generateKey(Curve.p256)
-    var pub = priv.public()
+    var publicKey = priv.concretePublic()
 
-    t.assert(pub.curve == Curve.p256)
-    t.assert(len(pub.x) == p256KeySize)
-    t.assert(len(pub.y) == p256KeySize)
+    t.assert(publicKey.curve == Curve.p256)
+    t.assert(len(publicKey.x) == p256KeySize)
+    t.assert(len(publicKey.y) == p256KeySize)
 }
 
 test "signASN1 produces valid ASN1 signature" (t &testing.T) {
@@ -46,7 +46,7 @@ test "signASN1 produces valid ASN1 signature" (t &testing.T) {
 
     var sig = try signASN1(@priv, hash)
 
-    // ASN.1 SEQUENCE starts with 0x30.
+    // ASN[1] SEQUENCE starts with 0x30.
     t.assert(len(sig) > 6)
     t.assert(sig[0] == 0x30)
 }
@@ -74,7 +74,7 @@ test "signASN1 is deterministic" (t &testing.T) {
 
 test "verifyASN1 accepts valid signature" (t &testing.T) {
     var priv = try generateKey(Curve.p256)
-    var pub = priv.public()
+    var publicKey = priv.concretePublic()
 
     var hash = alloc([]byte, 0)
     var i = 0
@@ -84,12 +84,12 @@ test "verifyASN1 accepts valid signature" (t &testing.T) {
     }
 
     var sig = try signASN1(@priv, hash)
-    var valid = verifyASN1(@pub, hash, sig)
+    var valid = verifyASN1(@publicKey, hash, sig)
     t.assert(valid)
 }
 
 test "verifyASN1 rejects malformed signature" (t &testing.T) {
-    var pub = PublicKey{
+    var publicKey = PublicKey{
         curve: Curve.p256,
         x: alloc([]byte, 0),
         y: alloc([]byte, 0),
@@ -99,8 +99,8 @@ test "verifyASN1 rejects malformed signature" (t &testing.T) {
     badSig = append(badSig, 0x00)
     badSig = append(badSig, 0x01)
 
-    var valid = verifyASN1(@pub, alloc([]byte, 0), badSig)
-    t.assert(!valid)
+    var valid = verifyASN1(@publicKey, alloc([]byte, 0), badSig)
+    t.assert(not valid)
 }
 
 test "encodeASN1Integer produces valid encoding" (t &testing.T) {
@@ -146,8 +146,8 @@ test "decodeASN1Signature round-trips" (t &testing.T) {
 
 test "public key bytes starts with 0x04" (t &testing.T) {
     var priv = try generateKey(Curve.p256)
-    var pub = priv.public()
-    var pubBytes = pub.bytes()
+    var publicKey = priv.concretePublic()
+    var pubBytes = publicKey.bytes()
 
     // Uncompressed point format.
     t.assert(pubBytes[0] == 0x04)

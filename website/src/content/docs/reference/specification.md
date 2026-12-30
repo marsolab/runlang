@@ -774,14 +774,13 @@ for the target matrix and supported features.
 
 ## Testing
 
-`run test` discovers functions named `test_*` and checks their source files
-without executing the test bodies. Named `test` blocks and `bench` blocks
-are [proposed syntax](/stdlib/testing-rfc/). For a working example, see
-[Testing](/tour/35-testing/).
+`run test` executes named test blocks and functions named `test_*` in a
+native binary per package. See [Testing](/tour/35-testing/) for table
+cases, benchmarks, fuzz inputs and command-line options.
 
 ## Standard Library
 
-The [package catalog](/stdlib/packages/) describes implemented and planned APIs.
+See the [package guide](/stdlib/packages/) for behavior and the [function and method reference](/stdlib/api/) for public declarations.
 
 - `io` — readers, writers, buffered I/O
 - `os` — file system, processes, environment

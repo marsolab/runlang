@@ -4,77 +4,107 @@ sidebar:
   order: 35
 ---
 
-`run test` discovers functions whose names start with `test_` and type-checks
-the files that define them. A `PASS` means the file passed these checks.
-The command does **not** execute test bodies.
+`run test` builds a native executable for each package and runs the selected
+tests. A failed assertion, unhandled error, process failure or timeout makes
+the command exit with a nonzero status.
 
 ## Writing tests
 
-Save this example as `addition_test.run`. The explicit call in `main` lets
-you run the check as a program.
+Save this example as `addition_test.run`.
 
 ```go
-package main
+package sample
 
-use "fmt"
-use "os"
+fun add(a int, b int) int { return a + b }
 
-fun add(a int, b int) int {
-    return a + b
+test "addition works" (t) {
+    t.expect(add(2, 3), t.eq(5))
+    t.assert_eq(add(-1, 1), 0)
 }
 
-fun test_addition() {
-    if add(2, 3) != 5 {
-        fmt.eprintln("expected 2 + 3 to equal 5")
-        os.exit(1)
-    }
-}
-
-pub fun main() {
-    test_addition()
+for test "addition" in [
+    "positive" :: { x: 2, y: 3, want: 5 },
+    "negative" :: { x: -1, y: 1, want: 0 },
+] (t) {
+    t.expect(add(row.x, row.y), t.eq(row.want))
 }
 ```
-
-## Checking and running the example
 
 ```sh
-run test --verbose addition_test.run
-run run addition_test.run
+run test -v addition_test.run
+run test --filter negative .
 ```
 
-Change `return a + b` to `return a - b` and repeat both commands. The types
-still match, so `run test` reports a pass. The second command executes
-`main`, prints the error and exits with status 1.
+Change `a + b` to `a - b` to see the failure report. `t.expect` and
+`t.error` record a failure and continue the test. A failing `t.assert`,
+`t.fatal`, `t.failNow` or `t.skip` ends the body. Use `defer` for cleanup.
+The runner shows failed tests and their logs by default. `-v` or
+`--verbose` also shows passes, skips and logs from successful tests.
 
 ## Discovering tests
 
-Pass a file or directory to `run test`. It searches directories recursively.
-Use `--filter` to select names containing a substring. The compiler still
-checks the entire source file for each selected function.
+A directory argument searches packages recursively. `--filter` selects
+names containing the given text. An explicit `*_test.run` file includes
+ordinary source files from its package. External tests in a different
+package use imports. A function named `test_example` with no parameters
+or one `&testing.T` parameter is also a test. Directory builds exclude
+`*_test.run` files. Ordinary builds strip named test and benchmark blocks.
 
-```sh
-run test .
-run test --verbose --filter addition .
-```
+Use `test beforeAll { ... }` and `test afterAll { ... }` for a file's
+setup and teardown. `beforeEach` and `afterEach` run around each case.
+Call `t.tempDir()` for a directory owned by the test. The runner cleans
+it up after the test and its subtests return.
 
-Directory builds skip files ending in `_test.run`. You can pass one of
-those files explicitly to `run check` or `run run`. A single file includes
-its imports, so keep this example self-contained.
-
-## Proposed test and benchmark blocks
-
-The [testing RFC](/stdlib/testing-rfc/) proposes named blocks with a test
-context and composable assertions. The compiler reports the following
-syntax as unsupported. Use a function such as `fun test_addition()` today.
+## Subtests and parallel execution
 
 ```go
-test "addition works" (t) {
-    t.expect(add(2, 3), t.eq(5))
+package sample
+
+use "testing"
+
+test "parallel example" (t) {
+    t.parallel()
+    t.run("a child", fun(child &testing.T) {
+        child.log(child.name())
+    })
 }
 ```
 
-The RFC includes examples of [table-driven cases](/stdlib/testing-rfc/#table-driven-tests-first-class),
-[subtests](/stdlib/testing-rfc/#subtests), [fuzzing with seed inputs](/stdlib/testing-rfc/#fuzzing-first-class),
-[`bench` blocks](/stdlib/testing-rfc/#benchmarks) and [setup and teardown hooks](/stdlib/testing-rfc/#test-lifecycle-hooks).
-It also describes [proposed command-line options](/stdlib/testing-rfc/#test-runner-cli)
-for parallel execution and coverage.
+Call `t.parallel()` first. Parallel top-level tests resume on green threads
+after the sequential tests. `--parallel N` limits concurrency and defaults
+to the CPU count. Parallel subtest callbacks wait for their parent body to
+return and run on its thread, where their captured values live.
+`--timeout 30s` sets a package deadline. The default is ten minutes and
+`--timeout 0` disables it. A process exit can interrupt cleanup.
+
+## Benchmarks and fuzz inputs
+
+```go
+package sample
+
+use "strconv"
+
+test "integer roundtrip" fuzz(n int) seed [0, -1, 123] (t) {
+    t.assert_eq(try strconv.atoi(strconv.itoa(n)), n)
+}
+
+bench "integer format" (b) {
+    for i in 0..b.n { strconv.itoa(i) }
+}
+```
+
+A normal run replays the seeds and saved inputs from
+`testdata/fuzz/<name>/`. Fuzz inputs may be `int`, `bool`, `f64`, `string`
+or `[]byte`. For several arguments use tuples such as
+`seed [(1, "a"), (2, "b")]`. `--fuzz` selects tests by regular expression
+and mutates the corpus. A failing assertion saves the input for replay.
+
+```sh
+run test --fuzz roundtrip --fuzztime 5s .
+run test --bench format --benchtime 1s .
+```
+
+Both durations default to one second. Use an iteration count such as
+`--benchtime 100x` or `--fuzztime 20x` for a fixed budget. Benchmarks
+report nanoseconds per operation and can use `b.bytesPerOp` and
+`b.reportMetric` for additional measurements.

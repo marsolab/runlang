@@ -50,11 +50,49 @@ fun tcpWouldBlock(code i32) bool {
     return code == 11
 }
 
+fun bind(fd CSize, addr CPtr, length i32) i32
+fun listen(fd CSize, backlog i32) i32
+fun accept(fd CSize, addr CPtr, length &i32) CSize
+fun shutdown(fd CSize, how i32) i32
+fun recvfrom(fd CSize, data CPtr, count CSize, flags i32, addr CPtr, length &i32) int
+fun sendto(fd CSize, data CPtr, count CSize, flags i32, addr CPtr, length i32) int
+fun if_nametoindex(name CChars) u32
+
+fun tcpCode(linux i32, darwin i32, windows i32) i32 {
+    if unsafe.defined(_WIN32) { return windows }
+    if unsafe.defined(__APPLE__) { return darwin }
+    return linux
+}
+
 fun tcpFailure(code i32) int {
-    if code == -1 or code == 10060 or code == 110 or code == 60 { return fileFailure(CString("net: timeout")) }
-    if code == 10061 or code == 111 or code == 61 { return fileFailure(CString("net: connection refused")) }
-    if code == 10054 or code == 104 or code == 54 { return fileFailure(CString("net: connection reset")) }
+    if code == -1 or code == tcpCode(110, 60, 10060) { return fileFailure(CString("NetError.timeout")) }
+    if code == -2 or code == tcpCode(32, 32, 10058) or code == tcpCode(9, 9, 10038) { return fileFailure(CString("NetError.connectionClosed")) }
+    if code == -3 or code == tcpCode(22, 22, 10022) { return fileFailure(CString("NetError.invalidAddress")) }
+    if code == -4 or code == tcpCode(95, 45, 10045) or code == tcpCode(97, 47, 10047) { return fileFailure(CString("net: operation is not supported on this target")) }
+    if code == -5 or code == tcpCode(111, 61, 10061) { return fileFailure(CString("net: connection refused")) }
+    if code == tcpCode(104, 54, 10054) { return fileFailure(CString("NetError.connectionReset")) }
+    if code == tcpCode(103, 53, 10053) { return fileFailure(CString("NetError.connectionAborted")) }
+    if code == tcpCode(98, 48, 10048) { return fileFailure(CString("NetError.addressInUse")) }
+    if code == tcpCode(99, 49, 10049) { return fileFailure(CString("NetError.addressNotAvailable")) }
+    if code == tcpCode(113, 65, 10065) { return fileFailure(CString("NetError.hostUnreachable")) }
+    if code == tcpCode(101, 51, 10051) { return fileFailure(CString("NetError.networkUnreachable")) }
+    if code == tcpCode(100, 50, 10050) { return fileFailure(CString("NetError.networkDown")) }
+    if code == tcpCode(90, 40, 10040) { return fileFailure(CString("net: message too long")) }
+    if code == tcpCode(13, 13, 10013) { return fileFailure(CString("net: permission denied")) }
+    if code == tcpCode(24, 24, 10024) { return fileFailure(CString("net: too many open files")) }
     return fileFailure(CString("net: socket I/O failed"))
+}
+
+fun socketStartup() bool {
+    if unsafe.defined(_WIN32) {
+        var data StartupData
+        return _WSAStartup(0x202, &data) == 0
+    }
+    return true
+}
+
+fun socketCleanup() {
+    if unsafe.defined(_WIN32) { _WSACleanup() }
 }
 
 fun tcpDispose(fd CSize) i32 {
@@ -77,171 +115,598 @@ fun tcpConfigure(fd CSize) bool {
     }
 }
 
-// The event driver's wait has no timeout parameter. Bound connect with
-// poll and release the processor while waiting. Windows' scheduler poller
-// handles CRT pipes only, so use Winsock readiness for its sockets.
-fun tcpPoll(fd CSize, output bool, deadline int) i32 {
-    for true {
-        wait := -1
-        if deadline != 0 {
-            left := deadline - runRuntimeMonotonicNanos()
-            if left <= 0 { return -1 }
-            wait = (left - 1) / 1000000 + 1
-            if wait > 2147483647 { wait = 2147483647 }
-        }
-        var rc i32
-        runEntersyscall()
-        if unsafe.defined(_WIN32) {
-            var entry WinTcpPoll
-            entry.fd = fd
-            entry.events = i16(if output :: 16 else 256)
-            rc = _WSAPoll(&entry, 1, i32(wait))
-        } else {
-            var entry TcpPoll
-            entry.fd = i32(fd)
-            entry.events = i16(if output :: 4 else 1)
-            rc = poll(&entry, CSize(1), i32(wait))
-        }
-        code := if rc < 0 :: tcpError() else i32(0)
-        runExitsyscall()
-        if rc > 0 { return 0 }
-        if rc < 0 and code != 4 and code != 10004 { return code }
-    }
-    return -1
+// Transport copies in interfaces and tasks share a monotonically assigned
+// handle. Remove the handle before waking waiters. Hold the OS descriptor
+// until the last in-flight syscall returns to prevent descriptor reuse.
+type SocketState struct {
+    next &SocketState
+    id int
+    refs int
+    fd CSize
+    poller CPoll
+    readLimit int
+    writeLimit int
+    domain i32
+    packet bool
+    connected bool
+    unlinkPath bool
+    path SocketStorage
+}
+type SocketBucket struct { head &SocketState }
+var socketBuckets [256]SocketBucket
+var socketLock CMutex = unsafe.constant(RUN_MUTEX_INITIALIZER)
+var lastSocketId int
+
+fun socketBucket(id int) &SocketBucket {
+    return &socketBuckets[unsafe.bitAnd(id, 255)]
 }
 
-fun tcpWait(fd CSize, output bool) i32 {
-    if unsafe.defined(_WIN32) { return tcpPoll(fd, output, 0) }
-    else {
-        if unsafe.address(runCurrentG()) == 0 { return tcpPoll(fd, output, 0) }
-        var pd CPoll
-        pd.fd = i32(fd)
-        if runPollOpen(&pd) != 0 { return -2 }
-        runPollWait(&pd, CEvents(if output :: pollWrite else pollRead))
-        runPollClose(&pd)
+fun socketRegister(fd CSize, domain i32, packet bool, connected bool, path int) int {
+    state := unsafe.pointer(SocketState, zeroAlloc(unsafe.sizeOf(SocketState)))
+    state.fd = fd
+    state.refs = 1
+    state.domain = domain
+    state.packet = packet
+    state.connected = connected
+    state.poller.fd = i32(fd)
+    if path != 0 {
+        state.unlinkPath = true
+        copyBytes(unsafe.address(&state.path), path, 108)
+    }
+    if not unsafe.defined(_WIN32) {
+        if runPollOpen(&state.poller) != 0 {
+            free(CPtr(unsafe.address(state)))
+            tcpDispose(fd)
+            return tcpFailure(-2)
+        }
+    }
+    runMutexLock(&socketLock)
+    lastSocketId = lastSocketId + 1
+    id := lastSocketId
+    state.id = id
+    bucket := socketBucket(id)
+    state.next = bucket.head
+    bucket.head = state
+    runMutexUnlock(&socketLock)
+    return sysResult(id, 0)
+}
+
+fun socketAcquire(id int, closing bool) &SocketState {
+    runMutexLock(&socketLock)
+    link := &socketBucket(id).head
+    for unsafe.address(link.*) != 0 and link.*.id != id { link = &link.*.next }
+    state := link.*
+    if unsafe.address(state) != 0 {
+        if closing { link.* = state.next }
+        else { state.refs = state.refs + 1 }
+    }
+    runMutexUnlock(&socketLock)
+    return state
+}
+
+fun socketRelease(state &SocketState) i32 {
+    runMutexLock(&socketLock)
+    state.refs = state.refs - 1
+    last := state.refs == 0
+    runMutexUnlock(&socketLock)
+    if not last { return 0 }
+    var code i32
+    if tcpDispose(state.fd) != 0 { code = tcpError() }
+    socketCleanup()
+    free(CPtr(unsafe.address(state)))
+    return code
+}
+
+pub fun runNativeTcpClose(id int) int {
+    state := socketAcquire(id, true)
+    if unsafe.address(state) == 0 { return tcpFailure(-2) }
+    var error i32
+    if unsafe.defined(_WIN32) {
+        lockPoller()
+        state.poller.closing = true
+        unlockPoller()
+    } else {
+        runPollClose(&state.poller)
+        if state.unlinkPath and unlink(CChars(unsafe.address(&state.path))) != 0 {
+            code := tcpError()
+            if code != 2 { error = code }
+        }
+    }
+    code := socketRelease(state)
+    if error != 0 { return tcpFailure(error) }
+    if code != 0 { return tcpFailure(code) }
+    return sysResult(0, 0)
+}
+
+fun socketLimit(state &SocketState, output bool) &int {
+    if output { return &state.writeLimit }
+    return &state.readLimit
+}
+
+fun socketStatus(state &SocketState, output bool) i32 {
+    lockPoller()
+    limit := socketLimit(state, output).*
+    closed := state.poller.closing
+    unlockPoller()
+    if closed { return -2 }
+    if limit != 0 and limit <= runRuntimeMonotonicNanos() { return -1 }
+    return 0
+}
+
+// Foreign threads cannot park in the scheduler. Bound their poll interval
+// so that a concurrent close or change of deadline also takes effect there.
+// Winsock uses WSAPoll because the Windows event driver handles CRT pipes.
+fun socketPoll(fd CSize, output bool, deadline int, shared bool) i32 {
+    wait := if shared :: 10 else -1
+    if deadline != 0 {
+        left := deadline - runRuntimeMonotonicNanos()
+        if left <= 0 { return -1 }
+        millis := (left - 1) / 1000000 + 1
+        if wait < 0 or millis < wait { wait = millis }
+        if wait > 2147483647 { wait = 2147483647 }
+    }
+    var rc i32
+    runEntersyscall()
+    if unsafe.defined(_WIN32) {
+        var entry WinTcpPoll
+        entry.fd = fd
+        entry.events = i16(if output :: 16 else 256)
+        rc = _WSAPoll(&entry, 1, i32(wait))
+    } else {
+        var entry TcpPoll
+        entry.fd = i32(fd)
+        entry.events = i16(if output :: 4 else 1)
+        rc = poll(&entry, CSize(1), i32(wait))
+    }
+    code := if rc < 0 :: tcpError() else i32(0)
+    runExitsyscall()
+    if rc == 0 or code == 4 or code == 10004 { return -6 }
+    return code
+}
+
+fun socketWait(state &SocketState, output bool) i32 {
+    limit := socketLimit(state, output)
+    if not unsafe.defined(_WIN32) and unsafe.address(runCurrentG()) != 0 {
+        pollWaitUntil(&state.poller, CEvents(if output :: pollWrite else pollRead), limit)
         return 0
     }
+    lockPoller()
+    deadline := limit.*
+    unlockPoller()
+    code := socketPoll(state.fd, output, deadline, true)
+    return if code == -6 :: i32(0) else code
 }
 
 fun tcpConnect(fd CSize, address CPtr, length i32, deadline int) i32 {
-    if not tcpConfigure(fd) { return tcpError() }
+    if deadline != 0 and runRuntimeMonotonicNanos() >= deadline { return -1 }
     if connect(fd, address, length) == 0 { return 0 }
     code := tcpError()
-    if code != 115 and code != 36 and code != 10035 and code != 4 { return code }
-    status := if deadline == 0 :: tcpWait(fd, true) else tcpPoll(fd, true, deadline)
-    if status != 0 { return status }
+    if code != tcpCode(115, 36, 10035) and code != 4 and code != 10004 { return code }
+    if not unsafe.defined(_WIN32) and unsafe.address(runCurrentG()) != 0 {
+        var pd CPoll
+        pd.fd = i32(fd)
+        if runPollOpen(&pd) != 0 { return -2 }
+        pollWaitUntil(&pd, CEvents(pollWrite), &deadline)
+        runPollClose(&pd)
+    } else {
+        status := socketPoll(fd, true, deadline, false)
+        for status == -6 { status = socketPoll(fd, true, deadline, false) }
+        if status != 0 { return status }
+    }
+    if deadline != 0 and runRuntimeMonotonicNanos() >= deadline { return -1 }
     var error i32
     size := i32(4)
-    linux := unsafe.defined(__linux__)
-    // Completion of a failed connect is writable too. Check SO_ERROR.
-    if getsockopt(fd, i32(if linux :: 1 else 0xffff), i32(if linux :: 4 else 0x1007), &error, &size) != 0 { return tcpError() }
+    if getsockopt(fd, tcpCode(1, 0xffff, 0xffff), tcpCode(4, 0x1007, 0x1007), &error, &size) != 0 { return tcpError() }
     return error
 }
 
-fun tcpAddress(out int, address int, ipv6 bool) {
+// Each Internet endpoint stores width, port and address in network order,
+// then a 32-bit scope ID at offset 19 in host byte order. Unix endpoints
+// store a byte length followed by the filename. All supported ABIs use
+// little-endian integers. The larger stride also holds sockaddr_un.
+let socketStride = 112
+
+fun socketInet6() i32 { return tcpCode(10, 30, 23) }
+
+fun socketAddress(out int, address int, length i32, domain i32) {
+    if domain == 1 {
+        n := int(length) - 2
+        if n < 0 { n = 0 }
+        if n > 108 { n = 108 }
+        // Darwin can report a padded all-zero sockaddr for an unnamed
+        // peer. Only Linux represents abstract names with a leading NUL.
+        if not unsafe.defined(__linux__) and n > 0 and unsafe.loadByte(address + 2) == 0 { n = 0 }
+        if n > 0 and unsafe.loadByte(address + 2) != 0 {
+            end := findByte(address + 2, 0, n)
+            if end >= 0 { n = end }
+        }
+        unsafe.storeByte(out, byte(n))
+        if n > 0 {
+            copyBytes(out + 1, address + 2, n)
+            if unsafe.loadByte(out + 1) == 0 { unsafe.storeByte(out + 1, 64) }
+        }
+        return
+    }
+    ipv6 := domain == socketInet6()
     size := if ipv6 :: 16 else 4
     unsafe.storeByte(out, byte(size))
     copyBytes(out + 1, address + 2, 2)
     copyBytes(out + 3, address + (if ipv6 :: 8 else 4), size)
+    if ipv6 { copyBytes(out + 19, address + 24, 4) }
 }
 
-fun tcpDial(host CChars, service CChars, family int, deadline int, out int) int {
-    var hints TcpInfo
-    ipv6 := if unsafe.defined(_WIN32) :: 23 else if unsafe.defined(__APPLE__) :: 30 else 10
-    hints.family = i32(if family == 4 :: 2 else if family == 6 :: ipv6 else 0)
-    hints.kind = 1
-    hints.protocol = 6
-    var list &TcpInfo
-    runEntersyscall()
-    rc := getaddrinfo(host, service, @hints, &list)
-    runExitsyscall()
-    if rc != 0 { return fileFailure(CString("net: host not found")) }
-    var item = list
-    code := i32(-2)
-    for unsafe.address(item) != 0 {
-        candidate := item
-        item = item.next
-        if candidate.family != 2 and int(candidate.family) != ipv6 { continue }
-        if deadline != 0 and runRuntimeMonotonicNanos() >= deadline {
-            code = -1
-            break
+fun socketPack(address int, endpoint int, domain i32, remote bool) i32 {
+    n := int(unsafe.loadByte(endpoint))
+    size := 16
+    if domain == 1 {
+        limit := if unsafe.defined(__APPLE__) :: 104 else 108
+        abstract := unsafe.defined(__linux__) and unsafe.loadByte(endpoint + 1) == 64
+        if n == 0 or n > limit or (not abstract and n == limit) { return -3 }
+        if not abstract and findByte(endpoint + 1, 0, n) >= 0 { return -3 }
+        copyBytes(address + 2, endpoint + 1, n)
+        if abstract { unsafe.storeByte(address + 2, 0) }
+        size = n + 2
+        if not abstract { size = size + 1 }
+    } else {
+        copyBytes(address + 2, endpoint + 1, 2)
+        if domain == socketInet6() {
+            size = 28
+            if n == 4 {
+                unsafe.storeByte(address + 18, 255)
+                unsafe.storeByte(address + 19, 255)
+                copyBytes(address + 20, endpoint + 3, 4)
+            } else if n == 16 {
+                copyBytes(address + 8, endpoint + 3, 16)
+                copyBytes(address + 24, endpoint + 19, 4)
+            } else if n != 0 { return -3 }
+            else if remote { unsafe.storeByte(address + 23, 1) }
+        } else if n == 4 {
+            copyBytes(address + 4, endpoint + 3, 4)
+        } else if n != 0 { return -3 }
+        else if remote {
+            unsafe.storeByte(address + 4, 127)
+            unsafe.storeByte(address + 7, 1)
         }
-        addr := if unsafe.defined(__GLIBC__) :: candidate.first else candidate.second
-        fd := socket(candidate.family, 1, 6)
-        if i32(fd) == -1 {
-            code = tcpError()
-            continue
+    }
+    if unsafe.defined(__APPLE__) {
+        unsafe.storeByte(address, byte(size))
+        unsafe.storeByte(address + 1, byte(domain))
+    } else { unsafe.store16(address, domain) }
+    return i32(size)
+}
+
+fun socketLocal(fd CSize, out int, domain i32) i32 {
+    var local SocketStorage
+    size := i32(unsafe.sizeOf(SocketStorage))
+    if getsockname(fd, CPtr(unsafe.address(&local)), &size) != 0 { return tcpError() }
+    socketAddress(out, unsafe.address(&local), size, domain)
+    return 0
+}
+
+fun socketOption(fd CSize, level i32, option i32, value i32) i32 {
+    arg := value
+    if setsockopt(fd, level, option, &arg, 4) != 0 { return tcpError() }
+    return 0
+}
+
+fun socketOpen(mode int, family int, deadline int, endpoints int) int {
+    dial := mode % 2 == 0
+    datagram := mode == 3 or mode == 4
+    local := mode >= 5
+    peer := endpoints + socketStride
+    if local and unsafe.defined(_WIN32) { return tcpFailure(-4) }
+    domain := i32(2)
+    if local { domain = 1 }
+    else if family == 6 or (family == 0 and not dial) { domain = socketInet6() }
+    kind := i32(if datagram :: 2 else if mode >= 7 :: 5 else 1)
+    fd := socket(domain, kind, 0)
+    if i32(fd) == -1 and family == 0 and domain == socketInet6() {
+        domain = 2
+        fd = socket(domain, kind, 0)
+    }
+    if i32(fd) == -1 { return tcpFailure(tcpError()) }
+    var code i32
+    if not tcpConfigure(fd) { code = tcpError() }
+    if code == 0 and not local and not dial and not datagram and not unsafe.defined(_WIN32) {
+        code = socketOption(fd, tcpCode(1, 0xffff, 0xffff), tcpCode(2, 4, 4), 1)
+    }
+    if code == 0 and domain == socketInet6() {
+        code = socketOption(fd, 41, tcpCode(26, 27, 27), i32(flag(family == 6)))
+    }
+    if code == 0 and not local and not datagram {
+        code = socketOption(fd, 6, 1, 1)
+    }
+
+    var bindAddress SocketStorage
+    var path int
+    if code == 0 and (not dial or unsafe.loadByte(endpoints) != 0 or (not local and unsafe.load16(endpoints + 1) != 0)) {
+        address := unsafe.address(&bindAddress)
+        length := socketPack(address, endpoints, domain, false)
+        if length < 0 { code = length }
+        else if bind(fd, CPtr(address), length) != 0 { code = tcpError() }
+        else if local and unsafe.loadByte(address + 2) != 0 { path = address + 2 }
+    }
+    if code == 0 and dial {
+        var address SocketStorage
+        length := socketPack(unsafe.address(&address), peer, domain, true)
+        if length < 0 { code = length }
+        else {
+            code = tcpConnect(fd, CPtr(unsafe.address(&address)), length, deadline)
+            if local and code == 2 { code = -5 }
+            if code == 0 { socketAddress(peer, unsafe.address(&address), length, domain) }
         }
-        code = tcpConnect(fd, addr, i32(candidate.length), deadline)
-        if code == 0 {
-            var local SocketStorage
-            size := i32(unsafe.sizeOf(SocketStorage))
-            if getsockname(fd, CPtr(unsafe.address(&local)), &size) == 0 {
-                tcpAddress(out, unsafe.address(&local), candidate.family != 2)
-                tcpAddress(out + 19, int(addr), candidate.family != 2)
-                freeaddrinfo(list)
-                return sysResult(int(fd), 0)
-            }
-            code = tcpError()
+    } else if code == 0 and not datagram {
+        if listen(fd, tcpCode(4096, 128, 2147483647)) != 0 { code = tcpError() }
+    }
+    if code == 0 { code = socketLocal(fd, endpoints, domain) }
+    if code != 0 {
+        if not unsafe.defined(_WIN32) {
+            if path != 0 { unlink(CChars(path)) }
         }
         tcpDispose(fd)
+        return tcpFailure(code)
     }
-    freeaddrinfo(list)
-    return tcpFailure(code)
+    return socketRegister(fd, domain, datagram, dial, path)
 }
 
-pub fun runNativeTcpOpen(host int, port int, family int, timeout int, endpoints int) int {
+// Mode pairs: listen/dial for TCP, UDP, Unix stream and Unix seqpacket.
+pub fun runNativeSocketOpen(mode int, family int, timeout int, endpoints int) int {
     if timeout < 0 { return tcpFailure(-1) }
-    if runNativeSliceLen(endpoints) < 38 { return sysInvalid() }
+    if runNativeSliceLen(endpoints) < 2 * socketStride or mode < 1 or mode > 8 { return tcpFailure(-3) }
+    if family != 0 and family != 4 and family != 6 { return tcpFailure(-3) }
     out := runNativeSliceByteAddress(endpoints)
     deadline := if timeout > 0 :: deadlineAfter(runRuntimeMonotonicNanos(), timeout) else 0
-    var error i32
-    name := copyPath(textView(host), &error)
-    if error != 0 { return sysInvalid() }
-    service := copyPath(textView(port), &error)
-    if error == 0 {
-        if unsafe.defined(_WIN32) {
-            var data StartupData
-            if _WSAStartup(0x202, &data) != 0 { error = abiIo() }
-        }
-    }
-    var result int
-    if error == 0 {
-        result = tcpDial(name, service, family, deadline, out)
-        if unsafe.defined(_WIN32) {
-            if runNativeObjectGet(result, 0) != 0 { _WSACleanup() }
-        }
-    } else { result = sysResult(0, error) }
-    free(CPtr(int(name)))
-    free(CPtr(int(service)))
+    if not socketStartup() { return tcpFailure(-4) }
+    result := socketOpen(mode, family, deadline, out)
+    if runNativeObjectGet(result, 0) != 0 { socketCleanup() }
     return result
 }
 
-fun tcpTransfer(socketFd int, data int, output bool) int {
-    fd := CSize(socketFd)
-    n := runNativeSliceLen(data)
-    if n == 0 { return sysResult(0, 0) }
-    size := CSize(if n > 2147483647 :: 2147483647 else n)
-    buf := if output :: runSliceData(runNativeSlicePtr(data)) else CPtr(runNativeSliceByteAddress(data))
-    flags := i32(if unsafe.defined(__linux__) :: 0x4000 else 0)
+fun socketAccept(state &SocketState, endpoints int) int {
+    if state.packet or state.connected { return tcpFailure(-3) }
+    var peer SocketStorage
     for true {
-        count := if output :: send(fd, buf, size, flags) else recv(fd, buf, size, 0)
-        if unsafe.defined(_WIN32) { count = int(i32(count)) }
-        if count >= 0 { return sysResult(count, 0) }
+        status := socketStatus(state, false)
+        if status != 0 { return tcpFailure(status) }
+        size := i32(unsafe.sizeOf(SocketStorage))
+        fd := accept(state.fd, CPtr(unsafe.address(&peer)), &size)
+        if i32(fd) != -1 {
+            var code i32
+            if not tcpConfigure(fd) { code = tcpError() }
+            if code == 0 and state.domain != 1 { code = socketOption(fd, 6, 1, 1) }
+            if code == 0 { code = socketLocal(fd, endpoints, state.domain) }
+            if code == 0 and not socketStartup() { code = -4 }
+            if code != 0 {
+                tcpDispose(fd)
+                return tcpFailure(code)
+            }
+            socketAddress(endpoints + socketStride, unsafe.address(&peer), size, state.domain)
+            return socketRegister(fd, state.domain, false, true, 0)
+        }
         code := tcpError()
-        if code == 4 or code == 10004 { continue }
+        if code == 4 or code == 10004 or code == tcpCode(103, 53, 10053) { continue }
         if not tcpWouldBlock(code) { return tcpFailure(code) }
-        ready := tcpWait(fd, output)
+        ready := socketWait(state, false)
         if ready != 0 { return tcpFailure(ready) }
     }
     return tcpFailure(-2)
 }
 
-pub fun runNativeTcpRead(fd int, buf int) int { return tcpTransfer(fd, buf, false) }
-pub fun runNativeTcpWrite(fd int, buf int) int { return tcpTransfer(fd, buf, true) }
-pub fun runNativeTcpClose(fd int) int {
-    rc := tcpDispose(CSize(fd))
-    if unsafe.defined(_WIN32) { _WSACleanup() }
-    if rc != 0 { return tcpFailure(-2) }
+pub fun runNativeSocketAccept(id int, endpoints int) int {
+    if runNativeSliceLen(endpoints) < 2 * socketStride { return tcpFailure(-3) }
+    out := runNativeSliceByteAddress(endpoints)
+    state := socketAcquire(id, false)
+    if unsafe.address(state) == 0 { return tcpFailure(-2) }
+    result := socketAccept(state, out)
+    socketRelease(state)
+    return result
+}
+
+fun socketTransfer(state &SocketState, data int, output bool, endpoint int) int {
+    if endpoint != 0 and not state.packet { return tcpFailure(-3) }
+    if endpoint != 0 and output and state.connected {
+        return fileFailure(CString("net: use of WriteTo with pre-connected connection"))
+    }
+    if endpoint == 0 and not state.connected { return fileFailure(CString("net: missing destination address")) }
+    n := runNativeSliceLen(data)
+    var buf int
+    var empty byte
+    if n == 0 { buf = unsafe.address(&empty) }
+    else if output { buf = int(runSliceData(runNativeSlicePtr(data))) }
+    else { buf = runNativeSliceByteAddress(data) }
+    flags := i32(if unsafe.defined(__linux__) :: 0x4000 else 0)
+    var peer SocketStorage
+    address := unsafe.address(&peer)
+    var length i32
+    if endpoint != 0 and output {
+        length = socketPack(address, endpoint, state.domain, true)
+        if length < 0 { return tcpFailure(length) }
+    }
+    var pos int
+    for true {
+        status := socketStatus(state, output)
+        if status != 0 { return tcpFailure(status) }
+        if n == 0 and not state.packet { return sysResult(0, 0) }
+        size := CSize(if n - pos > 2147483647 :: 2147483647 else n - pos)
+        var count int
+        if endpoint != 0 {
+            if output { count = sendto(state.fd, CPtr(buf), size, flags, CPtr(address), length) }
+            else {
+                length = i32(unsafe.sizeOf(SocketStorage))
+                count = recvfrom(state.fd, CPtr(buf), size, 0, CPtr(address), &length)
+            }
+        } else if output { count = send(state.fd, CPtr(buf + pos), size, flags) }
+        else { count = recv(state.fd, CPtr(buf), size, 0) }
+        if unsafe.defined(_WIN32) {
+            count = int(i32(count))
+            if count < 0 and not output and state.packet and tcpError() == 10040 { count = n }
+        }
+        if count >= 0 {
+            if not output {
+                if endpoint != 0 { socketAddress(endpoint, address, length, state.domain) }
+                return sysResult(count, 0)
+            }
+            pos = pos + count
+            if state.packet or pos == n { return sysResult(pos, 0) }
+            if count == 0 { return tcpFailure(-2) }
+            continue
+        }
+        code := tcpError()
+        if code == 4 or code == 10004 { continue }
+        if not tcpWouldBlock(code) { return tcpFailure(code) }
+        ready := socketWait(state, output)
+        if ready != 0 { return tcpFailure(ready) }
+    }
+    return tcpFailure(-2)
+}
+
+fun socketIO(id int, data int, output bool, endpoint int) int {
+    state := socketAcquire(id, false)
+    if unsafe.address(state) == 0 { return tcpFailure(-2) }
+    result := socketTransfer(state, data, output, endpoint)
+    socketRelease(state)
+    return result
+}
+
+pub fun runNativeTcpRead(id int, buf int) int { return socketIO(id, buf, false, 0) }
+pub fun runNativeTcpWrite(id int, buf int) int { return socketIO(id, buf, true, 0) }
+
+pub fun runNativeSocketSend(id int, buf int, addr int) int {
+    if runNativeSliceLen(addr) < socketStride { return tcpFailure(-3) }
+    return socketIO(id, buf, true, int(runSliceData(runNativeSlicePtr(addr))))
+}
+
+pub fun runNativeSocketRecv(id int, buf int, addr int) int {
+    if runNativeSliceLen(addr) < socketStride { return tcpFailure(-3) }
+    return socketIO(id, buf, false, runNativeSliceByteAddress(addr))
+}
+
+type TcpLinger struct { enabled i32, seconds i32 }
+
+fun socketControl(state &SocketState, op int, value int) i32 {
+    if op >= 1 and op <= 3 {
+        lockPoller()
+        if state.poller.closing {
+            unlockPoller()
+            return -2
+        }
+        limit := if value == 0 :: 0 else deadlineAfter(runRuntimeMonotonicNanos(), value)
+        if op != 2 {
+            state.readLimit = limit
+            resumeIo(&state.poller, false)
+        }
+        if op != 1 {
+            state.writeLimit = limit
+            resumeIo(&state.poller, true)
+        }
+        publishWaiters()
+        unlockPoller()
+        return 0
+    }
+    if op == 4 or op == 5 {
+        if shutdown(state.fd, i32(op - 4)) != 0 { return tcpError() }
+        return 0
+    }
+    if op == 6 {
+        lockPoller()
+        if not state.poller.closing and state.domain == 1 and unsafe.loadByte(unsafe.address(&state.path)) != 0 {
+            state.unlinkPath = value != 0
+        }
+        unlockPoller()
+        return 0
+    }
+    level := tcpCode(1, 0xffff, 0xffff)
+    if op == 7 { return socketOption(state.fd, level, tcpCode(9, 8, 8), i32(value)) }
+    if op == 8 { return socketOption(state.fd, 6, 1, i32(value)) }
+    if value > 2147483647 { return -3 }
+    if op == 9 {
+        var linger TcpLinger
+        size := i32(8)
+        if value >= 0 {
+            linger.enabled = 1
+            linger.seconds = i32(value)
+        }
+        if unsafe.defined(_WIN32) {
+            if value > 65535 { return -3 }
+            size = 4
+            if value >= 0 { unsafe.store16(unsafe.address(&linger) + 2, value) }
+        }
+        if setsockopt(state.fd, level, tcpCode(13, 0x80, 0x80), &linger.enabled, size) != 0 { return tcpError() }
+        return 0
+    }
+    if value < 0 { return -3 }
+    if op == 10 { return socketOption(state.fd, level, tcpCode(8, 0x1002, 0x1002), i32(value)) }
+    if op == 11 { return socketOption(state.fd, level, tcpCode(7, 0x1001, 0x1001), i32(value)) }
+    if op == 12 and value > 0 {
+        code := socketOption(state.fd, 6, tcpCode(4, 0x10, 3), i32(value))
+        if code != 0 { return code }
+        return socketOption(state.fd, 6, tcpCode(5, 0x101, 17), i32(value))
+    }
+    return -3
+}
+
+pub fun runNativeSocketControl(id int, op int, value int) int {
+    state := socketAcquire(id, false)
+    if unsafe.address(state) == 0 { return tcpFailure(-2) }
+    code := socketControl(state, op, value)
+    socketRelease(state)
+    if code != 0 { return tcpFailure(code) }
     return sysResult(0, 0)
 }
+
+pub fun runNativeSocketZone(zone int) int {
+    if unsafe.defined(_WIN32) { return tcpFailure(-4) }
+    else {
+        var error i32
+        name := copyPath(textView(zone), &error)
+        if error != 0 { return tcpFailure(-3) }
+        index := if_nametoindex(name)
+        free(CPtr(int(name)))
+        if index == 0 { return tcpFailure(-3) }
+        return sysResult(int(index), 0)
+    }
+}
+
+// Return the full count even if the caller's storage was short so the
+// resolver can retry without discarding records. Use one slot per address.
+pub fun runNativeSocketLookup(host int, addresses int) int {
+    capacity := runNativeSliceLen(addresses) / 23
+    base := runNativeSliceByteAddress(addresses)
+    var error i32
+    name := copyPath(textView(host), &error)
+    if error != 0 { return tcpFailure(-3) }
+    if not socketStartup() {
+        free(CPtr(int(name)))
+        return tcpFailure(-4)
+    }
+    var hints TcpInfo
+    hints.kind = 1
+    hints.protocol = 6
+    var list &TcpInfo
+    runEntersyscall()
+    rc := getaddrinfo(name, CChars(0), @hints, &list)
+    runExitsyscall()
+    free(CPtr(int(name)))
+    var count int
+    if rc == 0 {
+        item := list
+        for unsafe.address(item) != 0 {
+            if item.family == 2 or item.family == socketInet6() {
+                if count < capacity {
+                    addr := if unsafe.defined(__GLIBC__) :: item.first else item.second
+                    socketAddress(base + count * 23, int(addr), i32(item.length), item.family)
+                }
+                count = count + 1
+            }
+            item = item.next
+        }
+        freeaddrinfo(list)
+    }
+    socketCleanup()
+    if rc == tcpCode(-3, 2, 11002) { return tcpFailure(-1) }
+    if count == 0 { return fileFailure(CString("NetError.dnsNotFound")) }
+    return sysResult(count, 0)
+}
+
+// Windows uses Winsock. POSIX provides resolver configuration files.
+pub fun runNativeSocketResolver() int { return sysResult(flag(unsafe.defined(_WIN32)), 0) }

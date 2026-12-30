@@ -2,7 +2,10 @@ package log
 
 use "io"
 use "os"
-use "time"
+use "strconv"
+use "strings"
+use "sync"
+use "unicode/utf8"
 
 // Level represents the severity of a log message.
 pub type Level = .debug
@@ -40,247 +43,235 @@ pub type Handler interface {
     enabled(level Level) bool
 }
 
-// Attr is a key-value pair attached to a log record.
+// Attr is a key-value pair attached to a record.
 pub Attr struct {
-    key   string
-    value string
+    pub key string
+    pub value string
 }
 
-// Logger is a structured logger with a configurable handler.
 pub Logger struct {
     handler Handler
-    level   Level
-    attrs   []Attr
+    level Level
+    attrs []Attr
 }
 
-// new creates a new Logger with the given handler.
+// new starts at info level. Handlers may apply a stricter filter.
 pub fun new(handler Handler) Logger {
-    return Logger{ handler: handler, level: .info, attrs: alloc([]Attr, 0) }
+    return Logger{ handler: handler, level: .info, attrs: []Attr{} }
 }
 
-// debug logs a message at debug level.
-pub fun (l @Logger) debug(msg string, attrs ...Attr) {
-    if levelOrder(.debug) < levelOrder(l.level) {
-        return
-    }
-    if !l.handler.enabled(.debug) {
-        return
-    }
-    var combined = alloc([]Attr, 0)
-    var i = 0
-    for i < len(l.attrs) {
-        combined = append(combined, l.attrs[i])
-        i = i + 1
-    }
-    var j = 0
-    for j < len(attrs) {
-        combined = append(combined, attrs[j])
-        j = j + 1
-    }
-    l.handler.handle(.debug, msg, combined)
+fun combine(base []Attr, extra []Attr) []Attr {
+    var result = alloc([]Attr, len(base) + len(extra))
+    for a in base { result = append(result, a) }
+    for a in extra { result = append(result, a) }
+    return result
 }
 
-// info logs a message at info level.
-pub fun (l @Logger) info(msg string, attrs ...Attr) {
-    if levelOrder(.info) < levelOrder(l.level) {
-        return
-    }
-    if !l.handler.enabled(.info) {
-        return
-    }
-    var combined = alloc([]Attr, 0)
-    var i = 0
-    for i < len(l.attrs) {
-        combined = append(combined, l.attrs[i])
-        i = i + 1
-    }
-    var j = 0
-    for j < len(attrs) {
-        combined = append(combined, attrs[j])
-        j = j + 1
-    }
-    l.handler.handle(.info, msg, combined)
+fun (l Logger) emit(level Level, msg string, attrs []Attr) {
+    if levelOrder(level) < levelOrder(l.level) or not l.handler.enabled(level) { return }
+    if len(l.attrs) == 0 { l.handler.handle(level, msg, attrs) }
+    else { l.handler.handle(level, msg, combine(l.attrs, attrs)) }
 }
 
-// warn logs a message at warn level.
-pub fun (l @Logger) warn(msg string, attrs ...Attr) {
-    if levelOrder(.warn) < levelOrder(l.level) {
-        return
-    }
-    if !l.handler.enabled(.warn) {
-        return
-    }
-    var combined = alloc([]Attr, 0)
-    var i = 0
-    for i < len(l.attrs) {
-        combined = append(combined, l.attrs[i])
-        i = i + 1
-    }
-    var j = 0
-    for j < len(attrs) {
-        combined = append(combined, attrs[j])
-        j = j + 1
-    }
-    l.handler.handle(.warn, msg, combined)
+pub fun (l Logger) debug(msg string, attrs ...Attr) {
+    l.emit(.debug, msg, attrs)
 }
 
-// error logs a message at error level.
-pub fun (l @Logger) error(msg string, attrs ...Attr) {
-    if levelOrder(.error) < levelOrder(l.level) {
-        return
-    }
-    if !l.handler.enabled(.error) {
-        return
-    }
-    var combined = alloc([]Attr, 0)
-    var i = 0
-    for i < len(l.attrs) {
-        combined = append(combined, l.attrs[i])
-        i = i + 1
-    }
-    var j = 0
-    for j < len(attrs) {
-        combined = append(combined, attrs[j])
-        j = j + 1
-    }
-    l.handler.handle(.error, msg, combined)
+pub fun (l Logger) info(msg string, attrs ...Attr) {
+    l.emit(.info, msg, attrs)
 }
 
-// with returns a new Logger that includes the given attributes
-// in every log record.
-pub fun (l @Logger) with(attrs ...Attr) Logger {
-    var merged = alloc([]Attr, 0)
-    var i = 0
-    for i < len(l.attrs) {
-        merged = append(merged, l.attrs[i])
-        i = i + 1
-    }
-    var j = 0
-    for j < len(attrs) {
-        merged = append(merged, attrs[j])
-        j = j + 1
-    }
-    return Logger{ handler: l.handler, level: l.level, attrs: merged }
+pub fun (l Logger) warn(msg string, attrs ...Attr) {
+    l.emit(.warn, msg, attrs)
 }
 
-// setLevel sets the minimum log level for this logger.
+pub fun (l Logger) error(msg string, attrs ...Attr) {
+    l.emit(.error, msg, attrs)
+}
+
+// with takes a snapshot of the attributes and shares the output handler.
+pub fun (l Logger) with(attrs ...Attr) Logger {
+    return Logger{ handler: l.handler, level: l.level, attrs: combine(l.attrs, attrs) }
+}
+
 pub fun (l &Logger) setLevel(level Level) {
     l.level = level
 }
 
-// TextHandler writes log records as human-readable text lines.
+// Use value receivers for logging. A read-only borrow of a logger would
+// also freeze the underlying writer, preventing regular buffered writes.
+// Keep a single lock across copies of a handler. Serialize a whole record,
+// including retries for a writer that only accepts part of the line.
+type Output struct {
+    mu sync.Mutex
+    writer io.Writer
+}
+
+fun writeLine(output []Output, line string) !void {
+    if len(output) == 0 { return errors.new("log: missing writer") }
+    output[0].mu.lock()
+    defer output[0].mu.unlock()
+    let data []byte = line
+    var pos = 0
+    for pos < len(data) {
+        let n = try output[0].writer.write(data[pos..])
+        if n <= 0 or n > len(data) - pos { return io.IoError.brokenPipe }
+        pos = pos + n
+    }
+}
+
+fun clean(s string) string {
+    if utf8.validString(s) { return s }
+    var b strings.Builder
+    let data []byte = s
+    var pos = 0
+    for pos < len(data) {
+        let r = utf8.decode(data[pos..])
+        if r.rune == utf8.runeError and r.size == 1 { b.writeString("�") }
+        else { b.writeString(s[pos..pos + r.size]) }
+        pos = pos + r.size
+    }
+    return b.string()
+}
+
+// Quote an entire field to keep messages and values on one line.
+fun text(s string, field bool) string {
+    if field and len(s) == 0 { return "\"\"" }
+    let data []byte = s
+    for c in data {
+        if c < 32 or c == 127 or (field and (c == 32 or c == 34 or c == 61)) {
+            return strconv.quote(clean(s))
+        }
+    }
+    return clean(s)
+}
+
 pub TextHandler struct {
-    implements {
-        Handler
-    }
-
-    writer io.Writer
-    level  Level
+    implements { Handler }
+    output []Output
 }
 
-// newTextHandler creates a TextHandler writing to the given writer.
 pub fun newTextHandler(w io.Writer) TextHandler {
-    return TextHandler{ writer: w, level: .info }
+    return TextHandler{ output: []Output{Output{mu: sync.Mutex{}, writer: w}} }
 }
 
-// handle writes the log record as a text line.
-// Format: "LEVEL msg key=value key=value\n"
-pub fun (h @TextHandler) handle(level Level, msg string, attrs []Attr) !void {
-    try io.writeString(h.writer, levelString(level))
-    try io.writeString(h.writer, " ")
-    try io.writeString(h.writer, msg)
-    var i = 0
-    for i < len(attrs) {
-        try io.writeString(h.writer, " ")
-        try io.writeString(h.writer, attrs[i].key)
-        try io.writeString(h.writer, "=")
-        try io.writeString(h.writer, attrs[i].value)
-        i = i + 1
+// handle writes one LEVEL message key=value line.
+pub fun (h TextHandler) handle(level Level, msg string, attrs []Attr) !void {
+    var b strings.Builder
+    b.writeString(levelString(level))
+    b.writeByte(32)
+    b.writeString(text(msg, false))
+    for a in attrs {
+        b.writeByte(32)
+        b.writeString(text(a.key, true))
+        b.writeByte(61)
+        b.writeString(text(a.value, true))
     }
-    try io.writeString(h.writer, "\n")
+    b.writeByte(10)
+    try writeLine(h.output, b.string())
 }
 
-// enabled reports whether this handler handles records at the given level.
 pub fun (h @TextHandler) enabled(level Level) bool {
-    return levelOrder(level) >= levelOrder(h.level)
+    return len(h.output) > 0 and levelOrder(level) >= 0
 }
 
-// JsonHandler writes log records as JSON objects, one per line.
+// JSON only permits a subset of the escapes accepted by string literals.
+fun quoted(value string) string {
+    let s = clean(value)
+    let digits = "0123456789abcdef"
+    var b strings.Builder
+    b.writeByte(34)
+    for i in 0..len(s) {
+        let c = s[i]
+        if c < 32 {
+            b.writeString("\\u00")
+            b.writeByte(digits[c / 16])
+            b.writeByte(digits[c % 16])
+        } else {
+            if c == 34 or c == 92 { b.writeByte(92) }
+            b.writeByte(c)
+        }
+    }
+    b.writeByte(34)
+    return b.string()
+}
+
 pub JsonHandler struct {
-    implements {
-        Handler
-    }
-
-    writer io.Writer
-    level  Level
+    implements { Handler }
+    output []Output
 }
 
-// newJsonHandler creates a JsonHandler writing to the given writer.
 pub fun newJsonHandler(w io.Writer) JsonHandler {
-    return JsonHandler{ writer: w, level: .info }
+    return JsonHandler{ output: []Output{Output{mu: sync.Mutex{}, writer: w}} }
 }
 
-// handle writes the log record as a JSON object.
-// Format: {"level":"LEVEL","msg":"message","key":"value",...}\n
-pub fun (h @JsonHandler) handle(level Level, msg string, attrs []Attr) !void {
-    try io.writeString(h.writer, "{\"level\":\"")
-    try io.writeString(h.writer, levelString(level))
-    try io.writeString(h.writer, "\",\"msg\":\"")
-    try io.writeString(h.writer, msg)
-    try io.writeString(h.writer, "\"")
-    var i = 0
-    for i < len(attrs) {
-        try io.writeString(h.writer, ",\"")
-        try io.writeString(h.writer, attrs[i].key)
-        try io.writeString(h.writer, "\":\"")
-        try io.writeString(h.writer, attrs[i].value)
-        try io.writeString(h.writer, "\"")
-        i = i + 1
+pub fun (h JsonHandler) handle(level Level, msg string, attrs []Attr) !void {
+    var b strings.Builder
+    b.writeString("{\"level\":\"")
+    b.writeString(levelString(level))
+    b.writeString("\",\"msg\":")
+    b.writeString(quoted(msg))
+    for a in attrs {
+        b.writeByte(44)
+        b.writeString(quoted(a.key))
+        b.writeByte(58)
+        b.writeString(quoted(a.value))
     }
-    try io.writeString(h.writer, "}\n")
+    b.writeString("}\n")
+    try writeLine(h.output, b.string())
 }
 
-// enabled reports whether this handler handles records at the given level.
 pub fun (h @JsonHandler) enabled(level Level) bool {
-    return levelOrder(level) >= levelOrder(h.level)
+    return len(h.output) > 0 and levelOrder(level) >= 0
 }
 
 // Package-level default logger using a TextHandler on stderr.
 // A handler borrows its writer read-only. File.write takes a mutable
 // receiver, so give it a local copy of the captured descriptor.
-defaultWriter struct {
+DefaultWriter struct {
     implements { io.Writer }
     file os.File
 }
 
-fun (w @defaultWriter) write(data []byte) !int {
+fun (w @DefaultWriter) write(data []byte) !int {
     var file = w.file
     return file.write(data)
 }
 
-var defaultLogger = new(newTextHandler(defaultWriter{ file: os.stderr }))
+var defaultLogger = new(newTextHandler(DefaultWriter{ file: os.stderr }))
 
-// setDefault sets the default logger.
+var defaultLock sync.Mutex
+
+// Snapshot the logger before calling user code. Handlers may set a new
+// default while processing an earlier record.
+fun current() Logger {
+    defaultLock.lock()
+    defer defaultLock.unlock()
+    return defaultLogger
+}
+
 pub fun setDefault(logger Logger) {
+    defaultLock.lock()
     defaultLogger = logger
+    defaultLock.unlock()
 }
 
-// debug logs a message at debug level using the default logger.
 pub fun debug(msg string, attrs ...Attr) {
-    defaultLogger.debug(msg, attrs)
+    let logger = current()
+    logger.debug(msg, attrs)
 }
 
-// info logs a message at info level using the default logger.
 pub fun info(msg string, attrs ...Attr) {
-    defaultLogger.info(msg, attrs)
+    let logger = current()
+    logger.info(msg, attrs)
 }
 
-// warn logs a message at warn level using the default logger.
 pub fun warn(msg string, attrs ...Attr) {
-    defaultLogger.warn(msg, attrs)
+    let logger = current()
+    logger.warn(msg, attrs)
 }
 
-// error logs a message at error level using the default logger.
 pub fun error(msg string, attrs ...Attr) {
-    defaultLogger.error(msg, attrs)
+    let logger = current()
+    logger.error(msg, attrs)
 }

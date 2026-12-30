@@ -1,0 +1,58 @@
+package main
+
+use "fmt"
+use "os"
+use "strconv"
+use "strings"
+use "unsafe"
+
+fun check(row string) !void {
+    let mode = row[0]
+    let text = row[1..]
+    if mode == 'p' {
+        let value = try strconv.parseFloat(text)
+        fmt.println(unsafe.float64Bits(value))
+        return
+    }
+    if mode == 'r' {
+        let bits = try strconv.atoi(text)
+        let f = unsafe.float64FromBits(bits)
+        let encoded = strconv.formatFloat(f, 'g', -1)
+        let parsed = try strconv.parseFloat(encoded)
+        fmt.println(encoded, unsafe.float64Bits(parsed))
+        return
+    }
+    let fields = strings.splitN(text, " ", 2)
+    let n = try strconv.atoi(fields[0])
+    let input = fields[1]
+    if mode == 'i' {
+        let number = try strconv.parseInt(input, n)
+        fmt.println(number, string(strconv.appendInt([]byte{35}, number, if n == 0 :: 10 else n)))
+    } else if mode == 'u' {
+        let number = try strconv.parseUint(input, n)
+        fmt.println(number, strconv.formatUint(number, if n == 0 :: 10 else n))
+    } else {
+        let x = unsafe.float64FromBits(try strconv.atoi(input))
+        fmt.println(string(strconv.appendFloat([]byte{}, x, mode, n)))
+    }
+}
+
+fun process(path string) !void {
+    let data = string(try os.readFile(path))
+    var start = 0
+    for i in 0..len(data) {
+        if data[i] != 10 { continue }
+        switch check(data[start..i]) {
+            .ok :: {},
+            .err(e) :: { fmt.println(e) },
+        }
+        start = i + 1
+    }
+}
+
+pub fun main() {
+    switch process(os.args()[1]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

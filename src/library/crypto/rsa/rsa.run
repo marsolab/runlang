@@ -10,6 +10,7 @@ use "crypto"
 use "errors"
 use "unsafe"
 use "crypto/rand"
+use "crypto/sha256"
 use "crypto/internal/bigmod"
 
 // Standard RSA key sizes in bits.
@@ -23,8 +24,8 @@ pub PublicKey struct {
         crypto.PublicKey
     }
 
-    n []byte  // modulus
-    e int     // public exponent
+    pub n []byte  // modulus
+    pub e int     // public exponent
 }
 
 // PrivateKey represents an RSA private key.
@@ -680,6 +681,11 @@ pub fun (priv @PrivateKey) publicKey() crypto.PublicKey {
     return priv.public()
 }
 
+// sign hashes a raw message with SHA-256 and signs with RSA-PSS and
+// 32 salt bytes. Use signPSS or signPKCS1v15 for precomputed digests.
 pub fun (priv @PrivateKey) sign(message []byte) ![]byte {
-    return errors.new("rsa: choose the digest explicitly and call signPSS or signPKCS1v15")
+    let h = sha256.new()
+    try h.write(message)
+    var opts PSSOptions
+    return try signPSS(priv, sha256.new(), h.sum([]byte{}), @opts)
 }

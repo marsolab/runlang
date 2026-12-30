@@ -31,6 +31,14 @@ fun nativeStmt(b &Backend,m &NativeLower,id int) {
                     }
                 }
                 nativeStmt(b,m,statement)
+                if m.testLocal >= 0 and (node.tag == "expr_stmt" or node.tag == "short_var_decl" or node.tag == "assign" or node.tag == "var_decl" or node.tag == "let_decl") {
+                    ref := nativeLocalRead(b,m,m.testLocal)
+                    stopped := nativeInvoke(b,m,"run_native_ref_field_load",true,[]int{ref,nativeConst(b,m,m.stopField)})
+                    resume := nativeJump(b,stopped)
+                    if b.returnType == "!void" { nativeReturn(b,m,nativeVariantZero(b,m,"!void")) }
+                    else { nativeReturn(b,m,-1) }
+                    nativeTarget(b,resume,nativeHere(b,m))
+                }
             }
             nativeEmitDefers(b,m,deferMark)
             nativeScopeExit(b,m)

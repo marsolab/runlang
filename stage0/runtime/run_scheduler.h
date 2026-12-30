@@ -182,6 +182,8 @@ typedef struct run_g {
     void * chan_data_ptr;
     bool chan_panic;
     bool in_syscall;
+    uint8_t protect_depth;
+    bool panic_pending;
 } run_g_t;
 
 typedef struct {

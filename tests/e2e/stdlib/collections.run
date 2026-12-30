@@ -1,0 +1,127 @@
+package main
+
+use "cmp"
+use "fmt"
+use "maps"
+use "os"
+use "slices"
+
+fun require(v bool, message string) {
+    if not v { panic(message) }
+}
+
+fun asInt(v any) int {
+    let n int = v
+    return n
+}
+
+fun diff(a any, b any) int { return asInt(a) - asInt(b) }
+
+fun sameParity(a any, b any) bool { return asInt(a) % 2 == asInt(b) % 2 }
+
+fun reject(key any, val any) bool {
+    let name string = key
+    return name == "b" or asInt(val) > 3
+}
+
+fun index(n int?) int {
+    switch n { .some(i) :: { return i }, .null :: { return -1 } }
+}
+
+fun sign(o cmp.Ordering) int {
+    switch o { .less :: { return -1 }, .greater :: { return 1 }, .equal :: { return 0 } }
+}
+
+Descending struct {
+    implements { cmp.Ordered }
+    n int
+}
+
+fun (d @Descending) compare(other any) cmp.Ordering {
+    let x Descending = other
+    if d.n < x.n { return .greater }
+    if d.n > x.n { return .less }
+    return .equal
+}
+
+fun order() {
+    require(sign(cmp.compare("a", "ab")) == -1 and sign(cmp.compare("é", "c")) == 1, "prefix order")
+    require(sign(cmp.compare(-1, 0)) == -1 and sign(cmp.compare(1.5, 1.5)) == 0, "numeric order")
+    require(sign(cmp.compare(Descending{n: 3}, Descending{n: 1})) == -1, "custom order")
+    let lower string = cmp.min("ba", "a")
+    let upper string = cmp.max("ba", "a")
+    require(lower == "a" and upper == "ba", "text extrema")
+    require(asInt(cmp.clamp(-1, 1, 3)) == 1 and asInt(cmp.clamp(4, 1, 3)) == 3, "clamp")
+    require(asInt(cmp.clamp(2, 1, 3)) == 2 and cmp.clampInt(2, 3, 5) == 3, "inside")
+    require(cmp.clampInt(8, 3, 5) == 5 and cmp.clampInt(4, 3, 5) == 4, "int clamp")
+    require(cmp.minInt(9, 2) == 2 and cmp.maxInt(-5, -2) == -2, "int extrema")
+    require(cmp.minFloat(3.25, -0.5) == -0.5 and cmp.maxFloat(0.75, 0.125) == 0.75, "float extrema")
+}
+
+fun sequences() {
+    var input = []any{4, 4, 2, 2, 4, 8}
+    require(slices.contains(input, 8) and not slices.contains(input, -1), "contains")
+    require(index(slices.index(input, 4)) == 0 and index(slices.lastIndex(input, 4)) == 4, "indices")
+    require(slices.index(input, 3) == null and slices.lastIndex(input, 3) == null, "not found")
+    let unique = slices.compact(input)
+    require(slices.equal(unique, []any{4, 2, 4, 8}), "adjacent duplicate")
+    var other = slices.clone(unique)
+    other[2] = -1
+    require(asInt(unique[2]) == 4 and not slices.equal(unique, other), "clone")
+    var grown = slices.grow(unique, 100)
+    require(slices.equal(grown, unique), "preserve length")
+    for i in 0..100 { grown = append(grown, i) }
+    require(len(grown) == 104 and asInt(grown[103]) == 99, "grow")
+    let inserted = slices.insert(unique, 1, 6)
+    require(slices.equal(inserted, []any{4, 6, 2, 4, 8}), "insert")
+    require(slices.equal(slices.delete(inserted, 1), unique), "delete")
+    require(not slices.isSortedFunc(other, diff), "order")
+    slices.sortFunc(other, diff)
+    require(slices.isSortedFunc(other, diff) and slices.equal(other, []any{-1, 2, 4, 8}), "sort")
+    require(asInt(slices.minFunc(other, diff)) == -1 and asInt(slices.maxFunc(other, diff)) == 8, "extrema")
+    require(index(slices.binarySearchFunc(other, 4, diff)) == 2 and slices.binarySearchFunc(other, 1, diff) == null, "search")
+    slices.reverse(other)
+    require(slices.equal(other, []any{8, 4, 2, -1}), "reverse")
+    let parts = slices.chunk(other, 3)
+    require(len(parts) == 2 and len(parts[0]) == 3 and len(parts[1]) == 1, "chunks")
+    require(len(slices.chunk(other, 0)) == 0 and slices.equal(slices.concat(parts), other), "concat")
+    let empty = []any{}
+    require(len(slices.compact(empty)) == 0 and slices.binarySearchFunc(empty, 0, diff) == null, "empty")
+}
+
+fun associative() {
+    var m = alloc(map[any]any)
+    m["a"] = 1
+    m["b"] = 2
+    m["c"] = 3
+    let names = maps.keys(m)
+    require(len(names) == 3 and slices.contains(names, "a") and slices.contains(names, "b") and slices.contains(names, "c"), "keys")
+    var values = maps.values(m)
+    slices.sortFunc(values, diff)
+    require(slices.equal(values, []any{1, 2, 3}), "values")
+    var copied = maps.clone(m)
+    require(maps.equal(m, copied) and maps.has(m, "a") and not maps.has(m, "x"), "clone")
+    copied["a"] = 5
+    require(not maps.equal(m, copied) and maps.equalFunc(m, copied, sameParity), "custom equality")
+    copied["b"] = 7
+    require(not maps.equalFunc(m, copied, sameParity), "different values")
+    maps.deleteFunc(copied, reject)
+    require(len(copied) == 1 and maps.has(copied, "c") and len(m) == 3, "delete")
+    copied["c"] = 8
+    copied["x"] = 9
+    maps.copy(copied, m)
+    require(len(copied) == 4 and asInt(copied["c"]) == 3 and asInt(copied["x"]) == 9, "copy")
+}
+
+pub fun main() {
+    let args = os.args()
+    if len(args) > 1 {
+        if args[1] == "int" { cmp.clampInt(4, 6, 2) }
+        else { cmp.clamp(4, 6, 2) }
+        return
+    }
+    order()
+    sequences()
+    associative()
+    fmt.println("ok")
+}

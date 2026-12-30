@@ -96,6 +96,30 @@ class BuildArtifacts(unittest.TestCase):
                 self.cli("build", "-c", "-o", obj, stdlib / package)
                 self.assertGreater(obj.stat().st_size, 0)
 
+    def test_embedded_inputs(self):
+        src = self.root / "main.run"
+        src.write_text('package main\nuse "fmt"\n#embed "asset"\nvar msg string\n'
+                       'pub fun main() { fmt.println(msg) }\n')
+        asset = self.root / "asset"
+        asset.write_text("first")
+        initial = self.build(src, "initial")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            builds = list(pool.map(lambda name: self.build(src, name), ["left", "right"]))
+        self.assertEqual(builds, [initial, initial])
+        asset.write_text("other")
+        updated = self.build(src, "updated")
+        self.assertNotEqual(updated[0], initial[0])
+        self.assertNotEqual(updated[1], initial[1])
+        self.assertEqual(subprocess.check_output([self.root / "initial"]), b"first\n")
+        self.assertEqual(subprocess.check_output([self.root / "updated"]), b"other\n")
+        alias = self.root / "alias"
+        os.link(asset, alias)
+        for opts in [("-o", asset), ("-o", alias), ("--emit-c-only", alias)]:
+            result = self.cli("build", *opts, src, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("collides", result.stderr)
+            self.assertEqual(asset.read_text(), "other")
+
     def test_three_builds(self):
         for name in ("alpha", "beta"):
             (self.root / f"{name}.rasm").write_text(f"pub fun {name}() {{ nop }}\n")

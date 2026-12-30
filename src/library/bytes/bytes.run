@@ -1,6 +1,17 @@
 package bytes
 
 use "io"
+use "strings"
+
+// countByte returns the number of occurrences of value, including adjacent
+// matches. It accepts read-only views and never modifies the input.
+pub fun countByte(data []byte, value byte) int {
+    var total = 0
+    for i in 0..len(data) {
+        if data[i] == value { total = total + 1 }
+    }
+    return total
+}
 
 // toBytes converts a string to a byte slice.
 fun toBytes(s string) []byte { return s }
@@ -17,72 +28,78 @@ pub Buffer struct {
 
     buf []byte
     pos int
+    end int
 }
 
 // read reads from the buffer into buf. Returns the number of bytes read.
 pub fun (b &Buffer) read(buf []byte) !int {
-    if b.pos >= len(b.buf) {
-        return 0
-    }
-    var available = len(b.buf) - b.pos
-    var n = available
-    if n > len(buf) {
-        n = len(buf)
-    }
-    var i = 0
-    for i < n {
-        buf[i] = b.buf[b.pos + i]
-        i = i + 1
-    }
+    if b.pos == b.end or len(buf) == 0 { return 0 }
+    let n = copy(buf, b.buf[b.pos..b.end])
     b.pos = b.pos + n
     return n
 }
 
-// write appends data to the buffer. Returns the number of bytes written.
+// write appends data to the buffer. The input can be a view of the
+// same buffer. Copy it before releasing the old backing allocation.
 pub fun (b &Buffer) write(data []byte) !int {
-    var i = 0
-    for i < len(data) {
-        b.buf = append(b.buf, data[i])
-        i = i + 1
+    let n = len(data)
+    if n == 0 { return 0 }
+    if b.pos == b.end {
+        b.pos = 0
+        b.end = 0
     }
-    return len(data)
+    if n <= len(b.buf) - b.end {
+        copy(b.buf[b.end..], data)
+        b.end = b.end + n
+        return n
+    }
+    let left = b.end - b.pos
+    var capacity = len(b.buf)
+    if left > capacity / 2 or n > capacity - left { capacity = capacity * 2 }
+    if capacity < 32 { capacity = 32 }
+    if capacity < left + n { capacity = left + n }
+    var next []byte = strings.repeat(string([]byte{0}), capacity)
+    if left > 0 { copy(next, b.buf[b.pos..b.end]) }
+    copy(next[left..], data)
+    b.buf = next
+    b.pos = 0
+    b.end = left + n
+    return n
 }
 
 // writeString appends the contents of s to the buffer.
-pub fun (b &Buffer) writeString(s string) !int {
-    var data = toBytes(s)
-    var i = 0
-    for i < len(data) {
-        b.buf = append(b.buf, data[i])
-        i = i + 1
-    }
-    return len(data)
-}
+pub fun (b &Buffer) writeString(s string) !int { return b.write(s) }
 
 // writeByte appends a single byte to the buffer.
 pub fun (b &Buffer) writeByte(c byte) !void {
-    b.buf = append(b.buf, c)
+    if b.end == len(b.buf) {
+        try b.write([]byte{c})
+        return
+    }
+    b.buf[b.end] = c
+    b.end = b.end + 1
 }
 
 // bytes returns the unread portion of the buffer as a byte slice.
 pub fun (b @Buffer) bytes() []byte {
-    return b.buf[b.pos..len(b.buf)]
+    return b.buf[b.pos..b.end]
 }
 
 // string returns the unread portion of the buffer as a string.
 pub fun (b @Buffer) string() string {
-    return toString(b.buf[b.pos..len(b.buf)])
+    return toString(b.buf[b.pos..b.end])
 }
 
 // reset resets the buffer to be empty.
 pub fun (b &Buffer) reset() {
     b.buf = alloc([]byte, 0)
     b.pos = 0
+    b.end = 0
 }
 
 // len returns the number of unread bytes in the buffer.
 pub fun (b @Buffer) len() int {
-    return len(b.buf) - b.pos
+    return b.end - b.pos
 }
 
 // cap returns the capacity of the buffer's underlying byte slice.
@@ -183,7 +200,7 @@ pub fun join(parts [][]byte, sep []byte) []byte {
         total = total + len(parts[i])
         i = i + 1
     }
-    var result = alloc([]byte, 0)
+    var result = alloc([]byte, total)
     i = 0
     for i < len(parts) {
         if i > 0 {
@@ -287,7 +304,7 @@ pub fun hasSuffix(b []byte, suffix []byte) bool {
 
 // repeat returns a new byte slice consisting of count copies of b.
 pub fun repeat(b []byte, count int) []byte {
-    if count <= 0 {
+    if count <= 0 or len(b) == 0 {
         return alloc([]byte, 0)
     }
     var result = alloc([]byte, 0)

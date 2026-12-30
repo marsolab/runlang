@@ -1,0 +1,410 @@
+package http
+
+use "net/internal/httpwire"
+use "net/internal/h2"
+use "context"
+use "crypto/tls"
+use "io"
+use "net"
+use "sync"
+use "time"
+
+// Configure a server before starting it. A stopped server is not reusable.
+pub Server struct {
+    pub addr string
+    pub handler Handler
+    pub readTimeout time.Duration
+    pub writeTimeout time.Duration
+    pub idleTimeout time.Duration
+    pub maxHeaderBytes int
+    pub baseContext context.Context?
+    pub http2Enabled bool
+    pub maxConcurrentStreams u32
+    pub maxReadFrameSize u32
+    state []Lifecycle
+}
+
+Lifecycle struct {
+    listener net.Listener?
+    peers map[int]Peer
+    hooks []ShutdownHook
+    closed bool
+    serving bool
+    hooksStarted bool
+    pending int
+}
+
+ShutdownHook struct { call fun() }
+
+Peer struct {
+    conn net.Conn
+    cancel context.CancelResult?
+    session h2.Session?
+}
+
+Service struct {
+    server Server
+    config tls.Config?
+}
+
+// Worker arguments contain only IDs. The accept loop retains the handler,
+// TLS configuration and lifecycle until the last worker has returned.
+var lifeLock sync.Mutex
+var serviceId int
+var services = alloc(map[int]Service)
+var hookJobs = alloc(map[int]Callback)
+
+Callback struct {
+    state []Lifecycle
+    action ShutdownHook
+}
+
+fun (s &Server) initState() {
+    if len(s.state) > 0 { return }
+    var state Lifecycle
+    state.peers = alloc(map[int]Peer)
+    s.state = []Lifecycle{state}
+}
+
+pub fun newServer(addr string, handler Handler) Server {
+    var s Server
+    s.addr = addr
+    s.handler = handler
+    s.initState()
+    return s
+}
+
+fun (s &Server) listen(config tls.Config?) !void {
+    var addr = s.addr
+    if addr == "" { addr = if config == null :: ":80" else ":443" }
+    try net.splitHostPort(addr)
+    let listener = try net.listen("tcp", addr)
+    try s.acceptLoop(listener, config)
+}
+
+pub fun (s &Server) listenAndServe() !void { try s.listen(null) }
+
+pub fun (s &Server) listenAndServeTls(certFile string, keyFile string) !void {
+    var config = tls.defaultConfig()
+    config.nextProtos = []string{"http/1.1"}
+    if s.http2Enabled { config.nextProtos = []string{"h2", "http/1.1"} }
+    config.certificates = []tls.Certificate{try tls.loadX509KeyPair(certFile, keyFile)}
+    try s.listen(config)
+}
+
+pub fun listenAndServe(addr string, handler Handler) !void {
+    var server = newServer(addr, handler)
+    try server.listenAndServe()
+}
+
+pub fun listenAndServeTls(addr string, certFile string, keyFile string, handler Handler) !void {
+    var server = newServer(addr, handler)
+    try server.listenAndServeTls(certFile, keyFile)
+}
+
+pub fun (s &Server) serve(listener net.Listener) !void {
+    try s.acceptLoop(listener, null)
+}
+
+fun (s &Server) start(listener net.Listener, config tls.Config?) !int {
+    lifeLock.lock()
+    defer lifeLock.unlock()
+    s.initState()
+    if s.state[0].closed or s.state[0].serving { return HttpError.requestCancelled }
+    s.state[0].serving = true
+    s.state[0].listener = listener
+    serviceId = serviceId + 1
+    services[serviceId] = Service{server: s.*, config: config}
+    return serviceId
+}
+
+fun (s &Server) stopped() bool {
+    lifeLock.lock()
+    defer lifeLock.unlock()
+    return s.state[0].closed
+}
+
+fun (s &Server) waitForWorkers(id int) {
+    for {
+        lifeLock.lock()
+        if len(s.state[0].peers) == 0 and s.state[0].pending == 0 {
+            delete(services, id)
+            s.state[0].serving = false
+            s.state[0].listener = null
+            lifeLock.unlock()
+            return
+        }
+        lifeLock.unlock()
+        time.sleep(time.millisecond)
+    }
+}
+
+fun (s &Server) acceptLoop(listener net.Listener, config tls.Config?) !void {
+    defer listener.close()
+    let id = try s.start(listener, config)
+    defer s.waitForWorkers(id)
+    var backoff = 5 * time.millisecond
+    var counter = 0
+    for not s.stopped() {
+        switch listener.accept() {
+            .ok(conn) :: {
+                backoff = 5 * time.millisecond
+                lifeLock.lock()
+                if s.state[0].closed {
+                    lifeLock.unlock()
+                    conn.close()
+                    return
+                }
+                counter = counter + 1
+                s.state[0].peers[counter] = Peer{conn: conn, cancel: null, session: null}
+                lifeLock.unlock()
+                run connectionWorker(id, counter)
+            },
+            .err(e) :: {
+                if s.stopped() { return }
+                if e != "NetError.connectionAborted" and e != "net: too many open files" and e != "NetError.resourceExhausted" {
+                    s.close()
+                    return .err(e)
+                }
+                time.sleep(backoff)
+                backoff = if backoff >= time.second / 2 :: time.second else 2 * backoff
+            },
+        }
+    }
+}
+
+fun runHook(id int) {
+    lifeLock.lock()
+    var job = hookJobs[id]
+    lifeLock.unlock()
+    job.action.call()
+    lifeLock.lock()
+    job.state[0].pending = job.state[0].pending - 1
+    delete(hookJobs, id)
+    lifeLock.unlock()
+}
+
+pub fun (s &Server) registerOnShutdown(f fun()) {
+    lifeLock.lock()
+    defer lifeLock.unlock()
+    s.initState()
+    if not s.state[0].closed { s.state[0].hooks = append(s.state[0].hooks, ShutdownHook{call: f}) }
+}
+
+// Take snapshots under the lock. User-supplied close methods and
+// callbacks may re-enter the server and must run with the lock released.
+fun (s &Server) stop(graceful bool) {
+    lifeLock.lock()
+    s.initState()
+    var listener net.Listener?
+    if not s.state[0].closed { listener = s.state[0].listener }
+    s.state[0].closed = true
+    var closing = alloc([]Peer, len(s.state[0].peers))
+    for key, peer in s.state[0].peers {
+        if not graceful or peer.cancel == null or peer.session != null { closing = append(closing, peer) }
+    }
+    var callbacks = alloc([]int, 0)
+    if graceful and not s.state[0].hooksStarted {
+        s.state[0].hooksStarted = true
+        for hook in s.state[0].hooks {
+            serviceId = serviceId + 1
+            hookJobs[serviceId] = Callback{state: s.state, action: hook}
+            s.state[0].pending = s.state[0].pending + 1
+            callbacks = append(callbacks, serviceId)
+        }
+    }
+    lifeLock.unlock()
+    switch listener {
+        .some(l) :: { l.close() },
+        .null :: {},
+    }
+    for peer in closing {
+        switch peer.session {
+            .some(session) :: {
+                if graceful { session.drain() }
+                else { session.close() }
+                continue
+            },
+            .null :: {},
+        }
+        switch peer.cancel {
+            .some(cancel) :: {
+                var signal = cancel
+                signal.cancel()
+            },
+            .null :: {},
+        }
+        peer.conn.close()
+    }
+    for id in callbacks { run runHook(id) }
+}
+
+pub fun (s &Server) shutdown(ctx context.Context) !void {
+    s.stop(true)
+    for {
+        lifeLock.lock()
+        let pending = len(s.state[0].peers) + s.state[0].pending
+        lifeLock.unlock()
+        if pending == 0 { return }
+        switch ctx.err() {
+            .some(e) :: {
+                if e == context.ContextError.deadlineExceeded { return context.ContextError.deadlineExceeded }
+                return context.ContextError.cancelled
+            },
+            .null :: {},
+        }
+        time.sleep(time.millisecond)
+    }
+}
+
+pub fun (s &Server) close() !void { s.stop(false) }
+
+fun connectionWorker(id int, number int) {
+    lifeLock.lock()
+    var service = services[id]
+    let conn = service.server.state[0].peers[number].conn
+    lifeLock.unlock()
+    service.connectedPeer(number, conn)
+    conn.close()
+    lifeLock.lock()
+    delete(service.server.state[0].peers, number)
+    lifeLock.unlock()
+}
+
+fun (srv &Service) connectedPeer(number int, conn net.Conn) !void {
+    switch srv.config {
+        .some(cfg) :: {
+            try conn.setReadDeadline(cutoff(null, srv.server.readTimeout))
+            try conn.setWriteDeadline(cutoff(null, srv.server.writeTimeout))
+            var stream = try tls.server(conn, @cfg)
+            defer stream.close()
+            let state = stream.connectionState()
+            try srv.server.servePeer(number, stream, state.negotiatedProtocol)
+        },
+        .null :: { try srv.server.servePeer(number, conn, "clear") },
+    }
+}
+
+fun (s &Server) processing(number int, child context.CancelResult?) bool {
+    lifeLock.lock()
+    defer lifeLock.unlock()
+    var peer = s.state[0].peers[number]
+    peer.cancel = child
+    s.state[0].peers[number] = peer
+    return not s.state[0].closed
+}
+
+fun parseStatusForError(e string) Status {
+    switch e {
+        "HttpError.timeout" :: { return Status.requestTimeout },
+        "HttpError.headerTooLarge" :: { return Status.requestHeaderFieldsTooLarge },
+        "HttpError.bodyTooLarge" :: { return Status.requestEntityTooLarge },
+        "HttpError.uriTooLong" :: { return Status.requestUriTooLong },
+        "HttpError.expectationFailed" :: { return Status.expectationFailed },
+        "HttpError.unknownMethod" :: { return Status.notImplemented },
+        "HttpError.unsupportedVersion" :: { return Status.httpVersionNotSupported },
+        _ :: { return Status.badRequest },
+    }
+}
+
+fun reject(conn net.Conn, e string) {
+    var req Request
+    req.proto = "HTTP/1.1"
+    req.close = true
+    var w = writerFor(@req, conn)
+    let status = parseStatusForError(e)
+    errorResponse(&w, status.text(), status)
+    w.finish()
+}
+
+fun (s &Server) servePeer(number int, conn net.Conn, negotiated string) !void {
+    var cursor httpwire.Cursor
+    if s.http2Enabled and (negotiated == "clear" or negotiated == "h2") {
+        try conn.setReadDeadline(cutoff(null, s.readTimeout))
+        if try h2.detect(&cursor, conn) {
+            try s.serveH2(number, conn, &cursor)
+            return
+        }
+        if negotiated == "h2" { return HttpError.protocolError }
+    }
+    var first = true
+    let remote = conn.remoteAddr()
+    var idle = s.idleTimeout
+    if int(idle) <= 0 { idle = s.readTimeout }
+    for not s.stopped() {
+        if not first and cursor.pos >= len(cursor.data) {
+            try conn.setReadDeadline(cutoff(null, idle))
+            try cursor.fill(conn)
+        }
+        first = false
+        try conn.setReadDeadline(cutoff(null, s.readTimeout))
+        try conn.setWriteDeadline(cutoff(null, s.writeTimeout))
+        switch requestOrPreface(&cursor, conn, s.maxHeaderBytes, s.http2Enabled and negotiated == "clear") {
+            .err(e) :: {
+                if e == "http: invalid protocol preface" { return }
+                if (cursor.seen or e != "HttpError.unexpectedEof") and not s.stopped() {
+                    conn.setWriteDeadline(cutoff(null, s.writeTimeout))
+                    reject(conn, e)
+                }
+                return
+            },
+            .ok(r) :: {
+                var request = r
+                request.remoteAddr = remote.string()
+                if not (try s.reply(number, conn, &request, &cursor)) { return }
+            },
+        }
+    }
+}
+
+// A handler borrows an immutable request. Reading its stream must
+// still advance the original socket when the head and payload arrive
+// in separate reads. Keep the wire body alive for draining afterwards.
+fun incomingBody(body io.ReadCloser) io.ReadCloser {
+    let access = fun(buf []byte, closing bool) !int {
+        if closing {
+            try body.close()
+            return 0
+        }
+        return try body.read(buf)
+    }
+    return InputBody{access: access}
+}
+
+fun (s &Server) reply(number int, conn net.Conn, r &Request, cursor &httpwire.Cursor) !bool {
+    var base = context.empty()
+    switch s.baseContext {
+        .some(c) :: { base = c },
+        .null :: {},
+    }
+    var child = context.withCancel(base)
+    defer child.cancel()
+    if not s.processing(number, child) { return false }
+    r.ctx = child.ctx
+    var w = writerFor(r, conn)
+    try conn.setWriteDeadline(cutoff(null, s.writeTimeout))
+    if r.method == Method.options and r.requestUri == "*" {
+        w.setHeader("Content-Length", "0")
+        w.writeHeader(Status.ok)
+    } else {
+        var request = r.*
+        switch r.body {
+            .some(body) :: { request.body = incomingBody(body) },
+            .null :: {},
+        }
+        s.handler.serveHttp(&w, @request)
+    }
+    if s.stopped() { w.closing = true }
+    try w.finish()
+    if w.closing or not s.processing(number, null) { return false }
+    switch r.body {
+        .some(body) :: {
+            try body.close()
+            switch asWireBody(body) {
+                .some(b) :: { return b.resume(cursor) },
+                .null :: { return false },
+            }
+        },
+        .null :: { return true },
+    }
+}

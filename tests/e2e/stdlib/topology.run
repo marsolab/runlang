@@ -1,0 +1,68 @@
+package main
+
+use "asm"
+use "fmt"
+use "numa"
+use "os"
+use "runtime"
+
+fun archName() string {
+    switch asm.arch() {
+        .x86_64 :: { return "x86_64" },
+        .aarch64 :: { return "aarch64" },
+        .arm :: { return "arm" },
+        .x86 :: { return "x86" },
+        .riscv64 :: { return "riscv64" },
+        .wasm32 :: { return "wasm32" },
+    }
+}
+
+fun region(value (&byte)?, n int, mode string) int {
+    if value == null { return -1 }
+    let p = __builtin_unwrap(value)
+    p.* = byte(201)
+    var alias = p
+    alias.* = byte(42)
+    let result = int(p.*)
+    if mode == "wrong" { numa.free(alias, n + 1) }
+    numa.free(alias, n)
+    if mode == "stale" { return int(p.*) }
+    if mode == "twice" { numa.free(p, n) }
+    return result
+}
+
+pub fun main() {
+    if len(os.args()) > 1 {
+        fmt.println(region(numa.localAlloc(64), 64, os.args()[1]))
+        return
+    }
+    let b = byte(77)
+    var x = b
+    asm.prefetch(&x)
+    asm.storeFence()
+    asm.flushCacheLine(&x)
+    asm.loadFence()
+    asm.fence()
+    fmt.println(archName(), int(x), asm.cacheLineSize())
+    fmt.println(asm.hasAvx(), asm.hasAvx2(), asm.hasAvx512(), asm.hasSse42(), asm.hasNeon(), asm.hasSve())
+    let count = numa.nodeCount()
+    let node = numa.currentNode()
+    fmt.println(count >= 1, numa.available() == (count > 1), node >= 0 and node < count)
+    fmt.println(numa.cpuCount(0) > 0, numa.distance(0, 0), numa.memoryOnNode(0) >= 0)
+    fmt.println(numa.cpuCount(-1), numa.cpuCount(count), numa.memoryOnNode(-1), numa.memoryOnNode(count))
+    fmt.println(numa.distance(-1, 0), numa.distance(count, 0), numa.distance(count, count), numa.distance(-1, -1))
+    fmt.println(numa.localAlloc(0) == null, numa.interleaveAlloc(-1) == null, numa.nodeAlloc(count, 1) == null)
+    fmt.println(numa.bindThread(-1), numa.bindThread(count))
+    fmt.println(numa.setMemoryPolicy(-1, 0), numa.setMemoryPolicy(numa.policyBind, count))
+    numa.bindGreenThread(0)
+    runtime.yield()
+    fmt.println(numa.preferredNode())
+    numa.bindGreenThread(count)
+    fmt.println(numa.preferredNode())
+    let bind = numa.bindThread(0)
+    let policy = numa.setMemoryPolicy(numa.policyLocal, 0)
+    fmt.println(bind == 0 or bind == -1, policy == 0 or policy == -1)
+    fmt.println(region(numa.localAlloc(4096), 4096, "ok"))
+    fmt.println(region(numa.nodeAlloc(node, 16), 16, "ok"))
+    fmt.println(region(numa.interleaveAlloc(3), 3, "ok"))
+}

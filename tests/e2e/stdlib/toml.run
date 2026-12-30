@@ -1,0 +1,182 @@
+package main
+
+use "encoding/toml"
+use "encoding/hex"
+use "encoding/json"
+use "bytes"
+use "strconv"
+use "strings"
+use "fmt"
+use "os"
+use "io"
+
+type Stream struct {
+    implements { io.Reader, io.Writer }
+    buffer bytes.Buffer
+    step int
+}
+
+fun (s &Stream) read(data []byte) !int {
+    if s.step < 0 { return errors.new("input failed") }
+    return s.buffer.read(data[..1])
+}
+
+fun (s &Stream) write(data []byte) !int {
+    if s.step < 0 { return errors.new("output failed") }
+    if s.step == 0 { return 0 }
+    return s.buffer.write(data[..1])
+}
+
+fun leaf(kind string, text string) any {
+    var out = alloc(map[string]any)
+    out["type"] = kind
+    out["value"] = text
+    return out
+}
+
+// Convert the parsed tree directly to toml-test's typed JSON format.
+// Reading back the serialized TOML alone would hide a lossy conversion.
+fun tagged(v toml.Value) any {
+    switch v {
+        .string(x) :: { return leaf("string", x) },
+        .int(x) :: { return leaf("integer", strconv.itoa(x)) },
+        .float(x) :: { return leaf("float", strconv.formatFloat(x, 'g', -1)) },
+        .bool(x) :: { return leaf("bool", strconv.formatBool(x)) },
+        .datetime(x) :: {
+            if x[2] == ':' { return leaf("time-local", x) }
+            if len(x) == 10 { return leaf("date-local", x) }
+            let last = x[len(x) - 1]
+            if last == 'z' or last == 'Z' or strings.contains(x[11..], "+") or strings.contains(x[11..], "-") {
+                return leaf("datetime", x)
+            }
+            return leaf("datetime-local", x)
+        },
+        .array(items) :: {
+            var array = alloc([]any, len(items))
+            for item in items { array = append(array, tagged(item)) }
+            return array
+        },
+        .table(entries) :: {
+            var table = alloc(map[string]any)
+            for k, item in entries { table[k] = tagged(item) }
+            return table
+        },
+    }
+}
+
+fun roundTrip(data string, typed bool) !string {
+    let root = try toml.parse(data)
+    let text = try toml.marshal(root)
+    let again = try toml.parse(text)
+    if try toml.marshal(again) != text { panic("unstable TOML output") }
+    if typed {
+        let expected = try json.marshalString(tagged(root))
+        if try json.marshalString(tagged(again)) != expected { panic("changed TOML value") }
+        return .ok(expected)
+    }
+    return .ok(text)
+}
+
+fun access(path string) !void {
+    let root = try toml.parseFile(path)
+    let cfg = __builtin_unwrap(root.getTable("package"))
+    if cfg.get("absent") != null or cfg.getBool("name") != null or cfg.getString("count") != null { panic("wrong type") }
+    if cfg.getFloat("count") != null or cfg.getInt("size") != null { panic("numeric coercion") }
+    if cfg.getArray("name") != null or cfg.getTable("name") != null { panic("wrong container") }
+    if __builtin_unwrap(cfg.getInt("count")) != 0 or __builtin_unwrap(cfg.getBool("active")) { panic("zero values") }
+    if __builtin_unwrap(cfg.getString("name")) != "" or __builtin_unwrap(cfg.getFloat("size")) != 1.5 { panic("values") }
+    let features = __builtin_unwrap(cfg.getArray("features"))
+    if len(features) != 2 or __builtin_unwrap(features[1].getString("key")) != "value" { panic("array element") }
+    let child = __builtin_unwrap(cfg.get("name"))
+    if child.get("x") != null { panic("non-table") }
+    switch toml.parseFile(path + ".missing") {
+        .ok(_) :: { panic("opened missing file") },
+        .err(_) :: {},
+    }
+    fmt.println("access ok")
+}
+
+fun streams() !void {
+    var s Stream
+    s.step = 1
+    var writer = toml.newEncoder(&s)
+    let doc = try toml.parse("n=42\nname='test'")
+    try writer.encode(doc)
+    var labels = alloc(map[string]any)
+    labels["keys"] = []string{"a", "b"}
+    labels["sizes"] = []int{0, 7}
+    try writer.encode(labels)
+    fmt.print(s.buffer.string())
+    var decoder = toml.newDecoder(&s)
+    var target any = doc
+    try decoder.decode(&target)
+    let tree toml.Value = target
+    if __builtin_unwrap(tree.getInt("n")) != 42 or len(__builtin_unwrap(tree.getArray("keys"))) != 2 { panic("decode") }
+    switch decoder.decode(&target) {
+        .ok :: { panic("second decode") },
+        .err(e) :: { fmt.println(e) },
+    }
+    let before = try toml.marshal(target)
+    switch toml.unmarshal("n = ]", &target) {
+        .ok :: { panic("malformed input") },
+        .err(_) :: {},
+    }
+    if try toml.marshal(target) != before { panic("replaced destination") }
+    var dynamic any
+    try toml.unmarshal("key = {a = [true, 1, 'x']}", &dynamic)
+    fmt.print(try toml.marshal(dynamic))
+    var typed any = 81
+    switch toml.unmarshal("n = 7", &typed) {
+        .ok :: { panic("unexpected coercion") },
+        .err(e) :: { fmt.println(e, int(typed)) },
+    }
+    for step in []int{-1, 0} {
+        s.step = step
+        switch writer.encode(doc) {
+            .ok :: { panic("writer failure") },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+    s.step = -1
+    var broken = toml.newDecoder(&s)
+    switch broken.decode(&target) {
+        .ok :: { panic("reader failure") },
+        .err(e) :: { fmt.println(e) },
+    }
+    switch toml.marshal(2) {
+        .ok(_) :: { panic("scalar document") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun exercise(args []string) !void {
+    if args[1] == "access" {
+        try access(args[2])
+        try streams()
+        return
+    }
+    if args[1] == "batch" or args[1] == "tagged" {
+        let data = try os.readFile(args[2])
+        for line in strings.split(string(data), "\n") {
+            let input = try hex.decode(line)
+            switch roundTrip(string(input), args[1] == "tagged") {
+                .ok(text) :: { fmt.println(hex.encode(text)) },
+                .err(e) :: { fmt.println(e) },
+            }
+        }
+        return
+    }
+    for i in 1..len(args) {
+        switch roundTrip(args[i], false) {
+            .ok(text) :: { fmt.print(text) },
+            .err(e) :: { fmt.println(e) },
+        }
+    }
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

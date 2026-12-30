@@ -30,6 +30,10 @@ run_err_void run_os_close_fd(int64_t p_fd);
 run_err_run_slice_t run_os_read_dir_file_names(run_string_t p_path);
 run_err_run_slice_t run_os_read_dir_directory_names(run_string_t p_path);
 
+/// Basenames of links, devices and other non-regular inputs. The compiler
+/// rejects matching entries without opening or following them.
+run_err_run_slice_t run_os_read_dir_special_names(run_string_t p_path);
+
 /// Accept existing regular files or new names under existing directories.
 run_err_void run_os_require_distinct_files(run_string_t p_a, run_string_t p_b);
 run_err_run_string_t run_os_cache_native_input(run_string_t p_content, bool p_assembly);
@@ -39,10 +43,14 @@ run_slice_t run_os_args(void);
 void run_os_exit(int64_t p_status);
 run_err_void run_os_fill_random(run_slice_t p_input);
 run_err_run_slice_t run_os_read_file(run_string_t p_path);
+
+/// Fail on overflow even if the file grows between metadata lookup and read.
+run_err_run_slice_t run_os_read_file_limited(run_string_t p_path, int64_t p_limit);
 run_err_void run_os_write_string(run_string_t p_path, run_string_t p_data);
 run_err_void run_os_write_file(run_string_t p_path, run_slice_t p_input);
 bool run_os_is_file(run_string_t p_path);
 run_err_run_string_t run_os_cwd(void);
+run_err_run_string_t run_os_lookup_env(run_string_t p_key);
 run_err_void run_os_mkdir(run_string_t p_path);
 run_err_void run_os_remove(run_string_t p_path);
 
@@ -54,6 +62,9 @@ run_err_void run_os_write_object(run_string_t p_path, run_slice_t p_data);
 
 /// Atomically publish a finished executable in the destination directory.
 run_err_void run_os_write_executable(run_string_t p_path, run_slice_t p_data);
+
+/// Publish a private compiler cache entry via a peer temporary file.
+run_err_void run_os_write_cache_file(run_string_t p_path, run_slice_t p_data);
 
 /// The host triple belongs to the running compiler, independently of the
 /// runtime prefix selected for a cross build.

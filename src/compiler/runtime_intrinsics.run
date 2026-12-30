@@ -3,36 +3,87 @@ package main
 // Hosted intrinsics pass scalars or owned handles. Time values travel
 // through a typed channel, by value in C and as a record in native code.
 fun runtimeTimer(name string) bool {
-    return name == "__builtin_runtime_new_timer" or name == "__builtin_runtime_new_ticker" or name == "__builtin_runtime_timer_stop" or name == "__builtin_runtime_timer_reset"
+    return name == "__builtin_runtime_new_zoned_timer" or name == "__builtin_runtime_new_zoned_ticker" or name == "__builtin_runtime_new_timer" or name == "__builtin_runtime_new_ticker" or name == "__builtin_runtime_timer_stop" or name == "__builtin_runtime_timer_reset"
+}
+
+fun runtimeContext(name string) bool {
+    return name == "__builtin_runtime_context_init" or name == "__builtin_runtime_context_cancel" or name == "__builtin_runtime_context_cause" or name == "__builtin_runtime_signal_watch" or name == "__builtin_runtime_signal_cancel"
+}
+
+fun runtimeSignal(name string) bool {
+    return name == "__builtin_runtime_signal_notify" or name == "__builtin_runtime_signal_stop"
 }
 
 fun runtimeSignature(b &Backend, id int, name string) string {
     if len(name) < 11 or name[0] != '_' { return "" }
     switch name {
-        "__builtin_native_tcp_open" :: { return "string string int int []byte !int" }
+        "__builtin_native_socket_open" :: { return "int int int []byte !int" }
+        "__builtin_native_socket_accept" :: { return "int []byte !int" }
+        "__builtin_native_socket_send", "__builtin_native_socket_recv" :: { return "int []byte []byte !int" }
+        "__builtin_native_socket_control" :: { return "int int int !int" }
+        "__builtin_native_socket_resolver" :: { return "!int" }
+        "__builtin_native_socket_lookup" :: { return "string []byte !int" }
+        "__builtin_native_socket_zone" :: { return "string !int" }
         "__builtin_native_tcp_read", "__builtin_native_tcp_write" :: { return "int []byte !int" }
         "__builtin_native_tcp_close" :: { return "int !int" }
         "__builtin_native_temp" :: { return "[]byte !int" }
-        "__builtin_runtime_num_cpu", "__builtin_runtime_num_goroutine",
+        "__builtin_runtime_protected", "__builtin_runtime_num_cpu", "__builtin_runtime_num_goroutine",
+        "__builtin_runtime_cache_line_size",
         "__builtin_alloc_get_count", "__builtin_alloc_get_free_count",
         "__builtin_alloc_get_bytes_allocated", "__builtin_alloc_get_bytes_freed",
         "__builtin_alloc_get_gen_checks", "__builtin_alloc_get_gen_failures" :: { return "int" }
         "__builtin_runtime_gc_disable", "__builtin_runtime_gc_enable", "__builtin_runtime_yield" :: { return "void" }
         "__builtin_runtime_gomaxprocs" :: { return "int int" }
-        "__builtin_runtime_wall_nanos", "__builtin_runtime_monotonic_nanos" :: { return "int" }
+        "__builtin_runtime_wall_nanos", "__builtin_runtime_monotonic_nanos", "__builtin_runtime_local_offset" :: { return "int" }
         "__builtin_runtime_sleep" :: { return "int void" }
         "__builtin_runtime_version", "__builtin_runtime_stack" :: { return "string" }
+        "__builtin_runtime_trace" :: { return "int string" }
+        "__builtin_runtime_memory_address" :: { return "any int" }
+        "__builtin_runtime_memory_byte" :: { return "int any" }
+        "__builtin_runtime_memory_view" :: { return "int int int []byte" }
+        "__builtin_runtime_memory_write" :: { return "int []byte void" }
+        "__builtin_runtime_memory_copy" :: { return "int int int void" }
+        "__builtin_runtime_memory_zero" :: { return "int int void" }
+        "__builtin_runtime_memory_offset" :: { return "int int int" }
+        "__builtin_runtime_breakpoint" :: { return "void" }
+        "__builtin_runtime_signal_reset", "__builtin_runtime_signal_ignore" :: { return "int void" }
         "__builtin_runtime_caller_file" :: { return "int &int string" }
+    }
+    if runtimeSignal(name) {
+        ty := backendSymbol(b, id, "Signal")
+        if sumCount(b,ty) != 11 { return "" }
+        for i in 0..11 { if sumPayloadType(b,ty,i) != "void" { return "" } }
+        if name == "__builtin_runtime_signal_notify" { return "chan[" + ty + "] int void" }
+        return "chan[" + ty + "] void"
+    }
+    if runtimeContext(name) {
+        // Context.done carries the structural empty record in every package.
+        empty := b.shapes["type_anon_struct"]
+        if empty == 0 { return "" }
+        channel := "chan[" + anonymousType(b, empty) + "]"
+        if name == "__builtin_runtime_signal_watch" { return channel + " int void" }
+        if name == "__builtin_runtime_signal_cancel" { return channel + " void" }
+        if name == "__builtin_runtime_context_init" { return channel + " " + channel + " " + channel + " int int void" }
+        if name == "__builtin_runtime_context_cancel" { return channel + " void" }
+        return channel + " int"
     }
     if runtimeTimer(name) {
         ty := backendSymbol(b, id, "Time")
         if b.records[ty] == 0 { return "" }
         fields := recordFields(b, ty)
-        if fields.rhs != 2 or fieldNameAt(b, fields, 0) != "seconds" or fieldNameAt(b, fields, 1) != "nanoseconds" or fieldTypeAt(b, fields, 0) != "int" or fieldTypeAt(b, fields, 1) != "int" {
+        if (fields.rhs != 2 and fields.rhs != 3) or fieldNameAt(b, fields, 0) != "seconds" or fieldNameAt(b, fields, 1) != "nanoseconds" or fieldTypeAt(b, fields, 0) != "int" or fieldTypeAt(b, fields, 1) != "int" {
             return ""
         }
         channel := "chan[" + ty + "]"
-        if name == "__builtin_runtime_new_timer" or name == "__builtin_runtime_new_ticker" { return "int " + channel }
+        if fields.rhs == 3 and (fieldNameAt(b, fields, 2) != "offset" or fieldTypeAt(b, fields, 2) != "int") { return "" }
+        if name == "__builtin_runtime_new_zoned_timer" or name == "__builtin_runtime_new_zoned_ticker" {
+            if fields.rhs != 3 { return "" }
+            return "int " + channel
+        }
+        if name == "__builtin_runtime_new_timer" or name == "__builtin_runtime_new_ticker" {
+            if fields.rhs != 2 { return "" }
+            return "int " + channel
+        }
         if name == "__builtin_runtime_timer_stop" { return channel + " bool" }
         return channel + " int void"
     }

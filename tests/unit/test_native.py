@@ -28,6 +28,30 @@ class CompilerBehavior(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
         return (self.work / "output.c").read_text()
 
+    def test_sdk_initialization_and_variant_comparisons(self):
+        source = self.work / "main.run"
+        source.write_text("""package main
+use "fmt"
+use "hash/fnv"
+use "math/rand"
+use "encoding/proto"
+type Pair struct {
+    left int
+    right int = 42
+}
+pub fun main() {
+    pair := Pair{}
+    digest := fnv.new128a()
+    kind := proto.WireType.fixed64
+    fmt.println(pair.left, pair.right, kind == .fixed64, kind != .varint)
+    fmt.println(digest.size(), len(digest.sum([]byte{})), rand.int_n(1))
+}
+""")
+        self.executable(source, b"0 42 true true\n16 16 0\n")
+        source.write_text(source.read_text().replace("Pair{}", "Pair{right: 11}"))
+        self.cli("build", "--emit-c-only", "bad.c", source, code=1)
+        self.assertFalse((self.work / "bad.c").exists())
+
     def test_switch_coverage_and_qualified_variants(self):
         model = self.work / "model"
         model.mkdir()
@@ -283,6 +307,23 @@ pub fun main() {
         self.assertEqual(source.read_text(), "// keep my changes")
         self.cli("init", "sample", "--force")
         self.assertIn("Hello from sample!", source.read_text())
+
+    def test_native_test_tempdir_lifetime(self):
+        source = self.work / "folder_test.run"
+        source.write_text("""package sample
+use "fmt"
+use "os"
+use "testing"
+test "folder" (t) {
+    let folder = t.tempDir()
+    try os.writeFile(folder + "/marker", "data")
+    fmt.println("sandbox", folder)
+}
+""")
+        result = self.cli("test", "--verbose", source)
+        locations = [line[8:] for line in result.stdout.decode().splitlines() if line.startswith("sandbox ")]
+        self.assertEqual(len(locations), 1, result.stdout)
+        self.assertFalse((self.work / locations[0]).exists())
 
     def test_test_discovery(self):
         source = self.work / "sample_test.run"

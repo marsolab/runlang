@@ -1,0 +1,135 @@
+package grpc
+
+use "context"
+use "net/internal/h2"
+use "strconv"
+use "strings"
+use "time"
+
+let messageLimit = 4194304
+let units = []int{1, 1000, 1000000, 1000000000, 60000000000, 3600000000000}
+let suffix = "numSMH"
+
+// Use an exact large unit when possible. Otherwise use the finest
+// precision fitting eight digits and round up, never shortening the RPC.
+fun timeoutText(nanoseconds int) string {
+    if nanoseconds <= 0 { return "0n" }
+    var i = len(units)
+    for i > 0 {
+        i = i - 1
+        if nanoseconds % units[i] == 0 and nanoseconds / units[i] <= 99999999 {
+            return strconv.itoa(nanoseconds / units[i]) + suffix[i..i+1]
+        }
+    }
+    for j in 0..len(units) {
+        let value = 1 + (nanoseconds - 1) / units[j]
+        if value <= 99999999 { return strconv.itoa(value) + suffix[j..j+1] }
+    }
+    return "99999999H"
+}
+
+fun timeoutNanos(text string) !int {
+    if len(text) < 2 or len(text) > 9 { return GrpcError.invalidMetadata }
+    var n = 0
+    for i in 0..len(text)-1 {
+        if text[i] < '0' or text[i] > '9' { return GrpcError.invalidMetadata }
+        n = n * 10 + int(text[i]) - 48
+    }
+    for i in 0..len(units) {
+        if text[len(text) - 1] == suffix[i] {
+            if n > 9223372036854775807 / units[i] { return 9223372036854775807 }
+            return n * units[i]
+        }
+    }
+    return GrpcError.invalidMetadata
+}
+
+fun contentType(value string) bool {
+    let pieces = strings.splitN(value, ";", 2)
+    let mime = strings.toLower(strings.trim(pieces[0]))
+    return mime == "application/grpc" or (strings.hasPrefix(mime, "application/grpc+") and len(mime) > 17)
+}
+
+fun validPart(name string, dotted bool) bool {
+    if name == "" { return false }
+    var first = true
+    for c in name {
+        if c == '.' and dotted and not first { first = true
+            continue }
+        if c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (not first and c >= '0' and c <= '9') {
+            first = false
+        } else { return false }
+    }
+    return not first
+}
+
+fun validMethod(path string) bool {
+    let parts = strings.splitN(path, "/", 4)
+    return len(parts) == 3 and parts[0] == "" and validPart(parts[1], true) and validPart(parts[2], false)
+}
+
+fun requestHeaders(ctx context.Context, authority string, clear bool, method string) ![]h2.Field {
+    if not validMethod(method) { return .err(newStatus(Code.invalidArgument, "invalid RPC method").message()) }
+    let scheme = if clear :: "http" else "https"
+    var fields = []h2.Field{
+        h2.field(":method", "POST"), h2.field(":scheme", scheme),
+        h2.field(":path", method), h2.field(":authority", authority),
+        h2.field("content-type", "application/grpc"), h2.field("te", "trailers"),
+        h2.field("user-agent", "run-grpc/1.0"), h2.field("grpc-accept-encoding", "identity"),
+    }
+    switch ctx.deadline() {
+        .some(deadline) :: {
+            let left = int(time.until(deadline))
+            if left <= 0 { return .err(newStatus(Code.deadlineExceeded, "context deadline exceeded").message()) }
+            fields = append(fields, h2.field("grpc-timeout", timeoutText(left)))
+        },
+        .null :: {},
+    }
+    let result = try addMetadata(fields, metadataFrom(ctx, outgoingKey))
+    var size = 0
+    for field in result { size = size + len(field.name) + len(field.value) + 32 }
+    if size > 16384 { return .err(newStatus(Code.resourceExhausted, "GrpcError.headerListTooLarge").message()) }
+    return .ok(result)
+}
+
+fun prefix(n int) []byte {
+    return []byte{0, byte(n / 16777216), byte(n / 65536 % 256), byte(n / 256 % 256), byte(n % 256)}
+}
+
+fun sendMessage(stream h2.Stream, data []byte, end bool) !void {
+    if len(data) > 4294967295 { return .err(newStatus(Code.resourceExhausted, "outgoing message too large").message()) }
+    try stream.send(prefix(len(data)), end and len(data) == 0)
+    if len(data) > 0 { try stream.send(data, end) }
+}
+
+// EOF is only valid between complete messages. A zero-byte message
+// remains distinguishable from end-of-stream.
+fun readPart(stream h2.Stream, data []byte, allowEnd bool) !bool {
+    var pos = 0
+    for pos < len(data) {
+        let n = try stream.read(data[pos..])
+        if n == 0 {
+            if pos == 0 and allowEnd { return false }
+            return .err(newStatus(Code.internal, "truncated gRPC message").message())
+        }
+        pos = pos + n
+    }
+    return true
+}
+
+fun readMessage(stream h2.Stream, encoding string) ![]byte {
+    var header = []byte{0, 0, 0, 0, 0}
+    if not (try readPart(stream, header, true)) { return GrpcError.endOfStream }
+    if header[0] > 1 { return .err(newStatus(Code.internal, "invalid compression flag").message()) }
+    if header[0] == 1 {
+        if encoding != "" and encoding != "identity" {
+            return .err(errorf(Code.unimplemented, "unsupported grpc-encoding %s", encoding).message())
+        }
+        return .err(newStatus(Code.internal, "compressed flag without encoding").message())
+    }
+    let n = ((int(header[1]) * 256 + int(header[2])) * 256 + int(header[3])) * 256 + int(header[4])
+    if n > messageLimit { return .err(newStatus(Code.resourceExhausted, "message exceeds 4 MiB").message()) }
+    let data []byte = strings.repeat(string([]byte{0}), n)
+    try readPart(stream, data, false)
+    return .ok(data)
+}

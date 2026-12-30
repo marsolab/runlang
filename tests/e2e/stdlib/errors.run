@@ -1,0 +1,72 @@
+package main
+use "errors"
+use "fmt"
+
+type First struct {
+    implements { errors.Error }
+    number int
+}
+
+type Second struct {
+    implements { errors.Error }
+    number int
+}
+
+type Custom struct {
+    implements { errors.Error, errors.Wrapper }
+    inner errors.Error
+}
+
+fun (e @First) message() string { return fmt.sprintf("first %d", e.number) }
+fun (e @Second) message() string { return fmt.sprintf("second %d", e.number) }
+fun (e @Custom) message() string { return "custom" }
+fun (e @Custom) unwrap() errors.Error? { return .some(e.inner) }
+
+fun unwrap(value errors.Error?) errors.Error {
+    switch value {
+        .some(e) :: { return e },
+        .null :: { panic("missing error") },
+    }
+    return errors.new("unreachable")
+}
+
+fun failed(e errors.Error) !int { return e }
+
+pub fun main() {
+    let cause = errors.new("missing")
+    let contextual = errors.wrapF(cause, "open %s at %d", "config", 5)
+    let outer = errors.wrap(contextual, "reading")
+    fmt.println(outer.message(), unwrap(errors.unwrap(outer)).message())
+    fmt.println(errors.is(outer, errors.new("missing")), errors.is(cause, outer), errors.unwrap(cause) == null)
+    var absent errors.Error
+    fmt.println(errors.join([]errors.Error{}) == null, errors.join([]errors.Error{absent}) == null)
+    let a = unwrap(errors.join([]errors.Error{First{number:1}, absent, Second{number:2}}))
+    let b = unwrap(errors.join([]errors.Error{errors.wrap(a, "context"), First{number:3}, outer}))
+    fmt.println(b.message())
+    fmt.println(errors.unwrap(b) == null, errors.is(b, Second{number:2}), errors.is(b, cause))
+    let tagged any = b
+    let joined errors.JoinedError = tagged
+    var list = joined.errors()
+    list[0] = cause
+    fmt.println(len(list), joined.errors()[0].message())
+    var one any = First{number:0}
+    var two any = Second{number:0}
+    let custom = Custom{inner:b}
+    fmt.println(errors.as(custom, &one), errors.as(custom, &two))
+    let first First = one
+    let second Second = two
+    fmt.println(first.number, second.number)
+    var empty any
+    fmt.println(errors.as(b, &empty), errors.as(cause, &one), errors.as(cause, &two))
+    let same First = one
+    fmt.println(same.number)
+    var wanted errors.SimpleError
+    var target any = wanted
+    fmt.println(errors.as(b, &target))
+    let simple errors.SimpleError = target
+    fmt.println(simple.message())
+    switch failed(outer) {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("expected failure") },
+    }
+}

@@ -1,51 +1,74 @@
 package debug
 
 use "fmt"
-use "os"
+use "strconv"
+use "strings"
 
-// StackFrame represents a single frame in a stack trace.
+// A captured instruction may lack debug information. Such frames have
+// line zero and use the module name when no source file is available.
 pub StackFrame struct {
-    function string
-    file     string
-    line     int
+    pub function string
+    pub file string
+    pub line int
 }
 
-// stackTrace returns the current stack trace as a slice of StackFrame.
-// The skip parameter specifies the number of stack frames to skip,
-// with 0 identifying the caller of stackTrace.
+fun functionName(symbol string) string {
+    if symbol == "run_main__main" { return "main" }
+    if not strings.hasPrefix(symbol, "run_local_") { return symbol }
+    var pos = 10
+    for pos < len(symbol) and symbol[pos] >= '0' and symbol[pos] <= '9' { pos = pos + 1 }
+    if pos > 10 and pos + 1 < len(symbol) and symbol[pos] == '_' { return symbol[pos + 1..] }
+    return symbol
+}
+
+// Zero starts with this function's caller. A negative skip, a skip past
+// the stack or an unavailable unwinder returns an empty slice.
 pub fun stackTrace(skip int) []StackFrame {
-    return alloc([]StackFrame, 0)
+    var frames = alloc([]StackFrame, 0)
+    let text = __builtin_runtime_trace(skip)
+    let parts = strings.split(text, string([]byte{0}))
+    var i = 0
+    for i + 2 < len(parts) {
+        var line = 0
+        switch strconv.atoi(parts[i + 2]) {
+            .ok(n) :: { line = n },
+            .err(_) :: {},
+        }
+        frames = append(frames, StackFrame{function: functionName(parts[i]), file: parts[i + 1], line: line})
+        i = i + 3
+    }
+    return frames
 }
 
-// printStack prints the current stack trace to stderr.
 pub fun printStack() {
+    let text = formatStack(stackTrace(1))
+    if text != "" { fmt.eprintln(strings.trimSuffix(text, "\n")) }
 }
 
-// formatStack returns a formatted string representation of the stack trace.
 pub fun formatStack(frames []StackFrame) string {
-    return ""
+    var out strings.Builder
+    for frame in frames {
+        out.writeString(frame.function)
+        out.writeString("\n\t")
+        out.writeString(frame.file)
+        out.writeByte(':')
+        out.writeString(strconv.itoa(frame.line))
+        out.writeByte('\n')
+    }
+    return out.string()
 }
 
-// assert panics with the given message if the condition is false.
-// In release builds, asserts may be removed.
+// Assertions remain active in optimized builds.
 pub fun assert(condition bool, msg string) {
+    if not condition { panic(msg) }
 }
 
-// assertEq panics if expected and actual are not equal.
 pub fun assertEq(expected any, actual any) {
+    if expected != actual { panic(fmt.sprintf("assertEq failed: expected %v, actual %v", expected, actual)) }
 }
 
-// unreachable marks code that should never be reached.
-// Always panics with the given message.
-pub fun unreachable(msg string) {
-}
+pub fun unreachable(msg string) { panic("unreachable: " + msg) }
+pub fun todo(msg string) { panic("not implemented: " + msg) }
 
-// todo marks code that is not yet implemented.
-// Always panics with the given message.
-pub fun todo(msg string) {
-}
-
-// breakpoint triggers a debugger breakpoint.
-// If no debugger is attached, this is a no-op.
-pub fun breakpoint() {
-}
+// Continue normally if no debugger is attached or the target lacks traps.
+pub fun breakpoint() { __builtin_runtime_breakpoint() }

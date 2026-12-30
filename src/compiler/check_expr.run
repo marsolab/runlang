@@ -74,6 +74,13 @@ fun checkElement(ty string) string {
 fun checkMethod(b &Backend,id int,ty string,name string) int {
     if b.interfaces[ty] != 0 { return interfaceMethod(b, ty, name) }
     fid := b.methods[ty+"."+name]
+    if fid == 0 and b.globals.traceReads and b.globals.current != 0 {
+        // A later method may take precedence over a callable field.
+        owner := b.globals.current
+        index := len(b.globals.misses)+1
+        b.globals.misses[index] = CheckMiss{key:checkDigest(ty+"."+name),next:b.globals.missedHeads[owner]}
+        b.globals.missedHeads[owner] = index
+    }
     if fid != 0 and not backendSamePackage(b,id,fid) and b.publicMethods[fid] == 0 { backendError(b,id,privateMemberMessage(b, ty, name)) }
     return fid
 }
@@ -111,8 +118,15 @@ fun checkField(b &Backend,id int) string {
 }
 
 fun checkExpr(b &Backend,id int,expected string) string {
+    return checkArgument(b,id,expected,false)
+}
+
+// Assertion methods can retain a checked reference for identity comparison.
+// The ordinary any conversion still rejects primitive references, including
+// those hidden inside messages sent to a different task.
+fun checkArgument(b &Backend,id int,expected string,assertion bool) string {
     ty := checkExprValue(b,id,expected)
-    if expected == "any" and isRef(ty) and not dynamicConcrete(b,pointee(ty)) {
+    if not assertion and expected == "any" and isRef(ty) and not dynamicConcrete(b,pointee(ty)) {
         return checkFail(b,id,"cannot box " + ty)
     }
     if b.irMode and id != 0 { b.irTypes[id] = ty }

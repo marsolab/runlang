@@ -1,0 +1,75 @@
+// Compiled only in a temporary copy of src/compiler by stdlib_trace.py.
+// Emit one marker per reached SDK call, with a separate namespace for
+// concrete bodies reached through an interface or a function value.
+package main
+
+use "os"
+
+fun traceMark(b &Backend, m &NativeLower, kind string, caller string, key string) {
+    var path = ""
+    switch os.getenv("RUN_STDLIB_TRACE_DIR") {
+        .some(dir) :: { path = dir + "/" + caller + "#" + kind + "#" },
+        null :: { return },
+    }
+    for i in 0..len(key) {
+        if key[i] == '/' { path = path + "~" }
+        else { path = path + key[i..i+1] }
+    }
+    let dest = nativeStringBytes(b,m,path)
+    let has = nativeInvoke(b,m,"run_native_os_is_file",true,[]int{dest})
+    let absent = nativeBinary(b,m,"eq",has,nativeConst(b,m,0))
+    let skip = nativeJump(b,absent)
+    let result = nativeInvoke(b,m,"run_native_os_write_string",true,[]int{dest,dest})
+    nativeInvoke(b,m,"run_native_value_drop",false,[]int{nativeConst(b,m,nativeKind(b,"!void")),result})
+    nativeTarget(b,skip,nativeHere(b,m))
+}
+
+// Only call sites in the importing client count here. Match the checked
+// concrete receiver, so two types with a method called write stay distinct.
+fun traceCall(b &Backend, m &NativeLower, id int) {
+    if m.freestanding or b.objectOnly or backendPackage(b,id) != 0 or m.target != os.hostTarget() { return }
+    let c = b.nodes[b.nodes[id].lhs]
+    if c.tag != "field_access" { return }
+    let caller = cliBase(b.paths[backendFile(b,b.tokens[b.nodes[id].mainToken].start)])
+    let member = backendText(b,c.mainToken+1)
+    var owner = ""
+    if b.nodes[c.lhs].tag == "ident" {
+        let pkg = backendText(b,b.nodes[c.lhs].mainToken)
+        if lookupLocal(b,pkg) < 0 { owner = b.importPaths[importKey(b,id,pkg)] }
+    }
+    if owner == "" {
+        var ty = pointee(nativeValueType(b,c.lhs))
+        if isNullable(ty) { ty = ty[1..] }
+        for pkg, tag in b.targets {
+            let prefix = packageSymbol(tag,"")
+            if tag > 0 and len(ty) > len(prefix) and ty[..len(prefix)] == prefix {
+                owner = pkg+"."+ty[len(prefix)..]
+                break
+            }
+        }
+    }
+    if owner != "" { traceMark(b,m,"call",caller,owner+"."+member) }
+}
+
+fun traceEntry(b &Backend, m &NativeLower, id int) {
+    if m.freestanding or b.objectOnly or b.nodes[id].tag != "fn_decl" { return }
+    let index = backendPackage(b,id)
+    if index <= 0 or m.target != os.hostTarget() { return }
+    let recv = receiverId(b,id)
+    var member = backendText(b,b.nodes[id].mainToken+1)
+    if recv != 0 {
+        let owner = pointee(backendType(b,b.nodes[recv].lhs))
+        let pre = packageSymbol(index,"")
+        if len(owner) <= len(pre) or owner[..len(pre)] != pre { return }
+        member = owner[len(pre)..]+"."+methodName(b,recv)
+    }
+    var name = ""
+    // INSERT_INDIRECT_METHODS
+    if name == "" { return }
+    for i in 0..len(b.paths) {
+        if b.packageIds[i] == 0 and cliBase(b.paths[i]) != "hex.run" {
+            traceMark(b,m,"entry",cliBase(b.paths[i]),name+"."+member)
+            return
+        }
+    }
+}

@@ -1,0 +1,188 @@
+package httpwire
+
+use "net"
+use "strings"
+use "url"
+
+// Shared wire primitives for the streaming client, the server and the
+// bounded one-shot JWKS client. Leave connection reuse to the caller.
+pub type HttpError = .timeout
+    | .protocolError
+    | .bodyReadError
+    | .writeFailed
+    | .unexpectedEof
+    | .headerTooLarge
+
+let block = strings.repeat("                ", 512)
+
+// Bytes following the head belong to the next body or pipelined request.
+// Preserve them even when a connection read spans multiple messages.
+pub Cursor struct {
+    pub data string
+    pub pos int
+    pub budget int
+    pub seen bool
+}
+
+pub fun receive(conn net.Conn, buf []byte) !int {
+    switch conn.read(buf) {
+        .ok(n) :: {
+            if n < 0 or n > len(buf) { return HttpError.bodyReadError }
+            return n
+        },
+        .err(e) :: {
+            if e == "NetError.timeout" { return HttpError.timeout }
+            return HttpError.bodyReadError
+        },
+    }
+}
+
+pub fun send(conn net.Conn, data []byte) !void {
+    var i = 0
+    for i < len(data) {
+        switch conn.write(data[i..]) {
+            .ok(n) :: {
+                if n <= 0 or n > len(data) - i { return HttpError.writeFailed }
+                i = i + n
+            },
+            .err(e) :: {
+                if e == "NetError.timeout" { return HttpError.timeout }
+                return HttpError.writeFailed
+            },
+        }
+    }
+}
+
+pub fun (c &Cursor) fill(conn net.Conn) !void {
+    let buf []byte = block
+    let n = try receive(conn, buf)
+    if n == 0 { return HttpError.unexpectedEof }
+    c.data = string(buf[..n])
+    c.pos = 0
+    c.seen = true
+}
+
+// Limit accumulated input, including CRLF and the terminating blank line.
+// Field lines accept LF. Chunk framing always requires CRLF.
+pub fun (c &Cursor) line(conn net.Conn, strict bool) !string {
+    var b strings.Builder
+    for {
+        if c.budget <= 0 { return HttpError.headerTooLarge }
+        if c.pos >= len(c.data) { try c.fill(conn) }
+        let data = c.data
+        let start = c.pos
+        var i = start
+        for i < len(data) and data[i] != '\n' { i = i + 1 }
+        if i - start >= c.budget { return HttpError.headerTooLarge }
+        c.budget = c.budget - (i - start)
+        if i == len(data) {
+            b.writeString(data[start..])
+            c.pos = i
+            continue
+        }
+        c.pos = i + 1
+        c.budget = c.budget - 1
+        var text = data[start..i]
+        if b.len() != 0 { text = b.string() + text }
+        if len(text) > 0 and text[len(text) - 1] == '\r' { text = text[..len(text) - 1] }
+        else if strict { return HttpError.protocolError }
+        if not validValue(text) { return HttpError.protocolError }
+        return text
+    }
+}
+
+pub fun unsigned(text string, base int) !int {
+    if text == "" { return HttpError.protocolError }
+    var value = 0
+    for c in text {
+        var v = 0
+        if digit(c) { v = int(c) - 48 }
+        else if c >= 'a' and c <= 'f' { v = int(c) - 87 }
+        else if c >= 'A' and c <= 'F' { v = int(c) - 55 }
+        else { return HttpError.protocolError }
+        if v >= base or value > (9223372036854775807 - v) / base { return HttpError.protocolError }
+        value = value * base + v
+    }
+    return value
+}
+
+pub fun validHost(text string) bool {
+    if text == "" { return false }
+    for b in text {
+        if b <= 32 or b >= 127 or b == '@' or b == '/' or b == '\\' or b == '?' or b == '#' or b == ',' {
+            return false
+        }
+    }
+    switch url.parse("http://" + text) {
+        .ok(u) :: { return u.host != "" },
+        .err(_) :: { return false },
+    }
+}
+
+fun digit(c byte) bool { return c >= '0' and c <= '9' }
+fun alpha(c byte) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+}
+
+pub fun token(s string) bool {
+    if len(s) == 0 { return false }
+    for c in s {
+        if not digit(c) and not alpha(c) {
+            var ok = false
+            for b in "!#$%&'*+-.^_|~`" { if c == b { ok = true } }
+            if not ok { return false }
+        }
+    }
+    return true
+}
+
+fun index(s string, b byte) int {
+    for i in 0..len(s) { if s[i] == b { return i } }
+    return -1
+}
+
+pub fun ows(s string) string {
+    var left = 0
+    var end = len(s)
+    for left < end and (s[left] == ' ' or s[left] == '\t') { left = left + 1 }
+    for end > left and (s[end - 1] == ' ' or s[end - 1] == '\t') { end = end - 1 }
+    return s[left..end]
+}
+
+pub fun validValue(s string) bool {
+    for c in s { if (c < 32 and c != '\t') or c == 127 { return false } }
+    return true
+}
+
+pub Field struct {
+    pub name string
+    pub value string
+}
+
+pub fun field(line string) !Field {
+    let colon = index(line, ':')
+    if colon < 1 or not token(line[..colon]) or not validValue(line[colon + 1..]) { return HttpError.protocolError }
+    return Field{name: line[..colon], value: ows(line[colon + 1..])}
+}
+
+pub Status struct {
+    pub proto string
+    pub code int
+}
+
+pub fun (c &Cursor) status(conn net.Conn, strict bool) !Status {
+    let text = try c.line(conn, strict)
+    if len(text) < 12 or text[8] != ' ' or (len(text) > 12 and text[12] != ' ') { return HttpError.protocolError }
+    let proto = text[..8]
+    if proto != "HTTP/1.0" and proto != "HTTP/1.1" { return HttpError.protocolError }
+    return Status{proto: proto, code: try unsigned(text[9..12], 10)}
+}
+
+pub fun (c &Cursor) chunkSize(conn net.Conn) !int {
+    c.budget = 4096
+    let line = try c.line(conn, true)
+    let semi = index(line, ';')
+    let text = if semi < 0 :: line else line[..semi]
+    if len(text) > 16 { return HttpError.protocolError }
+    return try unsigned(text, 16)
+}

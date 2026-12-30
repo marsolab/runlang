@@ -417,7 +417,7 @@ fun armProcedure(image &MachineImage, f &MachineFunction) {
             "assembly" :: {
                 machineAssembly(out, f, ins, base, true)
             }
-            "call", "atomic", "indirect" :: {
+            "call", "atomic", "indirect", "count_bytes" :: {
                 for j in 0..ins.count {
                     slot := base + f.args[ins.first + j]
                     if j < 8 {
@@ -428,7 +428,8 @@ fun armProcedure(image &MachineImage, f &MachineFunction) {
                         armSave(out, 9, j - 8)
                     }
                 }
-                if op == "atomic" {
+                if op == "count_bytes" { armCountBytes(out) }
+                else if op == "atomic" {
                     armAtomic(out, ins.name)
                 }
                 else if op == "call" {

@@ -35,6 +35,7 @@ typedef void (*stage1_fn)(void);
 #define f_free free
 #define f_runTraceFrames run_trace_frames
 #define f_runTraceFormat run_trace_format
+#define f_runTracePack run_trace_pack
 #define f_runTracePrint run_trace_print
 #define f_runTraceCopyName run_trace_copy_name
 #define f_runOwnerStringDrop run_owner_string_drop
@@ -46,6 +47,8 @@ typedef void (*stage1_fn)(void);
 #define f_runRuntimeCallerFile run_runtime_caller_file
 #define f_runNativeRuntimeCallerFile run_native_runtime_caller_file
 #define f_runNativeRuntimeStack run_native_runtime_stack
+#define f_runRuntimeTrace run_runtime_trace
+#define f_runNativeRuntimeTrace run_native_runtime_trace
 #define f_runDebugStackTrace run_debug_stack_trace
 #define f_runRuntimeStack run_runtime_stack
 #define f_runDebugPrintStack run_debug_print_stack
@@ -60,6 +63,8 @@ s_CString run_runtime_caller_file(int64_t p0, s_CRef p1);
 static int64_t f_nativeTraceText(s_CString p0);
 int64_t run_native_runtime_caller_file(int64_t p0, int64_t p1);
 int64_t run_native_runtime_stack(void);
+s_CString run_runtime_trace(int64_t p0);
+int64_t run_native_runtime_trace(int64_t p0);
 s_CSlice run_debug_stack_trace(int64_t p0);
 s_CString run_runtime_stack(void);
 void run_debug_print_stack(void);
@@ -221,7 +226,7 @@ return t73;
 }
 }
 
-s_CSlice run_debug_stack_trace(int64_t p0) {
+s_CString run_runtime_trace(int64_t p0) {
 {
 int64_t t74 = p0;
 bool t75 = t74 < INT64_C(0);
@@ -229,112 +234,184 @@ bool t76 = t75;
 if (!t76) {
 int64_t t77 = p0;
 int64_t t78 = f_abiLimit();
-bool t79 = t77 >= t78;
-t76 = t79; }
+int64_t t79 = (int64_t)((uint64_t)(t78) - (uint64_t)(INT64_C(2)));
+bool t80 = t77 >= t79;
+t76 = t80; }
 if (t76)
 {
-s_CPtr t80 = (s_CPtr)(uintptr_t)(INT64_C(0));
-s_CSlice t81 = f_runTraceFrames(t80, INT64_C(0));
-return t81;
+return ((s_CString){.ptr="", .len=0});
 }
-int64_t t82 = g_traceLimit;
-int64_t t83 = sizeof(s_CTraceEntry);
-int64_t t84 = (int64_t)((uint64_t)(t82) * (uint64_t)(t83));
-s_CSize t85 = (s_CSize)(uintptr_t)(t84);
-s_CPtr t86 = f_malloc(t85);
+int64_t t81 = g_traceLimit;
+int64_t t82 = sizeof(s_CTraceEntry);
+int64_t t83 = (int64_t)((uint64_t)(t81) * (uint64_t)(t82));
+s_CSize t84 = (s_CSize)(uintptr_t)(t83);
+s_CPtr t85 = f_malloc(t84);
+s_CPtr t86 = t85;
 s_CPtr t87 = t86;
-s_CPtr t88 = t87;
-int64_t t89 = (int64_t)(uintptr_t)(t88);
-bool t90 = t89 == INT64_C(0);
-if (t90)
+int64_t t88 = (int64_t)(uintptr_t)(t87);
+bool t89 = t88 == INT64_C(0);
+if (t89)
 {
-s_CPtr t91 = (s_CPtr)(uintptr_t)(INT64_C(0));
-s_CSlice t92 = f_runTraceFrames(t91, INT64_C(0));
-return t92;
+return ((s_CString){.ptr="", .len=0});
 }
-s_CPtr t93 = t87;
-s_CTraceEntry * t94 = f_traceEntry(t93, INT64_C(0));
-int64_t t95 = g_traceLimit;
+s_CPtr t90 = t86;
+s_CTraceEntry * t91 = f_traceEntry(t90, INT64_C(0));
+int64_t t92 = g_traceLimit;
+s_CSize t93 = (s_CSize)(uintptr_t)(t92);
+int64_t t94 = p0;
+int64_t t95 = (int64_t)((uint64_t)(t94) + (uint64_t)(INT64_C(2)));
 s_CSize t96 = (s_CSize)(uintptr_t)(t95);
-int64_t t97 = p0;
-int64_t t98 = (int64_t)((uint64_t)(t97) + (uint64_t)(INT64_C(1)));
-s_CSize t99 = (s_CSize)(uintptr_t)(t98);
-s_CSize t100 = f_runStacktraceCapture(t94, t96, t99);
-int64_t t101 = (int64_t)(uintptr_t)(t100);
-int64_t t102 = t101;
-s_CPtr t103 = t87;
-int64_t t104 = t102;
-s_CSlice t105 = f_runTraceFrames(t103, t104);
-s_CSlice t106 = t105;
-s_CPtr t107 = t87;
-f_free(t107);
-s_CSlice t108 = t106;
-return t108;
+s_CSize t97 = f_runStacktraceCapture(t91, t93, t96);
+int64_t t98 = (int64_t)(uintptr_t)(t97);
+int64_t t99 = t98;
+s_CPtr t100 = t86;
+int64_t t101 = t99;
+s_CString t102 = f_runTracePack(t100, t101);
+s_CString t103 = t102;
+s_CPtr t104 = t86;
+f_free(t104);
+s_CString t105 = t103;
+return t105;
+}
+}
+
+int64_t run_native_runtime_trace(int64_t p0) {
+{
+int64_t t106 = p0;
+bool t107 = t106 < INT64_C(0);
+bool t108 = t107;
+if (!t108) {
+int64_t t109 = p0;
+int64_t t110 = f_abiLimit();
+int64_t t111 = (int64_t)((uint64_t)(t110) - (uint64_t)(INT64_C(3)));
+bool t112 = t109 >= t111;
+t108 = t112; }
+if (t108)
+{
+return INT64_C(0);
+}
+int64_t t113 = p0;
+int64_t t114 = (int64_t)((uint64_t)(t113) + (uint64_t)(INT64_C(1)));
+s_CString t115 = f_runRuntimeTrace(t114);
+int64_t t116 = f_nativeTraceText(t115);
+return t116;
+}
+}
+
+s_CSlice run_debug_stack_trace(int64_t p0) {
+{
+int64_t t117 = p0;
+bool t118 = t117 < INT64_C(0);
+bool t119 = t118;
+if (!t119) {
+int64_t t120 = p0;
+int64_t t121 = f_abiLimit();
+bool t122 = t120 >= t121;
+t119 = t122; }
+if (t119)
+{
+s_CPtr t123 = (s_CPtr)(uintptr_t)(INT64_C(0));
+s_CSlice t124 = f_runTraceFrames(t123, INT64_C(0));
+return t124;
+}
+int64_t t125 = g_traceLimit;
+int64_t t126 = sizeof(s_CTraceEntry);
+int64_t t127 = (int64_t)((uint64_t)(t125) * (uint64_t)(t126));
+s_CSize t128 = (s_CSize)(uintptr_t)(t127);
+s_CPtr t129 = f_malloc(t128);
+s_CPtr t130 = t129;
+s_CPtr t131 = t130;
+int64_t t132 = (int64_t)(uintptr_t)(t131);
+bool t133 = t132 == INT64_C(0);
+if (t133)
+{
+s_CPtr t134 = (s_CPtr)(uintptr_t)(INT64_C(0));
+s_CSlice t135 = f_runTraceFrames(t134, INT64_C(0));
+return t135;
+}
+s_CPtr t136 = t130;
+s_CTraceEntry * t137 = f_traceEntry(t136, INT64_C(0));
+int64_t t138 = g_traceLimit;
+s_CSize t139 = (s_CSize)(uintptr_t)(t138);
+int64_t t140 = p0;
+int64_t t141 = (int64_t)((uint64_t)(t140) + (uint64_t)(INT64_C(1)));
+s_CSize t142 = (s_CSize)(uintptr_t)(t141);
+s_CSize t143 = f_runStacktraceCapture(t137, t139, t142);
+int64_t t144 = (int64_t)(uintptr_t)(t143);
+int64_t t145 = t144;
+s_CPtr t146 = t130;
+int64_t t147 = t145;
+s_CSlice t148 = f_runTraceFrames(t146, t147);
+s_CSlice t149 = t148;
+s_CPtr t150 = t130;
+f_free(t150);
+s_CSlice t151 = t149;
+return t151;
 }
 }
 
 s_CString run_runtime_stack(void) {
 {
-int64_t t109 = g_traceLimit;
-int64_t t110 = sizeof(s_CTraceEntry);
-int64_t t111 = (int64_t)((uint64_t)(t109) * (uint64_t)(t110));
-s_CSize t112 = (s_CSize)(uintptr_t)(t111);
-s_CPtr t113 = f_malloc(t112);
-s_CPtr t114 = t113;
-s_CPtr t115 = t114;
-int64_t t116 = (int64_t)(uintptr_t)(t115);
-bool t117 = t116 == INT64_C(0);
-if (t117)
+int64_t t152 = g_traceLimit;
+int64_t t153 = sizeof(s_CTraceEntry);
+int64_t t154 = (int64_t)((uint64_t)(t152) * (uint64_t)(t153));
+s_CSize t155 = (s_CSize)(uintptr_t)(t154);
+s_CPtr t156 = f_malloc(t155);
+s_CPtr t157 = t156;
+s_CPtr t158 = t157;
+int64_t t159 = (int64_t)(uintptr_t)(t158);
+bool t160 = t159 == INT64_C(0);
+if (t160)
 {
 return ((s_CString){.ptr="<out of memory>", .len=15});
 }
-s_CPtr t118 = t114;
-s_CTraceEntry * t119 = f_traceEntry(t118, INT64_C(0));
-int64_t t120 = g_traceLimit;
-s_CSize t121 = (s_CSize)(uintptr_t)(t120);
-s_CSize t122 = (s_CSize)(uintptr_t)(INT64_C(1));
-s_CSize t123 = f_runStacktraceCapture(t119, t121, t122);
-int64_t t124 = (int64_t)(uintptr_t)(t123);
-int64_t t125 = t124;
-s_CPtr t126 = t114;
-int64_t t127 = t125;
-s_CString t128 = f_runTraceFormat(t126, t127);
-s_CString t129 = t128;
-s_CPtr t130 = t114;
-f_free(t130);
-s_CString t131 = t129;
-return t131;
+s_CPtr t161 = t157;
+s_CTraceEntry * t162 = f_traceEntry(t161, INT64_C(0));
+int64_t t163 = g_traceLimit;
+s_CSize t164 = (s_CSize)(uintptr_t)(t163);
+s_CSize t165 = (s_CSize)(uintptr_t)(INT64_C(1));
+s_CSize t166 = f_runStacktraceCapture(t162, t164, t165);
+int64_t t167 = (int64_t)(uintptr_t)(t166);
+int64_t t168 = t167;
+s_CPtr t169 = t157;
+int64_t t170 = t168;
+s_CString t171 = f_runTraceFormat(t169, t170);
+s_CString t172 = t171;
+s_CPtr t173 = t157;
+f_free(t173);
+s_CString t174 = t172;
+return t174;
 }
 }
 
 void run_debug_print_stack(void) {
 {
-int64_t t132 = g_traceLimit;
-int64_t t133 = sizeof(s_CTraceEntry);
-int64_t t134 = (int64_t)((uint64_t)(t132) * (uint64_t)(t133));
-s_CSize t135 = (s_CSize)(uintptr_t)(t134);
-s_CPtr t136 = f_malloc(t135);
-s_CPtr t137 = t136;
-int64_t t138 = INT64_C(0);
-s_CPtr t139 = t137;
-int64_t t140 = (int64_t)(uintptr_t)(t139);
-bool t141 = t140 != INT64_C(0);
-if (t141)
+int64_t t175 = g_traceLimit;
+int64_t t176 = sizeof(s_CTraceEntry);
+int64_t t177 = (int64_t)((uint64_t)(t175) * (uint64_t)(t176));
+s_CSize t178 = (s_CSize)(uintptr_t)(t177);
+s_CPtr t179 = f_malloc(t178);
+s_CPtr t180 = t179;
+int64_t t181 = INT64_C(0);
+s_CPtr t182 = t180;
+int64_t t183 = (int64_t)(uintptr_t)(t182);
+bool t184 = t183 != INT64_C(0);
+if (t184)
 {
-s_CPtr t142 = t137;
-s_CTraceEntry * t143 = f_traceEntry(t142, INT64_C(0));
-int64_t t144 = g_traceLimit;
-s_CSize t145 = (s_CSize)(uintptr_t)(t144);
-s_CSize t146 = (s_CSize)(uintptr_t)(INT64_C(1));
-s_CSize t147 = f_runStacktraceCapture(t143, t145, t146);
-int64_t t148 = (int64_t)(uintptr_t)(t147);
-t138 = t148;
+s_CPtr t185 = t180;
+s_CTraceEntry * t186 = f_traceEntry(t185, INT64_C(0));
+int64_t t187 = g_traceLimit;
+s_CSize t188 = (s_CSize)(uintptr_t)(t187);
+s_CSize t189 = (s_CSize)(uintptr_t)(INT64_C(1));
+s_CSize t190 = f_runStacktraceCapture(t186, t188, t189);
+int64_t t191 = (int64_t)(uintptr_t)(t190);
+t181 = t191;
 }
-s_CPtr t149 = t137;
-int64_t t150 = t138;
-f_runTracePrint(t149, t150);
-s_CPtr t151 = t137;
-f_free(t151);
+s_CPtr t192 = t180;
+int64_t t193 = t181;
+f_runTracePrint(t192, t193);
+s_CPtr t194 = t180;
+f_free(t194);
 }
 }
 #undef f_runStacktraceCapture
@@ -342,6 +419,7 @@ f_free(t151);
 #undef f_free
 #undef f_runTraceFrames
 #undef f_runTraceFormat
+#undef f_runTracePack
 #undef f_runTracePrint
 #undef f_runTraceCopyName
 #undef f_runOwnerStringDrop
@@ -352,6 +430,8 @@ f_free(t151);
 #undef f_runRuntimeCallerFile
 #undef f_runNativeRuntimeCallerFile
 #undef f_runNativeRuntimeStack
+#undef f_runRuntimeTrace
+#undef f_runNativeRuntimeTrace
 #undef f_runDebugStackTrace
 #undef f_runRuntimeStack
 #undef f_runDebugPrintStack

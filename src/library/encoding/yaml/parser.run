@@ -1,0 +1,235 @@
+package yaml
+
+use "strings"
+
+// Count both input nodes and nodes expanded through aliases. Each alias
+// receives separate collections. A document cannot refer to another one.
+let maxDepth = 1000
+let maxNodes = 1000000
+
+Parser struct {
+    s string
+    pos int
+    budget int
+    anchors map[string]Value
+    open map[string]bool
+    tags map[string]string
+}
+
+Properties struct {
+    anchor string
+    tag string
+}
+
+fun space(c byte) bool { return c == 32 or c == 9 }
+fun separated(c byte) bool { return space(c) or c == 10 or c == 0 }
+fun flowMark(c byte) bool { return c == '[' or c == ']' or c == '{' or c == '}' or c == ',' }
+
+fun (p @Parser) at(pos int) byte {
+    if pos >= len(p.s) { return 0 }
+    return p.s[pos]
+}
+
+fun (p @Parser) peek() byte { return p.at(p.pos) }
+
+fun (p &Parser) take(c byte) bool {
+    if p.peek() != c { return false }
+    p.pos = p.pos + 1
+    return true
+}
+
+fun (p @Parser) indicator(c byte) bool {
+    return p.peek() == c and separated(p.at(p.pos + 1))
+}
+
+fun (p &Parser) spaces() {
+    for space(p.peek()) { p.pos = p.pos + 1 }
+}
+
+fun (p &Parser) lineEnd() {
+    for p.pos < len(p.s) and p.s[p.pos] != 10 { p.pos = p.pos + 1 }
+}
+
+fun (p @Parser) column() int {
+    var start = p.pos
+    for start > 0 and p.s[start - 1] != 10 { start = start - 1 }
+    return p.pos - start
+}
+
+// Tabs may separate tokens after the required spaces but cannot supply
+// any of the indentation of a block collection or a continuation line.
+fun (p @Parser) indentation() int {
+    let start = p.pos - p.column()
+    var i = start
+    for i < p.pos and p.s[i] == 32 { i = i + 1 }
+    return i - start
+}
+
+fun (p @Parser) afterTab() bool {
+    var i = p.pos
+    for i > 0 and space(p.s[i - 1]) {
+        i = i - 1
+        if p.s[i] == 9 { return true }
+    }
+    return false
+}
+
+// At a block boundary leave the cursor on the first nonblank token.
+fun (p &Parser) lines() !void {
+    for p.pos < len(p.s) {
+        p.spaces()
+        if p.peek() == '#' { p.lineEnd() }
+        if not p.take(10) { break }
+    }
+}
+
+fun (p &Parser) finish() !void {
+    let start = p.pos
+    p.spaces()
+    if p.peek() == '#' and p.pos > start { p.lineEnd() }
+    if p.pos == len(p.s) { return }
+    if not p.take(10) { return YamlError.syntax_error }
+    try p.lines()
+}
+
+fun (p &Parser) charge(depth int) !void {
+    if depth > maxDepth or p.budget == 0 { return YamlError.syntax_error }
+    p.budget = p.budget - 1
+}
+
+fun (p &Parser) copyAlias(v Value, depth int) !Value {
+    try p.charge(depth)
+    switch v {
+        .mapping(entries) :: {
+            var out = alloc(map[string]Value)
+            for k, child in entries { out[k] = try p.copyAlias(child, depth + 1) }
+            return .ok(Value.mapping(out))
+        },
+        .sequence(values) :: {
+            var out = alloc([]Value, len(values))
+            for item in values { out = append(out, try p.copyAlias(item, depth + 1)) }
+            return .ok(Value.sequence(out))
+        },
+        _ :: { return .ok(v) },
+    }
+}
+
+fun (p &Parser) name() !string {
+    let start = p.pos
+    for not separated(p.peek()) and not flowMark(p.peek()) {
+        p.pos = p.pos + 1
+    }
+    if start == p.pos { return YamlError.invalid_anchor }
+    return .ok(p.s[start..p.pos])
+}
+
+fun (p &Parser) alias(depth int) !Value {
+    let key = try p.name()
+    if p.open[key] { return YamlError.circular_reference }
+    if not hasKey(p.anchors, key) { return YamlError.invalid_anchor }
+    return p.copyAlias(p.anchors[key], depth)
+}
+
+let yamlPrefix = "tag:yaml.org,2002:"
+
+fun (p &Parser) tagName() !string {
+    var uri = ""
+    if p.take('<') {
+        let start = p.pos
+        for p.peek() != '>' and not separated(p.peek()) { p.pos = p.pos + 1 }
+        uri = p.s[start..p.pos]
+        if not p.take('>') { return YamlError.syntax_error }
+    } else {
+        if separated(p.peek()) { return .ok("!") }
+        let start = p.pos - 1
+        for not separated(p.peek()) and not flowMark(p.peek()) { p.pos = p.pos + 1 }
+        var end = start + 1
+        for i in start + 1..p.pos {
+            if p.s[i] == '!' { end = i + 1 }
+        }
+        let handle = p.s[start..end]
+        if hasKey(p.tags, handle) { uri = p.tags[handle] + p.s[end..p.pos] }
+        else if handle == "!!" { uri = yamlPrefix + p.s[end..p.pos] }
+        else { return YamlError.unsupported_tag }
+    }
+    if not strings.hasPrefix(uri, yamlPrefix) { return YamlError.unsupported_tag }
+    let name = uri[len(yamlPrefix)..]
+    if name == "str" or name == "bool" or name == "int" or name == "float" or name == "null" or name == "seq" or name == "map" or name == "binary" {
+        return .ok(name)
+    }
+    return YamlError.unsupported_tag
+}
+
+fun (p &Parser) property(props &Properties) !void {
+    if p.take('&') {
+        if props.anchor != "" { return YamlError.syntax_error }
+        props.anchor = try p.name()
+        p.open[props.anchor] = true
+    } else if p.take('!') {
+        if props.tag != "" { return YamlError.syntax_error }
+        props.tag = try p.tagName()
+    }
+    if not separated(p.peek()) and not flowMark(p.peek()) { return YamlError.syntax_error }
+    p.spaces()
+}
+
+fun (p &Parser) complete(props Properties, value Value) !Value {
+    let tag = props.tag
+    if tag != "" and tag != "!" {
+        if value.isSequence() and tag != "seq" { return YamlError.type_mismatch }
+        if value.isMapping() and tag != "map" { return YamlError.type_mismatch }
+    }
+    if props.anchor != "" {
+        p.open[props.anchor] = false
+        p.anchors[props.anchor] = value
+    }
+    return .ok(value)
+}
+
+fun (p &Parser) word() string {
+    p.spaces()
+    let start = p.pos
+    for not separated(p.peek()) { p.pos = p.pos + 1 }
+    return p.s[start..p.pos]
+}
+
+// A document marker may introduce a scalar or a flow node on its line.
+// A block mapping or sequence has to start on a later line.
+fun (p &Parser) header() !bool {
+    var version = false
+    for p.take('%') {
+        let directive = p.word()
+        if directive == "YAML" {
+            let value = p.word()
+            if version or len(value) < 3 or value[..2] != "1." or digits(value, 2) != len(value) {
+                return YamlError.syntax_error
+            }
+            version = true
+        } else if directive == "TAG" {
+            let handle = p.word()
+            let prefix = p.word()
+            if len(handle) == 0 or handle[0] != '!' or handle[len(handle) - 1] != '!' or len(prefix) == 0 or hasKey(p.tags, handle) {
+                return YamlError.syntax_error
+            }
+            p.tags[handle] = prefix
+        } else if directive == "" { return YamlError.syntax_error }
+        else { p.lineEnd() }
+        try p.finish()
+    }
+    if p.pos + 3 <= len(p.s) and p.s[p.pos..p.pos + 3] == "---" and separated(p.at(p.pos + 3)) {
+        p.pos = p.pos + 3
+        p.spaces()
+        return false
+    }
+    return true
+}
+
+fun document(text string) !Value {
+    var p = Parser{s: text, pos: 0, budget: maxNodes, anchors: alloc(map[string]Value),
+        open: alloc(map[string]bool), tags: alloc(map[string]string)}
+    try p.lines()
+    let compact = try p.header()
+    let result = try p.node(Child{parent: -1, compact: compact}, 0)
+    if p.pos != len(text) { return YamlError.syntax_error }
+    return .ok(result)
+}

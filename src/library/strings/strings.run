@@ -1,5 +1,8 @@
 package strings
 
+use "unicode"
+use "unicode/utf8"
+
 // Helper functions for type conversions.
 fun toBytes(s string) []byte { return s }
 fun toString(b []byte) string { return b }
@@ -148,7 +151,7 @@ pub fun count(s string, substr string) int {
     var sb = toBytes(s)
     var nb = toBytes(substr)
     if len(nb) == 0 {
-        return len(sb) + 1
+        return utf8.runeCount(sb) + 1
     }
     var n = 0
     var pos = 0
@@ -177,28 +180,23 @@ pub fun split(s string, sep string) []string {
     return splitN(s, sep, -1)
 }
 
-// splitN splits s around the first n instances of sep.
-// If n < 0, there is no limit on the number of splits.
+// splitN returns at most n parts. Negative n means unlimited.
+// An empty separator splits at UTF-8 rune boundaries.
 pub fun splitN(s string, sep string, n int) []string {
     var result = alloc([]string, 0)
-    var sb = toBytes(s)
-    var sepb = toBytes(sep)
+    if n == 0 { return result }
+    let sb = toBytes(s)
+    let sepb = toBytes(sep)
     if len(sepb) == 0 {
-        // Split into individual characters.
         var i = 0
-        var count = 0
         for i < len(sb) {
-            if n >= 0 {
-                if count >= n - 1 {
-                    break
-                }
+            if n > 0 and len(result) == n - 1 {
+                result = append(result, s[i..])
+                break
             }
-            result = append(result, s[i..i+1])
-            count = count + 1
-            i = i + 1
-        }
-        if i < len(sb) {
-            result = append(result, toString(sb[i..len(sb)]))
+            let width = utf8.decode(sb[i..]).size
+            result = append(result, s[i..i + width])
+            i = i + width
         }
         return result
     }
@@ -246,44 +244,18 @@ pub fun splitN(s string, sep string, n int) []string {
 // returning a slice of substrings with no empty strings.
 pub fun fields(s string) []string {
     var result = alloc([]string, 0)
-    var sb = toBytes(s)
-    var i = 0
-    for i < len(sb) {
-        // Skip whitespace.
-        for i < len(sb) {
-            if sb[i] != 32 {
-                if sb[i] != 9 {
-                    if sb[i] != 10 {
-                        if sb[i] != 13 {
-                            break
-                        }
-                    }
-                }
-            }
-            i = i + 1
+    let data = toBytes(s)
+    var pos = 0
+    var start = 0
+    for pos < len(data) {
+        let r = utf8.decode(data[pos..])
+        if unicode.isSpace(r.rune) {
+            if pos > start { result = append(result, s[start..pos]) }
+            start = pos + r.size
         }
-        if i >= len(sb) {
-            break
-        }
-        // Collect non-whitespace.
-        var start = i
-        for i < len(sb) {
-            if sb[i] == 32 {
-                break
-            }
-            if sb[i] == 9 {
-                break
-            }
-            if sb[i] == 10 {
-                break
-            }
-            if sb[i] == 13 {
-                break
-            }
-            i = i + 1
-        }
-        result = append(result, toString(sb[start..i]))
+        pos = pos + r.size
     }
+    if start < pos { result = append(result, s[start..]) }
     return result
 }
 
@@ -315,8 +287,21 @@ pub fun replace(s string, old string, new string) string {
 pub fun replaceN(s string, old string, new string, n int) string {
     var sb = toBytes(s)
     var oldb = toBytes(old)
+    if n == 0 or old == new { return s }
     if len(oldb) == 0 {
-        return s
+        var out Builder
+        var pos = 0
+        var count = 0
+        for n < 0 or count < n {
+            out.writeString(new)
+            if pos == len(sb) { break }
+            let width = utf8.decode(sb[pos..]).size
+            out.writeString(s[pos..pos + width])
+            pos = pos + width
+            count = count + 1
+        }
+        out.writeString(s[pos..])
+        return out.string()
     }
     var b = Builder{ buf: alloc([]byte, 0) }
     var pos = 0
@@ -361,67 +346,47 @@ pub fun replaceN(s string, old string, new string, n int) string {
     return b.string()
 }
 
-fun isWhitespace(c byte) bool {
-    if c == 32 {
-        return true
+// Walk complete runes. Invalid bytes advance by one and remain intact
+// unless the caller specifically includes the error rune in the cutset.
+fun trimSet(s string, start bool, end bool, spaces bool, cutset string) string {
+    let data = toBytes(s)
+    var cut = alloc(map[int]bool)
+    if not spaces {
+        let set = toBytes(cutset)
+        var i = 0
+        for i < len(set) {
+            let next = utf8.decode(set[i..])
+            cut[next.rune] = true
+            i = i + next.size
+        }
     }
-    if c == 9 {
-        return true
+    var lo = 0
+    var hi = 0
+    var pos = 0
+    for pos < len(data) {
+        let r = utf8.decode(data[pos..])
+        let trimRune = if spaces :: unicode.isSpace(r.rune) else cut[r.rune]
+        if trimRune {
+            if start and lo == pos { lo = lo + r.size }
+        } else {
+            hi = pos + r.size
+            if not end { break }
+        }
+        pos = pos + r.size
     }
-    if c == 10 {
-        return true
-    }
-    if c == 13 {
-        return true
-    }
-    return false
+    if not end { hi = len(data) }
+    if hi < lo { return "" }
+    return s[lo..hi]
 }
 
-// trim returns s with leading and trailing whitespace removed.
-pub fun trim(s string) string {
-    var sb = toBytes(s)
-    var start = 0
-    for start < len(sb) {
-        if !isWhitespace(sb[start]) {
-            break
-        }
-        start = start + 1
-    }
-    var end = len(sb)
-    for end > start {
-        if !isWhitespace(sb[end - 1]) {
-            break
-        }
-        end = end - 1
-    }
-    return toString(sb[start..end])
-}
+// trim removes leading and trailing Unicode whitespace.
+pub fun trim(s string) string { return trimSet(s, true, true, true, "") }
 
-// trimLeft returns s with leading whitespace removed.
-pub fun trimLeft(s string) string {
-    var sb = toBytes(s)
-    var start = 0
-    for start < len(sb) {
-        if !isWhitespace(sb[start]) {
-            break
-        }
-        start = start + 1
-    }
-    return toString(sb[start..len(sb)])
-}
+// trimLeft removes leading Unicode whitespace.
+pub fun trimLeft(s string) string { return trimSet(s, true, false, true, "") }
 
-// trimRight returns s with trailing whitespace removed.
-pub fun trimRight(s string) string {
-    var sb = toBytes(s)
-    var end = len(sb)
-    for end > 0 {
-        if !isWhitespace(sb[end - 1]) {
-            break
-        }
-        end = end - 1
-    }
-    return toString(sb[0..end])
-}
+// trimRight removes trailing Unicode whitespace.
+pub fun trimRight(s string) string { return trimSet(s, false, true, true, "") }
 
 // trimPrefix returns s without the provided leading prefix.
 // If s doesn't start with prefix, s is returned unchanged.
@@ -448,34 +413,7 @@ pub fun trimSuffix(s string, suffix string) string {
 // trimChars returns s with all leading and trailing characters
 // contained in cutset removed.
 pub fun trimChars(s string, cutset string) string {
-    var sb = toBytes(s)
-    var cb = toBytes(cutset)
-    var start = 0
-    for start < len(sb) {
-        if !charInSet(sb[start], cb) {
-            break
-        }
-        start = start + 1
-    }
-    var end = len(sb)
-    for end > start {
-        if !charInSet(sb[end - 1], cb) {
-            break
-        }
-        end = end - 1
-    }
-    return toString(sb[start..end])
-}
-
-fun charInSet(c byte, set []byte) bool {
-    var i = 0
-    for i < len(set) {
-        if set[i] == c {
-            return true
-        }
-        i = i + 1
-    }
-    return false
+    return trimSet(s, true, true, false, cutset)
 }
 
 // toUpper returns s with all ASCII letters mapped to their upper case.
@@ -519,7 +457,7 @@ pub fun toTitle(s string) string {
     var i = 0
     for i < len(sb) {
         var c = sb[i]
-        if isWhitespace(c) {
+        if c == 32 or (c >= 9 and c <= 13) {
             capitalize = true
             sb[i] = c
         } else {
@@ -546,47 +484,40 @@ pub fun toTitle(s string) string {
 
 // repeat returns a string consisting of count copies of s.
 pub fun repeat(s string, count int) string {
-    if count <= 0 {
-        return ""
+    if count <= 0 or len(s) == 0 { return "" }
+    var result = ""
+    var part = s
+    var n = count
+    for n > 0 {
+        if n % 2 != 0 { result = result + part }
+        n = n / 2
+        if n != 0 { part = part + part }
     }
-    var b = Builder{ buf: alloc([]byte, 0) }
-    var i = 0
-    for i < count {
-        b.writeString(s)
-        i = i + 1
-    }
-    return b.string()
+    return result
 }
 
-// equalFold reports whether s and t are equal under Unicode case-folding.
-// Currently handles ASCII case-folding only.
+// Fold using simple one-rune mappings. The default (non-Turkic)
+// equivalence classes for dotted and dotless I are singletons.
+fun fold(r int) int {
+    if r == 0x130 or r == 0x131 { return r }
+    return unicode.toLower(unicode.toUpper(unicode.toLower(r)))
+}
+
+// equalFold compares Unicode strings without multi-rune expansions.
 pub fun equalFold(a string, b string) bool {
-    var ab = toBytes(a)
-    var bb = toBytes(b)
-    if len(ab) != len(bb) {
-        return false
-    }
+    if a == b { return true }
+    let left = toBytes(a)
+    let right = toBytes(b)
     var i = 0
-    for i < len(ab) {
-        var ca = ab[i]
-        var cb = bb[i]
-        // Normalize to lower case for comparison.
-        if ca >= 65 {
-            if ca <= 90 {
-                ca = ca + 32
-            }
-        }
-        if cb >= 65 {
-            if cb <= 90 {
-                cb = cb + 32
-            }
-        }
-        if ca != cb {
-            return false
-        }
-        i = i + 1
+    var j = 0
+    for i < len(left) and j < len(right) {
+        let x = utf8.decode(left[i..])
+        let y = utf8.decode(right[j..])
+        if x.rune != y.rune and fold(x.rune) != fold(y.rune) { return false }
+        i = i + x.size
+        j = j + y.size
     }
-    return true
+    return i == len(left) and j == len(right)
 }
 
 // startsWith is an alias for hasPrefix.

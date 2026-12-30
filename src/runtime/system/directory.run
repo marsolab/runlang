@@ -80,7 +80,7 @@ fun listDirectory(path CString, names &CSlice, entries int, wanted int) i32 {
         if dotEntry(name) { continue }
         if entries != 0 {
             addEntry(entries, name, kind)
-        } else if kind == wanted {
+        } else if kind == wanted or (wanted == -1 and kind != 0 and kind != 1) {
             length := strlen(name)
             copy := int(malloc(CSize(length + 1)))
             if copy == 0 {
@@ -135,6 +135,9 @@ fun directoryNames(path CString, wanted int) CSliceResult {
 /// Bytewise sorted basenames of regular files, excluding symlinks.
 pub fun runOsReadDirFileNames(path CString) CSliceResult { return directoryNames(path, 0) }
 pub fun runOsReadDirDirectoryNames(path CString) CSliceResult { return directoryNames(path, 1) }
+/// Basenames of links, devices and other non-regular inputs. The compiler
+/// rejects matching entries without opening or following them.
+pub fun runOsReadDirSpecialNames(path CString) CSliceResult { return directoryNames(path, -1) }
 
 pub fun runNativeOsReadDir(path int) int {
     entries := runNativeSliceNew(3, 0)

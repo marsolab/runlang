@@ -30,6 +30,39 @@ fun abiEnableChecks(on bool) {
 pub fun runRuntimeNumCpu() int { return runRuntimePolicyNormalizeCpuCount(runCpuCount()) }
 pub fun runRuntimeNumGoroutine() int { return runSchedulerGoroutineCount() }
 
+fun _sysctlbyname(name CChars, output CPtr, size &CSize, input CPtr, length CSize) i32
+var cacheLine CAtomic32
+
+fun hostCacheLine() int {
+    if unsafe.defined(__APPLE__) {
+        var value u64
+        size := CSize(unsafe.sizeOf(u64))
+        if _sysctlbyname(CString("hw.cachelinesize").ptr, CPtr(unsafe.address(&value)), &size, CPtr(0), CSize(0)) == 0 {
+            return int(value)
+        }
+    } else if unsafe.defined(__linux__) {
+        file := fopen(CString("/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size").ptr, CString("r").ptr)
+        if int(file) != 0 {
+            var bytes Bytes64
+            pos := unsafe.address(&bytes)
+            n := fread(CPtr(pos), CSize(1), CSize(unsafe.sizeOf(Bytes64) - 1), file)
+            fclose(file)
+            unsafe.storeByte(pos + n, 0)
+            return readDecimal(&pos)
+        }
+    }
+    return 0
+}
+
+pub fun runRuntimeCacheLineSize() int {
+    cached := unsafe.atomicLoad(&cacheLine, relaxed)
+    if cached != 0 { return int(cached) }
+    size := hostCacheLine()
+    if size <= 0 or size > 65536 or unsafe.bitAnd(size, size - 1) != 0 { size = 64 }
+    unsafe.atomicStore(&cacheLine, u32(size), relaxed)
+    return size
+}
+
 pub fun runRuntimeGomaxprocs(count int) int {
     if count >= 1 { return int(runSchedulerSetMaxprocs(u32(count))) }
     return int(runSchedulerGetMaxprocs())
@@ -54,6 +87,47 @@ pub fun runNativeRuntimeVersion() int {
 pub fun runRuntimeGcDisable() { abiEnableChecks(false) }
 pub fun runRuntimeGcEnable() { abiEnableChecks(true) }
 pub fun runRuntimeYield() { runYield() }
+
+// Only an explicit panic in a protected callback unwinds. Compiler checks,
+// generation failures and scheduler faults retain their fatal behavior.
+// State belongs to the green thread even when it resumes on another CPU.
+pub fun runRuntimeProtectBegin() {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 or task.protectDepth == 255 {
+        failRuntime(CString("invalid protected call depth"))
+    }
+    task.protectDepth = task.protectDepth + 1
+}
+
+pub fun runRuntimeProtectEnd() int {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 or task.protectDepth == 0 {
+        failRuntime(CString("unmatched protected return"))
+    }
+    task.protectDepth = task.protectDepth - 1
+    if not task.panicPending { return 1 }
+    task.panicPending = false
+    return 0
+}
+
+pub fun runRuntimeProtected() int {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 { return 0 }
+    return int(task.protectDepth)
+}
+
+// Temporarily clear the flag while running a frame's deferred calls.
+pub fun runRuntimePanicTake() int {
+    task := runCurrentG()
+    if unsafe.address(task) == 0 or not task.panicPending { return 0 }
+    task.panicPending = false
+    return 1
+}
+
+pub fun runRuntimePanicResume() {
+    task := runCurrentG()
+    task.panicPending = true
+}
 
 // Raw runtime arithmetic traps at the machine instruction on a zero
 // divisor. Report the same diagnostic for scalar and vector lanes first.

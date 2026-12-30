@@ -113,13 +113,20 @@ pub fun runNativeMapNew(keyKind int, valueKind int, unique int) int {
     return runNativeObjectResourceVisit(ptr, CVisit(unsafe.address(visitMap)))
 }
 
-pub fun runNativeMapLen(value int) int { return nativeMap(value, false).entries.map.count }
+// A zero map can be read, iterated and cleared. Insertion still needs
+// an allocated table. Never bypass owner validation on a nonzero handle.
+pub fun runNativeMapLen(value int) int {
+    if value == 0 { return 0 }
+    return nativeMap(value, false).entries.map.count
+}
 
 fun nativeSlot(item &NativeMap, key int) int {
     return int(runMapValueSlot(item.entries.map, CConstPtr(unsafe.address(@key))))
 }
 
-pub fun runNativeMapHas(value int, key int) int { return flag(nativeSlot(nativeMap(value, false), key) != 0) }
+pub fun runNativeMapHas(value int, key int) int {
+    return flag(value != 0 and nativeSlot(nativeMap(value, false), key) != 0)
+}
 
 fun readMapSlot(handle int, kind int, address int) int {
     value := unsafe.loadWord(address)
@@ -132,6 +139,7 @@ fun readMapSlot(handle int, kind int, address int) int {
 }
 
 pub fun runNativeMapGet(value int, key int) int {
+    if value == 0 { return 0 }
     item := nativeMap(value, false)
     ptr := nativeSlot(item, key)
     if ptr == 0 { return 0 }
@@ -174,6 +182,7 @@ pub fun runNativeMapSet(frame int, handle int, key int, value int) {
 }
 
 pub fun runNativeMapDelete(value int, key int) int {
+    if value == 0 { return 0 }
     item := nativeMap(value, true)
     item.changed = true
     return flag(runMapDeleteOwned(item.entries.map, CConstPtr(unsafe.address(@key)), item.entries.keyVisit, item.entries.valueVisit))
@@ -182,6 +191,7 @@ pub fun runNativeMapDelete(value int, key int) int {
 /// Cursors are one past a live bucket. Start at zero, stop at zero. Never
 /// keep an address into the bucket array across evaluation of a loop body.
 pub fun runNativeMapNext(value int, cursor int) int {
+    if value == 0 { return 0 }
     iter := CIterator{map: nativeMap(value, false).entries.map, index: cursor}
     none := unsafe.pointer(CConstPtr, 0)
     if runMapIterNext(&iter, none, none) { return iter.index }

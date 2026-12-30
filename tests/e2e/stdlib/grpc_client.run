@@ -1,0 +1,220 @@
+package main
+
+use "context"
+use "crypto/tls"
+use "encoding/hex"
+use "fmt"
+use "net/grpc"
+use "os"
+use "strconv"
+use "strings"
+use "time"
+
+var client grpc.ClientConn
+let prefix = "/test.Echo/"
+
+fun binary(text string) []byte { return text }
+
+fun sayStatus(e string) {
+    let status = grpc.fromError(e)
+    fmt.println("error", status.code.number(), hex.encode(binary(status.text)))
+}
+
+fun call(ctx context.Context, name string, input string) {
+    switch client.invoke(ctx, prefix + name, binary(input)) {
+        .ok(data) :: { fmt.println("ok", hex.encode(data)) },
+        .err(e) :: { sayStatus(e) },
+    }
+}
+
+fun finish(stream grpc.ClientStream) !void {
+    for i in 0..2 {
+        switch stream.recv() {
+            .ok(_) :: { panic("expected end of stream") },
+            .err(e) :: { if e != "GrpcError.endOfStream" { return .err(e) } },
+        }
+    }
+}
+
+fun metadata(ctx context.Context) !void {
+    var md = grpc.newMetadata()
+    try md.set("test-id", "start")
+    try md.add("test-id", "next")
+    try md.set("test-bin", string([]byte{0, 127, 128, 255}))
+    let ctx2 = grpc.withMetadata(ctx, md)
+    try md.set("test-id", "changed")
+    var stream = try client.newStream(ctx2, prefix + "Metadata")
+    try stream.send(binary("first"))
+    try stream.closeSend()
+    try stream.closeSend()
+    switch stream.send(binary("late")) {
+        .ok :: { panic("late message sent") },
+        .err(e) :: { sayStatus(e) },
+    }
+    let header = try stream.header()
+    let empty = stream.trailer()
+    fmt.println(strings.join(header.values("x-test"), ","), hex.encode(binary(header.get("x-bin"))), len(empty.keys()))
+    fmt.println(string(try stream.recv()))
+    try finish(stream)
+    let tail = stream.trailer()
+    fmt.println(tail.get("done"), hex.encode(binary(tail.get("done-bin"))))
+}
+
+fun streaming(ctx context.Context) !void {
+    var stream = try client.newStream(ctx, prefix + "Expand")
+    try stream.send(binary("1000"))
+    try stream.closeSend()
+    for i in 0..1000 {
+        let data = try stream.recv()
+        if string(data) != strconv.itoa(i) { panic("server stream lost order") }
+    }
+    try finish(stream)
+    fmt.println("received 1000")
+    var collect = try client.newStream(ctx, prefix + "Collect")
+    for i in 0..100 { try collect.send(binary(strconv.itoa(i) + ",")) }
+    try collect.closeSend()
+    let joined = try collect.recv()
+    try finish(collect)
+    fmt.println("joined", len(joined), string(joined[..4]), string(joined[len(joined)-6..]))
+    var both = try client.newStream(ctx, prefix + "Both")
+    for i in 0..64 {
+        let payload = strings.repeat("x", i * 8)
+        try both.send(binary(payload))
+        if string(try both.recv()) != payload { panic("unexpected bidi response") }
+    }
+    try both.closeSend()
+    try finish(both)
+    fmt.println("duplex 64")
+}
+
+fun worker(i int, done chan string) {
+    let text = strconv.itoa(i)
+    switch client.invoke(context.empty(), prefix + "Unary", binary(text)) {
+        .ok(data) :: { done <- string(data) },
+        .err(e) :: { done <- e },
+    }
+}
+
+fun many() {
+    let done = alloc(chan string, 64)
+    for i in 0..64 { run worker(i, done) }
+    var seen = alloc(map[string]bool)
+    for i in 0..64 {
+        let text = <-done
+        if hasKey(seen, text) { panic(text) }
+        seen[text] = true
+    }
+    for i in 0..64 {
+        if not seen[strconv.itoa(i)] { panic("lost unary response") }
+    }
+    fmt.println("concurrent 64")
+}
+
+var cancellation context.CancelResult
+
+fun cancelLater() {
+    time.sleep(300 * time.millisecond)
+    var signal = cancellation
+    signal.cancel()
+}
+
+fun closeLater() {
+    time.sleep(300 * time.millisecond)
+    client.close()
+}
+
+fun exercise(args []string) !void {
+    let addr = args[1]
+    let op = args[2]
+    let ctx = context.empty()
+    let timeout = grpc.withTimeout(time.Duration(3 * time.second))
+    if op == "tls" or op == "cancelTls" or op == "closeTls" {
+        var cfg = tls.defaultConfig()
+        cfg.serverName = "localhost"
+        client = try grpc.dial(addr, grpc.withInsecure(), timeout, grpc.withTlsConfig(cfg))
+    } else if op == "default" { client = try grpc.dial(addr, timeout) }
+    else { client = try grpc.dial("dns:///" + addr, timeout, grpc.withInsecure()) }
+    defer client.close()
+    if op == "streams" { try streaming(ctx)
+        return }
+    if op == "metadata" { try metadata(ctx)
+        return }
+    if op == "many" { many()
+        return }
+    if op == "codes" {
+        for i in 0..17 { call(ctx, "Status", strconv.itoa(i)) }
+        return
+    }
+    if op == "deadline" or op == "delayedAck" {
+        var child = context.withTimeout(ctx, time.Duration(300 * time.millisecond))
+        defer child.cancel()
+        call(child.ctx, "Slow", "deadline")
+        if op == "delayedAck" { call(ctx, "Unary", "next") }
+        return
+    }
+    if op == "cancel" or op == "cancelTls" {
+        var child = context.withCancel(ctx)
+        cancellation = child
+        run cancelLater()
+        call(child.ctx, "Slow", "cancel")
+        return
+    }
+    if op == "close" or op == "closeTls" {
+        run closeLater()
+        call(ctx, "Slow", "close")
+        try client.close()
+        call(ctx, "Unary", "closed")
+        return
+    }
+    if op == "reconnect" {
+        call(ctx, "Unary", "one")
+        call(ctx, "Unary", "two")
+        return
+    }
+    if op == "headers" {
+        var md = grpc.newMetadata()
+        try md.set("long", strings.repeat("v", 16384))
+        call(grpc.withMetadata(ctx, md), "Unary", "oversize")
+        call(ctx, "Unary", "short")
+        return
+    }
+    if op == "details" {
+        var stream = try client.newStream(ctx, prefix + "Unary")
+        try stream.send(binary("details"))
+        try stream.closeSend()
+        switch stream.recv() {
+            .ok(_) :: { panic("unexpected message") },
+            .err(e) :: { sayStatus(e) },
+        }
+        let trailer = stream.trailer()
+        fmt.println(hex.encode(binary(trailer.get("grpc-status-details-bin"))))
+        return
+    }
+    if op == "wire" {
+        var child = context.withTimeout(ctx, time.Duration(8 * time.second))
+        defer child.cancel()
+        call(child.ctx, "Unary", "wire")
+        return
+    }
+    if op == "unknown" { call(ctx, "Missing", "x")
+        return }
+    if op == "large" or op == "limit" {
+        let count = if op == "limit" :: 262144 else 65536
+        let input = strings.repeat("0123456789abcdef", count)
+        let result = try client.invoke(ctx, prefix + "Unary", binary(input))
+        if string(result) != input { panic("wrong large message") }
+        fmt.println(len(result))
+        return
+    }
+    if op == "oversize" { call(ctx, "Oversize", "x")
+        return }
+    call(ctx, "Unary", "hello")
+    call(ctx, "Unary", "")
+}
+
+pub fun main() {
+    switch exercise(os.args()) {
+        .err(e) :: { sayStatus(e) },
+        .ok :: {},
+    }
+}

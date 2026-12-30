@@ -1,0 +1,189 @@
+package template
+
+use "sort"
+use "strconv"
+use "strings"
+use "unicode"
+use "unicode/utf8"
+
+// An unchecked conversion from any aborts the process. Keep dynamic
+// conversion at the boundary and use tagged values for all decisions.
+type Datum = .none | .flag(bool) | .integer(int) | .real(f64) | .text(string)
+    | .list([]any) | .object(map[string]any) | .unsupported
+
+fun datum(v any) Datum {
+    let valid any? = v
+    if valid == null { return .none }
+    let s string? = v
+    switch s { .some(x) :: { return .text(x) }, .null :: {} }
+    let i int? = v
+    switch i { .some(x) :: { return .integer(x) }, .null :: {} }
+    let b bool? = v
+    switch b { .some(x) :: { return .flag(x) }, .null :: {} }
+    let f f64? = v
+    switch f { .some(x) :: { return .real(x) }, .null :: {} }
+    let a ([]any)? = v
+    switch a { .some(x) :: { return .list(x) }, .null :: {} }
+    let m (map[string]any)? = v
+    switch m { .some(x) :: { return .object(x) }, .null :: {} }
+    return .unsupported
+}
+
+fun truth(v any) !bool {
+    switch datum(v) {
+        .none :: { return false },
+        .flag(b) :: { return b },
+        .integer(i) :: { return i != 0 },
+        .real(f) :: { return f != 0.0 },
+        .text(s) :: { return len(s) > 0 },
+        .list(a) :: { return len(a) > 0 },
+        .object(m) :: { return len(m) > 0 },
+        .unsupported :: { return TemplateError.exec_error },
+    }
+}
+
+fun keys(m map[string]any) []string {
+    var names = alloc([]string, len(m))
+    for k, _ in m { names = append(names, k) }
+    sort.stringsSort(names)
+    return names
+}
+
+fun display(out &strings.Builder, v any, depth int) !void {
+    if depth > 1000 { return TemplateError.exec_error }
+    switch datum(v) {
+        .none :: {
+            if depth == 0 { out.writeString("<no value>") }
+            else { out.writeString("<nil>") }
+        },
+        .flag(b) :: {
+            if b { out.writeString("true") } else { out.writeString("false") }
+        },
+        .integer(i) :: { out.writeString(strconv.itoa(i)) },
+        .real(f) :: { out.writeString(strconv.formatFloat(f, 'g', -1)) },
+        .text(s) :: { out.writeString(s) },
+        .list(a) :: {
+            out.writeByte('[')
+            for i in 0..len(a) {
+                if i != 0 { out.writeByte(' ') }
+                try display(out, a[i], depth + 1)
+            }
+            out.writeByte(']')
+        },
+        .object(m) :: {
+            out.writeString("map[")
+            let names = keys(m)
+            for i in 0..len(names) {
+                if i != 0 { out.writeByte(' ') }
+                out.writeString(names[i])
+                out.writeByte(':')
+                try display(out, m[names[i]], depth + 1)
+            }
+            out.writeByte(']')
+        },
+        .unsupported :: { return TemplateError.exec_error },
+    }
+}
+
+fun printed(args []any, newline bool) !string {
+    var out strings.Builder
+    var prev = false
+    for i in 0..len(args) {
+        let s string? = args[i]
+        if i != 0 and (newline or (prev and s == null)) { out.writeByte(' ') }
+        try display(&out, args[i], 1)
+        prev = s == null
+    }
+    if newline { out.writeByte(10) }
+    return .ok(out.string())
+}
+
+fun escapeJS(s string) string {
+    var out strings.Builder
+    let raw []byte = s
+    var i = 0
+    for i < len(s) {
+        let r = utf8.decode(raw[i..])
+        let c = r.rune
+        if c == 92 or c == 39 or c == 34 {
+            out.writeByte(92)
+            out.writeByte(byte(c))
+        } else if c < 32 or c == 60 or c == 62 or c == 38 or c == 61 or (c >= 128 and not unicode.isPrint(c)) {
+            out.writeString("\\u")
+            let hex = strings.toUpper(strconv.formatInt(c, 16))
+            for j in len(hex)..4 { out.writeByte('0') }
+            out.writeString(hex)
+        } else { out.writeString(s[i..i + r.size]) }
+        i = i + r.size
+    }
+    return out.string()
+}
+
+fun integer(v any) !int {
+    let number int? = v
+    switch number {
+        .some(i) :: { return i },
+        .null :: { return TemplateError.exec_error },
+    }
+}
+
+fun textValue(v any) !string {
+    let s string? = v
+    switch s {
+        .some(x) :: { return .ok(x) },
+        .null :: { return TemplateError.exec_error },
+    }
+}
+
+fun length(v any) !int {
+    switch datum(v) {
+        .text(s) :: { return len(s) },
+        .list(a) :: { return len(a) },
+        .object(m) :: { return len(m) },
+        _ :: { return TemplateError.exec_error },
+    }
+}
+
+fun item(v any, key any) !any {
+    var result any
+    switch datum(v) {
+        .text(s) :: {
+            let i = try integer(key)
+            if i < 0 or i >= len(s) { return TemplateError.exec_error }
+            result = int(s[i])
+        },
+        .list(a) :: {
+            let i = try integer(key)
+            if i < 0 or i >= len(a) { return TemplateError.exec_error }
+            result = a[i]
+        },
+        .object(m) :: {
+            let k = try textValue(key)
+            if hasKey(m, k) { result = m[k] }
+        },
+        _ :: { return TemplateError.exec_error },
+    }
+    return .ok(result)
+}
+
+fun subsection(args []any) !any {
+    if len(args) < 1 or len(args) > 4 { return TemplateError.wrong_arg_count }
+    let n = try length(args[0])
+    var start = 0
+    var end = n
+    var high = n
+    if len(args) > 1 { start = try integer(args[1]) }
+    if len(args) > 2 { end = try integer(args[2]) }
+    if len(args) > 3 { high = try integer(args[3]) }
+    if start < 0 or start > end or end > high or high > n { return TemplateError.exec_error }
+    var result any
+    switch datum(args[0]) {
+        .text(s) :: {
+            if len(args) > 3 { return TemplateError.exec_error }
+            result = s[start..end]
+        },
+        .list(a) :: { result = a[start..end] },
+        _ :: { return TemplateError.exec_error },
+    }
+    return .ok(result)
+}

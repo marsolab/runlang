@@ -1,0 +1,178 @@
+package tls
+
+use "bytes"
+use "net"
+use "strings"
+
+let retryRandom = []byte{207,33,173,116,229,154,97,17,190,29,140,2,30,101,184,145,
+    194,162,17,22,122,187,140,94,7,158,9,226,200,168,51,156}
+
+fun (c @Config) modern() bool { return c.maxVersion >= versionTLS13 }
+fun (c @Config) legacy() bool { return c.minVersion <= versionTLS12 }
+
+fun (c &Config) validate() !void {
+    if c.minVersion == 0 { c.minVersion = versionTLS12 }
+    if c.maxVersion == 0 { c.maxVersion = versionTLS13 }
+    if c.minVersion < versionTLS12 or c.maxVersion > versionTLS13 or c.minVersion > c.maxVersion {
+        return TlsError.protocolVersionMismatch
+    }
+    if len(c.cipherSuites) == 0 { c.cipherSuites = defaultCipherSuites() }
+    var size = 0
+    for proto in c.nextProtos {
+        if len(proto) == 0 or len(proto) > 255 { return TlsError.illegalParameter }
+        size = size + 1 + len(proto)
+        if size > 64512 { return TlsError.illegalParameter }
+    }
+}
+
+fun (c @Config) suites() []int {
+    var out = alloc([]int, 9)
+    if c.modern() { out = []int{0x1301, 0x1303, 0x1302} }
+    if c.legacy() {
+        let supported = defaultCipherSuites()
+        for id in c.cipherSuites {
+            if listed(supported, id) and not listed(out, id) { out = append(out, id) }
+        }
+    }
+    return out
+}
+
+fun hostname(host string) !string {
+    let name = strings.trimSuffix(host, ".")
+    if name == "" { return .ok("") }
+    switch net.parseIp(name) {
+        .ok(_) :: { return .ok("") },
+        .err(_) :: {},
+    }
+    if len(name) > 253 { return TlsError.illegalParameter }
+    for part in strings.split(name, ".") {
+        if len(part) < 1 or len(part) > 63 or part[0] == '-' or part[len(part) - 1] == '-' { return TlsError.illegalParameter }
+        for b in part {
+            if (b < 'a' or b > 'z') and (b < 'A' or b > 'Z') and (b < '0' or b > '9') and b != '-' {
+                return TlsError.illegalParameter
+            }
+        }
+    }
+    return .ok(name)
+}
+
+fun (w &Packet) alpn(names []string) {
+    if len(names) == 0 { return }
+    var protocols Packet
+    for name in names { protocols.vector(1, name) }
+    var list Packet
+    list.vector(2, protocols.data())
+    w.extension(16, list.data())
+}
+
+fun (ext @Extensions) protocols() ![]string {
+    var names = alloc([]string, 0)
+    if not ext.has(16) { return .ok(names) }
+    var r = try ext.require(16)
+    var items = try r.nested(2)
+    try r.end()
+    for items.left() > 0 {
+        let name = try items.vector(1)
+        if len(name) == 0 { return TlsError.decodeError }
+        names = append(names, string(name))
+    }
+    if len(names) == 0 { return TlsError.decodeError }
+    return .ok(names)
+}
+
+fun chooseProtocol(local []string, peer []string) !string {
+    if len(local) == 0 or len(peer) == 0 { return .ok("") }
+    let choices = alloc(map[string]bool)
+    for name in peer { choices[name] = true }
+    for name in local { if hasKey(choices, name) { return .ok(name) } }
+    return TlsError.noApplicationProtocol
+}
+
+fun (h &Flight) peerProtocol(ext @Extensions) !void {
+    let protocols = try ext.protocols()
+    if len(protocols) > 1 or (len(protocols) != 0 and len(h.cfg.nextProtos) == 0) {
+        return TlsError.unsupportedExtension
+    }
+    h.info.negotiatedProtocol = try chooseProtocol(h.cfg.nextProtos, protocols)
+    if ext.has(0) {
+        if len(ext.values[0]) != 0 or (try hostname(h.info.serverName)) == "" { return TlsError.unsupportedExtension }
+    }
+}
+
+fun (w &Packet) negotiated(protocol string) {
+    if protocol != "" { w.alpn([]string{protocol}) }
+}
+
+fun (w &Packet) supported(list []int) {
+    var values Packet
+    values.codes(list)
+    w.extension(10, values.data())
+}
+
+fun (w &Packet) signatures(legacy bool) {
+    var values Packet
+    values.codes(algorithms(legacy))
+    w.extension(13, values.data())
+}
+
+fun (w &Packet) serverName(name string) {
+    if name == "" { return }
+    var host Packet
+    host.u16(3 + len(name))
+    host.u8(0)
+    host.vector(2, name)
+    w.extension(0, host.data())
+}
+
+fun (ext @Extensions) serverName() !string {
+    if not ext.has(0) { return .ok("") }
+    var r = try ext.require(0)
+    var names = try r.nested(2)
+    try r.end()
+    if names.left() == 0 { return TlsError.decodeError }
+    var host = ""
+    for names.left() > 0 {
+        let id = try names.number(1)
+        let value = try names.vector(2)
+        if len(value) == 0 { return TlsError.decodeError }
+        if id == 0 {
+            if host != "" { return TlsError.illegalParameter }
+            host = try hostname(string(value))
+            if host == "" or len(host) != len(value) { return TlsError.illegalParameter }
+        }
+    }
+    return .ok(host)
+}
+
+fun checkPointFormats(ext @Extensions) !void {
+    if ext.has(11) {
+        var r = try ext.require(11)
+        let formats = try r.vector(1)
+        try r.end()
+        for format in formats { if format == 0 { return } }
+        return TlsError.illegalParameter
+    }
+}
+
+fun (ext @Extensions) checkLegacy() !void {
+    if not ext.has(23) or len(ext.values[23]) != 0 { return TlsError.missingExtension }
+    if ext.has(65281) and not bytes.equal(ext.values[65281], []byte{0}) { return TlsError.illegalParameter }
+    try checkPointFormats(ext)
+}
+
+fun (w &Packet) legacyExtensions(renegotiation bool, points bool) {
+    w.extension(23, []byte{})
+    if renegotiation { w.extension(65281, []byte{0}) }
+    if points { w.extension(11, []byte{1, 0}) }
+}
+
+fun (w &Packet) recordExtensions(ext @Packet) !void {
+    let data = ext.data()
+    if len(data) > 65535 { return TlsError.illegalParameter }
+    w.vector(2, data)
+}
+
+fun downgrade(random []byte) bool {
+    if string(random[24..31]) != "DOWNGRD" { return false }
+    return random[31] == 0 or random[31] == 1
+}

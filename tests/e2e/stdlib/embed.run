@@ -1,0 +1,147 @@
+package main
+
+use "embed"
+use "fmt"
+use "io/fs"
+use "os"
+
+#embed "assets"
+var visible embed.Dir
+
+#embed "all:assets"
+var all embed.Dir
+
+#embed "assets/*.txt" "assets/nested/binary"
+var selected embed.Dir
+
+#embed "assets/*"
+var wildcard embed.Dir
+
+#embed "assets/nested/binary"
+var single embed.File
+
+#embed "assets/λ file.txt"
+var text string
+
+#embed "assets/nested/binary"
+var raw []byte
+
+#embed "assets/empty"
+var empty embed.File
+
+fun kind(mode fs.FileMode) string {
+    if mode == fs.FileMode.directory { return "dir" }
+    if mode == fs.FileMode.regular { return "file" }
+    return "unknown"
+}
+
+fun report(name string, d fs.DirEntry, err any) any {
+    let message string? = err
+    if message != null { panic(__builtin_unwrap(message)) }
+    if name == "." {
+        fmt.println("root", d.name(), d.is_dir(), kind(d.type_mode()))
+        return null
+    }
+    let concrete embed.EmbedDirEntry = d
+    fmt.println("walk", name, concrete.name(), concrete.isDir(), concrete.is_dir(), kind(concrete.typeMode()), kind(concrete.type_mode()))
+    switch concrete.info() {
+        .ok(info) :: {
+            let meta embed.EmbedFileInfo = info
+            fmt.println("info", meta.name(), meta.size(), meta.isDir(), meta.is_dir(), kind(meta.mode()), meta.modTime(), meta.mod_time())
+        },
+        .err(e) :: { panic(e) },
+    }
+    return null
+}
+
+fun names(files []embed.File) string {
+    var result = ""
+    for f in files { result = result + "|" + f.name() }
+    return result
+}
+
+fun glob(pattern string) {
+    switch all.glob(pattern) {
+        .ok(files) :: { fmt.println("ok" + names(files)) },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+fun inspect() !void {
+    fmt.println(visible.count(), names(visible.readDir()))
+    fmt.println(all.count(), names(all.readDir()))
+    fmt.println(selected.count(), names(selected.readDir()))
+    fmt.println(wildcard.count(), names(wildcard.readDir()))
+    fmt.println(single.name(), single.isEmpty(), single.size(), empty.size(), empty.isEmpty(), len(empty.bytes()))
+    let name = single.name()
+    let opened = try visible.open(name)
+    let file = try visible.readFile(name)
+    let binary = single.bytes()
+    let stringBytes []byte = single.string()
+    let converted []byte = try visible.readFileString(name)
+    let viaFs = try fs.readFile(visible.fsys(), name)
+    let view = opened.bytes()
+    if len(file) != 256 or len(raw) != 256 or len(binary) != 256 or len(view) != 256 or len(viaFs) != 256 or len(converted) != 256 or len(stringBytes) != 256 { panic("truncated file") }
+    for i in 0..256 {
+        if raw[i] != i or file[i] != i or binary[i] != i or view[i] != i or viaFs[i] != i or converted[i] != i or stringBytes[i] != i { panic("wrong byte") }
+    }
+    let phrase = try visible.readFileString("assets/λ file.txt")
+    fmt.println(text, phrase, visible.lookup(name) != null, visible.lookup("absent") == null)
+    switch visible.open("absent") {
+        .err(e) :: { fmt.println(e) },
+        .ok(_) :: { panic("opened absent file") },
+    }
+    let filesystem = visible.fsys()
+    let handle = try filesystem.open(name)
+    var reader embed.EmbedFile = handle
+    let meta = try reader.stat()
+    fmt.println(meta.name(), meta.size(), meta.is_dir())
+    var b = []byte{0}
+    for i in 0..256 {
+        let n = try reader.read(b)
+        if n != 1 or b[0] != i { panic("cursor") }
+    }
+    let eof = try reader.read(b)
+    let zero = try reader.read([]byte{})
+    try reader.close()
+    try reader.close()
+    fmt.println(eof, zero)
+    var second = try filesystem.open(name)
+    fmt.println(try second.read(b), int(b[0]))
+    try second.close()
+    fs.walkDir(filesystem, ".", report)
+    switch filesystem.open("../assets/empty") {
+        .ok(_) :: { panic("invalid path") },
+        .err(e) :: { fmt.println(e) },
+    }
+    switch filesystem.readDir(name) {
+        .ok(_) :: { panic("file is not a directory") },
+        .err(e) :: { fmt.println(e) },
+    }
+    var blank embed.Dir
+    switch blank.glob("[") {
+        .ok(_) :: { panic("bad glob") },
+        .err(e) :: { fmt.println(e) },
+    }
+}
+
+pub fun main() {
+    let args = os.args()
+    if len(args) > 1 {
+        if args[1] == "mutate" { raw[1] = 0
+            return }
+        if args[1] == "write" {
+            var data = single.bytes()
+            data[2] = 0
+            return
+        }
+        if args[1] == "grow" { raw = append(raw, byte(42))
+            return }
+        for i in 1..len(args) { glob(args[i]) }
+        return
+    }
+    switch inspect() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

@@ -1,5 +1,8 @@
 package regex
 
+use "bytes"
+use "strconv"
+
 // Package regex matches byte-oriented regular expressions. The Thompson
 // simulation visits an instruction at most once per input position during
 // each search. Captures hold byte offsets into the original string.
@@ -42,6 +45,7 @@ fun unwrap(val Fragment?) Fragment {
 // Regex is a compiled regular expression.
 pub Regex struct {
     pattern   string
+    prefix    string = ""
     entry     int
     insts     []Inst
     numGroups int
@@ -137,6 +141,7 @@ pub fun compile(pattern string) !Regex {
     p.patchList(start.exits, matchIdx)
     return Regex{
         pattern: pattern,
+        prefix: literalPrefix(p.insts, start.entry),
         entry: start.entry,
         insts: p.insts,
         numGroups: p.groupCount,
@@ -147,17 +152,13 @@ pub fun compile(pattern string) !Regex {
 // mustCompile is like compile but panics if the pattern is invalid.
 // It simplifies safe initialization of package-level Regex values.
 pub fun mustCompile(pattern string) Regex {
-    // TODO: Panic requires runtime support. For now, return a no-op regex.
-    var result = compile(pattern)
-    switch result {
+    switch compile(pattern) {
         .ok(re) :: { return re },
-        .err(e) :: { return Regex{
-            pattern: pattern,
-            entry: 0,
-            insts: alloc([]Inst, 0),
-            numGroups: 0,
-            groupNames: alloc([]GroupName, 0),
-        } },
+        .err(e) :: {
+            panic("regex: Compile(" + strconv.quote(pattern) + "): " + e)
+            var unreachable Regex
+            return unreachable
+        },
     }
 }
 
@@ -170,7 +171,8 @@ pub fun (re @Regex) isMatch(s string) bool {
 // find returns the leftmost match of the pattern in s, or null if no match.
 pub fun (re @Regex) find(s string) Match? {
     var input = toBytes(s)
-    var saved = runNFA(re, input, 0)
+    var search = Search{pos:0, lastEnd:-1}
+    var saved = runNFA(re, input, &search)
     if len(saved) == 0 { return null }
     return .some(buildMatch(s, input, saved, re.numGroups))
 }
@@ -178,13 +180,14 @@ pub fun (re @Regex) find(s string) Match? {
 // Keep search progress separate from the offset used to copy the unmatched
 // part of a string. A zero-length match advances only the search position.
 type Search struct {
+    dense bool = false
     pos int
     lastEnd int
 }
 
 fun (search &Search) next(re @Regex, input []byte) []int {
     for search.pos <= len(input) {
-        var saved = runNFA(re, input, search.pos)
+        var saved = runNFA(re, input, search)
         if len(saved) == 0 { return saved }
         search.pos = saved[1]
         if saved[0] == saved[1] {
@@ -501,6 +504,11 @@ fun (p &Parser) parseAtom() !Fragment {
                     return RegexError.unmatchedParenthesis
                 }
                 var nameBytes = p.src[nameStart..p.pos]
+                if len(nameBytes) == 0 { return RegexError.invalidSyntax }
+                for ch in nameBytes {
+                    if ch == 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57) { continue }
+                    return RegexError.invalidSyntax
+                }
                 p.groupNames = append(p.groupNames, GroupName{
                     name: toString(nameBytes),
                     idx: groupIdx,
@@ -592,7 +600,7 @@ fun (p &Parser) parseAtom() !Fragment {
         }
         var escaped = p.src[p.pos]
         p.pos = p.pos + 1
-        return p.buildEscape(escaped)
+        return .ok(p.classFragment(try escapeRanges(escaped), false))
     }
 
     // Literal character
@@ -606,174 +614,81 @@ fun (p &Parser) parseAtom() !Fragment {
     return Fragment{ entry: idx, exits: exits }
 }
 
-// parseCharClass parses a bracket expression [abc], [a-z], [^abc].
+// Escapes use the same byte sets inside and outside bracket classes.
+fun one(c byte) CharRange { return CharRange{lo: c, hi: c} }
+
+fun escapeRanges(c byte) ![]CharRange {
+    if c == 'n' { return .ok([]CharRange{one(10)}) }
+    if c == 'r' { return .ok([]CharRange{one(13)}) }
+    if c == 't' { return .ok([]CharRange{one(9)}) }
+    var ranges = alloc([]CharRange, 0)
+    if c == 'd' or c == 'D' {
+        ranges = append(ranges, CharRange{lo: 48, hi: 57})
+    } else if c == 's' or c == 'S' {
+        ranges = append(ranges, CharRange{lo: 9, hi: 13})
+        ranges = append(ranges, one(32))
+    } else if c == 'w' or c == 'W' {
+        ranges = append(ranges, CharRange{lo: 48, hi: 57})
+        ranges = append(ranges, CharRange{lo: 65, hi: 90})
+        ranges = append(ranges, one(95))
+        ranges = append(ranges, CharRange{lo: 97, hi: 122})
+    } else if (c >= 33 and c <= 47) or (c >= 58 and c <= 64) or (c >= 91 and c <= 96) or (c >= 123 and c <= 126) {
+        return .ok([]CharRange{one(c)})
+    } else { return RegexError.invalidEscape }
+    if c >= 97 { return .ok(ranges) }
+    var inverse = alloc([]CharRange, 0)
+    var next = 0
+    for pair in ranges {
+        if next < pair.lo { inverse = append(inverse, CharRange{lo: byte(next), hi: pair.lo - 1}) }
+        next = int(pair.hi) + 1
+    }
+    inverse = append(inverse, CharRange{lo: byte(next), hi: 255})
+    return .ok(inverse)
+}
+
+fun (p &Parser) character() ![]CharRange {
+    if p.pos >= len(p.src) { return RegexError.invalidCharClass }
+    let c = p.src[p.pos]
+    p.pos = p.pos + 1
+    if c != 92 { return .ok([]CharRange{one(c)}) }
+    if p.pos >= len(p.src) { return RegexError.invalidEscape }
+    let escaped = p.src[p.pos]
+    p.pos = p.pos + 1
+    return escapeRanges(escaped)
+}
+
+fun (p &Parser) classFragment(ranges []CharRange, negate bool) Fragment {
+    let idx = p.emit(Inst{
+        op: InstOp.charClass, c: 0, out: -1, out1: 0,
+        group: 0, negate: negate, ranges: ranges,
+    })
+    return Fragment{entry: idx, exits: []int{idx}}
+}
+
 fun (p &Parser) parseCharClass() !Fragment {
     p.pos = p.pos + 1
-    if p.pos >= len(p.src) {
-        return RegexError.invalidCharClass
-    }
-    var negated = false
-    if p.src[p.pos] == 94 {
-        negated = true
-        p.pos = p.pos + 1
-    }
+    let negate = p.pos < len(p.src) and p.src[p.pos] == 94
+    if negate { p.pos = p.pos + 1 }
     var ranges = alloc([]CharRange, 0)
-    var first = true
     for p.pos < len(p.src) {
-        if p.src[p.pos] == 93 and !first {
-            break
+        if p.src[p.pos] == 93 and len(ranges) != 0 {
+            p.pos = p.pos + 1
+            return .ok(p.classFragment(ranges, negate))
         }
-        first = false
-        var lo = p.src[p.pos]
-        p.pos = p.pos + 1
-        // Check for range: a-z
+        let part = try p.character()
         if p.pos + 1 < len(p.src) and p.src[p.pos] == 45 and p.src[p.pos + 1] != 93 {
             p.pos = p.pos + 1
-            var hi = p.src[p.pos]
-            p.pos = p.pos + 1
-            if hi < lo { return RegexError.invalidCharClass }
-            ranges = append(ranges, CharRange{ lo: lo, hi: hi })
+            let last = try p.character()
+            if len(part) != 1 or len(last) != 1 or part[0].hi != part[0].lo or last[0].hi != last[0].lo {
+                return RegexError.invalidCharClass
+            }
+            if part[0].lo > last[0].lo { return RegexError.invalidCharClass }
+            ranges = append(ranges, CharRange{lo: part[0].lo, hi: last[0].lo})
         } else {
-            ranges = append(ranges, CharRange{ lo: lo, hi: lo })
+            for r in part { ranges = append(ranges, r) }
         }
     }
-    if p.pos >= len(p.src) or p.src[p.pos] != 93 {
-        return RegexError.invalidCharClass
-    }
-    p.pos = p.pos + 1
-    var idx = p.emit(Inst{
-        op: InstOp.charClass, c: 0, out: -1, out1: 0,
-        group: 0, negate: negated, ranges: ranges,
-    })
-    var exits = alloc([]int, 0)
-    exits = append(exits, idx)
-    return Fragment{ entry: idx, exits: exits }
-}
-
-// buildEscape creates an NFA fragment for an escape sequence.
-fun (p &Parser) buildEscape(c byte) !Fragment {
-    // Metacharacter escapes
-    // '.' = 46, '*' = 42, '+' = 43, '?' = 63, '(' = 40, ')' = 41,
-    // '[' = 91, ']' = 93, '{' = 123, '}' = 125, '|' = 124, '\' = 92,
-    // '^' = 94, '$' = 36
-    if c == 46 or c == 42 or c == 43 or c == 63 or c == 40 or c == 41 or c == 91 or c == 93 or c == 123 or c == 125 or c == 124 or c == 92 or c == 94 or c == 36 {
-        var idx = p.emit(Inst{
-            op: InstOp.literal, c: c, out: -1, out1: 0,
-            group: 0, negate: false, ranges: alloc([]CharRange, 0),
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-
-    // \d — digit [0-9]
-    if c == 100 {
-        return p.buildCharClassFrag(alloc([]CharRange, 0), false, 48, 57)
-    }
-    // \D — non-digit
-    if c == 68 {
-        return p.buildCharClassFrag(alloc([]CharRange, 0), true, 48, 57)
-    }
-    // \w — word character [a-zA-Z0-9_]
-    if c == 119 {
-        var ranges = alloc([]CharRange, 0)
-        ranges = append(ranges, CharRange{ lo: 48, hi: 57 })
-        ranges = append(ranges, CharRange{ lo: 65, hi: 90 })
-        ranges = append(ranges, CharRange{ lo: 97, hi: 122 })
-        ranges = append(ranges, CharRange{ lo: 95, hi: 95 })
-        var idx = p.emit(Inst{
-            op: InstOp.charClass, c: 0, out: -1, out1: 0,
-            group: 0, negate: false, ranges: ranges,
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-    // \W — non-word character
-    if c == 87 {
-        var ranges = alloc([]CharRange, 0)
-        ranges = append(ranges, CharRange{ lo: 48, hi: 57 })
-        ranges = append(ranges, CharRange{ lo: 65, hi: 90 })
-        ranges = append(ranges, CharRange{ lo: 97, hi: 122 })
-        ranges = append(ranges, CharRange{ lo: 95, hi: 95 })
-        var idx = p.emit(Inst{
-            op: InstOp.charClass, c: 0, out: -1, out1: 0,
-            group: 0, negate: true, ranges: ranges,
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-    // \s — whitespace [ \t\n\r\f\v]
-    if c == 115 {
-        var ranges = alloc([]CharRange, 0)
-        ranges = append(ranges, CharRange{ lo: 9, hi: 13 })
-        ranges = append(ranges, CharRange{ lo: 32, hi: 32 })
-        var idx = p.emit(Inst{
-            op: InstOp.charClass, c: 0, out: -1, out1: 0,
-            group: 0, negate: false, ranges: ranges,
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-    // \S — non-whitespace
-    if c == 83 {
-        var ranges = alloc([]CharRange, 0)
-        ranges = append(ranges, CharRange{ lo: 9, hi: 13 })
-        ranges = append(ranges, CharRange{ lo: 32, hi: 32 })
-        var idx = p.emit(Inst{
-            op: InstOp.charClass, c: 0, out: -1, out1: 0,
-            group: 0, negate: true, ranges: ranges,
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-    // \n — newline
-    if c == 110 {
-        var idx = p.emit(Inst{
-            op: InstOp.literal, c: 10, out: -1, out1: 0,
-            group: 0, negate: false, ranges: alloc([]CharRange, 0),
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-    // \t — tab
-    if c == 116 {
-        var idx = p.emit(Inst{
-            op: InstOp.literal, c: 9, out: -1, out1: 0,
-            group: 0, negate: false, ranges: alloc([]CharRange, 0),
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-    // \r — carriage return
-    if c == 114 {
-        var idx = p.emit(Inst{
-            op: InstOp.literal, c: 13, out: -1, out1: 0,
-            group: 0, negate: false, ranges: alloc([]CharRange, 0),
-        })
-        var exits = alloc([]int, 0)
-        exits = append(exits, idx)
-        return Fragment{ entry: idx, exits: exits }
-    }
-
-    return RegexError.invalidEscape
-}
-
-// buildCharClassFrag creates a character class fragment with a single range.
-fun (p &Parser) buildCharClassFrag(ranges []CharRange, negated bool, lo byte, hi byte) !Fragment {
-    var r = append(ranges, CharRange{ lo: lo, hi: hi })
-    var idx = p.emit(Inst{
-        op: InstOp.charClass, c: 0, out: -1, out1: 0,
-        group: 0, negate: negated, ranges: r,
-    })
-    var exits = alloc([]int, 0)
-    exits = append(exits, idx)
-    return Fragment{ entry: idx, exits: exits }
+    return RegexError.invalidCharClass
 }
 
 // --- NFA simulation (Thompson's algorithm) ---
@@ -853,18 +768,85 @@ fun accepts(inst Inst, ch byte) bool {
     }
 }
 
+// Only a straight-line sequence before the first branch is mandatory at
+// the start of every match. Saves and jumps consume no input. Bail out at
+// a split (including an optional character), class, wildcard or assertion.
+fun literalPrefix(insts []Inst, entry int) string {
+    var prefix = alloc([]byte, 16)
+    var pc = entry
+    for i in 0..len(insts) {
+        let inst = insts[pc]
+        if inst.op == InstOp.literal {
+            prefix = append(prefix, inst.c)
+            if len(prefix) == 16 { break }
+        } else if inst.op != InstOp.jump and inst.op != InstOp.save { break }
+        pc = inst.out
+    }
+    return string(prefix)
+}
+
+// Scan candidate starts only. The bytes at offset len(prefix)-1 may
+// belong to the next block. Counting those shifted windows avoids dropping
+// a prefix that straddles a boundary. A negative result tells this search
+// to bypass the filter when both ends of the literal occur frequently.
+fun nextPrefix(input []byte, prefix string, start int) int {
+    let last = len(prefix)-1
+    let limit = len(input)-last
+    var pos = start
+    for pos < limit {
+        let n = if limit-pos < 4096 :: limit-pos else 4096
+        let end = pos+n
+        var offset = 0
+        if n >= 128 {
+            var hits = bytes.countByte(input[pos..end], prefix[0])
+            if hits*8 > n and last != 0 and prefix[last] != prefix[0] {
+                offset = last
+                hits = bytes.countByte(input[pos+last..end+last], prefix[last])
+            }
+            if hits == 0 {
+                pos = end
+                continue
+            }
+            if hits*8 > n { return -1 }
+        }
+        for pos < end {
+            if input[pos+offset] == prefix[offset] {
+                var i = 0
+                for i <= last and input[pos+i] == prefix[i] { i = i+1 }
+                if i > last { return pos }
+            }
+            pos = pos+1
+        }
+    }
+    return len(input)+1
+}
+
 // Search at or after startPos. Once a match is found, only threads ahead
 // of it can supersede it. This preserves leftmost, greedy matching.
-fun runNFA(re @Regex, input []byte, startPos int) []int {
+fun runNFA(re @Regex, input []byte, search &Search) []int {
     var matched = alloc([]int, 0)
     if len(re.insts) == 0 { return matched }
     var slots = (re.numGroups + 1) * 2
     var initial = alloc([]int, slots)
     for len(initial) < slots { initial = append(initial, -1) }
     var current = newFrontier()
-    var pos = startPos
+    var pos = search.pos
+    var filter = not search.dense and len(re.prefix) > 0 and len(input)-pos >= 128
     for pos <= len(input) {
         if len(matched) == 0 {
+            // Never advance past a live thread. The NFA alone decides
+            // precedence, capture offsets and the final match length.
+            if filter and len(current.threads) == 0 {
+                let candidate = nextPrefix(input, re.prefix, pos)
+                if candidate < 0 {
+                    filter = false
+                    search.dense = true
+                } else if candidate > len(input) { break }
+                else if candidate > pos {
+                    if len(current.seen) != 0 { current = newFrontier() }
+                    pos = candidate
+                }
+            }
             initial[0] = pos
             current.add(re.insts, re.entry, initial, pos, len(input))
         }

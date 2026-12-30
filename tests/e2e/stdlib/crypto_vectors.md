@@ -61,6 +61,21 @@ runtime errors or build failures. Timings in nanoseconds exclude compilation.
 See the [native security notes](../../../src/library/crypto/SECURITY.md) for
 algorithm and timing limitations.
 
+## TLS 1.3
+
+`tls_rfc8448.run` uses the fixed X25519 keys, messages and records in
+[RFC 8448 section 3](https://www.rfc-editor.org/rfc/rfc8448.html#section-3).
+The fixture parses both hellos, derives keys in both directions, checks
+the two Finished messages and compares the encrypted records byte for
+byte. A local in-memory connection fragments reads and writes. The ticket
+is opaque and only exercises record framing and sequence numbers.
+
+The historical fixture uses a 1024-bit RSA key. The TLS policy must reject
+it. A separate assertion verifies the fixed RSA-PSS signature over the
+CertificateVerify input. The fixture does not authenticate a live peer.
+`tls_interop.py` uses newly generated certificates and an independent TLS
+implementation for live loopback connections and trust failures.
+
 ## ECDSA, ECDH and RSA
 
 `StdlibChecks.test_native_nist_vectors` runs `ecdsa.run`, `ecdh.run` and

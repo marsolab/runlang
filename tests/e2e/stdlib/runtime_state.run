@@ -1,0 +1,49 @@
+package main
+
+use "fmt"
+use "runtime"
+use "strings"
+
+fun worker(started chan bool, finished chan bool) {
+    started <- true
+    <-finished
+}
+
+fun exercise() int {
+    var buf []byte = "value"
+    buf[0] = 'V'
+    return int(buf[0])
+}
+
+pub fun main() {
+    let workers = runtime.gomaxprocs(0)
+    fmt.println(runtime.numCpu() >= 1, workers, runtime.gomaxprocs(-1) == workers, len(runtime.version()) > 0)
+    let started = alloc(chan bool)
+    let finished = alloc(chan bool)
+    let current = runtime.numGoroutine()
+    run worker(started, finished)
+    <-started
+    fmt.println(runtime.numGoroutine() == current + 1)
+    finished <- true
+    for i in 0..10000 {
+        runtime.yield()
+        if runtime.numGoroutine() == current { break }
+    }
+    fmt.println(runtime.numGoroutine() == current)
+    let before = runtime.memStats()
+    let n = exercise()
+    let after = runtime.memStats()
+    fmt.println(n, after.allocCount > before.allocCount, after.freeCount >= before.freeCount, after.bytesAllocated > before.bytesAllocated)
+    runtime.gcDisable()
+    let disabled = runtime.memStats()
+    let m = exercise()
+    let middle = runtime.memStats()
+    runtime.gcEnable()
+    let check = exercise()
+    let end = runtime.memStats()
+    fmt.println(m, check, middle.generationChecks == disabled.generationChecks, end.generationChecks > middle.generationChecks)
+    fmt.println(end.generationFailures == before.generationFailures)
+    fmt.println(runtime.caller(-1).ok, runtime.caller(1000000).ok, runtime.caller(9223372036854775807).ok)
+    let trace = runtime.stack()
+    fmt.println(len(trace) > 0, strings.contains(trace, " at "))
+}

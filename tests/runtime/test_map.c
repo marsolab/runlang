@@ -9,6 +9,22 @@
 
 #include <string.h>
 
+static void test_zero_map(void) {
+    int key = 1;
+    run_map_iter_t iter;
+    run_map_iter_init(&iter, NULL);
+    RUN_ASSERT_EQ(run_map_len(NULL), 0);
+    RUN_ASSERT(!run_map_has(NULL, &key));
+    RUN_ASSERT(!run_map_get(NULL, &key, NULL));
+    RUN_ASSERT(!run_map_delete(NULL, &key));
+    RUN_ASSERT(!run_map_iter_next(&iter, NULL, NULL));
+    RUN_ASSERT_EQ(run_native_map_len(0), 0);
+    RUN_ASSERT_EQ(run_native_map_has(0, 1), 0);
+    RUN_ASSERT_EQ(run_native_map_get(0, 1), 0);
+    RUN_ASSERT_EQ(run_native_map_delete(0, 1), 0);
+    RUN_ASSERT_EQ(run_native_map_next(0, 0), 0);
+}
+
 static void test_map_create_free(void) {
     run_map_t *m = run_map_new(sizeof(int64_t), sizeof(int64_t), NULL, NULL);
     RUN_ASSERT(m != NULL);
@@ -419,6 +435,7 @@ static void test_native_map_channels(void) {
 
 void run_test_map(void) {
     TEST_SUITE("run_map");
+    RUN_TEST(test_zero_map);
     RUN_TEST(test_map_create_free);
     RUN_TEST(test_native_map_growth);
     RUN_TEST(test_native_map_owned_value);

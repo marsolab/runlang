@@ -17,6 +17,8 @@ for (const n of [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 12
     mem.set(original, Number(tail));
     for (const byte of [-1, 0, 1, 128, 252, 257]) {
         assert.equal(api.run_rtcore__indexByte(tail, BigInt(byte), size), BigInt(original.indexOf(byte & 255)));
+        const hits = original.reduce((sum, b) => sum + Number(b === (byte & 255)), 0);
+        assert.equal(api.run_rtcore__countByte(tail, BigInt(byte), size), BigInt(hits));
     }
     assert.equal(api.run_rtcore__memcpy(from(0), tail, size), from(0));
     assert.deepEqual(mem.slice(start, start + n), original);

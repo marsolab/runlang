@@ -1,0 +1,64 @@
+package main
+
+use "math"
+use "os"
+use "unsafe"
+
+fun store(base int, offset int, x f64) {
+    unsafe.storeWord(base + offset * 8, unsafe.float64Bits(x))
+}
+
+// Each row contains two input words followed by space for the other
+// columns. Load both operands before overwriting the row in place.
+fun testFile(src string, dst string) !void {
+    let stride = 26 * 8
+    var data = try os.readFile(src)
+    if len(data) % stride != 0 { panic("invalid row length") }
+    let start = unsafe.sliceData(data)
+    for i in 0..len(data) / stride {
+        let base = start + i * stride
+        let x = unsafe.float64FromBits(unsafe.loadWord(base))
+        let y = unsafe.float64FromBits(unsafe.loadWord(base + 8))
+        store(base, 0, math.abs(x))
+        store(base, 1, math.floor(x))
+        store(base, 2, math.ceil(x))
+        store(base, 3, math.round(x))
+        store(base, 4, math.trunc(x))
+        store(base, 5, math.sqrt(x))
+        store(base, 6, math.cbrt(x))
+        store(base, 7, math.mod(x, y))
+        store(base, 8, math.remainder(x, y))
+        store(base, 9, math.hypot(x, y))
+        store(base, 10, math.log(x))
+        store(base, 11, math.log2(x))
+        store(base, 12, math.log10(x))
+        store(base, 13, math.exp(x))
+        store(base, 14, math.exp2(x))
+        store(base, 15, math.pow(x, y))
+        store(base, 16, math.min(x, y))
+        store(base, 17, math.max(x, y))
+        store(base, 18, math.copysign(x, y))
+        store(base, 19, math.sin(x))
+        store(base, 20, math.cos(x))
+        store(base, 21, math.tan(x))
+        store(base, 22, math.atan(x))
+        store(base, 23, math.atan2(x, y))
+        store(base, 24, math.asin(x))
+        store(base, 25, math.acos(x))
+        if math.signbit(x) != (unsafe.float64Bits(x) < 0) { panic("sign") }
+    }
+    try os.writeFile(dst, data)
+}
+
+pub fun main() {
+    if not math.isNan(math.nan) or not math.is_nan(math.nan) { panic("NaN") }
+    if not math.isInf(math.inf) or not math.is_inf(-math.inf) { panic("infinity") }
+    if math.absInt(-5) != 5 or math.clampInt(8, 0, 4) != 4 { panic("integer helpers") }
+    if math.minInt(2, -3) != -3 or math.maxInt(-7, 5) != 5 { panic("integer extrema") }
+    if math.clamp(-2.0, -1.0, 1.0) != -1.0 { panic("clamp") }
+    let args = os.args()
+    switch testFile(args[1], args[2]) {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

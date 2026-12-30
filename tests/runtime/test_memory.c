@@ -277,9 +277,12 @@ static void test_memory_guard_pages(void) {
         run_memcpy(b, end, n);
         RUN_ASSERT_EQ(run_memcmp(end, b, n), 0);
         RUN_ASSERT_EQ(run_rtcore__indexByte(run_address(end), 255, n), -1);
+        RUN_ASSERT_EQ(run_rtcore__countByte(run_address(end), 0xc5, n), n);
+        RUN_ASSERT_EQ(run_rtcore__countByte(run_address(b), 0xc4, n), 0);
         RUN_ASSERT_EQ(run_rtcore__indexByte(run_address(b), 255, n), -1);
         if (n > 0) {
             end[n - 1] = 0xff;
+            RUN_ASSERT_EQ(run_rtcore__countByte(run_address(end), 0xff, n), 1);
             RUN_ASSERT_EQ(run_rtcore__indexByte(run_address(end), -1, n), n - 1);
             RUN_ASSERT_EQ(run_memcmp(end, b, n), 0xff - 0xc5);
             RUN_ASSERT_EQ(run_memcmp(b, end, n), 0xc5 - 0xff);

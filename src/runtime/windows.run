@@ -19,6 +19,7 @@ abi {
     bind(CAtomic32, atomic(uint32_t))
     bind(CIntPtr, intptr_t)
     bind(CTime, FILETIME)
+    bind(CTimeZone, DYNAMIC_TIME_ZONE_INFORMATION)
     bind(CCounter, LARGE_INTEGER)
     bind(CStat, BY_HANDLE_FILE_INFORMATION)
     bind(CFindData, WIN32_FIND_DATAA)
@@ -37,6 +38,7 @@ type CFileInfo struct {
     modified int
     kind i32
 }
+type CTimeZone struct { _Bias i32, _StandardBias i32, _DaylightBias i32 }
 type CTime struct {
     _dwHighDateTime u32
     _dwLowDateTime u32
@@ -66,6 +68,7 @@ type CDirectory struct {
 fun _GetLastError() u32
 fun _GetTickCount64() u64
 fun _GetSystemTimeAsFileTime(value &CTime)
+fun _GetDynamicTimeZoneInformation(value &CTimeZone) u32
 fun _QueryPerformanceCounter(value &CCounter) bool
 fun _QueryPerformanceFrequency(value &CCounter) bool
 fun _GetFileInformationByHandle(handle CPtr, out &CStat) bool
@@ -173,6 +176,16 @@ pub fun runHostDirClose(dir &CDirectory) i32 {
 }
 
 pub fun runOsMonotonicMillis() int { return int(_GetTickCount64()) }
+
+pub fun runRuntimeLocalOffset() int {
+    var zone CTimeZone
+    state := _GetDynamicTimeZoneInformation(&zone)
+    if state > 2 { return 0 }
+    bias := int(zone._Bias)
+    if state == 1 { bias = bias + zone._StandardBias }
+    if state == 2 { bias = bias + zone._DaylightBias }
+    return -60 * bias
+}
 
 pub fun runRuntimeWallNanos() int {
     var now CTime

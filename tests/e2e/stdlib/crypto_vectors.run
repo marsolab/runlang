@@ -33,8 +33,12 @@ fun show64(data [64]byte) {
 
 // Compare a single write with uneven writes after reset. Finalizing
 // mid-stream must leave the state unchanged, including a pending block.
-fun stream(h crypto.Hash, data []byte) {
-    h.write(data)
+fun stream(h crypto.Hash, data []byte, size int, block int) {
+    if h.size() != size or h.blockSize() != block { panic("digest dimensions") }
+    switch h.write(data) {
+        .ok(n) :: { if n != len(data) { panic("short digest write") } },
+        .err(e) :: { panic(e) },
+    }
     show(h.sum([]byte{}))
     h.reset()
     var pos = 0
@@ -51,15 +55,15 @@ fun stream(h crypto.Hash, data []byte) {
 // FIPS 180-4, RFC 6234 section 8 and NIST SHA examples.
 fun sha(data []byte) {
     show28(sha256.sum224(data))
-    stream(sha256.new224(), data)
+    stream(sha256.new224(), data, 28, 64)
     show32(sha256.sum256(data))
-    stream(sha256.new(), data)
+    stream(sha256.new(), data, 32, 64)
     show48(sha512.sum384(data))
-    stream(sha512.new384(), data)
+    stream(sha512.new384(), data, 48, 128)
     show64(sha512.sum512(data))
-    stream(sha512.new(), data)
-    stream(sha512.new512224(), data)
-    stream(sha512.new512256(), data)
+    stream(sha512.new(), data, 64, 128)
+    stream(sha512.new512224(), data, 28, 128)
+    stream(sha512.new512256(), data, 32, 128)
 }
 
 pub fun main() {
@@ -79,10 +83,10 @@ pub fun main() {
         data := input[0..n]
         key := input[0..64]
         show32(blake2b.sum256(data))
-        stream(blake2b.new256([]byte{}), data)
-        stream(blake2b.new256(key), data)
-        stream(blake2b.new384(key), data)
-        stream(blake2b.new512(key), data)
+        stream(blake2b.new256([]byte{}), data, 32, 128)
+        stream(blake2b.new256(key), data, 32, 128)
+        stream(blake2b.new384(key), data, 48, 128)
+        stream(blake2b.new512(key), data, 64, 128)
     }
 
     // BLAKE3-team/BLAKE3 test_vectors/test_vectors.json, first 32 bytes.
@@ -94,9 +98,9 @@ pub fun main() {
                    6144, 6145, 7168, 7169, 8192, 8193, 16384, 31744, 102400} {
         data := input[0..n]
         show32(blake3.sum256(data))
-        stream(blake3.new(), data)
-        stream(blake3.newKeyed(key), data)
-        stream(blake3.newDeriveKey("BLAKE3 2019-12-27 16:29:52 test vectors context"), data)
+        stream(blake3.new(), data, 32, 64)
+        stream(blake3.newKeyed(key), data, 32, 64)
+        stream(blake3.newDeriveKey("BLAKE3 2019-12-27 16:29:52 test vectors context"), data, 32, 64)
     }
 
     // RFC 7914 section 11 plus a long password and a partial last block.

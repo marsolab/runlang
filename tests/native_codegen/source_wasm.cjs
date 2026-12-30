@@ -14,7 +14,11 @@ const wasi = new WASI({
     env: { HOME: '/', TMPDIR: '/' },
     returnOnExit: true,
 });
-const instance = new WebAssembly.Instance(program, wasi.getImportObject());
+// Node 18 exposes Preview 1 directly, as in the linker test host.
+const host = typeof wasi.getImportObject === 'function'
+    ? wasi.getImportObject()
+    : { wasi_snapshot_preview1: wasi.wasiImport };
+const instance = new WebAssembly.Instance(program, host);
 try {
     process.exitCode = wasi.start(instance);
 } catch (error) {

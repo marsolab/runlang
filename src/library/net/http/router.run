@@ -1,0 +1,393 @@
+package http
+
+use "sort"
+use "strings"
+use "url"
+
+FunctionHandler struct {
+    implements { Handler }
+    call HandlerFunc
+}
+
+fun (h FunctionHandler) serveHttp(w &ResponseWriter, r @Request) { h.call(w, r) }
+
+fun functionHandler(f HandlerFunc) Handler { return FunctionHandler{call: f} }
+
+Entry struct {
+    method string
+    pattern string
+    handler Handler
+    middleware []Middleware
+}
+
+Branch struct {
+    literal map[string]int
+    param int
+    paramName string
+    rest int
+    restName string
+    entries []Entry
+}
+
+Trie struct {
+    branches []Branch
+    common []Middleware
+    missing HandlerFunc?
+    forbidden HandlerFunc?
+}
+
+// A segment trie shares the path prefix across methods. Configure a
+// router before serving. Readers do not mutate the table or the request.
+pub Router struct {
+    implements { Handler }
+    table []Trie
+    register fun(entry Entry)
+    scoped bool
+    stack []Middleware
+}
+
+// A derived router has a read-only view of its parent's configuration.
+// Registrations still go through the original owner of the shared trie.
+type Registrar interface {
+    add(entry Entry)
+}
+
+RouteStore struct {
+    implements { Registrar }
+    table []Trie
+}
+
+fun (v RouteStore) add(entry Entry) {
+    var table = v.table
+    table[0].insert(entry)
+}
+
+fun branch() Branch {
+    var node Branch
+    node.literal = alloc(map[string]int)
+    return node
+}
+
+pub fun newRouter() Router {
+    var t Trie
+    t.branches = []Branch{branch()}
+    var table = []Trie{t}
+    let owner Registrar = RouteStore{table: table}
+    var r Router
+    r.table = table
+    r.register = fun(entry Entry) { owner.add(entry) }
+    return r
+}
+
+fun extend(a []Middleware, b []Middleware) []Middleware {
+    var combined = alloc([]Middleware, len(a) + len(b))
+    for f in a { combined = append(combined, f) }
+    for f in b { combined = append(combined, f) }
+    return combined
+}
+
+fun wildcard(part string) string {
+    if index(part, '{') < 0 and index(part, '}') < 0 { return "" }
+    if len(part) < 2 or part[0] != '{' or part[len(part) - 1] != '}' { panic("http: invalid wildcard " + part) }
+    let name = strings.trimSuffix(part[1..len(part) - 1], "...")
+    if len(name) == 0 { panic("http: empty wildcard") }
+    for i in 0..len(name) {
+        let c = name[i]
+        if not alpha(c) and c != '_' and (i == 0 or not digit(c)) { panic("http: invalid wildcard " + part) }
+    }
+    return name
+}
+
+fun (t &Trie) child(parent int, part string, name string, rest bool) int {
+    let node = t.branches[parent]
+    if name == "" {
+        if hasKey(node.literal, part) { return node.literal[part] }
+    } else {
+        let previous = if rest :: node.restName else node.paramName
+        if previous != "" {
+            if previous != name { panic("http: conflicting wildcard " + part) }
+            return if rest :: node.rest else node.param
+        }
+    }
+    let pos = len(t.branches)
+    t.branches = append(t.branches, branch())
+    if name == "" { t.branches[parent].literal[part] = pos }
+    else if rest {
+        t.branches[parent].rest = pos
+        t.branches[parent].restName = name
+    } else {
+        t.branches[parent].param = pos
+        t.branches[parent].paramName = name
+    }
+    return pos
+}
+
+fun (t &Trie) insert(entry Entry) {
+    let pattern = entry.pattern
+    if len(pattern) == 0 or pattern[0] != '/' { panic("http: route must start with /") }
+    var names = alloc(map[string]bool)
+    let parts = strings.split(pattern[1..], "/")
+    var pos = 0
+    for i in 0..len(parts) {
+        let part = parts[i]
+        let name = wildcard(part)
+        let rest = name != "" and strings.hasSuffix(part, "...}")
+        if rest and i != len(parts) - 1 { panic("http: catch-all must be last") }
+        if name != "" {
+            if hasKey(names, name) { panic("http: duplicate parameter " + name) }
+            names[name] = true
+        }
+        pos = t.child(pos, part, name, rest)
+    }
+    for existing in t.branches[pos].entries {
+        if entry.method == existing.method or entry.method == "" or existing.method == "" {
+            panic("http: duplicate route " + pattern)
+        }
+    }
+    let n = len(t.branches[pos].entries)
+    t.branches[pos].entries = append(t.branches[pos].entries, entry)
+    t.branches[pos].entries[n].middleware = extend([]Middleware{}, entry.middleware)
+}
+
+fun (r &Router) addRoute(method string, pattern string, handler Handler) {
+    if len(r.table) == 0 { r.* = newRouter() }
+    r.register(Entry{method: method, pattern: pattern, handler: handler, middleware: r.stack})
+}
+
+pub fun (r &Router) get(pattern string, handler Handler) { r.method(Method.get, pattern, handler) }
+pub fun (r &Router) head(pattern string, handler Handler) { r.method(Method.head, pattern, handler) }
+pub fun (r &Router) post(pattern string, handler Handler) { r.method(Method.post, pattern, handler) }
+pub fun (r &Router) put(pattern string, handler Handler) { r.method(Method.put, pattern, handler) }
+pub fun (r &Router) delete(pattern string, handler Handler) { r.method(Method.delete, pattern, handler) }
+pub fun (r &Router) patch(pattern string, handler Handler) { r.method(Method.patch, pattern, handler) }
+pub fun (r &Router) options(pattern string, handler Handler) { r.method(Method.options, pattern, handler) }
+
+pub fun (r &Router) method(method Method, pattern string, handler Handler) {
+    r.addRoute(method.string(), pattern, handler)
+}
+
+pub fun (r &Router) handle(pattern string, handler Handler) { r.addRoute("", pattern, handler) }
+
+pub fun (r &Router) handleFunc(pattern string, handler HandlerFunc) {
+    r.handle(pattern, functionHandler(handler))
+}
+
+// Root middleware applies to all routes, including ones registered earlier.
+// Middleware on a group or with() applies only to its registrations.
+pub fun (r &Router) use(mw ...Middleware) {
+    if len(r.table) == 0 { r.* = newRouter() }
+    if r.scoped { r.stack = extend(r.stack, mw) }
+    else { r.table[0].common = extend(r.table[0].common, mw) }
+}
+
+pub fun (r @Router) with(mw ...Middleware) Router {
+    var sub = r.*
+    if len(sub.table) == 0 { sub = newRouter() }
+    sub.scoped = true
+    sub.stack = extend(r.stack, mw)
+    return sub
+}
+
+pub fun (r &Router) group(configure fun(sub &Router)) {
+    if len(r.table) == 0 { r.* = newRouter() }
+    var sub = r.with()
+    configure(&sub)
+}
+
+pub fun (r &Router) notFoundHandler(handler HandlerFunc) {
+    if len(r.table) == 0 { r.* = newRouter() }
+    r.table[0].missing = handler
+}
+
+pub fun (r &Router) methodNotAllowedHandler(handler HandlerFunc) {
+    if len(r.table) == 0 { r.* = newRouter() }
+    r.table[0].forbidden = handler
+}
+
+pub fun (r &Router) route(prefix string, sub Handler) {
+    let base = strings.trimSuffix(prefix, "/")
+    if base == "" { r.handle("/{rest...}", sub)
+        return }
+    let mounted = __builtin_unwrap(stripPrefix(base, sub))
+    r.handle(base, mounted)
+    r.handle(base + "/{rest...}", mounted)
+}
+
+Search struct {
+    node int
+    offset int
+}
+
+Match struct {
+    entry Entry?
+    allow map[string]bool
+}
+
+// The explicit stack bounds recursion even for paths with many slashes.
+// Push the least specific alternative first so a literal match wins.
+fun (t @Trie) lookup(parts []string, method string) Match {
+    var result Match
+    result.allow = alloc(map[string]bool)
+    var fallback Entry?
+    var stack = []Search{Search{node: 0, offset: 0}}
+    var count = 1
+    for count > 0 {
+        count = count - 1
+        let item = stack[count]
+        let node = t.branches[item.node]
+        let i = item.offset
+        if i == len(parts) {
+            for candidate in node.entries {
+                let m = candidate.method
+                if m == method or m == "" {
+                    result.entry = candidate
+                    return result
+                }
+                result.allow[m] = true
+                if m == "GET" {
+                    result.allow["HEAD"] = true
+                    if method == "HEAD" and fallback == null { fallback = candidate }
+                }
+            }
+            continue
+        }
+        let part = parts[i]
+        var choices = alloc([]Search, 3)
+        if node.rest != 0 { choices = append(choices, Search{node: node.rest, offset: len(parts)}) }
+        if node.param != 0 and part != "" { choices = append(choices, Search{node: node.param, offset: i + 1}) }
+        if hasKey(node.literal, part) { choices = append(choices, Search{node: node.literal[part], offset: i + 1}) }
+        for choice in choices {
+            if count == len(stack) { stack = append(stack, choice) }
+            else { stack[count] = choice }
+            count = count + 1
+        }
+    }
+    result.entry = fallback
+    return result
+}
+
+fun (r &Request) bind(pattern string, parts []string) {
+    r.pattern = pattern
+    let segments = strings.split(pattern[1..], "/")
+    for i in 0..len(segments) {
+        let name = wildcard(segments[i])
+        if name == "" { continue }
+        let raw = if strings.hasSuffix(segments[i], "...}") :: strings.join(parts[i..], "/") else parts[i]
+        switch url.pathUnescape(raw) {
+            .ok(value) :: { r.params[name] = value },
+            .err(_) :: { r.params[name] = raw },
+        }
+    }
+}
+
+fun (m @Match) allowed() string {
+    var names = []string{"OPTIONS"}
+    for key, value in m.allow { if key != "OPTIONS" { names = append(names, key) } }
+    sort.stringsSort(names)
+    return strings.join(names, ", ")
+}
+
+fun rawPath(r @Request) string {
+    let uri = r.url.requestUri()
+    let q = index(uri, '?')
+    return if q < 0 :: uri else uri[..q]
+}
+
+fun dispatch(chain []Middleware, handler Handler, w &ResponseWriter, r @Request) {
+    var handlers = []Handler{handler}
+    for i in 0..len(chain) {
+        let mw = chain[len(chain) - i - 1]
+        handlers = append(handlers, mw(handlers[i]))
+    }
+    handlers[len(chain)].serveHttp(w, r)
+}
+
+fun methodError(w &ResponseWriter, r @Request) { errorResponse(w, "Method Not Allowed", Status.methodNotAllowed) }
+fun optionsReply(w &ResponseWriter, r @Request) { w.writeHeader(Status.noContent) }
+
+pub fun (r @Router) serveHttp(w &ResponseWriter, req @Request) {
+    let path = rawPath(req)
+    if len(r.table) == 0 or len(path) == 0 or path[0] != '/' {
+        missing(w, req)
+        return
+    }
+    let parts = strings.split(path[1..], "/")
+    let found = r.table[0].lookup(parts, req.method.string())
+    switch found.entry {
+        .some(entry) :: {
+            var copy = req.clone()
+            copy.bind(entry.pattern, parts)
+            dispatch(extend(r.table[0].common, entry.middleware), entry.handler, w, @copy)
+        },
+        .null :: {
+            var f = notFoundHandler()
+            if len(found.allow) > 0 {
+                w.setHeader("Allow", found.allowed())
+                if req.method == Method.options { f = optionsReply }
+                else {
+                    f = methodError
+                    switch r.table[0].forbidden {
+                        .some(custom) :: { f = custom },
+                        .null :: {},
+                    }
+                }
+            } else {
+                switch r.table[0].missing {
+                    .some(custom) :: { f = custom },
+                    .null :: {},
+                }
+            }
+            dispatch(r.table[0].common, functionHandler(f), w, req)
+        },
+    }
+}
+
+pub fun urlParam(r @Request, name string) string {
+    if not hasKey(r.params, name) { return "" }
+    return r.params[name]
+}
+
+fun missing(w &ResponseWriter, r @Request) { errorResponse(w, "404 page not found", Status.notFound) }
+
+pub fun notFoundHandler() HandlerFunc { return missing }
+
+Redirect struct {
+    implements { Handler }
+    location string
+    status Status
+}
+
+fun (h Redirect) serveHttp(w &ResponseWriter, r @Request) { w.redirect(h.location, h.status) }
+
+pub fun redirectHandler(u string, status Status) Handler? {
+    let handler Handler = Redirect{location: u, status: status}
+    return handler
+}
+
+Stripped struct {
+    implements { Handler }
+    prefix string
+    handler Handler
+}
+
+fun (h Stripped) serveHttp(w &ResponseWriter, r @Request) {
+    let path = rawPath(r)
+    if not strings.hasPrefix(path, h.prefix) { missing(w, r)
+        return }
+    var rest = path[len(h.prefix)..]
+    if rest == "" or rest[0] != '/' { rest = "/" + rest }
+    var next = r.clone()
+    switch url.pathUnescape(rest) {
+        .ok(value) :: { next.url.path = value },
+        .err(_) :: { missing(w, r)
+            return },
+    }
+    next.url.rawPath = rest
+    next.requestUri = next.url.requestUri()
+    h.handler.serveHttp(w, @next)
+}
+
+pub fun stripPrefix(prefix string, handler Handler) Handler? {
+    let stripped Handler = Stripped{prefix: prefix, handler: handler}
+    return stripped
+}

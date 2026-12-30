@@ -1,0 +1,200 @@
+package http
+
+use "log"
+use "metrics"
+use "strconv"
+use "strings"
+use "time"
+
+// CorsOptions configures Cross-Origin Resource Sharing (CORS) behavior.
+pub CorsOptions struct {
+    pub allowedOrigins []string
+    pub allowedMethods []string
+    pub allowedHeaders []string
+    pub exposedHeaders []string
+    pub allowCredentials bool
+    pub maxAge int
+}
+
+// MetricsOptions configures HTTP metrics collection.
+// Labels (method, path, status) are added automatically per route.
+pub MetricsOptions struct {
+    pub set (&metrics.Set)?
+    pub requestCounter string
+    pub durationHistogram string
+    pub inFlightGauge string
+    pub responseSize string
+}
+
+// Catch explicit panics from the handler on this task. Once bytes have
+// reached the client the only safe response is to terminate the stream.
+pub fun recoverMiddleware() Middleware {
+    return fun(next Handler) Handler { return Recovering{next: next} }
+}
+
+Recovering struct {
+    implements { Handler }
+    next Handler
+}
+
+fun protectedHandler(next Handler, w &ResponseWriter, r @Request) bool {
+    return __builtin_runtime_protect(fun() { next.serveHttp(w, r) })
+}
+
+fun (h Recovering) serveHttp(w &ResponseWriter, r @Request) {
+    let original = w.pending.clone()
+    if protectedHandler(h.next, w, r) { return }
+    if w.sent or w.finished {
+        w.failed = true
+        w.closing = true
+        return
+    }
+    w.pending = original
+    w.written = false
+    w.failed = false
+    w.count = 0
+    w.buffered.reset()
+    errorResponse(w, "Internal Server Error", Status.internalServerError)
+}
+
+Logging struct {
+    implements { Handler }
+    next Handler
+}
+
+pub fun logMiddleware() Middleware {
+    return fun(next Handler) Handler { return Logging{next: next} }
+}
+
+fun (w @ResponseWriter) statusCode() string {
+    if not w.written { return "200" }
+    return strconv.itoa(w.status.code())
+}
+
+fun (h Logging) serveHttp(w &ResponseWriter, r @Request) {
+    let start = time.monotonicNanos()
+    h.next.serveHttp(w, r)
+    let elapsed = (time.monotonicNanos() - start) / time.millisecond
+    log.info("http", log.Attr{key: "method", value: r.method.string()},
+        log.Attr{key: "path", value: r.url.path},
+        log.Attr{key: "status", value: w.statusCode()},
+        log.Attr{key: "bytes", value: strconv.itoa(w.count)},
+        log.Attr{key: "duration_ms", value: strconv.itoa(elapsed)},
+        log.Attr{key: "remote", value: r.remoteAddr})
+}
+
+Cors struct {
+    implements { Handler }
+    options CorsOptions
+    next Handler
+}
+
+// Disallowed preflights return 204 without permission headers. Ordinary
+// requests still reach the next handler, regardless of their origin.
+pub fun corsMiddleware(opts CorsOptions) Middleware {
+    return fun(next Handler) Handler { return Cors{options: opts, next: next} }
+}
+
+fun containsString(items []string, value string, fold bool) bool {
+    for s in items {
+        if (fold and equalASCII(s, value)) or s == value { return true }
+    }
+    return false
+}
+
+fun (c @CorsOptions) preflight(w &ResponseWriter, r @Request, method string) bool {
+    var methods = c.allowedMethods
+    if len(methods) == 0 { methods = []string{"GET", "HEAD", "POST"} }
+    if not containsString(methods, method, false) { return false }
+    let requested = r.header.get("Access-Control-Request-Headers")
+    let anyHeader = containsString(c.allowedHeaders, "*", false)
+    if requested != "" {
+        for part in strings.split(requested, ",") {
+            let key = ows(part)
+            if not token(key) or (not anyHeader and not containsString(c.allowedHeaders, key, true)) { return false }
+        }
+    }
+    let allowed = if anyHeader :: requested else strings.join(c.allowedHeaders, ", ")
+    w.setHeader("Access-Control-Allow-Methods", strings.join(methods, ", "))
+    if allowed != "" { w.setHeader("Access-Control-Allow-Headers", allowed) }
+    if c.maxAge > 0 { w.setHeader("Access-Control-Max-Age", strconv.itoa(c.maxAge)) }
+    return true
+}
+
+fun (h Cors) serveHttp(w &ResponseWriter, r @Request) {
+    let origin = r.header.get("Origin")
+    let method = r.header.get("Access-Control-Request-Method")
+    let preflight = r.method == Method.options and origin != "" and method != ""
+    let opts = h.options
+    let wildcard = containsString(opts.allowedOrigins, "*", false)
+    w.header().add("Vary", "Origin")
+    if preflight {
+        w.header().add("Vary", "Access-Control-Request-Method")
+        w.header().add("Vary", "Access-Control-Request-Headers")
+    }
+    let unique = len(r.header.values("Origin")) == 1 and origin != "" and index(origin, ',') < 0 and index(origin, ' ') < 0
+    let allowed = unique and (wildcard or containsString(opts.allowedOrigins, origin, false))
+    if allowed and (not preflight or opts.preflight(w, r, method)) {
+        w.setHeader("Access-Control-Allow-Origin", if wildcard and not opts.allowCredentials :: "*" else origin)
+        if opts.allowCredentials { w.setHeader("Access-Control-Allow-Credentials", "true") }
+        if not preflight and len(opts.exposedHeaders) != 0 {
+            w.setHeader("Access-Control-Expose-Headers", strings.join(opts.exposedHeaders, ", "))
+        }
+    }
+    if preflight { w.writeHeader(Status.noContent) }
+    else { h.next.serveHttp(w, r) }
+}
+
+Measured struct {
+    implements { Handler }
+    next Handler
+    options MetricsOptions
+}
+
+// A null registry disables recording while preserving handler behavior.
+// The path label uses the registered pattern, never the raw request URI.
+pub fun metricsMiddleware(opts MetricsOptions) Middleware {
+    let factory Observer = ObserverConfig{options: opts}
+    return fun(next Handler) Handler { return factory.wrap(next) }
+}
+
+// The registry is supplied independently of the read-only router. Keep
+// the mutable registration handle in the factory that created the layer.
+type Observer interface {
+    wrap(next Handler) Handler
+}
+
+ObserverConfig struct {
+    implements { Observer }
+    options MetricsOptions
+}
+
+fun (c ObserverConfig) wrap(next Handler) Handler {
+    return Measured{next: next, options: c.options}
+}
+
+fun metricName(name string, defaultName string) string {
+    return if name == "" :: defaultName else name
+}
+
+fun (h Measured) serveHttp(w &ResponseWriter, r @Request) {
+    let opts = h.options
+    switch opts.set {
+        .null :: { h.next.serveHttp(w, r) },
+        .some(registry) :: {
+            let start = time.monotonicNanos()
+            let gauge = registry.newGauge(metricName(opts.inFlightGauge, "http_requests_in_flight"), null)
+            gauge.inc()
+            defer gauge.dec()
+            h.next.serveHttp(w, r)
+            let seconds = f64(time.monotonicNanos() - start) / 1000000000.0
+            var labels = alloc(map[string]string)
+            labels["method"] = r.method.string()
+            labels["path"] = r.pattern
+            labels["status"] = w.statusCode()
+            registry.newCounterWithLabels(metricName(opts.requestCounter, "http_requests_total"), labels).inc()
+            registry.newHistogram(metricName(opts.durationHistogram, "http_request_duration_seconds")).observe(seconds)
+            registry.newHistogram(metricName(opts.responseSize, "http_response_size_bytes")).observe(f64(w.count))
+        },
+    }
+}

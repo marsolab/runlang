@@ -2,7 +2,17 @@ package main
 
 // Check the editor buffer with the same package checker as a native build.
 // A separate file supplies the playground's historical unqualified print calls.
-fun playgroundDiagnostic(source string) string {
+fun playgroundDiagnostic(parser @Parser) string {
+    source := parser.source
+    // The native test command registers these bodies outside the package
+    // root. The browser runs one main program and has no test command.
+    for i in 0..parser.nodeCount {
+        node := parser.nodes[i]
+        if node.tag == "test_decl" {
+            offset := parser.tokens[node.mainToken].start
+            return checkLocation("source.run", source, 0, offset) + ": use run test for named test blocks and benchmarks"
+        }
+    }
     graph := newPackageGraph(".", "/", true)
     playgroundAssets(&graph)
     graph.embeddedFiles["source.run"] = source
@@ -11,7 +21,7 @@ fun playgroundDiagnostic(source string) string {
     if graph.diagnostic != "" { return graph.diagnostic }
     loadPackageImport(&graph, "fmt", "playground.run:1:1")
     if graph.diagnostic != "" { return graph.diagnostic }
-    tokens := tokenize(source)
+    tokens := parser.tokens
     var print = true
     var println = true
     for i in 0..len(tokens) - 1 {

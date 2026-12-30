@@ -49,8 +49,9 @@ pub Caller struct {
 // A platform without stack capture returns ok=false. A captured frame may
 // have a zero line number if the binary has no matching debug information.
 pub fun caller(skip int) Caller {
+    if skip < 0 or skip >= 9223372036854775807 { return .{ file: "", line: 0, ok: false } }
     var line = 0
-    file := __builtin_runtime_caller_file(skip, &line)
+    file := __builtin_runtime_caller_file(skip + 1, &line)
     if line < 0 { return .{ file: "", line: 0, ok: false } }
     return .{ file: file, line: line, ok: true }
 }

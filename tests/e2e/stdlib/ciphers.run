@@ -72,6 +72,7 @@ fun cbc(label string, key string, iv string, pt string, ct string) {
             enc.cryptBlocks(out, hexBytes(pt))
             fmt.println(label + " encrypt " + hexOf(out))
             var dec = cipher.newCBCDecrypter(b, hexBytes(iv))
+            if b.blockSize() != 16 or enc.blockSize() != 16 or dec.blockSize() != 16 { panic("AES block size") }
             var back = zeroed(len(ct) / 2)
             dec.cryptBlocks(back, hexBytes(ct))
             fmt.println(label + " decrypt " + hexOf(back))

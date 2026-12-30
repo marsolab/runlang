@@ -10,6 +10,7 @@ fun nativeSystemIntrinsic(name string) bool {
         return checkIntrinsic(name) != ""
     }
     switch name {
+        "__builtin_runtime_memory_address", "__builtin_runtime_memory_view", "__builtin_runtime_memory_write",
         "__builtin_cpu_has_feature", "__builtin_has_avx", "__builtin_has_sse2", "__builtin_has_neon",
         "__builtin_memory_fence", "__builtin_load_fence", "__builtin_store_fence",
         "__builtin_prefetch", "__builtin_cache_line_flush" :: {

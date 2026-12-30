@@ -14,6 +14,7 @@ let channelElement = 6
 type SliceBox struct {
     slice CSlice
     kind int
+    zero bool
 }
 
 fun box(value int) &SliceBox {
@@ -27,6 +28,7 @@ pub fun runNativeSliceOwned(slice CSlice, kind int) int {
     descriptor := box(value)
     descriptor.slice = slice
     descriptor.kind = kind
+    descriptor.zero = false
     return value
 }
 
@@ -42,7 +44,9 @@ pub fun runNativeSliceCopy(value int, readOnly bool) int {
     slice := source.slice
     slice.ownsStorage = false
     if readOnly { slice.readOnly = true }
-    return runNativeSliceOwned(slice, source.kind)
+    result := runNativeSliceOwned(slice, source.kind)
+    box(result).zero = source.zero
+    return result
 }
 
 pub fun runNativeSliceDrop(value int) {
@@ -60,9 +64,17 @@ pub fun runNativeSliceNew(kind int, capacity int) int {
     return runNativeSliceOwned(runSliceNewAligned(CSize(width), CSize(alignment), CSize(capacity)), kind)
 }
 
+pub fun runNativeSliceZero(kind int) int {
+    result := runNativeSliceNew(kind, 0)
+    box(result).zero = true
+    return result
+}
+
 pub fun runNativeSliceRange(src int, lo int, hi int) int {
     item := box(src)
-    return runNativeSliceOwned(runSliceRange(item.slice, u64(lo), u64(hi)), item.kind)
+    result := runNativeSliceOwned(runSliceRange(item.slice, u64(lo), u64(hi)), item.kind)
+    box(result).zero = item.zero
+    return result
 }
 
 /// Conversions copy bytes. Adopt the result in its corresponding frame.
@@ -169,6 +181,7 @@ pub fun runNativeSliceSet(src int, index int, elem int) {
 }
 
 fun appendOwned(frame int, item &SliceBox, elem CCell) {
+    item.zero = false
     ptr := appendSlot(&item.slice, item.slice.elemSize, item.slice.elemAlignment, sliceVisitor(item.kind), 0)
     if item.kind == stringElement or item.kind == channelElement { runGenMarkDropOnly(runSliceOwner(@item.slice)) }
     putElement(frame, item.kind, ptr, elem)
@@ -201,4 +214,15 @@ pub fun runNativeSliceArgs() int {
     }
     runSliceDrop(&argv)
     return result
+}
+
+/// Borrow a read-only contiguous byte span until the next safepoint. Both
+/// zero-length and nonempty windows check the original owner's generation.
+pub fun runNativeSliceByteWindow(src int, start int, count int) int {
+    item := box(src)
+    if item.kind != byteElement or item.slice.elemSize != 1 { failRuntime(CString("expected a byte slice")) }
+    if start < 0 or count < 0 or count > 32768 or start > item.slice.len or count > item.slice.len - start {
+        failRuntime(CString("byte window out of bounds"))
+    }
+    return int(runSliceData(@item.slice)) + start
 }

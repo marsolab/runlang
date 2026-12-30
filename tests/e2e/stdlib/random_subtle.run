@@ -1,0 +1,77 @@
+package main
+
+use "crypto/rand"
+use "crypto/subtle"
+use "fmt"
+
+fun same(v bool) int { return if v :: 1 else 0 }
+
+fun compare() {
+    for x in 0..256 {
+        for y in 0..256 {
+            if subtle.constantTimeByteEq(byte(x), byte(y)) != same(x == y) { panic("byte equality") }
+        }
+    }
+    let values = []int{0, 1, 2, 2147483647, 4294967296, 9223372036854775807, -1, -9223372036854775807 - 1}
+    for x in values {
+        for y in values {
+            if subtle.constantTimeEq(x, y) != same(x == y) { panic("equality") }
+            if x >= 0 and y >= 0 and subtle.constantTimeLessOrEq(x, y) != same(x <= y) { panic("order") }
+            if subtle.constantTimeSelect(1, x, y) != x or subtle.constantTimeSelect(0, x, y) != y { panic("select") }
+        }
+    }
+    let x = []byte{0, 128, 7}
+    let y = []byte{255, 33, 64}
+    subtle.constantTimeCopy(0, x, y)
+    if subtle.constantTimeCompare(x, y) { panic("copy false") }
+    if subtle.xorBytes(x[..2], x, y) != 2 or x[0] != 255 or x[1] != 161 or x[2] != 7 { panic("xor") }
+    subtle.constantTimeCopy(1, x, y)
+    if not subtle.constantTimeCompare(x, y) { panic("copy true") }
+    if subtle.constantTimeCompare(x, x[1..]) { panic("short comparison") }
+    fmt.println("comparison ok")
+}
+
+fun exercise() !void {
+    if len(try rand.bytes(0)) != 0 { panic("zero") }
+    let data = try rand.bytes(521)
+    if len(data) != 521 { panic("length") }
+    data[520] = 255
+    data[0] = 42
+    if (try rand.read(data[1..520])) != 519 or data[0] != 42 or data[520] != 255 { panic("read") }
+    for max in []int{1, 2, 257, 0x7fffffff, 4294967297, 9223372036854775807} {
+        for i in 0..32 {
+            let x = try rand.int(max)
+            let y = try rand.intn(max)
+            if x < 0 or x >= max or y < 0 or y >= max { panic("bound") }
+        }
+    }
+    let order = alloc(chan int, 16)
+    try rand.shuffle(17, fun(i int, j int) {
+        if j < 0 or j > i { panic("shuffle") }
+        order <- i
+    })
+    for i in 0..16 { if (<-order) != 16 - i { panic("swap order") } }
+    for size in []int{2, 8, 9, 15, 16, 17, 19, 512, 1024} {
+        let b = try rand.prime(size)
+        if len(b) != (size + 7) / 8 or b[len(b) - 1] % 2 == 0 { panic("odd candidate") }
+        let bits = (size - 1) % 8 + 1
+        if bits == 1 {
+            if b[0] != 1 or b[1] < 128 { panic("split bits") }
+        } else {
+            var top = 1
+            for i in 2..bits { top = top * 2 }
+            if b[0] < 3 * top or b[0] >= 4 * top { panic("top bits") }
+        }
+    }
+    fmt.println("bounds ok")
+    switch rand.bytes(-1) { .err(e) :: { fmt.println(e) }, .ok(_) :: { panic("negative length") } }
+    switch rand.int(0) { .err(e) :: { fmt.println(e) }, .ok(_) :: { panic("zero bound") } }
+    switch rand.intn(-1) { .err(e) :: { fmt.println(e) }, .ok(_) :: { panic("negative bound") } }
+    switch rand.shuffle(-1, fun(i int, j int) {}) { .err(e) :: { fmt.println(e) }, .ok :: { panic("shuffle bound") } }
+    switch rand.prime(1) { .err(e) :: { fmt.println(e) }, .ok(_) :: { panic("candidate size") } }
+}
+
+pub fun main() {
+    compare()
+    switch exercise() { .ok :: {}, .err(e) :: { panic(e) } }
+}

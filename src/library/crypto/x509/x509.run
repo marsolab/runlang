@@ -1,36 +1,55 @@
 package x509
 
 use "crypto"
-use "errors"
+use "crypto/internal/der"
 use "strings"
 use "time"
 
-// Certificate represents an X.509 certificate.
+// Parsed certificate data. Verification uses the original signed bytes,
+// independent of any later edits to the public fields.
 pub Certificate struct {
-    raw               []byte
-    rawSubject        []byte
-    rawIssuer         []byte
-    subject           Name
-    issuer            Name
-    notBefore         time.Time
-    notAfter          time.Time
-    serialNumber      []byte
-    publicKey         crypto.PublicKey
-    signatureAlgorithm SignatureAlgorithm
-    isCA              bool
-    dnsNames          []string
-    emailAddresses    []string
+    pub raw []byte
+    pub rawSubject []byte
+    pub rawIssuer []byte
+    pub subject Name
+    pub issuer Name
+    pub notBefore time.Time
+    pub notAfter time.Time
+    pub serialNumber []byte
+    pub publicKey crypto.PublicKey
+    pub signatureAlgorithm SignatureAlgorithm
+    pub isCA bool
+    pub dnsNames []string
+    pub emailAddresses []string
+    pub ipAddresses [][]byte
+    pub uris []string
+    pub keyUsage []KeyUsage
+    pub extKeyUsage []ExtKeyUsage
+    pub subjectKeyId []byte
+    pub authorityKeyId []byte
+    pub policies []string
+    pub crlDistributionPoints []string
+    pub ocspServers []string
+    pub issuingCertificateUrls []string
+    encoded string
+    tbs []byte
+    signature []byte
+    constraints []Constraint
+    pathLimit int
+    basic bool
+    usageSet bool
+    extendedSet bool
+    anyUsage bool
+    unhandled bool
 }
 
-// Name represents an X.509 distinguished name.
 pub Name struct {
-    commonName         string
-    organization       []string
-    organizationalUnit []string
-    country            []string
+    pub commonName string
+    pub organization []string
+    pub organizationalUnit []string
+    pub country []string
 }
 
-// SignatureAlgorithm identifies a signature algorithm.
 pub type SignatureAlgorithm = .sha256WithRSA
     | .sha384WithRSA
     | .sha512WithRSA
@@ -38,21 +57,26 @@ pub type SignatureAlgorithm = .sha256WithRSA
     | .ecdsaWithSHA384
     | .ecdsaWithSHA512
     | .purEd25519
+    | .sha256WithRSAPSS
+    | .sha384WithRSAPSS
+    | .sha512WithRSAPSS
+    | .unsupported
 
-// CertPool is a set of certificates used as trust anchors.
 pub CertPool struct {
-    certs []Certificate
+    certs []Anchor
+    ready bool
+    subjects map[string][]int
+    encoded map[string]bool
 }
 
-// VerifyOptions contains parameters for certificate verification.
 pub VerifyOptions struct {
-    roots         (@CertPool)?
-    intermediates @CertPool
-    dnsName       string
-    currentTime   time.Time
+    pub roots (@CertPool)?
+    pub intermediates (@CertPool)?
+    pub dnsName string
+    pub currentTime time.Time
+    pub keyUsages []ExtKeyUsage
 }
 
-// verifyOptions selects trust roots and the name to verify.
 pub fun verifyOptions(roots (@CertPool)?, dnsName string) VerifyOptions {
     var opts VerifyOptions
     opts.roots = roots
@@ -60,7 +84,6 @@ pub fun verifyOptions(roots (@CertPool)?, dnsName string) VerifyOptions {
     return opts
 }
 
-// KeyUsage represents the set of actions that are valid for a given key.
 pub type KeyUsage = .digitalSignature
     | .contentCommitment
     | .keyEncipherment
@@ -68,8 +91,9 @@ pub type KeyUsage = .digitalSignature
     | .keyAgreement
     | .certSign
     | .crlSign
+    | .encipherOnly
+    | .decipherOnly
 
-// ExtKeyUsage represents extended key usage flags.
 pub type ExtKeyUsage = .serverAuth
     | .clientAuth
     | .codeSigning
@@ -77,7 +101,6 @@ pub type ExtKeyUsage = .serverAuth
     | .timeStamping
     | .ocspSigning
 
-// CertError represents certificate-related errors.
 pub type CertError = .malformedCertificate
     | .expiredCertificate
     | .untrustedRoot
@@ -85,98 +108,63 @@ pub type CertError = .malformedCertificate
     | .nameNotAllowed
     | .incompatibleUsage
 
-// DER, PEM, trust-store and chain-validation support are unavailable.
-pub fun parseCertificate(der []byte) !Certificate {
-    if len(der) == 0 { return errors.new("x509: empty DER certificate") }
-    if der[0] != 0x30 { return errors.new("x509: expected a DER sequence") }
-    return errors.new("x509: certificate decoding is not implemented")
+// Accept exactly one certificate, retaining the bytes that were signed.
+pub fun parseCertificate(data []byte) !Certificate {
+    if len(data) == 0 or len(data) > 1048576 { return CertError.malformedCertificate }
+    let encoded = string(data)
+    switch decodeCertificate(encoded) {
+        .ok(cert) :: { return .ok(cert) },
+        .err(_) :: { return CertError.malformedCertificate },
+    }
+}
+
+fun firstBlock(data []byte) !Certificate {
+    var reader = der.blocks(data)
+    for {
+        let item = try reader.nextBlock()
+        if item.label == "" { return CertError.malformedCertificate }
+        if item.label == "CERTIFICATE" { return try parseCertificate(item.data) }
+    }
 }
 
 pub fun parseCertificatePEM(pem []byte) !Certificate {
-    if len(pem) == 0 { return errors.new("x509: empty PEM certificate") }
-    return errors.new("x509: PEM decoding is not implemented")
+    switch firstBlock(pem) {
+        .ok(cert) :: { return .ok(cert) },
+        .err(_) :: { return CertError.malformedCertificate },
+    }
 }
 
-pub fun parseCertificates(der []byte) ![]Certificate {
-    if len(der) == 0 { return alloc([]Certificate, 0) }
-    if der[0] != 0x30 { return errors.new("x509: expected a DER sequence") }
-    return errors.new("x509: certificate decoding is not implemented")
+pub fun parseCertificates(data []byte) ![]Certificate {
+    var input = der.input(data)
+    var certs = alloc([]Certificate, 0)
+    for input.more() {
+        switch input.next() {
+            .err(_) :: { return CertError.malformedCertificate },
+            .ok(item) :: {
+                let cert = try parseCertificate(item.raw)
+                certs = append(certs, cert)
+            },
+        }
+    }
+    return .ok(certs)
 }
 
-pub fun (cert @Certificate) verify(opts VerifyOptions) !bool {
-    if not cert.isValidAt(opts.currentTime) { return false }
-    return errors.new("x509: certificate verification is not implemented")
-}
-
-// isExpired checks whether the certificate has expired relative to the given time.
 pub fun (cert @Certificate) isExpired(now time.Time) bool {
     return now.afterTime(cert.notAfter)
 }
 
-// isValidAt checks whether the certificate is valid at the given time.
 pub fun (cert @Certificate) isValidAt(t time.Time) bool {
-    if t.before(cert.notBefore) {
-        return false
-    }
-    if t.afterTime(cert.notAfter) {
-        return false
-    }
-    return true
+    return not t.before(cert.notBefore) and not cert.isExpired(t)
 }
 
-// commonName returns the subject's common name.
-pub fun (cert @Certificate) commonName() string {
-    return cert.subject.commonName
-}
+pub fun (cert @Certificate) commonName() string { return cert.subject.commonName }
 
-// toString returns a human-readable representation of the Name.
+// This compact display format is not used as a certificate identity.
 pub fun (n @Name) toString() string {
     var parts = alloc([]string, 0)
-    if len(n.commonName) > 0 {
-        parts = append(parts, "CN=" + n.commonName)
-    }
-    var i = 0
-    for i < len(n.organization) {
-        parts = append(parts, "O=" + n.organization[i])
-        i = i + 1
-    }
-    i = 0
-    for i < len(n.country) {
-        parts = append(parts, "C=" + n.country[i])
-        i = i + 1
-    }
+    if n.commonName != "" { parts = append(parts, "CN=" + n.commonName) }
+    for s in n.organization { parts = append(parts, "O=" + s) }
+    for s in n.organizationalUnit { parts = append(parts, "OU=" + s) }
+    for s in n.country { parts = append(parts, "C=" + s) }
     return strings.join(parts, ", ")
-}
-
-// newCertPool returns a new, empty CertPool.
-pub fun newCertPool() CertPool {
-    return CertPool{ certs: alloc([]Certificate, 0) }
-}
-
-// addCert adds a certificate to the pool.
-pub fun (pool &CertPool) addCert(cert Certificate) {
-    pool.certs = append(pool.certs, cert)
-}
-
-// len returns the number of certificates in the pool.
-pub fun (pool @CertPool) len() int {
-    return len(pool.certs)
-}
-
-// contains checks whether the pool contains a certificate with
-// the given subject common name.
-pub fun (pool @CertPool) contains(name string) bool {
-    var i = 0
-    for i < len(pool.certs) {
-        if pool.certs[i].subject.commonName == name {
-            return true
-        }
-        i = i + 1
-    }
-    return false
-}
-
-// systemCertPool returns the system certificate pool.
-pub fun systemCertPool() !CertPool {
-    return errors.new("x509: system trust store loading is not implemented")
 }

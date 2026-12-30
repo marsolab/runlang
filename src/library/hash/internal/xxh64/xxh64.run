@@ -1,0 +1,134 @@
+package xxh64
+
+use "math/bits"
+use "unsafe"
+
+// Shared by hash.Xxhash64 and the Zstandard frame checksum.
+inline fun xor64(a u64, b u64) u64 {
+    return u64(unsafe.bitXor(int(a), int(b)))
+}
+
+// xxHash64 constants.
+let xxh64Prime1 u64 = 11400714785074694791
+let xxh64Prime2 u64 = 14029467366897019727
+let xxh64Prime3 u64 = 1609587929392839161
+let xxh64Prime4 u64 = 9650029242287828579
+let xxh64Prime5 u64 = 2870177450012600261
+
+// Digest stores an incremental XXH64 state.
+pub Digest struct {
+    lanes    [4]u64
+    tail     [4]u64
+    seed     u64
+    totalLen int
+}
+
+pub fun new(seed u64) Digest {
+    var h Digest
+    h.seed = seed
+    h.reset()
+    return h
+}
+
+inline fun rotate(x u64, n int) u64 {
+    return u64(bits.rotateLeft(int(x), n))
+}
+
+inline fun xxRound(acc u64, word u64) u64 {
+    return rotate(acc + word * xxh64Prime2, 31) * xxh64Prime1
+}
+
+// Caller-owned input can be read-only. Decode each word without requesting
+// a writable pointer, including when a stripe starts at an unaligned offset.
+inline fun littleWord(data []byte, i int) u64 {
+    var word u64 = 0
+    for j in 0..8 {
+        word = word + u64(unsafe.shiftLeft(int(data[i + j]), j * 8))
+    }
+    return word
+}
+
+// Pack each 32-byte stripe little-endian. The incomplete stripe stays
+// in the digest so sum64 can inspect it without consuming the stream.
+pub fun (h &Digest) write(data []byte) !int {
+    var pos = h.totalLen % 32
+    var i = 0
+    if pos != 0 {
+        for i < len(data) and pos < 32 {
+            let lane = pos / 8
+            if pos % 8 == 0 { h.tail[lane] = 0 }
+            h.tail[lane] = h.tail[lane] + u64(unsafe.shiftLeft(data[i], 8 * (pos % 8)))
+            pos = pos + 1
+            i = i + 1
+        }
+        if pos == 32 {
+            for j in 0..4 { h.lanes[j] = xxRound(h.lanes[j], h.tail[j]) }
+        }
+    }
+    if i + 32 <= len(data) {
+        // Keep the independent lanes local and read only complete stripes.
+        var a = h.lanes[0]
+        var b = h.lanes[1]
+        var c = h.lanes[2]
+        var d = h.lanes[3]
+        for i + 32 <= len(data) {
+            a = xxRound(a, littleWord(data, i))
+            b = xxRound(b, littleWord(data, i + 8))
+            c = xxRound(c, littleWord(data, i + 16))
+            d = xxRound(d, littleWord(data, i + 24))
+            i = i + 32
+        }
+        h.lanes[0] = a
+        h.lanes[1] = b
+        h.lanes[2] = c
+        h.lanes[3] = d
+    }
+    pos = 0
+    for i < len(data) {
+        let lane = pos / 8
+        if pos % 8 == 0 { h.tail[lane] = 0 }
+        h.tail[lane] = h.tail[lane] + u64(unsafe.shiftLeft(data[i], 8 * (pos % 8)))
+        pos = pos + 1
+        i = i + 1
+    }
+    h.totalLen = h.totalLen + len(data)
+    return len(data)
+}
+
+pub fun (h @Digest) sum64() u64 {
+    var v = h.seed + xxh64Prime5
+    if h.totalLen >= 32 {
+        v = rotate(h.lanes[0], 1) + rotate(h.lanes[1], 7) + rotate(h.lanes[2], 12) + rotate(h.lanes[3], 18)
+        for i in 0..4 {
+            v = xor64(v, xxRound(0, h.lanes[i])) * xxh64Prime1 + xxh64Prime4
+        }
+    }
+    v = v + u64(h.totalLen)
+    let words = h.totalLen % 32 / 8
+    for i in 0..words {
+        v = rotate(xor64(v, xxRound(0, h.tail[i])), 27) * xxh64Prime1 + xxh64Prime4
+    }
+    var rest = h.totalLen % 8
+    var last = int(h.tail[words])
+    if rest >= 4 {
+        v = xor64(v, u64(unsafe.bitAnd(last, 0xffffffff)) * xxh64Prime1)
+        v = rotate(v, 23) * xxh64Prime2 + xxh64Prime3
+        last = unsafe.shiftRight(last, 32)
+        rest = rest - 4
+    }
+    for i in 0..rest {
+        v = rotate(xor64(v, u64(unsafe.bitAnd(last, 255)) * xxh64Prime5), 11) * xxh64Prime1
+        last = unsafe.shiftRight(last, 8)
+    }
+    v = xor64(v, u64(unsafe.shiftRight(int(v), 33))) * xxh64Prime2
+    v = xor64(v, u64(unsafe.shiftRight(int(v), 29))) * xxh64Prime3
+    return xor64(v, u64(unsafe.shiftRight(int(v), 32)))
+}
+
+pub fun (h &Digest) reset() {
+    h.lanes[0] = h.seed + xxh64Prime1 + xxh64Prime2
+    h.lanes[1] = h.seed + xxh64Prime2
+    h.lanes[2] = h.seed
+    h.lanes[3] = h.seed - xxh64Prime1
+    h.totalLen = 0
+}

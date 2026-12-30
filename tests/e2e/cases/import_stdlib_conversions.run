@@ -1,7 +1,7 @@
 // expect: RUN
 // expect: true
 // expect: 123
-// expect: invalidSyntax
+// expect: ParseError.invalidSyntax
 // expect: 2
 // expect: 0
 // expect: Run!

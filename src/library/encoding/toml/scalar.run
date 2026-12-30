@@ -1,0 +1,267 @@
+package toml
+
+use "math"
+use "strconv"
+use "unicode/utf8"
+
+type Parser struct {
+    data string
+    pos int
+}
+
+fun (p @Parser) peek() byte {
+    if p.pos >= len(p.data) { return 0 }
+    return p.data[p.pos]
+}
+
+fun (p &Parser) take(c byte) bool {
+    if p.pos >= len(p.data) or p.data[p.pos] != c { return false }
+    p.pos = p.pos + 1
+    return true
+}
+
+fun (p &Parser) require(c byte) !void {
+    if p.pos == len(p.data) { return TomlError.unexpected_eof }
+    if not p.take(c) { return TomlError.syntax_error }
+}
+
+fun (p &Parser) space() {
+    for p.peek() == 32 or p.peek() == 9 { p.pos = p.pos + 1 }
+}
+
+fun (p &Parser) newline() !bool {
+    if p.take(10) { return true }
+    if not p.take(13) { return false }
+    if not p.take(10) { return TomlError.syntax_error }
+    return true
+}
+
+fun control(c byte) bool { return (c < 32 and c != 9) or c == 127 }
+
+fun (p &Parser) lines() !void {
+    for {
+        p.space()
+        if p.take('#') {
+            for p.pos < len(p.data) and p.peek() != 10 and p.peek() != 13 {
+                if control(p.peek()) { return TomlError.syntax_error }
+                p.pos = p.pos + 1
+            }
+        }
+        if not try p.newline() { return }
+    }
+}
+
+fun isDigit(c byte) bool { return c >= '0' and c <= '9' }
+
+fun digit(c byte) int {
+    if isDigit(c) { return int(c) - 48 }
+    if c >= 'a' and c <= 'f' { return int(c) - 87 }
+    if c >= 'A' and c <= 'F' { return int(c) - 55 }
+    return 16
+}
+
+fun bare(c byte) bool {
+    return isDigit(c) or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '-' or c == '_'
+}
+
+fun (p &Parser) escape(out &[]byte, multi bool) !void {
+    if multi {
+        p.space()
+        if try p.newline() {
+            p.space()
+            for try p.newline() { p.space() }
+            return
+        }
+        if p.pos > 0 and p.data[p.pos - 1] != 92 { return TomlError.syntax_error }
+    }
+    if p.pos == len(p.data) { return TomlError.unexpected_eof }
+    let c = p.data[p.pos]
+    p.pos = p.pos + 1
+    switch c {
+        34, 92 :: { out.* = append(out.*, c) },
+        'b' :: { out.* = append(out.*, 8) },
+        'f' :: { out.* = append(out.*, 12) },
+        'n' :: { out.* = append(out.*, 10) },
+        'r' :: { out.* = append(out.*, 13) },
+        't' :: { out.* = append(out.*, 9) },
+        'u', 'U' :: {
+            let n = if c == 'u' :: 4 else 8
+            var r = 0
+            for i in 0..n {
+                if p.pos == len(p.data) { return TomlError.unexpected_eof }
+                let d = digit(p.data[p.pos])
+                if d >= 16 { return TomlError.syntax_error }
+                r = r * 16 + d
+                p.pos = p.pos + 1
+            }
+            if not utf8.validRune(r) { return TomlError.syntax_error }
+            var buf = []byte{0, 0, 0, 0}
+            let size = utf8.encode(buf, r)
+            for i in 0..size { out.* = append(out.*, buf[i]) }
+        },
+        _ :: { return TomlError.syntax_error },
+    }
+}
+
+fun (p &Parser) quoted(allowMulti bool) !string {
+    let quote = p.data[p.pos]
+    p.pos = p.pos + 1
+    let multi = allowMulti and p.pos + 1 < len(p.data) and p.data[p.pos] == quote and p.data[p.pos + 1] == quote
+    if multi {
+        p.pos = p.pos + 2
+        let trimmed = try p.newline()
+    }
+    var out = alloc([]byte, 16)
+    for p.pos < len(p.data) {
+        if p.take(quote) {
+            if not multi { return .ok(string(out)) }
+            var count = 1
+            for count < 5 and p.take(quote) { count = count + 1 }
+            if count >= 3 {
+                for i in 3..count { out = append(out, quote) }
+                return .ok(string(out))
+            }
+            for i in 0..count { out = append(out, quote) }
+        } else if quote == 34 and p.take(92) {
+            try p.escape(&out, multi)
+        } else if multi and (p.peek() == 10 or p.peek() == 13) {
+            let consumed = try p.newline()
+            out = append(out, 10)
+        } else {
+            if control(p.peek()) { return TomlError.syntax_error }
+            out = append(out, p.peek())
+            p.pos = p.pos + 1
+        }
+    }
+    return TomlError.unexpected_eof
+}
+
+fun decimal(s string, pos int, count int) int {
+    if pos + count > len(s) { return -1 }
+    var value = 0
+    for i in pos..pos + count {
+        if not isDigit(s[i]) { return -1 }
+        value = value * 10 + int(s[i]) - 48
+    }
+    return value
+}
+
+fun validDateTime(s string) bool {
+    var pos = 0
+    if len(s) >= 10 and s[4] == '-' and s[7] == '-' {
+        let year = decimal(s, 0, 4)
+        let month = decimal(s, 5, 2)
+        let day = decimal(s, 8, 2)
+        if year < 0 or month < 1 or month > 12 or day < 1 { return false }
+        let days = []int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+        var limit = days[month - 1]
+        if month == 2 and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) { limit = 29 }
+        if day > limit { return false }
+        if len(s) == 10 { return true }
+        if s[10] != 'T' and s[10] != 't' and s[10] != 32 { return false }
+        pos = 11
+    }
+    if pos + 8 > len(s) or s[pos + 2] != ':' or s[pos + 5] != ':' { return false }
+    let hour = decimal(s, pos, 2)
+    let minute = decimal(s, pos + 3, 2)
+    let second = decimal(s, pos + 6, 2)
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 { return false }
+    pos = pos + 8
+    if pos < len(s) and s[pos] == '.' {
+        pos = pos + 1
+        if pos == len(s) or not isDigit(s[pos]) { return false }
+        for pos < len(s) and isDigit(s[pos]) { pos = pos + 1 }
+    }
+    if pos == len(s) { return true }
+    if len(s) < 19 or s[2] == ':' { return false }
+    if s[pos] == 'Z' or s[pos] == 'z' { return pos + 1 == len(s) }
+    if (s[pos] != '-' and s[pos] != '+') or pos + 6 != len(s) or s[pos + 3] != ':' { return false }
+    let hours = decimal(s, pos + 1, 2)
+    let minutes = decimal(s, pos + 4, 2)
+    return hours >= 0 and hours < 24 and minutes >= 0 and minutes < 60
+}
+
+// Return the position after a nonempty group of digits. Separators
+// are legal only between two digits of the chosen radix.
+fun digits(s string, begin int, base int) !int {
+    var i = begin
+    if i == len(s) or digit(s[i]) >= base { return TomlError.syntax_error }
+    for i < len(s) {
+        if s[i] == '_' {
+            i = i + 1
+            if i == len(s) or digit(s[i]) >= base { return TomlError.syntax_error }
+        } else if digit(s[i]) >= base { break }
+        i = i + 1
+    }
+    return i
+}
+
+fun number(s string) !Value {
+    if len(s) == 0 { return TomlError.syntax_error }
+    var base = 10
+    if len(s) > 1 and s[0] == '0' {
+        if s[1] == 'x' { base = 16 }
+        if s[1] == 'o' { base = 8 }
+        if s[1] == 'b' { base = 2 }
+    }
+    var pos = if s[0] == '+' or s[0] == '-' :: 1 else 0
+    if base != 10 { pos = 2 }
+    let start = pos
+    pos = try digits(s, pos, base)
+    if base == 10 and pos > start + 1 and s[start] == '0' { return TomlError.syntax_error }
+    var fractional = false
+    if base == 10 and pos < len(s) and s[pos] == '.' {
+        fractional = true
+        pos = try digits(s, pos + 1, 10)
+    }
+    if base == 10 and pos < len(s) and (s[pos] == 'e' or s[pos] == 'E') {
+        fractional = true
+        pos = pos + 1
+        if pos < len(s) and (s[pos] == '+' or s[pos] == '-') { pos = pos + 1 }
+        pos = try digits(s, pos, 10)
+    }
+    if pos != len(s) { return TomlError.syntax_error }
+    var text = alloc([]byte, len(s))
+    let first = if base == 10 :: 0 else 2
+    for i in first..len(s) {
+        if s[i] != '_' { text = append(text, s[i]) }
+    }
+    if fractional {
+        switch strconv.parseFloat(string(text)) {
+            .ok(x) :: { return .ok(Value.float(x)) },
+            .err(_) :: { return TomlError.syntax_error },
+        }
+    }
+    switch strconv.parseInt(string(text), base) {
+        .ok(x) :: { return .ok(Value.int(x)) },
+        .err(_) :: { return TomlError.syntax_error },
+    }
+}
+
+fun (p &Parser) scalar() !Value {
+    if p.pos == len(p.data) { return TomlError.unexpected_eof }
+    if p.peek() == 34 or p.peek() == 39 { return .ok(Value.string(try p.quoted(true))) }
+    let start = p.pos
+    for p.pos < len(p.data) {
+        let c = p.peek()
+        if c == 32 and p.pos - start == 10 and p.data[start + 4] == '-' and p.pos + 1 < len(p.data) and isDigit(p.data[p.pos + 1]) {
+            p.pos = p.pos + 1
+            continue
+        }
+        if c <= 32 or c == '#' or c == ',' or c == '}' or c == ']' { break }
+        p.pos = p.pos + 1
+    }
+    let s = p.data[start..p.pos]
+    switch s {
+        "true" :: { return .ok(Value.bool(true)) },
+        "false" :: { return .ok(Value.bool(false)) },
+        "inf", "+inf" :: { return .ok(Value.float(math.inf)) },
+        "-inf" :: { return .ok(Value.float(-math.inf)) },
+        "nan", "+nan", "-nan" :: { return .ok(Value.float(math.nan)) },
+    }
+    if (len(s) > 4 and s[4] == '-' and decimal(s, 0, 4) >= 0) or (len(s) > 2 and s[2] == ':') {
+        if not validDateTime(s) { return TomlError.invalid_datetime }
+        return .ok(Value.datetime(s))
+    }
+    return number(s)
+}

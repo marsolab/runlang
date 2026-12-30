@@ -1,0 +1,22 @@
+package main
+
+use "encoding/hex"
+use "fmt"
+use "net/http"
+use "os"
+use "strings"
+
+fun test() !void {
+    let args = os.args()
+    let data = try os.readFile(args[1])
+    for line in strings.split(string(data), "\n") {
+        if len(line) > 0 { fmt.println(http.detectContentType(try hex.decode(line[1..]))) }
+    }
+}
+
+pub fun main() {
+    switch test() {
+        .ok :: {},
+        .err(e) :: { panic(e) },
+    }
+}

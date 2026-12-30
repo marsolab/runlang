@@ -1,0 +1,51 @@
+package zstd
+
+fun encodeSequences(literals []byte, seqs []Sequence, level int) []byte {
+    var out = literals
+    let count = len(seqs)
+    if count < 128 { out = append(out, byte(count)) }
+    else if count < 0x7f00 {
+        out = append(out, byte(128 + count / 256))
+        out = append(out, byte(count))
+    } else {
+        out = append(out, 255)
+        out = appendNumber(out, count - 0x7f00, 2)
+    }
+    if count == 0 { return out }
+    var lit = integers(36)
+    var offsets = integers(32)
+    var matches = integers(53)
+    for s in seqs {
+        lit[s.lc] = lit[s.lc] + 1
+        offsets[s.oc] = offsets[s.oc] + 1
+        matches[s.mc] = matches[s.mc] + 1
+    }
+    let ll = chooseTable(lit, count, standardLL, 6, level)
+    let of = chooseTable(offsets, count, standardOF, 5, level)
+    let ml = chooseTable(matches, count, standardML, 6, level)
+    out = append(out, byte(ll.mode * 64 + of.mode * 16 + ml.mode * 4))
+    out = appendBytes(out, ll.header)
+    out = appendBytes(out, of.header)
+    out = appendBytes(out, ml.header)
+    var bits BitsOut
+    bits.data = out
+    var a = -1
+    var b = -1
+    var c = -1
+    var i = count
+    for i > 0 {
+        i = i - 1
+        let s = seqs[i]
+        b = of.send(&bits, s.oc, b)
+        c = ml.send(&bits, s.mc, c)
+        a = ll.send(&bits, s.lc, a)
+        bits.put(s.literals - literalBase[s.lc], literalExtra[s.lc])
+        bits.put(s.length - matchBase[s.mc], matchExtra[s.mc])
+        bits.put(s.value - power(s.oc), s.oc)
+    }
+    bits.put(c, ml.log)
+    bits.put(b, of.log)
+    bits.put(a, ll.log)
+    bits.finish(true)
+    return bits.data
+}

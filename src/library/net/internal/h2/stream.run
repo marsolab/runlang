@@ -1,0 +1,338 @@
+package h2
+
+use "bytes"
+use "context"
+use "time"
+
+Pipe struct {
+    child context.CancelResult
+    readTimer context.CancelResult?
+    changed Event
+    fault string
+    resetting bool
+    dataStopped bool
+    head Head
+    headers bool
+    interim int
+    proceed bool
+    trailers Head
+    method string
+    body bytes.Buffer
+    expected int
+    received int
+    remoteEnd bool
+    localEnd bool
+    outWindow int
+    inWindow int
+    consumed int
+}
+
+fun (s &State) attach(sid int, ctx context.Context) []Pipe {
+    var p Pipe
+    p.child = context.withCancel(ctx)
+    p.outWindow = s.initial
+    p.inWindow = initialWindow
+    p.expected = -1
+    s.pipes[sid] = []Pipe{p}
+    if len(s.pipes) == 1 and s.acknowledged { s.alarm() }
+    return s.pipes[sid]
+}
+
+fun (p &Pipe) fail(reason string) {
+    if p.fault != "" { return }
+    p.fault = reason
+    p.changed.notify()
+    p.child.cancel()
+}
+
+fun (p &Pipe) finish() !void {
+    if p.expected >= 0 and p.received != p.expected { return Http2Error.protocolError }
+    p.remoteEnd = true
+    switch p.readTimer {
+        .some(timer) :: { timer.cancel() },
+        .null :: {},
+    }
+    p.changed.notify()
+}
+
+// RFC 9113 section 5.1. A peer can still be sending a request or
+// response when we reset it. Keep only the ID, even after detach.
+// The value becomes true once the reset is on the wire. Use mu here.
+fun (s &State) discard(sid int, end bool) bool {
+    if not hasKey(s.localResets, sid) { return false }
+    if end { delete(s.localResets, sid) }
+    return true
+}
+
+fun (s &State) writeReset(sid int, code int) {
+    s.control(frame(3, 0, sid, word(code)))
+    s.mu.lock()
+    if hasKey(s.localResets, sid) { s.localResets[sid] = true }
+    let count = len(s.localResets)
+    let confirm = count >= 64 and not s.confirming
+    if confirm { s.confirming = true }
+    s.mu.unlock()
+    if confirm { run confirmResets(s.id) }
+    if count >= 1024 {
+        let session = Session{id: s.id}
+        session.drain()
+    }
+}
+
+// A peer need not send an END_STREAM after receiving a reset. One
+// acknowledged PING retires a batch of already transmitted IDs. Keep
+// reading frames while waiting for the acknowledgement.
+fun confirmResets(id int) {
+    var states = pin(id)
+    if len(states) == 0 { return }
+    defer unpin(id)
+    states[0].mu.lock()
+    var batch = alloc([]int, len(states[0].localResets))
+    for sid, sent in states[0].localResets {
+        if sent { batch = append(batch, sid) }
+    }
+    states[0].mu.unlock()
+    let session = Session{id: id}
+    switch session.ping() {
+        .err(_) :: { session.drain() },
+        .ok :: {
+            states[0].mu.lock()
+            for sid in batch { delete(states[0].localResets, sid) }
+            states[0].confirming = false
+            states[0].mu.unlock()
+        },
+    }
+}
+
+fun (s &State) reset(sid int, code int) {
+    s.mu.lock()
+    if hasKey(s.pipes, sid) {
+        var slot = s.pipes[sid]
+        // A handler may see the same error while unwinding a blocked
+        // read. Never send a second reset or reply to a peer's reset.
+        if slot[0].fault != "" {
+            s.mu.unlock()
+            return
+        }
+        if not slot[0].remoteEnd { s.localResets[sid] = false }
+        slot[0].fail(message(code))
+    }
+    s.mu.unlock()
+    s.writeReset(sid, code)
+}
+
+type CancelScope = .stream | .responseHead | .requestBody
+
+fun (p &Pipe) startReadTimer(id int, sid int, nanos int) {
+    let deadline = context.withTimeout(p.child.ctx, time.Duration(nanos))
+    p.readTimer = deadline
+    run cancelled(id, sid, deadline.ctx.done(), CancelScope.requestBody)
+}
+
+fun cancelled(id int, sid int, signal chan struct {}, scope CancelScope) {
+    <-signal
+    var states = pin(id)
+    if len(states) == 0 { return }
+    defer unpin(id)
+    states[0].mu.lock()
+    var send = false
+    if hasKey(states[0].pipes, sid) {
+        var p = states[0].pipes[sid]
+        let active = scope == CancelScope.stream or (scope == CancelScope.responseHead and not p[0].headers) or (scope == CancelScope.requestBody and not p[0].remoteEnd)
+        if p[0].fault == "" and active {
+            send = not p[0].remoteEnd or not p[0].localEnd
+            p[0].resetting = send
+            if not p[0].remoteEnd { states[0].localResets[sid] = false }
+            p[0].fail(if scope == CancelScope.stream :: message(8) else "HttpError.timeout")
+        }
+    }
+    states[0].mu.unlock()
+    if not send { return }
+    states[0].writeReset(sid, 8)
+    states[0].mu.lock()
+    if hasKey(states[0].pipes, sid) {
+        var p = states[0].pipes[sid]
+        p[0].resetting = false
+        p[0].changed.notify()
+    }
+    states[0].mu.unlock()
+}
+
+pub fun (stream Stream) reset(code int) {
+    var states = pin(stream.id)
+    if len(states) == 0 { return }
+    defer unpin(stream.id)
+    states[0].reset(stream.sid, code)
+}
+
+// A server-side RPC deadline must wake a reader waiting for DATA and
+// a writer waiting for flow control. Leave the stream usable for final
+// HEADERS so the peer can distinguish a deadline from a transport reset.
+pub fun (stream Stream) limitData(ctx context.Context) {
+    if ctx.deadline() != null { run stopData(stream.id, stream.sid, ctx.done()) }
+}
+
+fun stopData(id int, sid int, done chan struct {}) {
+    <-done
+    var states = pin(id)
+    if len(states) == 0 { return }
+    defer unpin(id)
+    states[0].mu.lock()
+    defer states[0].mu.unlock()
+    if hasKey(states[0].pipes, sid) {
+        var slot = states[0].pipes[sid]
+        slot[0].dataStopped = true
+        slot[0].changed.notify()
+    }
+}
+
+// Release the application handle only after consuming any trailers.
+// A reader may still be draining a response after the socket has closed.
+pub fun (stream Stream) release() {
+    var states = pin(stream.id)
+    if len(states) == 0 { return }
+    defer unpin(stream.id)
+    states[0].detach(stream.sid)
+}
+
+fun (s &State) detach(sid int) {
+    s.mu.lock()
+    // Cancellation wakes blocked calls immediately. Do not let the last
+    // caller release its stream and close the connection ahead of CANCEL.
+    for hasKey(s.pipes, sid) {
+        var current = s.pipes[sid]
+        if not current[0].resetting { break }
+        let sent = current[0].changed.signal()
+        s.mu.unlock()
+        <-sent
+        s.mu.lock()
+    }
+    if not hasKey(s.pipes, sid) {
+        s.mu.unlock()
+        return
+    }
+    var slot = s.pipes[sid]
+    let incomplete = slot[0].fault == "" and (not slot[0].localEnd or not slot[0].remoteEnd)
+    if incomplete and not slot[0].remoteEnd { s.localResets[sid] = false }
+    slot[0].changed.notify()
+    slot[0].child.cancel()
+    delete(s.pipes, sid)
+    s.changed.notify()
+    if len(s.pipes) == 0 and s.acknowledged { s.alarm() }
+    let last = len(s.pipes) == 0 and s.draining
+    s.mu.unlock()
+    if incomplete { s.writeReset(sid, if s.server :: 0 else 8) }
+    if last { s.shutdown(0, false) }
+}
+
+pub fun (stream Stream) headers() !Head {
+    var states = pin(stream.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(stream.id)
+    return try states[0].waitHead(stream.sid)
+}
+
+fun (s &State) waitHead(sid int) !Head {
+    s.mu.lock()
+    defer s.mu.unlock()
+    for hasKey(s.pipes, sid) {
+        var slot = s.pipes[sid]
+        if slot[0].fault != "" { return .err(slot[0].fault) }
+        if slot[0].headers { return slot[0].head }
+        let wake = slot[0].changed.signal()
+        s.mu.unlock()
+        <-wake
+        s.mu.lock()
+    }
+    return Http2Error.streamClosed
+}
+
+pub fun (stream Stream) trailers() !Head {
+    var states = pin(stream.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(stream.id)
+    states[0].mu.lock()
+    defer states[0].mu.unlock()
+    if not hasKey(states[0].pipes, stream.sid) { return Http2Error.streamClosed }
+    let slot = states[0].pipes[stream.sid]
+    if slot[0].fault != "" { return .err(slot[0].fault) }
+    if not slot[0].remoteEnd { return Http2Error.protocolError }
+    return slot[0].trailers
+}
+
+// A client may send the body after 100 Continue or a bounded wait.
+// Final response headers preempt the upload.
+pub fun (stream Stream) canSend(timeout int) !bool {
+    var states = pin(stream.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(stream.id)
+    let start = time.monotonicNanos()
+    for {
+        states[0].mu.lock()
+        if not hasKey(states[0].pipes, stream.sid) {
+            states[0].mu.unlock()
+            return Http2Error.streamClosed
+        }
+        let slot = states[0].pipes[stream.sid]
+        let failed = slot[0].fault
+        let headers = slot[0].headers
+        let proceed = slot[0].proceed
+        states[0].mu.unlock()
+        if failed != "" { return .err(failed) }
+        if headers { return false }
+        if proceed or time.monotonicNanos() - start >= timeout { return true }
+        time.sleep(time.millisecond)
+    }
+    return false
+}
+
+pub fun (stream Stream) read(buf []byte) !int {
+    if len(buf) == 0 { return 0 }
+    var states = pin(stream.id)
+    if len(states) == 0 { return Http2Error.streamClosed }
+    defer unpin(stream.id)
+    var update = 0
+    let n = try states[0].consume(stream.sid, buf, &update)
+    if update > 0 { states[0].control(frame(8, 0, stream.sid, word(update))) }
+    return n
+}
+
+fun (s &State) consume(sid int, buf []byte, update &int) !int {
+    s.mu.lock()
+    defer s.mu.unlock()
+    for hasKey(s.pipes, sid) {
+        var slot = s.pipes[sid]
+        if slot[0].fault != "" { return .err(slot[0].fault) }
+        if slot[0].dataStopped { return Http2Error.cancel }
+        if slot[0].body.len() > 0 {
+            let n = try slot[0].body.read(buf)
+            update.* = slot[0].credit(n)
+            return n
+        }
+        if slot[0].remoteEnd { return 0 }
+        let wake = slot[0].changed.signal()
+        s.mu.unlock()
+        <-wake
+        s.mu.lock()
+    }
+    return Http2Error.streamClosed
+}
+
+fun (p &Pipe) credit(n int) int {
+    p.consumed = p.consumed + n
+    if p.remoteEnd or p.consumed < initialWindow / 2 { return 0 }
+    let update = p.consumed
+    p.inWindow = p.inWindow + update
+    p.consumed = 0
+    return update
+}
+
+// Limit the wait for the response head independently of the lifetime of
+// its body. Only an outstanding stream without final headers can expire.
+pub fun (stream Stream) waitResponse(nanos int) !Head {
+    if nanos <= 0 { return try stream.headers() }
+    var deadline = context.withTimeout(context.empty(), time.Duration(nanos))
+    defer deadline.cancel()
+    run cancelled(stream.id, stream.sid, deadline.ctx.done(), CancelScope.responseHead)
+    return try stream.headers()
+}

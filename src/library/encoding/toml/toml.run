@@ -1,12 +1,9 @@
 package toml
 
 use "io"
+use "os"
+use "unicode/utf8"
 
-// Helper functions for type conversions.
-fun toBytes(s string) []byte { return s }
-fun toString(b []byte) string { return b }
-
-// TomlError represents errors during TOML encoding/decoding.
 pub type TomlError = .syntax_error
     | .type_mismatch
     | .duplicate_key
@@ -14,125 +11,193 @@ pub type TomlError = .syntax_error
     | .mixed_array
     | .unexpected_eof
 
-// Value represents a TOML value.
-pub type Value = .string
-    | .int
-    | .float
-    | .bool
-    | .datetime
-    | .array
-    | .table
+// Value retains the distinction between integers and floats. Date and
+// time values preserve the spelling and precision from the document.
+pub type Value = .string(string)
+    | .int(int)
+    | .float(f64)
+    | .bool(bool)
+    | .datetime(string)
+    | .array([]Value)
+    | .table(map[string]Value)
 
-// --------------------------------------------------------------------------
-// Value accessor methods
-// --------------------------------------------------------------------------
-
-// get retrieves a nested value by key from a Value.
-pub fun (v Value) get(key string) Value {
-    return .table
+// get looks up one key, including literal dots in quoted keys.
+// All accessors return null for an absent key or a mismatched type.
+pub fun (v Value) get(key string) Value? {
+    switch v {
+        .table(m) :: {
+            if hasKey(m, key) { return .some(m[key]) }
+        },
+        _ :: {},
+    }
+    return null
 }
 
-// getString returns the string value for the given key, or null.
-pub fun (v Value) getString(key string) string {
-    return ""
+pub fun (v Value) getString(key string) string? {
+    switch v.get(key) {
+        .some(child) :: {
+            switch child {
+                .string(x) :: { return .some(x) },
+                _ :: {},
+            }
+        },
+        .null :: {},
+    }
+    return null
 }
 
-// getInt returns the integer value for the given key, or null.
-pub fun (v Value) getInt(key string) int {
-    return 0
+pub fun (v Value) getInt(key string) int? {
+    switch v.get(key) {
+        .some(child) :: {
+            switch child {
+                .int(x) :: { return .some(x) },
+                _ :: {},
+            }
+        },
+        .null :: {},
+    }
+    return null
 }
 
-// getBool returns the boolean value for the given key, or null.
-pub fun (v Value) getBool(key string) bool {
-    return false
+pub fun (v Value) getBool(key string) bool? {
+    switch v.get(key) {
+        .some(child) :: {
+            switch child {
+                .bool(x) :: { return .some(x) },
+                _ :: {},
+            }
+        },
+        .null :: {},
+    }
+    return null
 }
 
-// getFloat returns the float value for the given key, or null.
-pub fun (v Value) getFloat(key string) f64 {
-    return 0.0
+pub fun (v Value) getFloat(key string) f64? {
+    switch v.get(key) {
+        .some(child) :: {
+            switch child {
+                .float(x) :: { return .some(x) },
+                _ :: {},
+            }
+        },
+        .null :: {},
+    }
+    return null
 }
 
-// getTable returns the table value for the given key, or null.
-pub fun (v Value) getTable(key string) Value {
-    return .table
+pub fun (v Value) getTable(key string) Value? {
+    switch v.get(key) {
+        .some(child) :: {
+            switch child {
+                .table(x) :: { return .some(child) },
+                _ :: {},
+            }
+        },
+        .null :: {},
+    }
+    return null
 }
 
-// getArray returns the array for the given key, or null.
-pub fun (v Value) getArray(key string) []Value {
-    return alloc([]Value, 0)
+pub fun (v Value) getArray(key string) ([]Value)? {
+    switch v.get(key) {
+        .some(child) :: {
+            switch child {
+                .array(x) :: { return .some(x) },
+                _ :: {},
+            }
+        },
+        .null :: {},
+    }
+    return null
 }
 
-// --------------------------------------------------------------------------
-// Parser
-// --------------------------------------------------------------------------
+let maxDepth = 256
 
-// Parser holds internal state for TOML parsing.
-Parser struct {
-    data    []byte
-    pos     int
-    line    int
-    col     int
-}
-
-// parse parses a TOML document and returns the root Value.
+// parse reads one complete UTF-8 document. An empty document yields an
+// empty table. A duplicate assignment never replaces an earlier value.
 pub fun parse(data string) !Value {
-    return .table
+    if not utf8.validString(data) { return TomlError.syntax_error }
+    var p = Parser{data: data, pos: 0}
+    if len(data) >= 3 and data[0] == 239 and data[1] == 187 and data[2] == 191 { p.pos = 3 }
+    return p.document()
 }
 
-// parseFile reads and parses a TOML file.
 pub fun parseFile(path string) !Value {
-    return .table
+    let data = try os.readFile(path)
+    return parse(string(data))
 }
 
-// --------------------------------------------------------------------------
-// Marshal / Unmarshal
-// --------------------------------------------------------------------------
-
-// marshal serializes a value to a TOML string.
-pub fun marshal(value any) !string {
-    return ""
+fun dynamic(v Value) any {
+    switch v {
+        .int(x) :: { return x },
+        .string(x) :: { return x },
+        .float(x) :: { return x },
+        .bool(x) :: { return x },
+        .datetime(x) :: { return x },
+        .array(items) :: {
+            var list = alloc([]any, len(items))
+            for item in items { list = append(list, dynamic(item)) }
+            return list
+        },
+        .table(entries) :: {
+            var result = alloc(map[string]any)
+            for k, child in entries { result[k] = dynamic(child) }
+            return result
+        },
+    }
 }
 
-// unmarshal parses TOML data and populates target.
+// unmarshal preserves TOML types when target holds a Value. An empty any
+// or a map[string]any receives a dynamic tree with dates stored as strings.
+// Errors leave the previous destination intact.
 pub fun unmarshal(data string, target &any) !void {
-    return
+    let root = try parse(data)
+    let previous = target.*
+    let tree Value? = previous
+    if tree != null {
+        target.* = root
+        return
+    }
+    let present any? = previous
+    let table (map[string]any)? = previous
+    if present != null and table == null { return TomlError.type_mismatch }
+    target.* = dynamic(root)
 }
 
-// --------------------------------------------------------------------------
-// Encoder: streaming TOML writer
-// --------------------------------------------------------------------------
-
-// Encoder writes TOML to an output stream.
-pub Encoder struct {
-    w io.Writer
-}
-
-// newEncoder creates a new Encoder that writes to w.
-pub fun newEncoder(w io.Writer) Encoder {
-    return Encoder{ w: w }
-}
-
-// encode writes the TOML encoding of value to the stream.
-pub fun (enc &Encoder) encode(value any) !void {
-    return
-}
-
-// --------------------------------------------------------------------------
-// Decoder: streaming TOML reader
-// --------------------------------------------------------------------------
-
-// Decoder reads and decodes TOML from an input stream.
 pub Decoder struct {
-    r io.Reader
+    reader io.Reader
+    done bool
 }
 
-// newDecoder creates a new Decoder that reads from r.
 pub fun newDecoder(r io.Reader) Decoder {
-    return Decoder{ r: r }
+    return Decoder{reader: r, done: false}
 }
 
-// decode reads the next TOML document from its input and stores it
-// in the value pointed to by target.
+// A TOML stream is a single document, including an empty one.
 pub fun (dec &Decoder) decode(target &any) !void {
-    return
+    if dec.done { return TomlError.unexpected_eof }
+    dec.done = true
+    let data = try io.readAll(dec.reader)
+    try unmarshal(string(data), target)
+}
+
+pub Encoder struct {
+    writer io.Writer
+    wrote bool
+}
+
+pub fun newEncoder(w io.Writer) Encoder {
+    return Encoder{writer: w, wrote: false}
+}
+
+pub fun (enc &Encoder) encode(value any) !void {
+    let doc = try marshal(value)
+    let data []byte = if enc.wrote :: "\n" + doc else doc
+    var pos = 0
+    for pos < len(data) {
+        let n = try enc.writer.write(data[pos..])
+        if n <= 0 or n > len(data) - pos { return .err("IoError.brokenPipe") }
+        pos = pos + n
+    }
+    enc.wrote = true
 }

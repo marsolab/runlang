@@ -2,9 +2,9 @@ package math
 
 use "testing"
 
-test "snake_case constants are exposed" (t &testing.T) {
-    t.assert(max_float == maxFloat)
-    t.assert(min_float == minFloat)
+test "compatibility constants are exposed" (t &testing.T) {
+    t.assert(maxF64 == maxFloat)
+    t.assert(minF64 == minFloat)
 }
 
 test "basic helpers" (t &testing.T) {
@@ -19,6 +19,6 @@ test "basic helpers" (t &testing.T) {
 test "special value helpers" (t &testing.T) {
     t.assert(is_nan(nan))
     t.assert(is_inf(inf))
-    t.assert(!is_nan(1.0))
-    t.assert(!is_inf(1.0))
+    t.assert(not is_nan(1.0))
+    t.assert(not is_inf(1.0))
 }

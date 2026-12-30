@@ -1,0 +1,107 @@
+package main
+
+use "fmt"
+use "os"
+use "unsafe"
+use "unsafe/memory"
+
+// RUN_CACHE_DIR is a trusted, per-user directory. Entries are optional
+// accelerators, never a second source of truth. Hash lengths as well as the
+// bytes so that two adjacent inputs cannot impersonate one combined input.
+type CacheHash struct {
+    a int
+    b int
+}
+
+fun cacheHash() CacheHash {
+    return CacheHash{a: -3750763034362895579, b: 7809847782465536322}
+}
+
+// Two independent rolling checksums for accidental corruption. Read complete
+// words only. Including the high bits in the low half avoids losing them when
+// successive inputs differ by the high bit of a word.
+fun cacheBytes(h &CacheHash, bytes []byte) {
+    size := len(bytes)
+    x := unsafe.bitXor(h.a, size) * 1099511628211
+    y := unsafe.bitXor(h.b, size) * 1402946736689701973
+    if size > 0 {
+        ptr := unsafe.sliceData(bytes)
+        for i in 0..size / 8 {
+            w := unsafe.loadWord(ptr + i * 8)
+            x = unsafe.bitXor(x, w) * 1099511628211
+            y = unsafe.bitXor(y, unsafe.bitXor(w, unsafe.shiftRight(w, 32))) * 1402946736689701973
+        }
+        for i in size - size % 8..size {
+            c := unsafe.loadByte(ptr + i)
+            x = unsafe.bitXor(x, c) * 1099511628211
+            y = unsafe.bitXor(y, c) * 1402946736689701973
+        }
+    }
+    h.a = x
+    h.b = y
+}
+
+fun cacheName(h &CacheHash) string {
+    return fmt.sprintf("%d.%d", h.a, h.b)
+}
+
+fun cacheInput(h &CacheHash, path string) bool {
+    switch os.readFile(path) {
+        .ok(bytes) :: {
+            cacheBytes(h, path)
+            cacheBytes(h, bytes)
+            return true
+        },
+        .err(_) :: { return false },
+    }
+}
+
+fun cacheCompiler(h &CacheHash, prefix string) bool {
+    var issue DriverInputError
+    exe := driverCompilerPath(&issue)
+    if issue.diagnostic != "" or not cacheInput(h, exe) { return false }
+    if not cacheInput(h, driverJoin(prefix,"share/run/stdlib/packages.txt")) { return false }
+    abi := driverJoin(prefix,"share/run/native-abi")
+    return not os.isFile(abi) or cacheInput(h,abi)
+}
+
+// The checksum covers the key too. A valid file moved into the wrong slot
+// must miss. Read into a single buffer to avoid racing an atomic replacement.
+fun cacheRead(path string, key string) []byte {
+    if os.isFile(path) {
+        switch os.readFileLimited(path, 134217728) {
+            .ok(bytes) :: {
+                n := len(bytes) - 16
+                if n > 0 {
+                    h := cacheHash()
+                    cacheBytes(&h, key)
+                    cacheBytes(&h, bytes[..n])
+                    if h.a == objectQuad(bytes, n) and h.b == objectQuad(bytes, n + 8) {
+                        result := machineZeros(n)
+                        memory.memcpy(unsafe.sliceData(result), unsafe.sliceData(bytes), n)
+                        return result
+                    }
+                }
+            },
+            .err(_) :: {},
+        }
+    }
+    return alloc([]byte, 0)
+}
+
+fun cachePublish(path string, key string, data &MachineBytes) bool {
+    if data.used <= 0 or data.used > 134217712 { return false }
+    h := cacheHash()
+    cacheBytes(&h, key)
+    cacheBytes(&h, data.bytes[..data.used])
+    size := data.used
+    machineQuad(data, h.a)
+    machineQuad(data, h.b)
+    ok := false
+    switch os.writeCacheFile(path, data.bytes[..data.used]) {
+        .ok :: { ok = true },
+        .err(_) :: {},
+    }
+    data.used = size
+    return ok
+}

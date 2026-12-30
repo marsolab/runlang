@@ -1,306 +1,240 @@
 package zlib
 
+use "compress/flate"
 use "io"
 
-// ZlibError represents errors during zlib compression/decompression.
 pub type ZlibError = .invalidHeader
     | .invalidChecksum
     | .corruptData
     | .unexpectedEof
     | .dictionaryMismatch
 
-// Compression levels matching flate package.
 pub let noCompression = 0
 pub let bestSpeed = 1
 pub let bestCompression = 9
 pub let defaultCompression = -1
 pub let huffmanOnly = -2
 
-// Reader reads and decompresses zlib data (RFC 1950).
+// Adler-32 (RFC 1950). Reduce in chunks to keep the inner loop simple.
+fun adler32(previous int, data []byte) int {
+    var a = previous % 65536
+    var b = previous / 65536
+    var pos = 0
+    for pos < len(data) {
+        let end = if len(data) - pos > 5552 :: pos + 5552 else len(data)
+        for i in pos..end {
+            a = a + data[i]
+            b = b + a
+        }
+        a = a % 65521
+        b = b % 65521
+        pos = end
+    }
+    return b * 65536 + a
+}
+
+fun readNumber(src &io.BufferedReader, size int) !int {
+    var buf = []byte{0, 0, 0, 0}
+    var pos = 0
+    for pos < size {
+        let n = try src.read(buf[pos..size])
+        if n == 0 { return ZlibError.unexpectedEof }
+        pos = pos + n
+    }
+    var value = 0
+    for i in 0..size { value = value * 256 + buf[i] }
+    return value
+}
+
+fun bigEndian(n int) []byte {
+    return []byte{byte(n / 16777216), byte(n / 65536), byte(n / 256), byte(n)}
+}
+
 pub Reader struct {
     implements {
         io.Reader
         io.Closer
     }
-
-    reader io.Reader
-    dict   []byte
+    // Keep the cursor in shared storage across header, body and trailer.
+    source []io.BufferedReader
+    stream flate.Reader
+    checksum int
     closed bool
-    done   bool
+    done bool
+    failed bool
+    failure string
 }
 
-// newReader returns a new Reader that decompresses data from r.
-// It reads and verifies the zlib header (CMF, FLG bytes).
 pub fun newReader(r io.Reader) !Reader {
-    // Read and validate the 2-byte zlib header.
-    var header = alloc([]byte, 2)
-    var n = try r.read(header)
-
-    if n < 2 {
-        return ZlibError.invalidHeader
-    }
-
-    // Verify CMF byte: compression method must be deflate (CM=8).
-    var cm = header[0] % 16
-    if cm != 8 {
-        return ZlibError.invalidHeader
-    }
-
-    // Verify the header checksum: (CMF*256 + FLG) must be divisible by 31.
-    var check = header[0] * 256 + header[1]
-    if check % 31 != 0 {
-        return ZlibError.invalidHeader
-    }
-
-    return Reader{
-        reader: r,
-        dict: alloc([]byte, 0),
-        closed: false,
-        done: false,
-    }
+    return open(r, []byte{}, false)
 }
 
-// newReaderDict returns a new Reader that decompresses data from r
-// using a preset dictionary for LZ77 back-references.
 pub fun newReaderDict(r io.Reader, dict []byte) !Reader {
-    var header = alloc([]byte, 2)
-    var n = try r.read(header)
-
-    if n < 2 {
-        return ZlibError.invalidHeader
-    }
-
-    var cm = header[0] % 16
-    if cm != 8 {
-        return ZlibError.invalidHeader
-    }
-
-    var check = header[0] * 256 + header[1]
-    if check % 31 != 0 {
-        return ZlibError.invalidHeader
-    }
-
-    // Check FDICT flag (bit 5 of FLG byte).
-    var fdict = (header[1] / 0x20) % 2
-    if fdict != 0 {
-        // Dictionary ID follows in next 4 bytes; native code would verify match.
-        var dictId = alloc([]byte, 4)
-        var dn = try r.read(dictId)
-        if dn < 4 {
-            return ZlibError.dictionaryMismatch
-        }
-    }
-
-    return Reader{
-        reader: r,
-        dict: dict,
-        closed: false,
-        done: false,
-    }
+    return open(r, dict, true)
 }
 
-// read reads decompressed data into buf.
-// Returns the number of decompressed bytes read.
+fun open(r io.Reader, dict []byte, supplied bool) !Reader {
+    var result Reader
+    result.source = []io.BufferedReader{io.newBufferedReader(r)}
+    let header = try readNumber(&result.source[0], 2)
+    let cmf = header / 256
+    if cmf % 16 != 8 or cmf / 16 > 7 or header % 31 != 0 {
+        return ZlibError.invalidHeader
+    }
+    if header / 32 % 2 == 1 {
+        let expected = try readNumber(&result.source[0], 4)
+        if not supplied or expected != adler32(1, dict) { return ZlibError.dictionaryMismatch }
+        result.stream = flate.newReaderDict(&result.source[0], dict)
+    } else {
+        result.stream = flate.newReader(&result.source[0])
+    }
+    result.checksum = 1
+    return result
+}
+
+fun (r &Reader) inflate(buf []byte) !int {
+    switch r.stream.read(buf) {
+        .ok(n) :: {
+            if n > 0 {
+                r.checksum = adler32(r.checksum, buf[..n])
+                return n
+            }
+        },
+        .err(e) :: {
+            if e == "FlateError.unexpectedEof" { return ZlibError.unexpectedEof }
+            if e == "FlateError.corruptInput" { return ZlibError.corruptData }
+            return .err(e)
+        },
+    }
+    let trailer = try readNumber(&r.source[0], 4)
+    if trailer != r.checksum { return ZlibError.invalidChecksum }
+    r.done = true
+    return 0
+}
+
 pub fun (r &Reader) read(buf []byte) !int {
-    if r.closed {
-        return ZlibError.corruptData
+    if r.closed { return ZlibError.corruptData }
+    if r.failed { return .err(r.failure) }
+    if r.done or len(buf) == 0 { return 0 }
+    switch r.inflate(buf) {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            r.failed = true
+            r.failure = e
+            return .err(e)
+        },
     }
-
-    if r.done {
-        return 0
-    }
-
-    // Delegate to internal DEFLATE decompression.
-    // Native decompression would inflate the data here.
-    var compressed = alloc([]byte, len(buf))
-    var n = try r.reader.read(compressed)
-
-    if n == 0 {
-        // Verify the Adler-32 checksum at end of stream.
-        // Native code would compute and compare the checksum.
-        r.done = true
-        return 0
-    }
-
-    var copied = 0
-    for copied < n {
-        if copied >= len(buf) {
-            return copied
-        }
-        buf[copied] = compressed[copied]
-        copied = copied + 1
-    }
-
-    return copied
+    return 0
 }
 
-// close releases resources and verifies the trailing Adler-32 checksum.
 pub fun (r &Reader) close() !void {
-    if r.closed {
-        return ZlibError.corruptData
-    }
+    if r.closed { return ZlibError.corruptData }
     r.closed = true
+    try r.stream.close()
+    if r.failed { return .err(r.failure) }
 }
 
-// Writer compresses data using zlib (RFC 1950) and writes to an underlying writer.
 pub Writer struct {
     implements {
         io.Writer
         io.Closer
     }
-
-    writer      io.Writer
-    level       int
-    dict        []byte
+    sink []io.BufferedWriter
+    stream flate.Writer
+    level int
+    dictionary bool
+    id int
     wroteHeader bool
-    closed      bool
-    written     int
+    checksum int
+    closed bool
+    failed bool
+    failure string
 }
 
-// newWriter returns a new Writer that compresses at the default level.
 pub fun newWriter(w io.Writer) Writer {
-    return Writer{
-        writer: w,
-        level: defaultCompression,
-        dict: alloc([]byte, 0),
-        wroteHeader: false,
-        closed: false,
-        written: 0,
-    }
+    var result Writer
+    result.level = defaultCompression
+    result.sink = []io.BufferedWriter{io.newBufferedWriter(w)}
+    result.stream = flate.newWriter(&result.sink[0])
+    result.checksum = 1
+    return result
 }
 
-// newWriterLevel returns a new Writer that compresses at the given level.
-// Level must be between -2 and 9, or -1 for default.
 pub fun newWriterLevel(w io.Writer, level int) !Writer {
-    if level < -2 {
-        return ZlibError.corruptData
-    }
-    if level > 9 {
-        return ZlibError.corruptData
-    }
-
-    return Writer{
-        writer: w,
-        level: level,
-        dict: alloc([]byte, 0),
-        wroteHeader: false,
-        closed: false,
-        written: 0,
-    }
+    return newWriterLevelDict(w, level, []byte{})
 }
 
-// newWriterLevelDict returns a new Writer with a preset dictionary.
-// The dictionary is used for LZ77 back-references, improving compression
-// when the data matches the dictionary content.
 pub fun newWriterLevelDict(w io.Writer, level int, dict []byte) !Writer {
-    if level < -2 {
-        return ZlibError.corruptData
-    }
-    if level > 9 {
-        return ZlibError.corruptData
-    }
-
-    return Writer{
-        writer: w,
-        level: level,
-        dict: dict,
-        wroteHeader: false,
-        closed: false,
-        written: 0,
-    }
+    if level < -2 or level > 9 { return ZlibError.corruptData }
+    var result Writer
+    result.level = level
+    result.sink = []io.BufferedWriter{io.newBufferedWriter(w)}
+    result.dictionary = len(dict) > 0
+    result.id = adler32(1, dict)
+    result.stream = try flate.newWriterDict(&result.sink[0], level, dict)
+    result.checksum = 1
+    return result
 }
 
-// writeHeader writes the 2-byte zlib header (CMF, FLG) to the underlying writer.
-fun (w &Writer) writeHeader() !void {
-    if w.wroteHeader {
-        return
-    }
-
-    // CMF byte: CM=8 (deflate), CINFO based on window size.
-    var cmf = 0x78
-
-    // FLG byte: FLEVEL based on compression level.
-    var flg = 0x01
-    if w.level >= 1 {
-        if w.level <= 5 {
-            flg = 0x01
-        } else {
-            if w.level <= 6 {
-                flg = 0x9C
-            } else {
-                flg = 0xDA
-            }
-        }
-    }
-
-    // Adjust FLG so that (CMF*256 + FLG) % 31 == 0.
-    var header = alloc([]byte, 2)
-    header[0] = cmf
-    header[1] = flg
-
-    var n = try w.writer.write(header)
-    if n < 2 {
-        return ZlibError.corruptData
-    }
-
+fun (w &Writer) header() !void {
+    if w.wroteHeader { return }
+    var flags = 0
+    if w.level == -1 or w.level == 6 { flags = 128 }
+    else if w.level >= 7 { flags = 192 }
+    else if w.level >= 2 { flags = 64 }
+    if w.dictionary { flags = flags + 32 }
+    flags = flags + (31 - (30720 + flags) % 31) % 31
+    try w.sink[0].write([]byte{120, byte(flags)})
+    if w.dictionary { try w.sink[0].write(bigEndian(w.id)) }
     w.wroteHeader = true
 }
 
-// write compresses data from buf and writes to the underlying writer.
-// Returns the number of uncompressed bytes consumed.
-pub fun (w &Writer) write(buf []byte) !int {
-    if w.closed {
-        return ZlibError.corruptData
+type Operation = .write | .flush | .close
+
+fun (w &Writer) send(op Operation, buf []byte) !int {
+    try w.header()
+    if op == Operation.write {
+        let n = try w.stream.write(buf)
+        w.checksum = adler32(w.checksum, buf[..n])
+        return n
     }
-
-    if len(buf) == 0 {
-        return 0
+    if op == Operation.flush { try w.stream.flush() }
+    else {
+        try w.stream.close()
+        try w.sink[0].write(bigEndian(w.checksum))
     }
-
-    try w.writeHeader()
-
-    // Native DEFLATE compression and write would happen here.
-    var n = try w.writer.write(buf)
-    w.written = w.written + n
-
-    return len(buf)
+    try w.sink[0].flush()
+    if op == Operation.close { w.closed = true }
+    return 0
 }
 
-// flush flushes any pending compressed data to the underlying writer.
-pub fun (w &Writer) flush() !void {
-    if w.closed {
-        return ZlibError.corruptData
+fun (w &Writer) perform(op Operation, buf []byte) !int {
+    if w.closed { return ZlibError.corruptData }
+    if w.failed { return .err(w.failure) }
+    switch w.send(op, buf) {
+        .ok(n) :: { return n },
+        .err(e) :: {
+            w.failed = true
+            w.failure = e
+            return .err(e)
+        },
     }
-
-    try w.writeHeader()
-
-    // Native flush of DEFLATE compression state would happen here.
+    return 0
 }
 
-// close writes the Adler-32 checksum trailer and closes the writer.
-pub fun (w &Writer) close() !void {
-    if w.closed {
-        return ZlibError.corruptData
-    }
+pub fun (w &Writer) write(buf []byte) !int { return w.perform(Operation.write, buf) }
 
-    try w.writeHeader()
-    try w.flush()
+pub fun (w &Writer) flush() !void { try w.perform(Operation.flush, []byte{}) }
 
-    // Write the 4-byte Adler-32 checksum of the uncompressed data.
-    // Native code would compute the running checksum during write calls.
-    var checksum = alloc([]byte, 4)
-    var n = try w.writer.write(checksum)
-    if n < 4 {
-        return ZlibError.corruptData
-    }
+pub fun (w &Writer) close() !void { try w.perform(Operation.close, []byte{}) }
 
-    w.closed = true
-}
-
-// reset clears the Writer's state for reuse with a new underlying writer.
+// Preserve the level and the copied dictionary across streams.
 pub fun (w &Writer) reset(dst io.Writer) {
-    w.writer = dst
+    w.sink[0] = io.newBufferedWriter(dst)
+    w.stream.reset(&w.sink[0])
     w.wroteHeader = false
+    w.checksum = 1
     w.closed = false
-    w.written = 0
+    w.failed = false
+    w.failure = ""
 }

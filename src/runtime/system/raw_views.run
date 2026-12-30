@@ -1,0 +1,130 @@
+package rtsystem
+
+use "unsafe"
+
+// These APIs borrow addresses supplied by the caller. Never consult the
+// allocation header preceding an external buffer. Addresses travel as
+// nonnegative Run ints even on targets with 32-bit pointers.
+fun rawLimit() int {
+    if unsafe.sizeOf(CPtr) == 4 { return 4294967295 }
+    return 9223372036854775807
+}
+
+pub fun runRuntimeMemoryOffset(address int, delta int) int {
+    if address < 0 or address > rawLimit() or delta < -address or delta > rawLimit() - address {
+        failRuntime(CString("pointer offset overflow"))
+    }
+    return address + delta
+}
+
+fun rawRange(address int, n int) {
+    if n < 0 or address < 0 or (n != 0 and address == 0) or address > rawLimit() or n > rawLimit() - address {
+        failRuntime(CString("invalid memory range"))
+    }
+}
+
+pub fun runRuntimeMemoryView(address int, length int, capacity int) CSlice {
+    rawRange(address, capacity)
+    if length < 0 or length > capacity { failRuntime(CString("invalid memory view length")) }
+    var result CSlice
+    result.ptr = CPtr(address)
+    result.len = length
+    result.cap = capacity
+    result.elemSize = 1
+    result.elemAlignment = 1
+    result.borrowed = true
+    return result
+}
+
+pub fun runNativeRuntimeMemoryView(address int, length int, capacity int) int {
+    return runNativeSliceOwned(runRuntimeMemoryView(address, length, capacity), byteElement)
+}
+
+pub fun runRuntimeMemoryCopy(dst int, src int, n int) {
+    rawRange(dst, n)
+    rawRange(src, n)
+    if n > 0 { moveBytes(dst, src, n) }
+}
+
+pub fun runRuntimeMemoryWrite(dst int, src CSlice) {
+    runRuntimeMemoryCopy(dst, int(runSliceData(@src)), src.len)
+}
+
+pub fun runNativeRuntimeMemoryWrite(dst int, src int) {
+    runRuntimeMemoryWrite(dst, runNativeSlicePtr(src).*)
+}
+
+pub fun runRuntimeMemoryZero(dst int, n int) {
+    rawRange(dst, n)
+    if n > 0 { zeroBytes(CPtr(dst), n) }
+}
+
+pub fun runNativeRuntimeMemoryAddress(value int) int {
+    obj := objectAt(value)
+    if field(obj, 0).word == 0 { return 0 }
+    data := field(obj, 1)
+    if data.kind == refKind {
+        loc := resolve(referenceAt(data.word), true)
+        if loc.kind == wordKind { return loc.ptr }
+        if loc.kind == sliceKind { return rawSliceAddress(readWord(loc)) }
+    }
+    if data.kind == sliceKind { return rawSliceAddress(data.word) }
+    failRuntime(CString("unsafe.ptr requires a scalar reference or byte slice"))
+    return 0
+}
+
+fun rawSliceAddress(slice int) int {
+    if runNativeSliceKind(slice) != byteElement { failRuntime(CString("unsafe.ptr requires a byte slice")) }
+    return runSliceByteAddress(runNativeSlicePtr(slice).*)
+}
+
+pub fun runRuntimeMemoryAddress(value CAny) int {
+    if value.tag == nullTag { return 0 }
+    if value.tag == interfaceTag and not value.val.object.readOnly and unsafe.address(value.val.object.methods) != 0 {
+        info := value.val.object.methods.typeId
+        if runStringEq(runStringFromCstr(info.name), CString("[]byte")) {
+            slice := unsafe.pointer(CSlice, int(runGenRefDeref(value.val.object.data)))
+            return runSliceByteAddress(slice.*)
+        }
+        if not value.val.object.byValue { return int(runGenRefDeref(value.val.object.data)) }
+    }
+    failRuntime(CString("unsafe.ptr requires a reference or byte slice"))
+    return 0
+}
+
+pub fun runRuntimeMemoryRef(address int, width int, alignment int, readOnly int) CRef {
+    size := if width < 0 :: -width else width
+    rawRange(address, size)
+    if size <= 0 or alignment <= 0 or address % alignment != 0 {
+        failRuntime(CString("invalid pointer alignment"))
+    }
+    var ref CRef
+    ref.ptr = CPtr(address)
+    ref.readOnly = readOnly != 0
+    return ref
+}
+
+// Negative widths denote signed integer storage. The regular reference
+// path still enforces the read-only qualifier and owns only its descriptor.
+let rawReference = -3
+
+pub fun runNativeRuntimeMemoryRef(address int, width int, alignment int, readOnly int) int {
+    if width != 1 and width != 2 and width != 4 and width != 8 and width != -1 and width != -2 and width != -4 {
+        failRuntime(CString("invalid pointer type"))
+    }
+    ref := newRef(1)
+    ref.root = runRuntimeMemoryRef(address, width, alignment, readOnly)
+    ref.readOnly = readOnly != 0
+    ref.sliceKind = rawReference
+    unsafe.storeWord(pathStart(ref), width)
+    return unsafe.address(ref)
+}
+
+pub fun runRuntimeMemoryByte(address int) CAny {
+    var result CAny
+    if address != 0 {
+        result.tag = interfaceTag
+        result.val.object.data = runRuntimeMemoryRef(address, 1, 1, 0)
+    }
+    return result
+}
