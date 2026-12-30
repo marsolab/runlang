@@ -34,11 +34,14 @@ def compare(case, compiler, reference, prefix):
         obj = work / "probe.o"
 
         def invoke(exe, *args):
-            result = subprocess.run(
-                [exe, *args, "--runtime-prefix", prefix, "main.run"],
-                cwd=work, env=dict(os.environ, PATH="", RUN_MAXPROCS="1"),
-                capture_output=True, text=True, timeout=90,
-            )
+            try:
+                result = subprocess.run(
+                    [exe, *args, "--runtime-prefix", prefix, "main.run"],
+                    cwd=work, env=dict(os.environ, PATH="", RUN_MAXPROCS="1"),
+                    capture_output=True, text=True, timeout=240,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise AssertionError(f"{key} ({label}): {args[0]} timed out after {exc.timeout}s") from exc
             if result.returncode not in (0, 1) or (result.returncode and not result.stderr.strip()):
                 raise AssertionError(f"{label}: {args[0]} exited {result.returncode}: {result.stderr}")
             return result

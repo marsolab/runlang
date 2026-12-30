@@ -130,6 +130,8 @@ class Server(unittest.TestCase):
             headers = [(k, "/test.Echo/Metadata" if k == ":path" else v) for k, v in REQUEST]
             conn.send_headers(1, headers + [("test-id", "start"), ("test-id", "next"), ("test-bin", "AH+A/w==")])
             conn.send_data(1, envelope(b"first"))
+            # Keep a second call active across the early reply.
+            conn.send_headers(3, REQUEST)
             send(sock, conn)
             event, fields, body = read(sock, conn, until=(StreamReset,))
             self.assertEqual((event.stream_id, event.error_code), (1, 0))
@@ -138,12 +140,14 @@ class Server(unittest.TestCase):
             self.assertEqual(dict(fields).get("grpc-status"), "0")
             sock.sendall(frame(0, 1, 1) + frame(6, data=b"complete"))
             self.assertEqual(receive(sock), (6, 1, 0, b"complete"))
-            conn.send_headers(3, REQUEST)
-            conn.send_data(3, envelope(b"next"), end_stream=True)
-            send(sock, conn)
-            event, fields, body = read(sock, conn)
-            self.assertIsInstance(event, StreamEnded)
-            self.assertEqual((event.stream_id, body, dict(fields).get("grpc-status")), (3, envelope(b"next"), "0"))
+            for sid, payload in ((3, b"neighbor"), (5, b"next")):
+                if sid == 5:
+                    conn.send_headers(sid, REQUEST)
+                conn.send_data(sid, envelope(payload), end_stream=True)
+                send(sock, conn)
+                event, fields, body = read(sock, conn)
+                self.assertIsInstance(event, StreamEnded)
+                self.assertEqual((event.stream_id, body, dict(fields).get("grpc-status")), (sid, envelope(payload), "0"))
             self.assertIsNone(proc.poll())
 
 

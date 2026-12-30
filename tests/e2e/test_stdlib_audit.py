@@ -67,6 +67,14 @@ class AuditChecks(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "not implemented"):
                 parity.compare(probe, "run", "run", self.root)
 
+    def test_sdk_timeout_identifies_call_and_phase(self):
+        probe = next(parity.probes())
+        accepted = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(parity.subprocess, "run", side_effect=[accepted, subprocess.TimeoutExpired([], 240)]):
+            with self.assertRaisesRegex(AssertionError, "build timed out after 240s") as error:
+                parity.compare(probe, "run", "run", self.root)
+            self.assertIn(probe[0], str(error.exception))
+
     def test_matching_sdk_rejections_block_release(self):
         out = self.root / "calls.json"
         probes = [("p.f", {"accepted": True, "signature": "f()"}),

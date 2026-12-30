@@ -403,10 +403,13 @@ class HTTP2(unittest.TestCase):
         payloads = {}
         for i in range(100):
             sid = h.get_next_available_stream_id()
-            path = "/slow" if i == 0 else f"/fast?i={i}"
+            # Hold the echo upload open until a different stream finishes.
+            # A serialized server will time out regardless of machine speed.
+            path = "/echo" if i == 0 else f"/fast?i={i}"
             ids[sid] = path
             payloads[sid] = bytearray()
-            h.send_headers(sid, headers(path, scheme=scheme) + [("cookie", "id=7"), ("cookie", "v=1")], end_stream=True)
+            request = headers(path, "POST" if i == 0 else "GET", scheme)
+            h.send_headers(sid, request + [("cookie", "id=7"), ("cookie", "v=1")], end_stream=i != 0)
         conn.sendall(h.data_to_send())
         done = []
         acknowledged = False
@@ -417,7 +420,7 @@ class HTTP2(unittest.TestCase):
                     acknowledged = True
                 elif isinstance(event, ResponseReceived):
                     fields = dict(event.headers)
-                    self.assertEqual(fields[":status"], "200")
+                    self.assertEqual(fields[":status"], "201" if event.stream_id == 1 else "200")
                     self.assertEqual(fields["x-cookie"], "id=7; v=1")
                     self.assertEqual(fields["x-host"], "localhost")
                     self.assertEqual(fields["x-protocol"], "HTTP/2.0")
@@ -426,10 +429,14 @@ class HTTP2(unittest.TestCase):
                 elif isinstance(event, DataReceived):
                     payloads[event.stream_id] += event.data
                 elif isinstance(event, StreamEnded):
+                    if not done:
+                        self.assertNotEqual(event.stream_id, 1)
+                        h.send_data(1, b"answer:/echo", end_stream=True)
+                        conn.sendall(h.data_to_send())
                     done.append(event.stream_id)
                 elif isinstance(event, (ConnectionTerminated, StreamReset)):
                     self.fail(str(event))
-        self.assertNotEqual(done[0], 1)
+        self.assertCountEqual(done, ids.keys())
         for k, path in ids.items():
             self.assertEqual(payloads[k], b"answer:" + path.encode())
         self.assertEqual(h.remote_settings.max_concurrent_streams, 125 if custom else 250)
