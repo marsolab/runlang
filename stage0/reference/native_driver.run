@@ -42,10 +42,9 @@ fun driverNativeCc(cPath string, outputPath string, prefix string, objectOnly bo
     driverCompileTarget(cmd, target, sysroot)
     if debug { exec.addArgsCmd(cmd, "-g", "-O0", "-fno-omit-frame-pointer") }
     else if sourceBytes >= 6 * 1024 * 1024 {
-        // The compatibility compiler is one very large translation unit.
-        // LLVM's optimization passes on the ownership helpers alone can
-        // exceed the bootstrap memory budget. Keep UBSan and stack probes.
-        exec.addArgsCmd(cmd, "-O0", "-gline-tables-only")
+        // Even line tables push Clang over the 1 GiB self-build budget
+        // on the full comparison compiler. Keep UBSan and stack probes.
+        exec.addArgsCmd(cmd, "-O0", "-g0")
     } else {
         exec.addArgsCmd(cmd, "-O1", "-gline-tables-only")
         if sourceBytes >= 3 * 1024 * 1024 { exec.addArgsCmd(cmd, "-fno-inline-functions") }
