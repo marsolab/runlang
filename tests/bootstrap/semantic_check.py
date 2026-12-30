@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -11,35 +12,49 @@ ROOT = Path(__file__).resolve().parents[2]
 FUNCTION_BODY = re.compile(r"^(?:(?:inline|pub) )*fun [^\n{}]*\{[ \t]*\n", re.MULTILINE)
 
 
+def mutate(source, expression):
+    statement = f"    let mutation int = {expression}\n"
+    body = FUNCTION_BODY.search(source)
+    if not body:
+        # Tables, types and intrinsic declarations have no body to edit.
+        return source + "\nfun semanticMutationProbe() {\n" + statement + "}\n"
+    return source[:body.end()] + statement + source[body.end():]
+
+
 def verify(compiler, prefix, source_root):
     paths = sorted(p for p in source_root.rglob("*.run") if not p.name.endswith("_test.run"))
     if not paths:
         raise AssertionError(f"no library sources under {source_root}")
+    packages = sorted({path.parent for path in paths})
     command = [compiler, "check", "--no-color"]
     if prefix:
         command.extend(["--runtime-prefix", prefix])
 
-    def check(path, expected=None):
-        proc = subprocess.run([*command, path], capture_output=True, text=True, timeout=30)
+    def check(path, expected=None, *, mutated=None):
+        proc = subprocess.run([*command, path], capture_output=True, text=True, timeout=90)
         if proc.returncode != int(expected is not None) or (expected and expected not in proc.stderr):
             raise AssertionError(f"{path}: exit {proc.returncode}; expected {expected!r}: {proc.stderr}")
+        if mutated and f"{mutated.name}:" not in proc.stderr:
+            raise AssertionError(f"{mutated}: diagnostic reported for the wrong source: {proc.stderr}")
 
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
+        # Sibling files share declarations. Check each complete package,
+        # then change just one file at a time in a private copy.
+        library = root / "library"
+        shutil.copytree(source_root, library, ignore=shutil.ignore_patterns("*_test.run"))
+        for package in packages:
+            check(package)
         for path in paths:
-            check(path)
+            target = library / path.relative_to(source_root)
             source = path.read_text()
-            body = FUNCTION_BODY.search(source)
-            if not body:
-                raise AssertionError(f"{path}: could not find a function body to mutate")
-            target = root / path.relative_to(source_root)
-            target.parent.mkdir(parents=True, exist_ok=True)
             for expression, expected in (
                 ('"wrong type"', "expected 'int', got 'string'"),
                 ("unresolvedSemanticTestName", "undefined reference to 'unresolvedSemanticTestName'"),
             ):
-                target.write_text(source[:body.end()] + f"    let mutation int = {expression}\n" + source[body.end():])
-                check(target, expected)
+                target.write_text(mutate(source, expression))
+                check(target.parent, expected, mutated=target)
+            target.write_text(source)
 
         consumer = root / "consumer.run"
         consumer.write_text("""package consumer
@@ -70,7 +85,7 @@ fun observe(name string) u64 {
         with consumer.open("a") as out:
             out.write("fun privateField(key ed25519.PublicKey) []byte { return key.data }\n")
         check(consumer, "'PublicKey.data' is private")
-    print(f"{len(paths)} library checks, {2 * len(paths)} rejected semantic mutations, "
+    print(f"Checked {len(paths)} sources in {len(packages)} packages, rejected {2 * len(paths)} semantic mutations, "
           "public API and privacy checks passed")
 
 
