@@ -37,6 +37,18 @@ jobs:
           python3 tests/bootstrap/count_byte.py --comparison-prefix zig-out/comparison --wasm
           python3 tests/bootstrap/simd_dispatch.py --comparison-prefix zig-out/comparison --wasm
 
+      - name: Exercise SIMD dispatch on x86-64 CPUs with and without AVX2
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user libc6-amd64-cross
+          # An amd64v3 host loader can execute AVX before Run starts on Nehalem.
+          # Use the baseline loader and libraries only in the QEMU guest.
+          export QEMU_LD_PREFIX=/usr/x86_64-linux-gnu
+          export QEMU_SET_ENV=LD_LIBRARY_PATH="$QEMU_LD_PREFIX/lib"
+          python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
+          python3 tests/bootstrap/simd_auto.py --wasm --qemu qemu-x86_64
+
       - name: Measure ordinary loops and portable SIMD kernels
         run: |
           for element in f32 i32; do
@@ -103,11 +115,16 @@ jobs:
         run: |
           python3 -m pip install --only-binary=:all: -r tests/e2e/stdlib/protocol-requirements.txt gmpy2==2.3.2
 
-      - name: Select Go for h2spec
+      - name: Select Go for the glob fixture and h2spec
         uses: actions/setup-go@v6
         with:
           go-version-file: tests/e2e/stdlib/h2spec/go.mod
           cache-dependency-path: tests/e2e/stdlib/h2spec/go.sum
+
+      - name: Verify the embed glob fixture against Go path.Match
+        run: |
+          go -C tests/e2e/stdlib run -mod=readonly . > "$RUNNER_TEMP/embed_glob.json"
+          cmp tests/e2e/stdlib/embed_glob.json "$RUNNER_TEMP/embed_glob.json"
 
       - name: Build the independent HTTP/2 conformance tester
         run: |
@@ -174,9 +191,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y llvm llvm-dev qemu-user
-          python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
-          python3 tests/bootstrap/simd_auto.py --wasm --qemu qemu-x86_64
+          sudo apt-get install -y llvm llvm-dev
           export PATH="$(llvm-config --bindir):$PATH"
           python3 tests/e2e/test_elf_link.py
           python3 tests/linker/pe.py
@@ -321,7 +336,8 @@ jobs:
 
       - name: Compare SDK call diagnostics with native compilation
         if: steps.changes.outputs.should_run == 'true'
-        run: python3 tests/bootstrap/sdk_call_parity.py --require-callable --out .zig-cache/stdlib_audit/stdlib_calls.json
+        # Leave CPU time for large HTTP builds within the per-call timeout.
+        run: python3 tests/bootstrap/sdk_call_parity.py --jobs 2 --require-callable --out .zig-cache/stdlib_audit/stdlib_calls.json
 
       - name: Check the installed public API against the original inventory
         if: steps.changes.outputs.should_run == 'true'
