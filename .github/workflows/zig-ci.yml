@@ -37,6 +37,18 @@ jobs:
           python3 tests/bootstrap/count_byte.py --comparison-prefix zig-out/comparison --wasm
           python3 tests/bootstrap/simd_dispatch.py --comparison-prefix zig-out/comparison --wasm
 
+      - name: Exercise SIMD dispatch on x86-64 CPUs with and without AVX2
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user libc6-amd64-cross
+          # An amd64v3 host loader can execute AVX before Run starts on Nehalem.
+          # Use the baseline loader and libraries only in the QEMU guest.
+          export QEMU_LD_PREFIX=/usr/x86_64-linux-gnu
+          export QEMU_SET_ENV=LD_LIBRARY_PATH="$QEMU_LD_PREFIX/lib"
+          python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
+          python3 tests/bootstrap/simd_auto.py --wasm --qemu qemu-x86_64
+
       - name: Measure ordinary loops and portable SIMD kernels
         run: |
           for element in f32 i32; do
@@ -174,9 +186,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y llvm llvm-dev qemu-user
-          python3 tests/bootstrap/simd_dispatch_codegen.py --qemu qemu-x86_64
-          python3 tests/bootstrap/simd_auto.py --wasm --qemu qemu-x86_64
+          sudo apt-get install -y llvm llvm-dev
           export PATH="$(llvm-config --bindir):$PATH"
           python3 tests/e2e/test_elf_link.py
           python3 tests/linker/pe.py
