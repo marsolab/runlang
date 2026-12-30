@@ -344,9 +344,13 @@ and further acceptance criteria are listed in the [goal](GOAL.md).
 ## Regression checks
 
 On macOS arm64, the native test suite, bootstrap fixed point, seed
-verification, runtime policy and 199 runtime tests passed. Generations 2
-and 3 were byte-identical. The command-line tests cover diagnostics and
-local package loading. Concurrent builds produced reproducible output
+verification, runtime policy and 200 runtime tests passed. Generations 2
+and 3 were byte-identical. The source seed checks a file twice with an
+explicit cache directory. A separate runtime test verifies that releasing
+one environment lookup preserves the other copy and the original value.
+A clean build with the cache enabled passed all 234 end-to-end cases and
+three examples. The command-line tests cover diagnostics and local package
+loading. Concurrent builds produced reproducible output
 with caching on and off. The SDK audit compiled all 66 public functions
 and methods across `bytes`, `encoding/json` and `regex`. Five client tests
 exercised these packages.
@@ -355,11 +359,12 @@ The byte counter also ran through the independent Zig module reader, which
 lowers the operation to a scalar runtime call. The source Windows checks
 cross-compiled binaries. WASI modules ran under Node. In a Linux arm64
 container both `zig build test -Dsanitize=true` and a separate
-`zig build test-runtime -Dsanitize=true` passed, including 200 runtime tests.
+`zig build test-runtime -Dsanitize=true` passed, including 201 runtime tests.
 
 ```sh
 zig build -Doptimize=ReleaseFast verify-seed test-runtime-policy test-runtime test
 zig build -Doptimize=ReleaseFast bootstrap-native comparison-sdk
+RUN_CACHE_DIR="$(mktemp -d)" zig build -Doptimize=ReleaseFast test-e2e test-examples
 zig build -Doptimize=ReleaseFast test-source-runtime test-source-corpus test-source-wasm test-source-windows
 python3 tests/e2e/test_compiler_cache.py
 python3 tests/e2e/test_incremental_check.py

@@ -301,8 +301,11 @@ pub fun runOsLookupEnv(key CString) CTextResult {
     var result CTextResult
     runMutexLock(&envMutex)
     value := getenv(name)
-    if int(value) != 0 { result.value = runStringFromCstr(value) }
-    else { result.isError = true }
+    // getenv returns a borrowed pointer. Copy it while the environment is
+    // locked so the C caller can release the result, including an empty value.
+    if int(value) != 0 {
+        result.value = runOwnerStringCopy(runStringAdopt(runStringFromCstr(value)))
+    } else { result.isError = true }
     runMutexUnlock(&envMutex)
     free(CPtr(int(name)))
     return result

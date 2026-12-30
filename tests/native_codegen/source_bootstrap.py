@@ -159,6 +159,15 @@ def verify(seed, prefix, root, unchecked_profile=None):
                 if (folder / path).read_bytes() != (prefix / path.relative_to("installed")).read_bytes():
                     raise AssertionError(f"installed SDK differs from the source inputs: {path}")
             prefix = folder / "installed"
+            # Exercise the C seed itself. Later generations resolve getenv
+            # through the native SDK and cannot catch borrowed C strings.
+            probe = folder / "lookup.run"
+            probe.write_text("package main\npub fun main() {}\n")
+            cache = folder / "seed-cache"
+            for _ in range(2):
+                run(folder, exe, "check", "--runtime-prefix", prefix, probe, cache=cache)
+            if not any(cache.glob("check-*.bin")):
+                raise AssertionError("source seed did not cache a successful check")
         verify_dependencies(dest)
         run(folder, dest, "--version", output=expected_version)
         image = dest.read_bytes()
