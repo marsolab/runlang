@@ -1,5 +1,3 @@
-//go:build ignore
-
 // Run go run tests/e2e/stdlib/gen_embed_glob.go > tests/e2e/stdlib/embed_glob.json
 package main
 
