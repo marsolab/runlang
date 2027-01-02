@@ -1,0 +1,156 @@
+package main
+
+use "bytes"
+use "encoding/csv"
+use "fmt"
+use "io"
+
+type Input struct {
+    implements { io.Reader }
+    text string
+    step int
+    pos int
+    calls int
+}
+
+fun (s &Input) read(buf []byte) !int {
+    s.calls = s.calls + 1
+    var n = len(s.text) - s.pos
+    if n > s.step { n = s.step }
+    if n > len(buf) { n = len(buf) }
+    for i in 0..n { buf[i] = s.text[s.pos + i] }
+    s.pos = s.pos + n
+    return n
+}
+
+type Output struct {
+    implements { io.Writer }
+    buf bytes.Buffer
+    calls int
+}
+
+fun (s &Output) write(data []byte) !int {
+    s.calls = s.calls + 1
+    if s.calls == 2 { return io.IoError.closed }
+    if s.calls == 1 { return s.buf.write(data[..2]) }
+    return s.buf.write(data)
+}
+
+fun readRows(step int) !void {
+    let text = "\r\n#skip\r\na;b\r\n\n\"x;\"\"\";\"m\r\n#still\nn\"\r\n ;\n\n孤\rX;🙂;end"
+    var input = Input{ text: text, step: step, pos: 0, calls: 0 }
+    var reader = csv.newReader(&input)
+    reader.setDelimiter(59)
+    reader.setComment(35)
+    let rows = try reader.readAll()
+    fmt.println(len(rows), rows[0][0], rows[0][1])
+    fmt.println(rows[1][0], rows[1][1])
+    fmt.println(len(rows[2][0]), len(rows[2][1]))
+    fmt.println(rows[3][0] == "孤\rX", rows[3][1], rows[3][2])
+}
+
+fun readErrors() !void {
+    var input bytes.Buffer
+    try input.writeString("a, \"b\"\nx\n\"a\"b\na\"b\nok\n\"bad")
+    var reader = csv.newReader(&input)
+    for i in 0..6 {
+        switch reader.read() {
+            .err(e) :: fmt.println(e),
+            .ok(row) :: {
+                switch row {
+                    .some(fields) :: fmt.println(fields[0]),
+                    .null :: fmt.println("unexpected EOF"),
+                }
+            },
+        }
+    }
+    reader.setComment(44)
+    switch reader.read() {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("accepted comment conflict"),
+    }
+    reader.setComment(0)
+    reader.setDelimiter(34)
+    switch reader.readAll() {
+        .err(e) :: fmt.println(e),
+        .ok(_) :: fmt.println("accepted quote delimiter"),
+    }
+}
+
+fun largeRecords() !void {
+    var data = alloc([]byte, 1048576)
+    for i in 0..1048576 { data = append(data, 97) }
+    var input = Input{ text: string(data), step: 4096, pos: 0, calls: 0 }
+    var reader = csv.newReader(&input)
+    switch try reader.read() {
+        .some(fields) :: fmt.println(len(fields[0]), input.calls),
+        .null :: fmt.println("lost last record"),
+    }
+    switch try reader.read() {
+        .some(_) :: panic("unexpected record after EOF"),
+        .null :: fmt.println(input.calls),
+    }
+    var many bytes.Buffer
+    for i in 0..10000 { try many.writeString("a,b\n") }
+    var records = csv.newReader(&many)
+    let rows = try records.readAll()
+    fmt.println(len(rows), rows[9999][1])
+}
+
+fun writeRows() !void {
+    var sink bytes.Buffer
+    var writer = csv.newWriter(&sink)
+    try writer.write([]string{"plain", "a,b", "b\"d", "c\rd", "e\nf", "", ".", "\\.", " hi", " go", "　界"})
+    let want = "plain,\"a,b\",\"b\"\"d\",\"c\rd\",\"e\nf\",,.,\"\\.\",\" hi\",\" go\",\"　界\"\n"
+    fmt.println(sink.string() == want)
+    try writer.write([]string{""})
+    try writer.write([]string{})
+    try writer.flush()
+    fmt.println(sink.string() == want + "\"\"\n\n")
+    var reader = csv.newReader(&sink)
+    let rows = try reader.readAll()
+    fmt.println(len(rows), len(rows[0]), rows[0][2], rows[0][3] == "c\rd", len(rows[1][0]))
+
+    var tabs bytes.Buffer
+    var tab = csv.newWriter(&tabs)
+    tab.setDelimiter(9)
+    try tab.writeAll(rows)
+    var back = csv.newReader(&tabs)
+    back.setDelimiter(9)
+    let result = try back.readAll()
+    fmt.println(result[0][1], result[0][10], len(result[1]))
+}
+
+fun writeErrors() !void {
+    var sink Output
+    var writer = csv.newWriter(&sink)
+    let row = []string{"a","b"}
+    switch writer.write(row) {
+        .err(e) :: fmt.println(e),
+        .ok :: fmt.println("accepted failed write"),
+    }
+    try writer.flush()
+    fmt.println(sink.buf.string() == "a,b\n")
+    writer.setDelimiter(0)
+    switch writer.write(row) {
+        .err(e) :: fmt.println(e),
+        .ok :: fmt.println("accepted zero delimiter"),
+    }
+    fmt.println(sink.calls)
+}
+
+fun exercise() !void {
+    try readRows(1)
+    try readRows(4096)
+    try readErrors()
+    try largeRecords()
+    try writeRows()
+    try writeErrors()
+}
+
+pub fun main() {
+    switch exercise() {
+        .ok :: {},
+        .err(e) :: fmt.println(e),
+    }
+}

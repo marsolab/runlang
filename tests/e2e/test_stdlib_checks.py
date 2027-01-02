@@ -355,6 +355,17 @@ class StdlibChecks(unittest.TestCase):
              "cancelled cancelled cancelled cancelled\nlive true\ndeadline deadline deadline true\n"
              "deadline deadline deadline live\n9223372036854775807 -9223372036854775808\n"
              "deadline deadline\ntrue\n200 cancelled\n", ""),
+            # Go encoding/csv with FieldsPerRecord = -1. Run also quotes
+            # a sole empty field to distinguish its record from a blank line.
+            ("csv_records", None,
+             "4 a b\nx;\" m\n#still\nn\n1 0\ntrue 🙂 end\n"
+             "4 a b\nx;\" m\n#still\nn\n1 0\ntrue 🙂 end\n"
+             "CsvError.quote_error\nx\nCsvError.quote_error\n"
+             "CsvError.quote_error\nok\nCsvError.quote_error\n"
+             "CsvError.parse_error\nCsvError.parse_error\n"
+             "1048576 257\n257\n10000 b\n"
+             "true\ntrue\n2 11 b\"d true 0\na,b \u3000界 1\n"
+             "CsvError.write_error\ntrue\nCsvError.write_error\n3\n", ""),
             ("defaults", None, "17 42 0 0\ntrue false\ntrue\n", ""),
             ("dynamic", None, "run 18 true\n", ""),
             ("metrics", None, "# TYPE queries counter\nqueries 42\ninvalidArgument\n", ""),
